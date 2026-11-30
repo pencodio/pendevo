@@ -397,9 +397,9 @@ impl Clock for ResumableClock {
 fn a_resume_gives_a_start_its_full_timeout_again() {
     let folder = temp_dir("resume");
     let port = free_port();
-    // The port opens after 1.6 s, but the timeout is 1 s: only the reset at 0.8 s lets it pass.
-    let mut spec = spec(&folder, port, &["--listen-delay", "1600"], false);
-    spec.start_timeout = Duration::from_secs(1);
+    // The port opens after 3 s, but the timeout is 2 s: only the reset at 1.8 s lets it pass.
+    let mut spec = spec(&folder, port, &["--listen-delay", "3000"], false);
+    spec.start_timeout = Duration::from_secs(2);
     let clock = Arc::new(ResumableClock {
         inner: SleepAwareClock::new(),
         resumes: AtomicU64::new(0),
@@ -408,7 +408,7 @@ fn a_resume_gives_a_start_its_full_timeout_again() {
 
     let starter = Arc::clone(&service);
     let start_thread = std::thread::spawn(move || starter.start());
-    std::thread::sleep(Duration::from_millis(800));
+    std::thread::sleep(Duration::from_millis(1800));
     clock.resumes.fetch_add(1, Ordering::SeqCst);
     let status = start_thread.join().unwrap().unwrap();
     assert_eq!(status.state, ServiceState::Running);

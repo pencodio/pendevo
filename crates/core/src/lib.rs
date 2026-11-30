@@ -4,6 +4,8 @@
 // Rule 5 of the instructions: all `unsafe` lives in `platform::windows`.
 #![deny(unsafe_code)]
 
+pub mod catalog;
+pub mod paths;
 pub mod platform;
 pub mod ports;
 pub mod power;

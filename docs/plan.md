@@ -8,8 +8,8 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 |---|---|---|
 | 1 | Workspace, `platform::windows` (Job Object, `CreateProcessW` wrapper), `fakesvc` | ✅ Done (2026-11-30) |
 | 2 | Service state machine and supervisor | ✅ Done (2026-11-30) |
-| 3 | Catalog and installer (download, verify SHA-256, unzip) | ⏳ Next |
-| 4 | Project model, database instances, databases, users, ports, config generation | |
+| 3 | Catalog and installer (download, verify SHA-256, unzip) | ✅ Done (2026-11-30) |
+| 4 | Project model, database instances, databases, users, ports, config generation | ⏳ Next |
 | 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | |
 | 6 | Project templates | |
 | 7 | egui UI (every screen 1.1–4.1) | |
@@ -75,4 +75,42 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 - Not done in this milestone, on purpose:
   - Graceful stop (`mysqladmin shutdown`, wait 20 s) and `fakesvc --ignore-term` come with MySQL in milestone 5. Every service is killed through its job for now.
   - Logging every state change with `tracing` comes when the app sets up logging. `tracing` is not a dependency yet.
+- The resume test first used a 0.2 s margin and failed once while the machine was busy. It now uses a 2 s timeout, a 3 s listen delay and a resume at 1.8 s.
   - The app feeding `WM_POWERBROADCAST` into `SleepAwareClock` is milestone 7 and 8 work.
+
+## Milestone 3: catalog and installer
+
+**Built**
+- `assets/catalog.json`: 21 releases compiled into the exe, each with HTTPS addresses and a SHA-256.
+  - PHP 7.4 to 8.6 (NTS x64).
+  - Apache 2.4.71 (Apache Lounge VS18).
+  - Nginx 1.31.10 mainline, 1.30.8 stable and 1.28.3 legacy.
+  - MySQL 8.4.13 and 8.0.46.
+  - Redis 8.12.0, Mailpit 1.34.0, Bun 1.4.5, Node.js 26.13.1 and 24.22.3, Composer 2.11.3, CA bundle 2026-11-05.
+- `paths`: `PENDEVO_HOME`, else the exe folder if writable, else `%LOCALAPPDATA%\PenDevo`; `bin`, `etc`, `logs` and `run` under `<data>`.
+- `catalog`:
+  - `ComponentKind` and `Release`.
+  - `Catalog::load` merges the built-in list, `<data>\catalog.cache.json` (the last refresh) and `<data>\catalog.extra.json` (the user's own additions). A broken extra file is an error that names the file.
+  - Every entry is checked before use: HTTPS only, a 64-hex SHA-256, and a version, root and file name that cannot leave `bin\<kind>`.
+- `catalog::refresh`: reads the official lists for PHP (`releases.json`), Node.js (`index.json` + `SHASUMS256.txt`), Redis, Mailpit and Bun (GitHub releases, asset `digest`) and Composer (`/versions` + `.sha256sum`). The parsers are pure functions tested with samples. A failing source is reported and does not stop the others. PHP end-of-life dates come from a table in the code.
+- `catalog::download`: `ureq` with `https_only` (also on redirects), a "PenDevo/<version>" user agent, a fallback to the next address (PHP and MySQL move old releases to an archive folder), progress, cancel, and a check that the whole body arrived.
+- `catalog::install`: download, verify SHA-256, unpack into `bin\.staging`, check, then rename into `bin\<kind>\<version>`.
+  - Unpacking uses `enclosed_name`, so a zip-slip entry rejects the whole archive. It unwraps either the given `root` folder or a single top folder, and skips symlinks.
+  - The check: required files exist, and the program runs with its version flag inside a Job with a minimal environment (`php -v`, `httpd -v`, `mysqld --version`, and so on). A missing DLL (`0xC0000135`) gives a message pointing to the Visual C++ Redistributable.
+  - A `.pendevo-installed.json` marker is written last. A folder without it counts as not installed and is replaced on the next install.
+  - `remove` and `installed_versions` are here too.
+
+**Done when**
+- ✅ PHP, Apache and MySQL install into `bin\` on Windows: `php_apache_and_mysql_install_from_the_official_sources` (ignored by default, about 330 MB; `cargo test -p pendevo-core --test install -- --ignored`). PHP 8.4.28, Apache 2.4.71 and MySQL 8.4.13 downloaded, verified, unpacked and run in 72 s.
+- ✅ `the_official_version_lists_can_be_read` reads every refresh source without a failure.
+
+**Tests:** 61 unit tests in `pendevo-core` and 11 installer tests with zips made in the test (unwrapping, explicit root, zip-slip, wrong checksum, missing file, a program that fails its check, single-file download, install twice, leftovers from an unfinished install, cancel). Plus 2 ignored network tests.
+
+**Wrong or unclear in the spec**
+- MySQL and Nginx publish no SHA-256 (MySQL only has MD5 on a page that blocks scripts; Nginx only has PGP signatures). PenDevo computed the hashes from the official downloads, and the entries say `"sha256_source": "pendevo"`. That is why these two use the built-in list only and are not refreshed.
+- Apache, PHP, MySQL and Redis need the Microsoft Visual C++ Redistributable. The spec does not say who installs it. For now the installer detects the missing DLL and tells the user. Bundling or offering the redistributable is a decision for the owner.
+- The spec does not say where the Composer list comes from. It is refreshed from getcomposer.org, which publishes SHA-256 files.
+- Not done in this milestone, on purpose:
+  - Blocking Remove while a project or instance uses the version is milestone 4 (projects do not exist yet).
+  - Warnings for OneDrive or long paths in `PENDEVO_HOME` come with the UI (milestone 7).
+  - Resuming a partial download is not supported; a failed download starts over.
