@@ -1,0 +1,42 @@
+# PenDevo design screens
+
+One HTML file per screen, drawn at the window's minimum size (1100×640 logical points; 1.1f at 1600×900).
+Each screen's written description is in the spec under **Screen designs → <number>**.
+
+| Screen | Title | File | Size | Drawn by (crates/app/src/ui/…) |
+|---|---|---|---|---|
+| 1.1 | Projects | [`screens/1.1-projects.html`](screens/1.1-projects.html) | 1100×640 | `crates/app/src/ui/pages/projects/list.rs`, `row.rs` |
+| 1.1b | Projects · Node project starting (reinstall after Node change) | [`screens/1.1b-projects-starting.html`](screens/1.1b-projects-starting.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
+| 1.1c | Projects · filtered (Running + PHP) | [`screens/1.1c-projects-filtered.html`](screens/1.1c-projects-filtered.html) | 1100×640 | `crates/app/src/ui/pages/projects/filter.rs`, `widgets/chip_row.rs` |
+| 1.1d | Projects · Filter popup | [`screens/1.1d-projects-filter-popup.html`](screens/1.1d-projects-filter-popup.html) | 1100×640 | `crates/app/src/ui/pages/projects/filter.rs`, `widgets/popup.rs` |
+| 1.1e | Projects · many filters, chip row wraps to two lines | [`screens/1.1e-projects-many-filters.html`](screens/1.1e-projects-many-filters.html) | 1100×640 | `crates/app/src/ui/pages/projects/filter.rs`, `widgets/chip_row.rs` |
+| 1.1f | Projects · maximised 1600×900, extra Port and On start columns | [`screens/1.1f-projects-maximised.html`](screens/1.1f-projects-maximised.html) | 1600×900 | `crates/app/src/ui/pages/projects/list.rs`, `widgets/list_columns.rs` |
+| 1.1g | Projects · Blank projects: not set up, suggested command, running in a terminal | [`screens/1.1g-projects-blank-states.html`](screens/1.1g-projects-blank-states.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs`, `widgets/suggestion_bar.rs` |
+| 1.1h | Projects · first run, install the basics | [`screens/1.1h-projects-first-run.html`](screens/1.1h-projects-first-run.html) | 1100×640 | `crates/app/src/ui/pages/projects/first_run.rs`, `widgets/empty_state.rs` |
+| 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
+| 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
+| 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
+| 1.3b | Project page · Runtime, switching web server | [`screens/1.3b-project-runtime.html`](screens/1.3b-project-runtime.html) | 1100×640 | `crates/app/src/ui/pages/project/runtime.rs` |
+| 1.3c | Project page · Runtime of a Node project | [`screens/1.3c-project-runtime-node.html`](screens/1.3c-project-runtime-node.html) | 1100×640 | `crates/app/src/ui/pages/project/runtime.rs` |
+| 1.3d | Project page · Logs tab (shop-next crashed) | [`screens/1.3d-project-logs.html`](screens/1.3d-project-logs.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/log_view.rs`, `widgets/hint_box.rs` |
+| 1.3e | Project page · Logs tab, many processes, All selected | [`screens/1.3e-project-logs-all.html`](screens/1.3e-project-logs-all.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/log_view.rs` |
+| 1.3f | Project page · Behaviour, run app processes in a terminal window | [`screens/1.3f-project-behaviour.html`](screens/1.3f-project-behaviour.html) | 1100×640 | `crates/app/src/ui/pages/project/behaviour.rs` |
+| 1.3g | Project page · Logs tab when the app runs in a terminal window | [`screens/1.3g-project-logs-terminal.html`](screens/1.3g-project-logs-terminal.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/empty_state.rs` |
+| 1.4 | New project | [`screens/1.4-new-project.html`](screens/1.4-new-project.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
+| 1.4b | New project · Blank with Node.js | [`screens/1.4b-new-project-blank.html`](screens/1.4b-new-project-blank.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
+| 1.5 | On start commands | [`screens/1.5-on-start-commands.html`](screens/1.5-on-start-commands.html) | 1100×640 | `crates/app/src/ui/dialogs/on_start.rs` |
+| 1.6 | Delete project | [`screens/1.6-delete-project.html`](screens/1.6-delete-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 2.1 | Databases | [`screens/2.1-databases.html`](screens/2.1-databases.html) | 1100×640 | `crates/app/src/ui/pages/databases.rs` |
+| 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
+| 2.3 | Create database | [`screens/2.3-create-database.html`](screens/2.3-create-database.html) | 1100×640 | `crates/app/src/ui/dialogs/create_database.rs` |
+| 2.4 | Create user | [`screens/2.4-create-user.html`](screens/2.4-create-user.html) | 1100×640 | `crates/app/src/ui/dialogs/create_user.rs` |
+| 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
+| 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
+| 2.7 | Import into a database | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
+| 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
+| 3.2 | Components | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
+| 3.3 | Install component | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
+| 3.4 | Service log dialog (Web proxy) | [`screens/3.4-service-log.html`](screens/3.4-service-log.html) | 1100×640 | `crates/app/src/ui/dialogs/service_log.rs` |
+| 4.1 | Settings | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+
+Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
