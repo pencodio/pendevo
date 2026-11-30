@@ -441,7 +441,6 @@ pub fn paint_dot(
 /// * `diameter` - its size.
 /// * `color` - its colour.
 /// * `style` - filled or dashed.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn status_dot(ui: &mut Ui, diameter: f32, color: Color32, style: DotStyle) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
     paint_dot(ui.painter(), rect.center(), diameter, color, style);
@@ -545,7 +544,6 @@ pub fn card(padding: Margin) -> Frame {
 /// Returns the frame of an inner panel or info box: subtle fill, radius 8.
 ///
 /// * `padding` - the inner margin.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn subtle_box(padding: Margin) -> Frame {
     let theme = theme();
     Frame::new()

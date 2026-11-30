@@ -185,3 +185,28 @@ fn screen_2_6_reset_password() {
 fn screen_2_7_import_database() {
     check("2.7");
 }
+
+#[test]
+fn screen_3_1_services() {
+    check("3.1");
+}
+
+#[test]
+fn screen_3_2_components() {
+    check("3.2");
+}
+
+#[test]
+fn screen_3_3_install_component() {
+    check("3.3");
+}
+
+#[test]
+fn screen_3_4_service_log() {
+    check("3.4");
+}
+
+#[test]
+fn screen_4_1_settings() {
+    check("4.1");
+}

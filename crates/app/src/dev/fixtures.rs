@@ -30,6 +30,7 @@ use pendevo_core::templates::detect::PackageManager;
 
 use crate::app::{Dialog, Page, ProjectTab, UiState};
 use crate::ui::dialogs::db_form::Ticks;
+use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::dialogs::{
     add_instance, create_database, create_user, edit_access, import_database, new_project,
     reset_password,
@@ -89,6 +90,12 @@ pub fn snapshot(screen: &str) -> Snapshot {
         _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
         "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
+        "3.1" | "3.4" => services(&mut snapshot, now),
+        "3.2" | "3.3" => components(&mut snapshot, now),
+        "4.1" => {
+            components(&mut snapshot, now);
+            settings_page(&mut snapshot);
+        }
         _ => {}
     }
     snapshot
@@ -349,6 +356,193 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         _ => None,
     };
     state.dialog = dialog;
+}
+
+/// The Services screens: process ids and memory for the running projects, the proxy's
+/// routes and reload time, Mailpit's message count, and the proxy's two log files.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn services(snapshot: &mut Snapshot, now: u64) {
+    let numbers: [(&str, &str, u32, u64); 11] = [
+        ("joomla-demo", "apache", 4120, 22),
+        ("joomla-demo", "php-cgi", 4188, 104),
+        ("joomla-demo", "watch", 5212, 61),
+        ("shop-api", "nginx", 3340, 11),
+        ("shop-api", "php-cgi", 3398, 98),
+        ("shop-api", "vite", 3456, 142),
+        ("shop-api", "queue", 3502, 38),
+        ("shop-api", "schedule", 3518, 31),
+        ("shop-api", "reverb", 3530, 44),
+        ("docs-vite", "app", 7712, 118),
+        ("api-bun", "app", 6904, 52),
+    ];
+    for view in &mut snapshot.projects {
+        for process in &mut view.processes {
+            let found = numbers.iter().find(|(project, key, _, _)| {
+                view.project.name.as_str() == *project && process.key == *key
+            });
+            if let Some((_, _, pid, megabytes)) = found {
+                process.pid = Some(*pid);
+                process.ram_bytes = Some(megabytes * 1_000_000);
+            }
+        }
+    }
+    snapshot.proxy.count = Some(10);
+    snapshot.proxy.start_on_open = true;
+    snapshot.proxy.last_reload_ms = Some(now - 2 * 60_000);
+    snapshot.proxy.started_ms = Some(now - (4 * 60 + 19) * 60_000);
+    snapshot.mailpit.count = Some(12);
+    snapshot.mailpit.start_on_open = true;
+    let logs = snapshot.folders.data.join("proxy").join("logs");
+    let start = now - 2 * 60_000;
+    let mut access = log_file(
+        logs.join("access.log"),
+        340_000,
+        start,
+        &[
+            &[(
+                "2026/11/30 07:58:02 [notice] 4120#2210: signal process started",
+                Some(8),
+            )],
+            &[(
+                "2026/11/30 07:58:02 [notice] 4120#2210: reconfiguring (12 routes)",
+                Some(8),
+            )],
+            &[(
+                "127.0.0.1 - - [30/Nov/2026:07:58:10 +0700] \"GET / HTTP/1.1\" 200 5120 host=joomla-demo.localhost upstream=127.0.0.1:8080 0.042s",
+                None,
+            )],
+            &[(
+                "127.0.0.1 - - [30/Nov/2026:07:58:11 +0700] \"GET /media/system/js/core.min.js HTTP/1.1\" 200 9312 host=joomla-demo.localhost 0.004s",
+                None,
+            )],
+            &[(
+                "127.0.0.1 - - [30/Nov/2026:07:58:14 +0700] \"GET /_next/webpack-hmr HTTP/1.1\" 101 0 host=docs-vite.localhost upstream=127.0.0.1:3001",
+                None,
+            )],
+            &[(
+                "2026/11/30 07:59:40 [error] 4188#3020: *58 connect() failed (10061: No connection could be made) while connecting to upstream, host: \"shop-next.localhost\", upstream: \"http://127.0.0.1:3000/\"",
+                Some(9),
+            )],
+            &[(
+                "127.0.0.1 - - [30/Nov/2026:07:59:40 +0700] \"GET / HTTP/1.1\" 502 157 host=shop-next.localhost upstream=127.0.0.1:3000 0.001s",
+                None,
+            )],
+            &[(
+                "127.0.0.1 - - [30/Nov/2026:08:01:03 +0700] \"POST /api/orders HTTP/1.1\" 201 88 host=shop-api.localhost upstream=127.0.0.1:8081 0.118s",
+                None,
+            )],
+        ],
+    );
+    access.label = "access".to_owned();
+    let mut errors = log_file(
+        logs.join("error.log"),
+        12_000,
+        start,
+        &[&[(
+            "2026/11/30 07:59:40 [error] 4188#3020: *58 connect() failed (10061)",
+            Some(9),
+        )]],
+    );
+    errors.label = "errors".to_owned();
+    snapshot.proxy.logs = vec![access, errors];
+}
+
+/// The Components screens: what is installed and used, the catalog, and PHP 8.2 downloading.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn components(snapshot: &mut Snapshot, now: u64) {
+    let installed: [(ComponentKind, &str, &[&str], &[&str]); 10] = [
+        (ComponentKind::Php, "8.4.15", &["shop-api"], &[]),
+        (ComponentKind::Php, "8.3.28", &["joomla-demo"], &[]),
+        (ComponentKind::Apache, "2.4.71", &["joomla-demo"], &[]),
+        (
+            ComponentKind::Nginx,
+            "1.30.8",
+            &["shop-api", "wp-test"],
+            &[],
+        ),
+        (ComponentKind::Mysql, "8.4.11", &[], &["mysql-8.4"]),
+        (ComponentKind::Mysql, "8.0.46", &[], &["mysql-8.0"]),
+        (ComponentKind::Redis, "8.10.1", &[], &["redis"]),
+        (ComponentKind::Node, "24.11.0", &["docs-vite"], &[]),
+        (ComponentKind::Mailpit, "1.27.10", &[], &[]),
+        (ComponentKind::Composer, "2.8.12", &[], &[]),
+    ];
+    snapshot.components.installed = installed
+        .iter()
+        .map(|(kind, version, projects, instances)| InstalledComponent {
+            kind: *kind,
+            version: (*version).to_owned(),
+            size_bytes: 100_000_000,
+            used_by_projects: projects.iter().map(|name| (*name).to_owned()).collect(),
+            used_by_instances: instances.iter().map(|name| (*name).to_owned()).collect(),
+        })
+        .collect();
+    let mut catalog = vec![
+        release(ComponentKind::Php, "8.4.15", "NTS x64", 32, false),
+        release(ComponentKind::Php, "8.3.28", "NTS x64", 31, false),
+        release(ComponentKind::Php, "8.2.29", "NTS x64", 29, false),
+        release(ComponentKind::Php, "8.1.33", "NTS x64", 28, false),
+        release(ComponentKind::Php, "8.0.30", "NTS x64", 27, false),
+        release(ComponentKind::Php, "7.4.33", "NTS x64", 25, false),
+        release(ComponentKind::Apache, "2.4.71", "VS18 x64", 12, false),
+        release(ComponentKind::Nginx, "1.30.8", "stable", 2, false),
+        release(ComponentKind::Nginx, "1.31.10", "mainline", 2, false),
+        release(ComponentKind::Mysql, "8.4.11", "x64", 260, true),
+        release(ComponentKind::Mysql, "8.0.46", "x64", 250, false),
+        release(ComponentKind::Redis, "8.10.1", "x64", 6, false),
+        release(ComponentKind::Node, "24.11.0", "x64", 33, true),
+        release(ComponentKind::Bun, "1.3.2", "x64", 40, false),
+        release(ComponentKind::Mailpit, "1.27.10", "x64", 12, false),
+        release(ComponentKind::Composer, "2.8.12", "phar", 3, false),
+        release(ComponentKind::CaBundle, "2026-11-05", "pem", 1, false),
+    ];
+    for entry in &mut catalog {
+        match (entry.kind, entry.version.as_str()) {
+            (ComponentKind::Php, "8.0.30") | (ComponentKind::Php, "7.4.33") => {
+                entry.end_of_life = true;
+            }
+            (ComponentKind::Php, "8.2.29") => {
+                entry.urls = vec![
+                    "https://windows.php.net/downloads/releases/php-8.2.29-nts-Win32-vs16-x64.zip"
+                        .to_owned(),
+                ];
+            }
+            (ComponentKind::Mysql, "8.0.46") => entry.note = Some("last 8.0 release".to_owned()),
+            (ComponentKind::Bun, _) => entry.note = Some("latest release".to_owned()),
+            (ComponentKind::Composer, _) => entry.note = Some("latest stable".to_owned()),
+            _ => {}
+        }
+    }
+    snapshot.components.catalog = catalog;
+    snapshot.components.checked_at = Some((now - (2 * 60 + 48) * 60_000) / 1000);
+    snapshot.tasks.push(Task {
+        id: 3,
+        kind: TaskKind::Install {
+            kind: ComponentKind::Php,
+            version: "8.2.29".to_owned(),
+        },
+        step: "Downloading".to_owned(),
+        done_bytes: 18_000_000,
+        total_bytes: Some(29_000_000),
+        state: TaskState::Running,
+    });
+}
+
+/// The Settings screen: the defaults the design shows.
+///
+/// * `snapshot` - the snapshot to change.
+fn settings_page(snapshot: &mut Snapshot) {
+    snapshot.auto_terminal = "PowerShell 7.5".to_owned();
+    let defaults = &mut snapshot.settings.defaults;
+    defaults.php = Some("8.3.28".to_owned());
+    defaults.apache = Some("2.4.71".to_owned());
+    defaults.nginx = Some("1.30.8".to_owned());
+    defaults.node = Some("24.11.0".to_owned());
+    snapshot.settings.proxy.nginx = Some("1.30.8".to_owned());
 }
 
 /// A database of the Databases screens.
@@ -854,6 +1048,17 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
         _ if screen.starts_with("2.") => set_up_databases(screen, state),
+        "3.1" => state.navigate(Page::Services),
+        "3.2" => state.navigate(Page::Components),
+        "4.1" => state.navigate(Page::Settings),
+        "3.3" => {
+            state.navigate(Page::Components);
+            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
+        }
+        "3.4" => {
+            state.navigate(Page::Services);
+            state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
+        }
         "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
         _ => {}
     }

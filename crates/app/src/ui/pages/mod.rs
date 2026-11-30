@@ -2,15 +2,17 @@
 
 //! The pages right of the sidebar.
 
+pub mod components;
 pub mod databases;
 pub mod project;
 pub mod projects;
+pub mod services;
+pub mod settings;
 
-use eframe::egui::{self, Margin, Ui};
+use eframe::egui::Ui;
 use pendevo_core::api::{CoreHandle, Snapshot};
 
 use crate::app::{Page, UiState};
-use crate::ui::theme::theme;
 
 /// Draws the current page.
 ///
@@ -19,38 +21,15 @@ use crate::ui::theme::theme;
 /// * `snapshot` - the core's snapshot.
 /// * `core` - for sending commands.
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
-    let title = match &state.page {
-        Page::Projects => {
-            projects::list::show(ui, state, snapshot, core);
-            return;
-        }
+    match &state.page {
+        Page::Projects => projects::list::show(ui, state, snapshot, core),
         Page::Project(name, tab) => {
             let (name, tab) = (name.clone(), *tab);
             project::show(ui, state, snapshot, core, &name, tab);
-            return;
         }
-        Page::Databases => {
-            databases::show(ui, state, snapshot, core);
-            return;
-        }
-        Page::Services => "Services".to_owned(),
-        Page::Components => "Components".to_owned(),
-        Page::Settings => "Settings".to_owned(),
-    };
-    // Pages not built yet show their title only.
-    let theme = theme();
-    egui::Frame::new()
-        .inner_margin(Margin {
-            left: 32,
-            right: 32,
-            top: 24,
-            bottom: 16,
-        })
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .font(theme.hand(32.0))
-                    .color(theme.ink),
-            );
-        });
+        Page::Databases => databases::show(ui, state, snapshot, core),
+        Page::Services => services::show(ui, state, snapshot, core),
+        Page::Components => components::show(ui, state, snapshot, core),
+        Page::Settings => settings::show(ui, state, snapshot, core),
+    }
 }

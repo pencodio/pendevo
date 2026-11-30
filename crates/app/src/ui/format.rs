@@ -2,7 +2,7 @@
 
 //! Formatting helpers shared by the pages.
 
-use pendevo_core::api::{ProjectStatus, ProjectView};
+use pendevo_core::api::{ProcessState, ProjectStatus, ProjectView};
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::project::{JsEngine, Runtime, Template};
 use pendevo_core::settings::WebServerKind;
@@ -143,6 +143,34 @@ pub fn month_day(at_ms: u64) -> String {
     ];
     let (_, month, day) = civil_date(at_ms / 86_400_000);
     format!("{} {day}", MONTHS[(month - 1) as usize])
+}
+
+/// Returns the time of day as "07:41", in UTC.
+///
+/// * `at_ms` - milliseconds since 1970.
+///
+/// Returns the hours and minutes.
+pub fn clock(at_ms: u64) -> String {
+    let minutes = (at_ms / 60_000) % (24 * 60);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// Returns the word for a service state: "Running", "Stopped", "Crashed".
+///
+/// * `state` - the state.
+///
+/// Returns the word, capitalised.
+pub fn process_state_word(state: &ProcessState) -> &'static str {
+    match state {
+        ProcessState::Stopped | ProcessState::Skipped => "Stopped",
+        ProcessState::Waiting { .. } => "Waiting",
+        ProcessState::Starting => "Starting",
+        ProcessState::Running => "Running",
+        ProcessState::Stopping => "Stopping",
+        ProcessState::Crashed { .. } => "Crashed",
+        ProcessState::Done { .. } => "Done",
+        ProcessState::Failed { .. } => "Failed",
+    }
 }
 
 /// Returns the year, month (1 to 12) and day of a count of days since 1970-01-01.

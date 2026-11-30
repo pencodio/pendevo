@@ -14,6 +14,7 @@ use pendevo_core::api::{Command, CoreHandle, InstanceView, ProcessState, Snapsho
 use pendevo_core::databases::instance::Engine;
 
 use crate::app::{Dialog, UiState};
+use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, DotStyle, PenButton};
 use crate::ui::theme::theme;
@@ -327,8 +328,9 @@ fn instance_detail(
                     core.send(Command::RestartInstance(name.clone()));
                 }
             }
-            // The Service log dialog (3.4) is built with Services in step 7.6.
-            ui.add(PenButton::new("Log").enabled(false));
+            if ui.add(PenButton::new("Log")).clicked() {
+                state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name.clone())));
+            }
             if is_mysql {
                 let root = PenButton::new("Root password").enabled(running && !busy);
                 if ui.add(root).clicked() {

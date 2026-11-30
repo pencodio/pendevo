@@ -364,10 +364,16 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Instances are shown as "MySQL 8.4"; the stored name (also the data folder) is folder-safe, "mysql-8.4", so Add database instance's Name field shows that form.
   - Data the core does not keep is not shown: the date a password was set, the table count of a database, and whether HeidiSQL is installed (so there is no "Install HeidiSQL" label).
   - Backup dates are shown in UTC until the core gives the local time zone (7.7).
-  - The instance's Log button stays disabled until the Service log dialog (3.4) is built in 7.6.
+  - The instance's Log button opens the Service log dialog (3.4), added in 7.6.
   - Edit access lists the real GRANT and REVOKE statements, one per host, with `_` escaped as MySQL needs (`old\_test`).
   - Drop database (type the name, "Back up and drop"), Delete user and Root password have no design; they use the shared dialog frame. Root password reuses the Reset password layout, and an empty password means no password.
   - Passwords are decrypted only when copied; the screen shows a mask, also in the connection URL.
+- 7.6 differences from the designs, on purpose:
+  - Services: the process table follows the project order of the snapshot; buttons in the shared-service cards sit at the top of the card, not centred. Log lines never wrap (spec).
+  - Components lists full versions ("PHP 8.4.15") and every version in the catalog. Cancel in Install component only closes the dialog; the download goes on and is cancelled from the Components page.
+  - Times ("running since 07:41", "checked today 09:12") are shown in UTC until the core gives a local offset.
+  - Settings: the core has no setting for the data folder, so Data folder is read-only. Version dropdowns show full versions and "Newest" (the newest installed) instead of the short labels in the picture. Save is enabled only when the draft differs from the saved settings, and shows what is wrong when a field does not parse. Copy diagnostics is greyed out until the core can build the report (7.7).
+  - Two cards in a row share a height; the row remembers the taller card from the last frame, so the first frame after a change can be uneven.
 - The General, Node, Environment and Proxy tabs have no design screens; they use the Runtime tab's card and rows.
 - The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine (7.7) must create the instance only after the download has finished.
 - The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.

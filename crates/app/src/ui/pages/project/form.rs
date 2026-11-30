@@ -328,6 +328,7 @@ pub fn select_sized(
                     .color(theme.ink),
             )
             .width(width)
+            .wrap_mode(egui::TextWrapMode::Truncate)
             .show_ui(ui, |ui| {
                 for (index, choice) in choices.iter().enumerate() {
                     ui.selectable_value(

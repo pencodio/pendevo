@@ -1,4 +1,4 @@
-// 1.4 to 1.6, 2.2 to 2.7: the frame every dialog shares, and which dialog is open.
+// 1.4 to 1.6, 2.2 to 2.7, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
@@ -13,9 +13,11 @@ pub mod delete_project;
 pub mod drop_database;
 pub mod edit_access;
 pub mod import_database;
+pub mod install_component;
 pub mod new_project;
 pub mod on_start;
 pub mod reset_password;
+pub mod service_log;
 pub mod stop_external;
 
 use eframe::egui::{
@@ -51,6 +53,8 @@ pub struct DialogForms {
     pub edit_access: Option<edit_access::Form>,
     pub reset_password: Option<reset_password::Form>,
     pub import_database: Option<import_database::Form>,
+    pub service_log: service_log::ServiceLogState,
+    pub install_component: Option<install_component::Form>,
     /// "Open a terminal in the folder after creating", remembered for the session.
     pub open_terminal: bool,
 }
@@ -67,6 +71,8 @@ impl Default for DialogForms {
             edit_access: None,
             reset_password: None,
             import_database: None,
+            service_log: service_log::ServiceLogState::default(),
+            install_component: None,
             open_terminal: true,
         }
     }
@@ -84,6 +90,8 @@ impl DialogForms {
         self.edit_access = None;
         self.reset_password = None;
         self.import_database = None;
+        self.service_log = service_log::ServiceLogState::default();
+        self.install_component = None;
     }
 }
 
@@ -143,6 +151,10 @@ pub fn show(
         }
         Dialog::RootPassword(instance) => {
             reset_password::show(ctx, page, state, snapshot, core, &instance, None)
+        }
+        Dialog::ServiceLog(which) => service_log::show(ctx, page, state, snapshot, core, &which),
+        Dialog::InstallComponent(kind) => {
+            install_component::show(ctx, page, state, snapshot, core, kind)
         }
     }
 }

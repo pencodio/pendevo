@@ -8,13 +8,16 @@ use std::sync::Arc;
 
 use eframe::egui::{self, CentralPanel, Frame, Margin, Panel};
 use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::ProjectId;
 
 use crate::ui;
 use crate::ui::dialogs::DialogForms;
+use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::pages::databases::DatabasesState;
 use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
+use crate::ui::pages::settings::SettingsState;
 use crate::ui::theme::theme;
 
 /// The tabs of the project page.
@@ -101,6 +104,10 @@ pub enum Dialog {
     DeleteUser(String, String),
     /// Set root's password on an instance.
     RootPassword(String),
+    /// The log of a shared service or a database instance.
+    ServiceLog(ServiceLog),
+    /// Install component, on a component's tab when one is given.
+    InstallComponent(Option<ComponentKind>),
 }
 
 /// What the user is looking at, kept for the session.
@@ -115,6 +122,8 @@ pub struct UiState {
     pub dialogs: DialogForms,
     /// The Databases page: the selected instance.
     pub databases: DatabasesState,
+    /// The Settings page: the unsaved draft.
+    pub settings: SettingsState,
 }
 
 impl Default for UiState {
@@ -126,6 +135,7 @@ impl Default for UiState {
             project: ProjectPageState::default(),
             dialogs: DialogForms::default(),
             databases: DatabasesState::default(),
+            settings: SettingsState::default(),
         }
     }
 }
