@@ -1,0 +1,788 @@
+//! Starting and stopping a project (spec: "Project commands", "Start sequence of a Node or Bun
+//! project", "Stop in reverse start order").
+//!
+//! A PHP project runs php-cgi, then its web server, then its own processes (queue workers
+//! and the like). A Node or Bun project runs its processes; the first one is the dev server
+//! whose port must answer. Dependency installs run before any of them.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crate::catalog::install::{component_dir, installed_versions, is_installed};
+use crate::catalog::{ComponentKind, compare_versions};
+use crate::logs::clean::{LineCleaner, local_url};
+use crate::logs::rotate::{Rotation, rotate_if_over};
+use crate::paths::Paths;
+use crate::platform::windows::CommandLine;
+use crate::ports::Port;
+use crate::power::Clock;
+use crate::process::state::{ServiceState, StateKind};
+use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
+use crate::project::{InstallStep, JsEngine, JsRuntime, PhpRuntime, Project, Runtime};
+use crate::runtime::env::Environment;
+use crate::runtime::oneshot::{self, OneShot, cmd_arguments, cmd_exe, write_heading};
+use crate::runtime::{RunError, write_dns_preload};
+use crate::services::{Installed, ProjectFolders, slashed, write_php_project};
+use crate::settings::{Settings, WebServerKind};
+
+/// php-cgi and the web servers must answer within this time (spec: php-cgi about 10 s).
+const SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A dependency install may take this long.
+const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// One process of a running project.
+pub struct ProjectService {
+    /// Shown in the UI: "php-cgi 8.4.28", "nginx 1.30.8", "app", "queue".
+    pub name: String,
+    pub service: Arc<Service>,
+}
+
+impl std::fmt::Debug for ProjectService {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProjectService")
+            .field("name", &self.name)
+            .field("status", &self.service.status())
+            .finish()
+    }
+}
+
+/// A dependency install that the next start runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedInstall {
+    /// Shown as "Step 1 of 2: npm install".
+    pub label: String,
+    /// The command line, run through `cmd.exe`.
+    pub line: String,
+    /// The folder is cleared first (a reinstall after a Node major or engine change).
+    pub remove_node_modules: bool,
+}
+
+/// What a start is doing, for the progress line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StartStep {
+    Installing {
+        step: usize,
+        total: usize,
+        label: String,
+    },
+    Starting {
+        name: String,
+    },
+}
+
+/// What a finished start reports.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartOutcome {
+    /// A reinstall ran, so the project's "needs reinstall" mark can be cleared.
+    pub reinstalled: bool,
+}
+
+/// The processes of one project, ready to start. Built anew for each start from the saved
+/// project, so config and commands always match the settings.
+#[derive(Debug)]
+pub struct ProjectRunner {
+    project: Project,
+    paths: Paths,
+    folders: ProjectFolders,
+    environment: Environment,
+    installs: Vec<PlannedInstall>,
+    services: Vec<ProjectService>,
+    /// Log files the log watcher rotates while the project runs.
+    watched: Vec<(PathBuf, WatchKind)>,
+}
+
+/// How a project log is rotated while it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchKind {
+    CopyTruncate,
+    /// Written by the project's Nginx; rotate by rename and `nginx -s reopen`.
+    NginxReopen,
+}
+
+impl ProjectRunner {
+    /// Writes the project's config and prepares its processes. Nothing is started.
+    ///
+    /// * `paths` - the app folders.
+    /// * `settings` - the app settings.
+    /// * `project` - the saved project.
+    /// * `clock` - the clock for start timeouts.
+    ///
+    /// Returns the runner, or why the project cannot start (a missing component, a config
+    /// that cannot be written, no start command).
+    pub fn prepare(
+        paths: &Paths,
+        settings: &Settings,
+        project: &Project,
+        clock: Arc<dyn Clock>,
+    ) -> Result<ProjectRunner, RunError> {
+        for (kind, version) in project.components() {
+            if !is_installed(&paths.bin(), kind, &version) {
+                return Err(RunError::MissingComponent { kind, version });
+            }
+        }
+        let folders = ProjectFolders::of(paths, &project.name);
+        create_folder(&folders.logs)?;
+        let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
+        let mut runner = ProjectRunner {
+            project: project.clone(),
+            paths: paths.clone(),
+            folders,
+            environment: Environment::from_system(),
+            installs: Vec::new(),
+            services: Vec::new(),
+            watched: Vec::new(),
+        };
+        match &project.runtime {
+            Runtime::Php(php) => runner.prepare_php(settings, php, &clock)?,
+            Runtime::Js(js) => runner.prepare_js(js, &clock)?,
+        }
+        runner.plan_installs()?;
+        // Spec: "On every start a file over the limit is also rotated."
+        if let Ok(entries) = std::fs::read_dir(&runner.folders.logs) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_current_log = path.extension().is_some_and(|extension| extension == "log")
+                    && !is_rotated_name(&path);
+                if is_current_log {
+                    let _ = rotate_if_over(&path, limit);
+                }
+            }
+        }
+        Ok(runner)
+    }
+
+    /// Builds php-cgi, the web server and the project's own processes.
+    fn prepare_php(
+        &mut self,
+        settings: &Settings,
+        php: &PhpRuntime,
+        clock: &Arc<dyn Clock>,
+    ) -> Result<(), RunError> {
+        let project = self.project.clone();
+        let installed = Installed::scan(&self.paths, &project)?;
+        write_php_project(&self.paths, &project, settings, &installed)?;
+        let etc = self.folders.etc.clone();
+        let logs = self.folders.logs.clone();
+
+        // The environment of php-cgi and of the project's PHP commands.
+        self.environment
+            .prepend_path(std::slice::from_ref(&installed.php_dir));
+        self.environment.set("PHPRC", etc.as_os_str());
+        self.environment.set("PORT", php.backend_port.to_string());
+        self.environment.extend(&project.environment);
+
+        let mut cgi_environment = self.environment.clone();
+        cgi_environment.set("PHP_FCGI_CHILDREN", php.workers.max(1).to_string());
+        cgi_environment.set("PHP_FCGI_MAX_REQUESTS", "0");
+        let php_ini = etc.join("php.ini");
+        let cgi = ServiceSpec {
+            name: format!("php-cgi {} ({})", php.php, project.name),
+            program: installed.php_dir.join("php-cgi.exe"),
+            command_line: arguments(&[
+                "-b",
+                &format!("127.0.0.1:{}", php.fastcgi_port),
+                "-c",
+                &php_ini.to_string_lossy(),
+            ]),
+            working_dir: project.folder.clone(),
+            environment: cgi_environment.to_list(),
+            log_file: logs.join("php-console.log"),
+            ports: vec![php.fastcgi_port],
+            ready_port: Some(php.fastcgi_port),
+            start_timeout: SERVER_START_TIMEOUT,
+            auto_restart: true,
+            graceful_stop: None,
+        };
+        self.watched
+            .push((cgi.log_file.clone(), WatchKind::CopyTruncate));
+        self.watched
+            .push((logs.join("php-error.log"), WatchKind::CopyTruncate));
+        self.push_service(format!("php-cgi {}", php.php), cgi, clock);
+
+        let mut server_environment = Environment::from_system();
+        let server = match php.web_server.kind {
+            WebServerKind::Apache => {
+                let bin = installed.web_server_dir.join("bin");
+                server_environment.prepend_path(std::slice::from_ref(&bin));
+                ServiceSpec {
+                    name: format!("apache {} ({})", php.web_server.version, project.name),
+                    program: bin.join("httpd.exe"),
+                    command_line: arguments(&["-f", &slashed(&etc.join("httpd.conf"))]),
+                    working_dir: installed.web_server_dir.clone(),
+                    environment: server_environment.to_list(),
+                    log_file: logs.join("apache-console.log"),
+                    ports: vec![php.backend_port],
+                    ready_port: Some(php.backend_port),
+                    start_timeout: SERVER_START_TIMEOUT,
+                    auto_restart: false,
+                    graceful_stop: None,
+                }
+            }
+            WebServerKind::Nginx => {
+                server_environment.prepend_path(std::slice::from_ref(&installed.web_server_dir));
+                self.watched
+                    .push((logs.join("access.log"), WatchKind::NginxReopen));
+                self.watched
+                    .push((logs.join("error.log"), WatchKind::NginxReopen));
+                ServiceSpec {
+                    name: format!("nginx {} ({})", php.web_server.version, project.name),
+                    program: installed.web_server_dir.join("nginx.exe"),
+                    command_line: arguments(&nginx_arguments(&etc, &[])),
+                    working_dir: etc.clone(),
+                    environment: server_environment.to_list(),
+                    log_file: logs.join("nginx-console.log"),
+                    ports: vec![php.backend_port],
+                    ready_port: Some(php.backend_port),
+                    start_timeout: SERVER_START_TIMEOUT,
+                    auto_restart: false,
+                    graceful_stop: None,
+                }
+            }
+        };
+        let server_name = match php.web_server.kind {
+            WebServerKind::Apache => format!("apache {}", php.web_server.version),
+            WebServerKind::Nginx => format!("nginx {}", php.web_server.version),
+        };
+        self.push_service(server_name, server, clock);
+        self.prepare_processes(php.backend_port, None, clock);
+        Ok(())
+    }
+
+    /// Builds the processes of a Node or Bun project.
+    fn prepare_js(&mut self, js: &JsRuntime, clock: &Arc<dyn Clock>) -> Result<(), RunError> {
+        if self.project.commands.processes.is_empty() {
+            return Err(RunError::NotSetUp {
+                project: self.project.name.to_string(),
+            });
+        }
+        let project = self.project.clone();
+        let bin = self.paths.bin();
+        match js.engine {
+            JsEngine::Node => {
+                let node_dir = component_dir(&bin, ComponentKind::Node, &js.version);
+                let global = node_dir.join("global");
+                create_folder(&global)?;
+                self.environment.prepend_path(&[node_dir, global.clone()]);
+                self.environment
+                    .set("NPM_CONFIG_PREFIX", global.as_os_str());
+                let mut node_options = String::new();
+                if project.node.resolve_localhost {
+                    let preload = write_dns_preload(&self.paths)?;
+                    // Node reads NODE_OPTIONS like a shell line: a backslash inside the quotes is
+                    // an escape, so the path is given with forward slashes.
+                    node_options = format!("--require \"{}\"", slashed(&preload));
+                }
+                let own = project.node.node_options.trim();
+                if !own.is_empty() {
+                    if !node_options.is_empty() {
+                        node_options.push(' ');
+                    }
+                    node_options.push_str(own);
+                }
+                if !node_options.is_empty() {
+                    self.environment.set("NODE_OPTIONS", node_options);
+                }
+            }
+            JsEngine::Bun => {
+                let bun_dir = component_dir(&bin, ComponentKind::Bun, &js.version);
+                self.environment.prepend_path(&[bun_dir]);
+            }
+        }
+        self.environment.set("PORT", js.app_port.to_string());
+        self.environment.set("HOST", "127.0.0.1");
+        self.environment.set("BROWSER", "none");
+        self.environment.set("FORCE_COLOR", "1");
+        self.environment.extend(&project.environment);
+        let timeout = Duration::from_secs(u64::from(project.node.start_timeout_secs.max(1)));
+        self.prepare_processes(js.app_port, Some((js.app_port, timeout)), clock);
+        Ok(())
+    }
+
+    /// Builds one service per long-running command.
+    ///
+    /// * `port` - the value of `{port}`.
+    /// * `dev_server` - for Node and Bun: the port the first command must open, and how long
+    ///   it may take.
+    fn prepare_processes(
+        &mut self,
+        port: Port,
+        dev_server: Option<(Port, Duration)>,
+        clock: &Arc<dyn Clock>,
+    ) {
+        let project = self.project.clone();
+        for (index, command) in project.commands.processes.iter().enumerate() {
+            let is_dev_server = index == 0 && dev_server.is_some();
+            let log_name = if is_dev_server {
+                "app".to_owned()
+            } else {
+                safe_file_name(&command.name)
+            };
+            let line = command.command.replace("{port}", &port.to_string());
+            let (ports, ready_port, start_timeout) = match dev_server {
+                Some((app_port, timeout)) if is_dev_server => {
+                    (vec![app_port], Some(app_port), timeout)
+                }
+                _ => (Vec::new(), None, SERVER_START_TIMEOUT),
+            };
+            let spec = ServiceSpec {
+                name: format!("{} ({})", command.name, project.name),
+                program: cmd_exe(),
+                command_line: cmd_arguments(&line),
+                working_dir: project.folder.clone(),
+                environment: self.environment.to_list(),
+                log_file: self.folders.logs.join(format!("{log_name}.log")),
+                ports,
+                ready_port,
+                start_timeout,
+                auto_restart: command.auto_restart || project.behaviour.restart_on_crash,
+                graceful_stop: None,
+            };
+            self.watched
+                .push((spec.log_file.clone(), WatchKind::CopyTruncate));
+            self.push_service(command.name.clone(), spec, clock);
+        }
+    }
+
+    fn push_service(&mut self, name: String, spec: ServiceSpec, clock: &Arc<dyn Clock>) {
+        self.services.push(ProjectService {
+            name,
+            service: Service::new(spec, Arc::clone(clock)),
+        });
+    }
+
+    /// Decides which installs the next start runs (spec: "install step when needed").
+    fn plan_installs(&mut self) -> Result<(), RunError> {
+        let project = &self.project;
+        let folder = &project.folder;
+        let mut installs = Vec::new();
+        for step in &project.commands.install {
+            match step {
+                InstallStep::Composer => {
+                    let Runtime::Php(php) = &project.runtime else {
+                        continue;
+                    };
+                    if !folder.join("composer.json").is_file() || folder.join("vendor").is_dir() {
+                        continue;
+                    }
+                    let composer = newest(&self.paths.bin(), ComponentKind::Composer).ok_or(
+                        RunError::MissingComponent {
+                            kind: ComponentKind::Composer,
+                            version: "any".to_owned(),
+                        },
+                    )?;
+                    let php_exe = component_dir(&self.paths.bin(), ComponentKind::Php, &php.php)
+                        .join("php.exe");
+                    let phar = composer.join("composer.phar");
+                    installs.push(PlannedInstall {
+                        label: "composer install".to_owned(),
+                        line: format!(
+                            "\"{}\" -c \"{}\" \"{}\" install --no-interaction",
+                            php_exe.display(),
+                            self.folders.etc.join("php.ini").display(),
+                            phar.display()
+                        ),
+                        remove_node_modules: false,
+                    });
+                }
+                InstallStep::Node | InstallStep::Bun => {
+                    if !folder.join("package.json").is_file() {
+                        continue;
+                    }
+                    let reinstall = project.needs_reinstall;
+                    if folder.join("node_modules").is_dir() && !reinstall {
+                        continue;
+                    }
+                    let is_bun = *step == InstallStep::Bun
+                        || matches!(&project.runtime, Runtime::Js(js) if js.engine == JsEngine::Bun);
+                    let line = install_command(folder, is_bun, reinstall);
+                    installs.push(PlannedInstall {
+                        label: line.clone(),
+                        line,
+                        remove_node_modules: reinstall,
+                    });
+                }
+            }
+        }
+        self.installs = installs;
+        Ok(())
+    }
+
+    /// Returns the installs the next start runs.
+    pub fn planned_installs(&self) -> &[PlannedInstall] {
+        &self.installs
+    }
+
+    /// Returns the project's processes in start order.
+    pub fn services(&self) -> &[ProjectService] {
+        &self.services
+    }
+
+    /// Returns the log files to rotate while the project runs.
+    pub fn watched_logs(&self) -> &[(PathBuf, WatchKind)] {
+        &self.watched
+    }
+
+    /// Returns how a watched log is rotated, with the reopen call for Nginx files.
+    ///
+    /// * `kind` - from [`ProjectRunner::watched_logs`].
+    pub fn rotation_for(&self, kind: &WatchKind) -> Rotation {
+        match kind {
+            WatchKind::CopyTruncate => Rotation::CopyTruncate,
+            WatchKind::NginxReopen => {
+                let Runtime::Php(php) = &self.project.runtime else {
+                    return Rotation::CopyTruncate;
+                };
+                let nginx = component_dir(
+                    &self.paths.bin(),
+                    ComponentKind::Nginx,
+                    &php.web_server.version,
+                );
+                let etc = self.folders.etc.clone();
+                let log_file = self.folders.logs.join("nginx-console.log");
+                Rotation::RenameThenReopen(Arc::new(move || {
+                    let command = OneShot {
+                        program: nginx.join("nginx.exe"),
+                        command_line: arguments(&nginx_arguments(&etc, &["-s", "reopen"])),
+                        working_dir: etc.clone(),
+                        environment: Environment::from_system().to_list(),
+                        log_file: log_file.clone(),
+                        timeout: Duration::from_secs(30),
+                    };
+                    let _ = oneshot::run(&command, None);
+                }))
+            }
+        }
+    }
+
+    /// Runs the installs, then starts every process in order and waits until each is
+    /// Running. When one fails, the ones already started are stopped again.
+    ///
+    /// * `progress` - told about each step.
+    /// * `cancel` - set to `true` to stop a running install.
+    ///
+    /// Returns what happened, or the step that failed.
+    pub fn start(
+        &self,
+        progress: &mut dyn FnMut(StartStep),
+        cancel: &AtomicBool,
+    ) -> Result<StartOutcome, RunError> {
+        let mut outcome = StartOutcome::default();
+        let install_log = self.folders.logs.join("install.log");
+        let total = self.installs.len() + usize::from(!self.services.is_empty());
+        for (index, install) in self.installs.iter().enumerate() {
+            progress(StartStep::Installing {
+                step: index + 1,
+                total,
+                label: install.label.clone(),
+            });
+            if install.remove_node_modules {
+                let node_modules = self.project.folder.join("node_modules");
+                if node_modules.exists()
+                    && let Err(source) = std::fs::remove_dir_all(&node_modules)
+                {
+                    return Err(RunError::Io {
+                        action: "remove",
+                        path: node_modules,
+                        source,
+                    });
+                }
+                outcome.reinstalled = true;
+            }
+            write_heading(&install_log, &install.label);
+            let command = OneShot {
+                program: cmd_exe(),
+                command_line: cmd_arguments(&install.line),
+                working_dir: self.project.folder.clone(),
+                environment: self.environment.to_list(),
+                log_file: install_log.clone(),
+                timeout: INSTALL_TIMEOUT,
+            };
+            let code = oneshot::run(&command, Some(cancel))?;
+            if code != 0 {
+                return Err(RunError::InstallFailed {
+                    step: install.label.clone(),
+                    code,
+                    log: install_log,
+                });
+            }
+        }
+        let mut started: Vec<&ProjectService> = Vec::new();
+        for part in &self.services {
+            progress(StartStep::Starting {
+                name: part.name.clone(),
+            });
+            let status = match part.service.start() {
+                Ok(status) => status,
+                Err(illegal) => {
+                    stop_all(&started);
+                    return Err(RunError::Illegal(illegal));
+                }
+            };
+            if status.state.kind() != StateKind::Running {
+                stop_all(&started);
+                return Err(service_failed(
+                    &part.name,
+                    &status,
+                    &part.service.spec().log_file,
+                ));
+            }
+            started.push(part);
+        }
+        Ok(outcome)
+    }
+
+    /// Stops every process and waits until all have exited and their ports are free. A PHP
+    /// project stops its web server, then php-cgi, then its own processes, so no request
+    /// hits a half-stopped stack (spec: "Stop in reverse start order").
+    pub fn stop(&self) {
+        let mut order: Vec<&ProjectService> = Vec::new();
+        if matches!(self.project.runtime, Runtime::Php(_)) && self.services.len() >= 2 {
+            order.push(&self.services[1]);
+            order.push(&self.services[0]);
+            for part in self.services[2..].iter().rev() {
+                order.push(part);
+            }
+        } else {
+            for part in self.services.iter().rev() {
+                order.push(part);
+            }
+        }
+        for part in order {
+            let _ = part.service.stop();
+        }
+    }
+
+    /// Returns the state of each process, in start order.
+    pub fn statuses(&self) -> Vec<(String, ServiceStatus)> {
+        let mut list = Vec::new();
+        for part in &self.services {
+            list.push((part.name.clone(), part.service.status()));
+        }
+        list
+    }
+
+    /// Finds the "Local: http://..." URL the dev server printed (Node and Bun projects).
+    pub fn local_url(&self) -> Option<String> {
+        let first = self.services.first()?;
+        let log = &first.service.spec().log_file;
+        let bytes = read_end(log, 64 * 1024);
+        let mut cleaner = LineCleaner::new();
+        let mut found = None;
+        for line in cleaner.feed(&bytes) {
+            if let Some(url) = local_url(&line.text()) {
+                found = Some(url);
+            }
+        }
+        found
+    }
+}
+
+/// Stops services in reverse order.
+fn stop_all(services: &[&ProjectService]) {
+    for part in services.iter().rev() {
+        let _ = part.service.stop();
+    }
+}
+
+/// Builds the error for a service that did not reach Running.
+fn service_failed(name: &str, status: &ServiceStatus, log_file: &Path) -> RunError {
+    let mut reason = status.state.kind().to_string();
+    let mut log_tail = Vec::new();
+    if let ServiceState::Crashed {
+        reason: crash,
+        exit_code,
+        log_tail: tail,
+        ..
+    } = &status.state
+    {
+        reason = crash.to_string();
+        if let Some(code) = exit_code {
+            reason.push_str(&format!(" (exit code {code})"));
+        }
+        log_tail = tail.clone();
+    }
+    RunError::ServiceFailed {
+        service: name.to_owned(),
+        reason,
+        log: log_file.to_path_buf(),
+        log_tail,
+    }
+}
+
+/// Returns the clean-install or install command for the lockfile in a folder (spec:
+/// "the lockfile's clean install").
+///
+/// * `folder` - the project folder.
+/// * `is_bun` - the project runs on Bun.
+/// * `clean` - a reinstall: use the lockfile as it is.
+pub fn install_command(folder: &Path, is_bun: bool, clean: bool) -> String {
+    let has = |name: &str| folder.join(name).is_file();
+    if is_bun {
+        return if clean {
+            "bun install --frozen-lockfile"
+        } else {
+            "bun install"
+        }
+        .to_owned();
+    }
+    let command = if has("pnpm-lock.yaml") {
+        if clean {
+            "pnpm install --frozen-lockfile"
+        } else {
+            "pnpm install"
+        }
+    } else if has("yarn.lock") {
+        if clean {
+            "yarn install --immutable"
+        } else {
+            "yarn install"
+        }
+    } else if clean && has("package-lock.json") {
+        "npm ci"
+    } else {
+        "npm install"
+    };
+    command.to_owned()
+}
+
+/// The arguments that point Nginx at a project's prefix folder and config.
+///
+/// * `etc` - `etc\<project>` (or `proxy`), the prefix.
+/// * `extra` - more arguments, such as `-s reload`.
+pub fn nginx_arguments(etc: &Path, extra: &[&str]) -> Vec<String> {
+    let mut list = vec![
+        "-p".to_owned(),
+        format!("{}/", slashed(etc)),
+        "-c".to_owned(),
+        slashed(&etc.join("nginx.conf")),
+    ];
+    for argument in extra {
+        list.push((*argument).to_owned());
+    }
+    list
+}
+
+/// Turns strings into C-runtime quoted arguments.
+pub fn arguments<S: AsRef<str>>(list: &[S]) -> CommandLine {
+    let mut arguments = Vec::new();
+    for argument in list {
+        arguments.push(std::ffi::OsString::from(argument.as_ref()));
+    }
+    CommandLine::Arguments(arguments)
+}
+
+/// Returns the newest installed version folder of a component.
+fn newest(bin: &Path, kind: ComponentKind) -> Option<PathBuf> {
+    let mut versions = installed_versions(bin, kind);
+    versions.sort_by(|first, second| compare_versions(first, second));
+    let version = versions.pop()?;
+    Some(component_dir(bin, kind, &version))
+}
+
+/// Keeps letters, digits, `-` and `_` of a process name for its log file name.
+fn safe_file_name(name: &str) -> String {
+    let mut cleaned = String::new();
+    for character in name.chars() {
+        if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+            cleaned.push(character.to_ascii_lowercase());
+        } else {
+            cleaned.push('-');
+        }
+    }
+    if cleaned.is_empty() {
+        cleaned.push_str("process");
+    }
+    cleaned
+}
+
+/// Returns whether a file name is an old rotated log (`app.1.log`).
+fn is_rotated_name(path: &Path) -> bool {
+    let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        return false;
+    };
+    match stem.rsplit_once('.') {
+        Some((_, number)) => {
+            !number.is_empty() && number.chars().all(|character| character.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
+/// Reads at most the last `count` bytes of a file.
+fn read_end(path: &Path, count: u64) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut bytes = Vec::new();
+    if let Ok(mut file) = std::fs::File::open(path) {
+        let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+        if file
+            .seek(SeekFrom::Start(length.saturating_sub(count)))
+            .is_ok()
+        {
+            let _ = file.read_to_end(&mut bytes);
+        }
+    }
+    bytes
+}
+
+fn create_folder(folder: &Path) -> Result<(), RunError> {
+    std::fs::create_dir_all(folder).map_err(|source| RunError::Io {
+        action: "create",
+        path: folder.to_path_buf(),
+        source,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_install_command_follows_the_lockfile() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-install-cmd-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(install_command(&folder, false, false), "npm install");
+        assert_eq!(install_command(&folder, false, true), "npm install");
+        std::fs::write(folder.join("package-lock.json"), "{}").unwrap();
+        assert_eq!(install_command(&folder, false, true), "npm ci");
+        std::fs::write(folder.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(
+            install_command(&folder, false, true),
+            "pnpm install --frozen-lockfile"
+        );
+        assert_eq!(
+            install_command(&folder, true, true),
+            "bun install --frozen-lockfile"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn rotated_log_names_are_recognised() {
+        assert!(is_rotated_name(Path::new("app.1.log")));
+        assert!(!is_rotated_name(Path::new("app.log")));
+        assert!(!is_rotated_name(Path::new("php-error.log")));
+        assert_eq!(safe_file_name("Queue Worker"), "queue-worker");
+    }
+
+    #[test]
+    fn nginx_gets_its_prefix_and_config() {
+        let list = nginx_arguments(Path::new("D:\\PenDevo\\data\\etc\\shop"), &["-s", "reload"]);
+        assert_eq!(
+            list,
+            vec![
+                "-p",
+                "D:/PenDevo/data/etc/shop/",
+                "-c",
+                "D:/PenDevo/data/etc/shop/nginx.conf",
+                "-s",
+                "reload"
+            ]
+        );
+    }
+}

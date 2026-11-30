@@ -41,6 +41,9 @@ thiserror = "2.0.21"
 getrandom = "0.4.3"
 insta = "1.49.0"
 
+# Real services and logs (milestone 5).
+vte = "0.15.0"
+
 [workspace.lints.clippy]
 # Rust coding rules: no unwrap(), expect() or panic!() outside tests.
 unwrap_used = "deny"

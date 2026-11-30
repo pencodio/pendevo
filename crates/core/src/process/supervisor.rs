@@ -37,6 +37,8 @@ const READY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
 /// Exit code given to processes killed through their job.
 const KILLED_EXIT_CODE: u32 = 1;
+/// How long a graceful stop command itself may run.
+const GRACEFUL_COMMAND_WAIT: Duration = Duration::from_secs(30);
 
 /// Everything needed to run one service.
 #[derive(Debug, Clone)]
@@ -60,6 +62,21 @@ pub struct ServiceSpec {
     pub start_timeout: Duration,
     /// Whether the service restarts by itself after a crash (only php-cgi).
     pub auto_restart: bool,
+    /// How to ask the service to stop before its job is terminated (MySQL: `mysqladmin
+    /// shutdown`). `None` terminates the job straight away.
+    pub graceful_stop: Option<GracefulStop>,
+}
+
+/// A command that asks a service to shut down cleanly (spec: "Graceful first, then kill").
+#[derive(Debug, Clone)]
+pub struct GracefulStop {
+    pub program: PathBuf,
+    pub command_line: CommandLine,
+    /// The complete environment of the command.
+    pub environment: Vec<(OsString, OsString)>,
+    /// How long the service may take to exit after the command succeeded. The job is
+    /// terminated when this passes, or at once when the command fails.
+    pub wait: Duration,
 }
 
 /// What the UI shows for one service.
@@ -106,7 +123,8 @@ enum Work {
     },
     /// Wait until the ready port answers or the start timeout passes.
     WaitUntilReady { generation: u64 },
-    /// Wait for a killed process to exit and its ports to be free, then report it.
+    /// Ask the process to stop when it has a graceful stop command, then kill it, wait for
+    /// the exit and the ports, and report it.
     FinishStop {
         generation: u64,
         process: Option<Arc<LiveProcess>>,
@@ -144,6 +162,18 @@ impl Service {
     /// Returns what the service runs.
     pub fn spec(&self) -> &ServiceSpec {
         &self.spec
+    }
+
+    /// Returns how many processes the current process tree holds (the main process, its
+    /// workers, their children and the `conhost.exe` of each console program), or `None`
+    /// when no process runs.
+    pub fn process_count(&self) -> Option<u32> {
+        let inner = lock(&self.inner);
+        let process = inner.process.as_ref()?;
+        if let Ok(Some(_)) = process.child.wait(Some(Duration::ZERO)) {
+            return None;
+        }
+        process.job.active_process_count().ok()
     }
 
     /// Returns the current state, generation and PID.
@@ -223,7 +253,10 @@ impl Service {
             },
             Action::Stop { generation } => {
                 let process = inner.process.take();
-                if let Some(process) = &process {
+                // With a graceful stop the kill comes later, outside the lock.
+                if self.spec.graceful_stop.is_none()
+                    && let Some(process) = &process
+                {
                     process.kill();
                 }
                 Some(Work::FinishStop {
@@ -260,6 +293,9 @@ impl Service {
                     generation,
                     process,
                 } => {
+                    if let Some(process) = process.as_deref() {
+                        self.stop_gracefully(process);
+                    }
                     self.release(process.as_deref());
                     let mut inner = lock(&self.inner);
                     // For a restart this spawns the new process under the same lock.
@@ -270,6 +306,36 @@ impl Service {
                     self.report(&mut inner, Event::AutoRestart { generation })
                 }
             };
+        }
+    }
+
+    /// Runs the graceful stop command, if the service has one, and waits for the process to
+    /// exit. Does nothing for a process that has already exited.
+    fn stop_gracefully(&self, process: &LiveProcess) {
+        let Some(graceful) = &self.spec.graceful_stop else {
+            return;
+        };
+        if let Ok(Some(_)) = process.child.wait(Some(Duration::ZERO)) {
+            return;
+        }
+        let Ok(job) = Job::new() else {
+            return;
+        };
+        let request = SpawnRequest {
+            program: graceful.program.clone(),
+            command_line: graceful.command_line.clone(),
+            working_dir: self.spec.working_dir.clone(),
+            environment: graceful.environment.clone(),
+            output_log: Some(self.spec.log_file.clone()),
+            job: &job,
+            window: Window::Hidden,
+        };
+        let Ok(command) = windows::spawn(&request) else {
+            return;
+        };
+        let succeeded = matches!(command.wait(Some(GRACEFUL_COMMAND_WAIT)), Ok(Some(0)));
+        if succeeded {
+            let _ = process.child.wait(Some(graceful.wait));
         }
     }
 

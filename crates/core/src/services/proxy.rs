@@ -156,16 +156,50 @@ pub fn write_proxy_files(
         }
     }
     write_file(&folders.html().join("pendevo-stopped.html"), STOPPED_PAGE)?;
-    let index = folders.html().join("index.html");
-    if !index.exists() {
-        // The page listing every project is written by the running proxy service; this is
-        // the placeholder until then.
-        write_file(
-            &index,
-            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>PenDevo</title></head><body><h1>PenDevo</h1></body></html>\n",
-        )?;
-    }
+    write_file(
+        &folders.html().join("index.html"),
+        &index_page(projects, port),
+    )?;
     Ok(())
+}
+
+/// The page of the default server (an unknown domain or plain `http://localhost`): every
+/// project with its domain. Live status needs the app and is not part of this static page.
+fn index_page(projects: &[Project], port: Port) -> String {
+    let port_suffix = if port.0 == 80 {
+        String::new()
+    } else {
+        format!(":{port}")
+    };
+    let mut rows = String::new();
+    for project in projects {
+        rows.push_str(&format!(
+            "<li><a href=\"http://{domain}{port_suffix}/\">{domain}</a> · {name}</li>\n",
+            domain = html_escape(&project.domain),
+            name = html_escape(project.name.as_str()),
+        ));
+    }
+    if rows.is_empty() {
+        rows.push_str("<li>No projects yet. Create one in PenDevo.</li>\n");
+    }
+    format!(
+        "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>PenDevo projects</title></head>\n<body style=\"font-family: sans-serif; margin: 4em auto; max-width: 36em; color: #222\">\n<h1>PenDevo projects</h1>\n<ul>\n{rows}</ul>\n</body></html>\n"
+    )
+}
+
+/// Escapes text for HTML.
+fn html_escape(text: &str) -> String {
+    let mut escaped = String::new();
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 #[cfg(test)]
@@ -234,6 +268,9 @@ mod tests {
         assert!(folders.site_file("blog").is_file());
         assert!(!folders.site_file("deleted-project").exists());
         assert!(folders.html().join("pendevo-stopped.html").is_file());
+        let index = std::fs::read_to_string(folders.html().join("index.html")).unwrap();
+        assert!(index.contains("http://shop.localhost/"), "{index}");
+        assert!(index.contains("blog.localhost"));
         assert!(folders.temp().is_dir());
         std::fs::remove_dir_all(&data).unwrap();
     }

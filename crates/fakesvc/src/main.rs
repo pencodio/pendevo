@@ -16,6 +16,8 @@
 //! --interval <ms>        pause between printed lines (default 0)
 //! --print-env <name>     print <name>=<value>, or <name>=<unset>
 //! --echo-args            print every argument after this flag on its own line, then exit
+//! --stop-file <path>     exit with code 0 as soon as <path> exists, like a clean shutdown
+//! --touch <path>         create <path> and exit, like a "please shut down" command
 //! --supervise            start a copy of itself with the remaining flags inside a PenDevo Job
 //!                        Object and wait; killing this process must kill that whole tree
 //! ```
@@ -40,6 +42,8 @@ struct Options {
     print_forever: bool,
     interval: u64,
     print_env: Vec<String>,
+    stop_file: Option<PathBuf>,
+    touch: Option<PathBuf>,
     echo_args: Option<Vec<String>>,
     supervise: bool,
     /// Flags after --supervise, passed on to the supervised copy.
@@ -105,6 +109,8 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                     "--print" => options.print = number(flag, value)?,
                     "--interval" => options.interval = number(flag, value)?,
                     "--print-env" => options.print_env.push(value.to_owned()),
+                    "--stop-file" => options.stop_file = Some(PathBuf::from(value)),
+                    "--touch" => options.touch = Some(PathBuf::from(value)),
                     _ => return Err(format!("unknown flag {flag}")),
                 }
                 index += 1;
@@ -142,6 +148,12 @@ fn run(options: &Options) -> Result<u8, String> {
     }
     if options.supervise {
         return supervise(options);
+    }
+    if let Some(path) = &options.touch {
+        if let Err(error) = std::fs::write(path, "stop") {
+            return Err(format!("cannot write {}: {error}", path.display()));
+        }
+        return Ok(0);
     }
     if options.crash_on_start {
         eprintln!("fakesvc: crashing on start");
@@ -204,7 +216,14 @@ fn run(options: &Options) -> Result<u8, String> {
             Ok(options.code)
         }
         None => loop {
-            std::thread::sleep(Duration::from_secs(3600));
+            if let Some(path) = &options.stop_file
+                && path.exists()
+            {
+                println!("stopping gracefully");
+                let _ = std::io::stdout().flush();
+                return Ok(0);
+            }
+            std::thread::sleep(Duration::from_millis(50));
         },
     }
 }

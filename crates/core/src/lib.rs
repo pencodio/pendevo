@@ -6,12 +6,14 @@
 
 pub mod catalog;
 pub mod databases;
+pub mod logs;
 pub mod paths;
 pub mod platform;
 pub mod ports;
 pub mod power;
 pub mod process;
 pub mod project;
+pub mod runtime;
 pub mod services;
 pub mod settings;
 pub mod sync;

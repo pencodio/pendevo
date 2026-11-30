@@ -1,0 +1,277 @@
+//! Running the Web proxy (spec: "Web proxy and domains", "One reload queue").
+//!
+//! Every change to the routes goes through one queue. It waits 200 ms to gather changes,
+//! writes all files, runs `nginx -t` once and, when the test passes and the proxy runs,
+//! `nginx -s reload` once. A failed test puts the previous files back, so the running proxy
+//! and the files on disk keep matching.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use crate::paths::Paths;
+use crate::ports::Port;
+use crate::power::Clock;
+use crate::process::state::StateKind;
+use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
+use crate::project::Project;
+use crate::runtime::RunError;
+use crate::runtime::env::Environment;
+use crate::runtime::oneshot::{self, OneShot};
+use crate::runtime::project::{arguments, nginx_arguments};
+use crate::services::proxy::{ProxyFolders, write_proxy_files};
+use crate::sync::lock;
+
+/// How long the queue waits for more changes before applying them.
+pub const GATHER_TIME: Duration = Duration::from_millis(200);
+/// The proxy must answer within this time.
+const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// `nginx -t` and `nginx -s reload` may take this long.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// One change waiting in the queue.
+struct Change {
+    projects: Vec<Project>,
+    reply: Sender<Result<(), String>>,
+}
+
+/// The answer to one queued change, once its batch was applied.
+#[derive(Debug)]
+pub struct ReloadTicket {
+    receiver: Receiver<Result<(), String>>,
+}
+
+impl ReloadTicket {
+    /// Waits for the batch that holds this change.
+    ///
+    /// * `timeout` - how long to wait.
+    ///
+    /// Returns `Ok` when the files were written and the test passed, `Err` with Nginx's
+    /// message otherwise, or `None` on timeout.
+    pub fn wait(&self, timeout: Duration) -> Option<Result<(), String>> {
+        self.receiver.recv_timeout(timeout).ok()
+    }
+}
+
+/// What the queue thread and the commands share.
+struct Shared {
+    folders: ProxyFolders,
+    nginx_dir: PathBuf,
+    port: Port,
+    service: Arc<Service>,
+}
+
+/// The Web proxy: one shared Nginx with a route per project.
+pub struct ProxyServer {
+    shared: Arc<Shared>,
+    queue: Mutex<Sender<Change>>,
+}
+
+impl std::fmt::Debug for ProxyServer {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ProxyServer")
+            .field("port", &self.shared.port)
+            .field("status", &self.shared.service.status())
+            .finish()
+    }
+}
+
+impl ProxyServer {
+    /// Prepares the proxy and starts its reload queue. Nothing is started yet.
+    ///
+    /// * `paths` - the app folders.
+    /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
+    /// * `port` - the proxy port (Settings, 80 by default).
+    /// * `clock` - the clock for start timeouts.
+    pub fn new(paths: &Paths, nginx_dir: &Path, port: Port, clock: Arc<dyn Clock>) -> ProxyServer {
+        let folders = ProxyFolders::at(paths.data());
+        let mut environment = Environment::from_system();
+        environment.prepend_path(&[nginx_dir.to_path_buf()]);
+        let spec = ServiceSpec {
+            name: "Web proxy".to_owned(),
+            program: nginx_dir.join("nginx.exe"),
+            command_line: arguments(&nginx_arguments(&folders.root, &[])),
+            working_dir: folders.root.clone(),
+            environment: environment.to_list(),
+            log_file: folders.logs().join("console.log"),
+            ports: vec![port],
+            ready_port: Some(port),
+            start_timeout: START_TIMEOUT,
+            // Spec: "It restarts automatically on crash (3 times per 60 s, like php-cgi)".
+            auto_restart: true,
+            graceful_stop: None,
+        };
+        let shared = Arc::new(Shared {
+            folders,
+            nginx_dir: nginx_dir.to_path_buf(),
+            port,
+            service: Service::new(spec, clock),
+        });
+        let (sender, receiver) = mpsc::channel::<Change>();
+        let worker = Arc::clone(&shared);
+        std::thread::spawn(move || run_queue(&worker, &receiver));
+        ProxyServer {
+            shared,
+            queue: Mutex::new(sender),
+        }
+    }
+
+    /// Writes every route, checks the config and starts the proxy.
+    ///
+    /// * `projects` - every project.
+    ///
+    /// Returns the status once Running, or why it did not start.
+    pub fn start(&self, projects: &[Project]) -> Result<ServiceStatus, RunError> {
+        if let Err(message) = self.shared.apply(projects, false) {
+            return Err(RunError::ServiceFailed {
+                service: "Web proxy".to_owned(),
+                reason: format!("has an invalid config: {message}"),
+                log: self.shared.folders.logs().join("error.log"),
+                log_tail: Vec::new(),
+            });
+        }
+        Ok(self.shared.service.start()?)
+    }
+
+    /// Stops the proxy. Projects stay reachable on their own ports.
+    pub fn stop(&self) -> Option<ServiceStatus> {
+        self.shared.service.stop().ok()
+    }
+
+    /// Returns the proxy's status.
+    pub fn status(&self) -> ServiceStatus {
+        self.shared.service.status()
+    }
+
+    /// Returns the supervised service.
+    pub fn service(&self) -> &Arc<Service> {
+        &self.shared.service
+    }
+
+    /// Queues a change of the routes: a project was created, renamed, deleted, or its
+    /// domain, aliases or backend port changed.
+    ///
+    /// * `projects` - every project after the change.
+    ///
+    /// Returns a ticket that tells when the change was applied.
+    pub fn update(&self, projects: Vec<Project>) -> ReloadTicket {
+        let (reply, receiver) = mpsc::channel();
+        let change = Change { projects, reply };
+        if let Err(error) = lock(&self.queue).send(change) {
+            // The queue thread is gone only when the app is closing.
+            let _ = error
+                .0
+                .reply
+                .send(Err("The Web proxy is shutting down.".to_owned()));
+        }
+        ReloadTicket { receiver }
+    }
+}
+
+/// The queue thread: gathers changes for [`GATHER_TIME`], applies the newest list once and
+/// answers every change in the batch.
+fn run_queue(shared: &Shared, receiver: &Receiver<Change>) {
+    while let Ok(first) = receiver.recv() {
+        let mut projects = first.projects;
+        let mut replies = vec![first.reply];
+        loop {
+            match receiver.recv_timeout(GATHER_TIME) {
+                Ok(change) => {
+                    projects = change.projects;
+                    replies.push(change.reply);
+                }
+                Err(RecvTimeoutError::Timeout) => break,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        let result = shared.apply(&projects, true);
+        for reply in replies {
+            let _ = reply.send(result.clone());
+        }
+    }
+}
+
+impl Shared {
+    /// Writes the files, tests them and, when asked and running, reloads the proxy. On a
+    /// failed test the previous files are put back.
+    fn apply(&self, projects: &[Project], reload: bool) -> Result<(), String> {
+        let backup = read_config_files(&self.folders);
+        if let Err(error) = write_proxy_files(&self.folders, &self.nginx_dir, self.port, projects) {
+            restore_config_files(&self.folders, &backup);
+            return Err(error.to_string());
+        }
+        let (code, output) = self.nginx(&["-t"]);
+        if code != Some(0) {
+            restore_config_files(&self.folders, &backup);
+            return Err(output.trim().to_owned());
+        }
+        if reload && self.service.status().state.kind() == StateKind::Running {
+            let (code, output) = self.nginx(&["-s", "reload"]);
+            if code != Some(0) {
+                return Err(output.trim().to_owned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs the proxy's `nginx.exe` with its prefix and config plus the given arguments.
+    ///
+    /// Returns the exit code (`None` when it did not run) and its output.
+    fn nginx(&self, extra: &[&str]) -> (Option<u32>, String) {
+        let log = self.folders.logs().join("command.log");
+        let _ = std::fs::remove_file(&log);
+        let command = OneShot {
+            program: self.nginx_dir.join("nginx.exe"),
+            command_line: arguments(&nginx_arguments(&self.folders.root, extra)),
+            working_dir: self.folders.root.clone(),
+            environment: Environment::from_system().to_list(),
+            log_file: log.clone(),
+            timeout: COMMAND_TIMEOUT,
+        };
+        let result = oneshot::run(&command, None);
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        match result {
+            Ok(code) => (Some(code), output),
+            Err(error) => (None, format!("{error}\n{output}")),
+        }
+    }
+}
+
+/// Reads `nginx.conf` and every route file, so a failed change can be undone.
+fn read_config_files(folders: &ProxyFolders) -> BTreeMap<PathBuf, Option<String>> {
+    let mut files = BTreeMap::new();
+    let main = folders.root.join("nginx.conf");
+    files.insert(main.clone(), std::fs::read_to_string(&main).ok());
+    if let Ok(entries) = std::fs::read_dir(folders.sites()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            files.insert(path.clone(), std::fs::read_to_string(&path).ok());
+        }
+    }
+    files
+}
+
+/// Puts the files back as they were and removes route files added since.
+fn restore_config_files(folders: &ProxyFolders, backup: &BTreeMap<PathBuf, Option<String>>) {
+    if let Ok(entries) = std::fs::read_dir(folders.sites()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !backup.contains_key(&path) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    for (path, content) in backup {
+        match content {
+            Some(text) => {
+                let _ = std::fs::write(path, text);
+            }
+            None => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}

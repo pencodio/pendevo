@@ -70,7 +70,11 @@ SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
 # PHP runs in the project's own php-cgi.
 ProxyTimeout 300
 <FilesMatch "\.php$">
-    SetHandler "proxy:fcgi://127.0.0.1:9104"
+    SetHandler "proxy:fcgi://127.0.0.1:9104/"
 </FilesMatch>
+# The slash after the port keeps the Windows path out of the host name; it also shows up
+# in front of the path in SCRIPT_FILENAME, which php-cgi cannot open, so only the
+# "E:/..." part is passed on.
+ProxyFCGISetEnvIf "reqenv('SCRIPT_FILENAME') =~ m#:[0-9]+/([A-Za-z]:/.*)$#" SCRIPT_FILENAME "$1"
 
 IncludeOptional "D:/PenDevo/data/etc/joomla-demo/apache.override.conf"

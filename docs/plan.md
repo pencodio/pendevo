@@ -10,8 +10,8 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 2 | Service state machine and supervisor | ✅ Done (2026-11-30) |
 | 3 | Catalog and installer (download, verify SHA-256, unzip) | ✅ Done (2026-11-30) |
 | 4 | Project model, database instances, databases, users, ports, config generation | ✅ Done (2026-11-30) |
-| 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ⏳ Next |
-| 6 | Project templates | |
+| 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ✅ Done (2026-11-30) |
+| 6 | Project templates | ⏳ Next |
 | 7 | egui UI (every screen 1.1–4.1) | |
 | 8 | Crash safety and orphan recovery | |
 | 9 | Release hardening | |
@@ -187,3 +187,91 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
   - Running the SQL through the instance's `mysql` client as `pendevo_admin`, MySQL first start and root recovery restarts: milestone 5 (they need a running MySQL).
   - The php-cgi worker fallback (N separate processes behind an Nginx `upstream` or Apache balancer): milestone 5 decides whether it is needed. The ports are already reserved as a block.
   - Redis and Mailpit config: milestone 5.
+
+## Milestone 5: real services, project commands and logs
+
+**Built**
+- `process::supervisor`:
+  - `GracefulStop`: an optional stop command (for MySQL, `mysqladmin shutdown`). It runs in its own Job, and the service gets `wait` to exit before the job is terminated. A failing command falls back to the kill at once.
+  - `process_count()`: the processes in the service's job.
+  - `fakesvc` gained `--stop-file` and `--touch` to test this.
+- `logs`:
+  - `clean`: a `vte` parser that turns raw output into styled lines.
+    - Handles SGR colours (16, 256 and RGB, also the colon form), `\r` overwrites, and a "screen cleared" marker.
+    - Cuts lines at 4000 characters.
+    - `local_url` finds the `Local: http://...` line.
+  - `rotate`: rotation over the size limit at start, keeping 2 old files.
+    - `LogWatcher` checks every 5 s while services run: copy-truncate by default, rename then `nginx -s reopen` for Nginx files. Apache rotates its own logs through `rotatelogs`.
+  - `tail`: `LogTail` polls a file every 100 ms into a 5000-line ring buffer.
+    - Shows a marker when the file was rotated, jumps ahead when more than 4 MB behind, and gives a rate hint above 2000 lines/s.
+    - `merge_by_time` makes the "All" view.
+- `runtime`:
+  - `env::Environment`: the explicit environment block. It starts from the system one, minus the variables that would leak into a project (`PHPRC`, `NODE_OPTIONS`, `PORT`, ...).
+  - `oneshot`: short commands (installs, `nginx -t`, `mysql`) in their own Job, with a timeout and cancel. `cmd.exe /D /S /C` for command lines.
+  - `project::ProjectRunner`: `prepare` checks the components, writes the config and builds every service. `start` runs the installs, then each service in order, and stops what it started when one fails. `stop` goes web server, php-cgi, then the project's processes.
+    - PHP: php-cgi with `-b`, `-c`, `PHPRC`, `PHP_FCGI_CHILDREN` and `PHP_FCGI_MAX_REQUESTS=0` (auto-restart), then Apache or Nginx.
+    - Node/Bun: the first command is the dev server, which must open the app port within `start_timeout_secs`. Environment: `PORT`, `HOST`, `BROWSER=none`, `FORCE_COLOR=1`, `NPM_CONFIG_PREFIX`, and `NODE_OPTIONS` with the DNS preload in front of the user's own options.
+    - Installs when needed: `composer install` when `vendor` is missing; `npm`/`pnpm`/`yarn`/`bun install` when `node_modules` is missing. A reinstall removes `node_modules` and uses the lockfile's clean install. Output goes to `install.log`; a failure stops the start.
+    - `{port}` in commands, one log per process (`app.log` for the dev server), `local_url()`.
+  - `assets/lib/pendevo-dns.cjs`, written to `<data>\lib`: `dns.lookup` and `dns.promises.lookup` resolve `*.localhost` to 127.0.0.1.
+  - `mysql::MysqlServer`:
+    - First start: `--initialize-insecure` into an empty data folder, then a one-time `--init-file` that creates `pendevo_admin`.
+    - Ready only when the server sends its protocol greeting; the init file is deleted then, on every outcome.
+    - Graceful stop through `mysqladmin shutdown` (20 s, then kill), no auto-restart.
+    - `recover_root` restarts once with the root recovery file.
+    - `run_sql` runs SQL through the instance's `mysql` client from a temporary file.
+  - `shared`: `redis.conf` and the Redis service, stopped with `redis-cli shutdown` (10 s, then kill) so it saves its data first. Also the Mailpit service, with its database in `<data>\data\mailpit`.
+  - `proxy::ProxyServer`: the shared Nginx with auto-restart.
+    - Route changes go through one queue: gather for 200 ms, write the files, `nginx -t` once, then `nginx -s reload` once.
+    - A failed test puts the previous files back. `update` returns a ticket that tells the outcome.
+  - The proxy's default page now lists every project with its domain.
+
+**Done when**
+- ✅ A PHP page is served through both web servers and through `<name>.localhost` on the proxy: `php_is_served_through_both_web_servers_and_the_proxy`. It also checks:
+  - The php-cgi worker count through the job.
+  - An alias added through the reload queue.
+  - The 502 page of a stopped project.
+  - That every port is free after stop.
+- ✅ MySQL keeps its data across a restart: `mysql_keeps_its_data_across_a_restart`. It covers:
+  - First start with initialize.
+  - Database, table and UTF-8 row created, graceful stop ("Shutdown complete" in the error log), restart, row read back.
+  - A refused statement, and root recovery.
+- ✅ A Next.js folder without `node_modules` installs and serves with one Start, and hot reload works through the domain: `nextjs_installs_serves_and_hot_reloads_through_the_domain` (Next.js 16.4.6, Node 24).
+  - The HMR WebSocket upgrades (101) through the proxy.
+  - An edit of `app/page.js` shows up through `real-next.localhost`.
+  - A server-side `fetch` of a `*.localhost` URL works through the DNS preload.
+- Extra: `redis_and_mailpit_start_and_stop`. Redis answers PING, and a key written before a stop is still there after the restart ("DB saved on disk" in its log). Mailpit answers SMTP and HTTP.
+- The four tests are ignored by default (they download components and npm packages). Run them with `cargo test -p pendevo-core --test real_services -- --ignored`.
+
+**Measured** (debug build, this machine)
+- PHP stack start (php-cgi + web server): 0.7–1.5 s.
+- php-cgi with `PHP_FCGI_CHILDREN=4`: 10 processes in the job (php-cgi processes plus their `conhost.exe`); the test checks at least 5.
+- MySQL 8.4.13: first start with initialize 41–48 s; graceful stop 1.6–1.8 s.
+- `npm install` of Next.js: 14–27 s; the dev server then opens its port in under 1 s.
+- Redis graceful stop, including the final save: 0.1 s.
+- Whole nightly run: about 114 s.
+
+**Tests:** 130 unit tests in `pendevo-core`, 15 supervisor, 12 process and 11 installer tests, 1 forbidden-API check; 7 ignored tests that use the network (2 installer, 1 real config, 4 real services).
+
+**Not done yet** (later milestones or follow-ups)
+- Wiring the runtime into the app: commands, snapshot, log views and the `LogWatcher` (milestone 7).
+- "Terminal window" run mode and its detection, the Bun DNS preload, the port-owner lookup for a busy port, and database backup and import.
+- The php-cgi worker fallback left open in milestone 4 is not needed: `PHP_FCGI_CHILDREN` works with the Windows PHP 8.4 build (the job holds the parent and its workers). The reserved port block stays, in case an older PHP needs it.
+
+**Wrong or unclear in the spec** (found by the real-service tests)
+- Apache `mod_proxy_fcgi` on Windows:
+  - `SetHandler "proxy:fcgi://127.0.0.1:<port>"` glues the `E:/...` path onto the port, which gives "DNS lookup failure".
+  - With a slash after the port, `SCRIPT_FILENAME` arrives as `i://127.0.0.1:<port>/E:/...`, which gives "No input file specified".
+  - The config now uses the slash plus a `ProxyFCGISetEnvIf` that keeps only the `E:/...` part.
+- Nginx on Windows fails `nginx -t` with "could not build server_names_hash" as soon as a name like `www.real-apache.localhost` is used. Both Nginx templates now set `server_names_hash_bucket_size 128`.
+- MySQL opens its TCP port before it runs the init file and before it accepts clients. A port check alone says "ready" too early: clients are dropped, and deleting the init file can race with MySQL opening it. Readiness is now the protocol greeting.
+- The first MySQL start (initialize plus start) takes longer than the 40 s start timeout on this machine. The 40 s applies to `mysqld` itself; initialize has its own 5-minute limit.
+- `NODE_OPTIONS` is parsed like a shell line, so `--require "E:\..."` loses its backslashes. The preload path is given with forward slashes.
+- Next.js 16 serves hot reload on `/_next/hmr`, no longer on `/_next/webpack-hmr` as the spec implies. It also blocks cross-origin dev requests, but allows `**.localhost` by default, so the proxy domain needs no `allowedDevOrigins`.
+- The Redis build in the catalog runs on the Cygwin runtime. Paths on its command line must be `/cygdrive/e/...`; inside `redis.conf`, `E:/...` works.
+- Deliberate change from the spec, agreed on 2026-11-30: the spec stops Redis with a plain kill. On Windows a kill cannot be caught, so every write since the last `save` point (up to an hour) would be lost: sessions, and queued jobs, which would disappear without an error. Redis is now stopped with `redis-cli shutdown`, which saves `dump.rdb` first; the kill follows after 10 s or when the command fails.
+- The Cygwin Redis build writes nothing to the append-only output file the supervisor gives it, so its log stayed empty. Redis now writes `logs\<instance>\redis.log` itself (`logfile` in `redis.conf`), and its console output goes to `redis-console.log`.
+- `pendevo_admin`'s password goes to `mysqladmin` and `mysql` through `MYSQL_PWD` in their environment block, so it never shows on a command line. MySQL marks this as deprecated; `--defaults-extra-file` is the fallback if it is removed.
+- `npm` still reads the user's own `~/.npmrc` (the test log shows a warning from it). The spec does not say whether projects should be isolated from it.
+- `conhost.exe` counts in the job's process count, so "worker count = process count" needs that allowance.
+

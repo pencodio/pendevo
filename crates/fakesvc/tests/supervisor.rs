@@ -19,7 +19,7 @@ use pendevo_core::platform::windows::{CommandLine, process_is_running};
 use pendevo_core::ports::{self, Port};
 use pendevo_core::power::{Clock, SleepAwareClock};
 use pendevo_core::process::state::{CrashReason, Illegal, ServiceState, StateKind};
-use pendevo_core::process::supervisor::{Service, ServiceSpec, ServiceStatus};
+use pendevo_core::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
 
 /// Returns a port that was free a moment ago.
 fn free_port() -> Port {
@@ -43,6 +43,7 @@ fn spec(folder: &Path, port: Port, flags: &[&str], auto_restart: bool) -> Servic
         ready_port: Some(port),
         start_timeout: Duration::from_secs(10),
         auto_restart,
+        graceful_stop: None,
     }
 }
 
@@ -413,4 +414,67 @@ fn a_resume_gives_a_start_its_full_timeout_again() {
     let status = start_thread.join().unwrap().unwrap();
     assert_eq!(status.state, ServiceState::Running);
     service.stop().unwrap();
+}
+
+/// A graceful stop command for a fakesvc started with `--stop-file <path>`.
+fn touch_command(stop_file: &Path, wait: Duration) -> GracefulStop {
+    GracefulStop {
+        program: fakesvc(),
+        command_line: CommandLine::Arguments(args(&["--touch", stop_file.to_str().unwrap()])),
+        environment: base_environment(&[]),
+        wait,
+    }
+}
+
+#[test]
+fn a_graceful_stop_lets_the_service_exit_by_itself() {
+    let folder = temp_dir("graceful");
+    let port = free_port();
+    let stop_file = folder.join("stop.flag");
+    let mut spec = spec(
+        &folder,
+        port,
+        &["--stop-file", stop_file.to_str().unwrap()],
+        false,
+    );
+    spec.graceful_stop = Some(touch_command(&stop_file, Duration::from_secs(10)));
+    let log_file = spec.log_file.clone();
+    let service = service(spec);
+
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+    // fakesvc plus the conhost.exe Windows attaches to every console program.
+    let count = service.process_count().unwrap();
+    assert!((1..=2).contains(&count), "{count}");
+    let started = Instant::now();
+    assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
+    assert!(started.elapsed() < Duration::from_secs(5));
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    assert!(log.contains("stopping gracefully"), "{log}");
+    assert!(ports::is_free(port));
+    assert_eq!(service.process_count(), None);
+}
+
+#[test]
+fn a_failing_graceful_stop_falls_back_to_the_kill_at_once() {
+    let folder = temp_dir("graceful-fails");
+    let port = free_port();
+    let mut spec = spec(&folder, port, &[], false);
+    let mut graceful = touch_command(
+        &folder.join("no-such-folder").join("stop.flag"),
+        Duration::from_secs(30),
+    );
+    graceful.wait = Duration::from_secs(30);
+    spec.graceful_stop = Some(graceful);
+    let service = service(spec);
+
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+    let started = Instant::now();
+    assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
+    // The command failed, so the 30 s wait was skipped.
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(ports::is_free(port));
 }
