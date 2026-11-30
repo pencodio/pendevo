@@ -1,0 +1,730 @@
+//! New projects from templates (spec: "Template defaults", "Blank projects", "Existing
+//! folder"; milestone 6): the default On start commands of each template, the project record,
+//! and creating the folder (download, scaffolder or nothing) before the project is saved.
+
+pub mod cms;
+pub mod detect;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+
+use crate::catalog::download::{DownloadError, Downloader};
+use crate::catalog::install::{InstallError, Step};
+use crate::paths::Paths;
+use crate::ports::{NoFreePort, Port};
+use crate::power::Clock;
+use crate::project::{
+    Behaviour, Commands, InstallStep, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
+    ProcessCommand, Project, ProjectId, Runtime, Template, WebServer, new_app_port, new_php_ports,
+    save,
+};
+use crate::runtime::RunError;
+use crate::runtime::project::ProjectRunner;
+use crate::settings::{PortRanges, Settings, SettingsError};
+
+use detect::{FolderRuntime, detect, suggest_command};
+
+/// How long a scaffolder (`composer create-project`, `create-next-app`, ...) may run.
+pub const SCAFFOLD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
+
+/// The log a scaffolder writes, in the project's log folder.
+pub const CREATE_LOG: &str = "create.log";
+
+/// The `index.php` an empty Blank PHP folder gets.
+pub const BLANK_INDEX: &str = "<?php phpinfo();\n";
+
+/// A template could not create its project. Each message says what to do next.
+#[derive(Debug, thiserror::Error)]
+pub enum TemplateError {
+    #[error("{path} is not empty. Use Existing folder to add it as a project.")]
+    FolderNotEmpty { path: PathBuf },
+    #[error("{path} does not exist. Pick the folder that holds the project.")]
+    FolderMissing { path: PathBuf },
+    #[error("The {template} template runs on {needs}. Pick a {needs} version.")]
+    WrongRuntime {
+        template: &'static str,
+        needs: &'static str,
+    },
+    #[error(
+        "Laravel needs a Node.js version for Vite. Pick one, or install Node.js in Components."
+    )]
+    NodeNeeded,
+    #[error("Cannot read the latest {cms} release: {message}. Try again later.")]
+    Release { cms: &'static str, message: String },
+    #[error(
+        "The download of {url} is damaged (expected checksum {expected}, got {actual}). Try again."
+    )]
+    Checksum {
+        url: String,
+        expected: String,
+        actual: String,
+    },
+    #[error("{0}")]
+    InvalidName(String),
+    #[error(transparent)]
+    Download(#[from] DownloadError),
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error(transparent)]
+    Run(#[from] RunError),
+    #[error(transparent)]
+    Save(#[from] SettingsError),
+    #[error(transparent)]
+    Ports(#[from] NoFreePort),
+    #[error("Cannot {action} {path}: {source}")]
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: std::io::Error,
+    },
+}
+
+/// The Vite template's framework.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViteFlavour {
+    #[default]
+    React,
+    Vue,
+}
+
+impl ViteFlavour {
+    /// Returns the `create-vite` template name.
+    pub fn template_name(self) -> &'static str {
+        match self {
+            ViteFlavour::React => "react-ts",
+            ViteFlavour::Vue => "vue-ts",
+        }
+    }
+}
+
+/// The runtime chosen in the New project form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeChoice {
+    Php {
+        /// Exact PHP version.
+        php: String,
+        web_server: WebServer,
+        /// Exact Node.js version for npm commands; Laravel needs one.
+        node: Option<String>,
+        workers: u16,
+    },
+    Js {
+        engine: JsEngine,
+        /// Exact Node.js or Bun version.
+        version: String,
+    },
+}
+
+/// What the New project form collected.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewProject {
+    pub name: String,
+    pub folder: PathBuf,
+    /// The full domain, such as `shop.localhost`.
+    pub domain: String,
+    pub aliases: Vec<String>,
+    pub template: Template,
+    pub runtime: RuntimeChoice,
+}
+
+/// Returns the name shown for a template.
+///
+/// * `template` - the template.
+pub fn template_label(template: Template) -> &'static str {
+    match template {
+        Template::Blank => "Blank",
+        Template::Joomla => "Joomla",
+        Template::WordPress => "WordPress",
+        Template::Laravel => "Laravel",
+        Template::NextJs => "Next.js",
+        Template::Nuxt => "Nuxt",
+        Template::Vite => "Vite",
+        Template::Existing => "Existing folder",
+    }
+}
+
+/// Returns whether a template needs PHP (`Some(true)`), Node.js or Bun (`Some(false)`), or
+/// either (`None`: Blank and Existing folder).
+///
+/// * `template` - the template.
+pub fn needs_php(template: Template) -> Option<bool> {
+    match template {
+        Template::Joomla | Template::WordPress | Template::Laravel => Some(true),
+        Template::NextJs | Template::Nuxt | Template::Vite => Some(false),
+        Template::Blank | Template::Existing => None,
+    }
+}
+
+/// Returns the On start commands and the web root a template starts with (spec: "Template
+/// defaults"). For Existing folder the folder is read: its lockfile picks the install step and
+/// its `package.json` the suggested start command.
+///
+/// * `template` - the template.
+/// * `runtime` - the project's runtime.
+/// * `folder` - the project folder (only read for Existing folder).
+///
+/// Returns the commands and the web root (`""` for the folder itself).
+pub fn default_commands(
+    template: Template,
+    runtime: &Runtime,
+    folder: &Path,
+) -> (Commands, String) {
+    let engine = match runtime {
+        Runtime::Php(_) => None,
+        Runtime::Js(js) => Some(js.engine),
+    };
+    let bun = engine == Some(JsEngine::Bun);
+    let js_install = if bun {
+        InstallStep::Bun
+    } else {
+        InstallStep::Node
+    };
+    let process = |name: &str, command: &str| ProcessCommand {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        auto_restart: false,
+    };
+    let mut commands = Commands::default();
+    let mut web_root = String::new();
+    match template {
+        Template::Blank | Template::Joomla | Template::WordPress => {
+            if engine.is_none() {
+                commands.install = vec![InstallStep::Composer];
+            } else {
+                commands.install = vec![js_install];
+            }
+        }
+        Template::Laravel => {
+            commands.install = vec![InstallStep::Composer, InstallStep::Node];
+            commands.processes = vec![process("vite", "npm run dev")];
+            web_root = "public".to_owned();
+        }
+        Template::NextJs => {
+            commands.install = vec![js_install];
+            let command = if bun {
+                "bun run dev -p {port}"
+            } else {
+                "npm run dev -- -p {port}"
+            };
+            commands.processes = vec![process("next", command)];
+        }
+        Template::Nuxt => {
+            commands.install = vec![js_install];
+            let command = if bun {
+                "bunx nuxi dev --port {port} --host 127.0.0.1"
+            } else {
+                "npx nuxi dev --port {port} --host 127.0.0.1"
+            };
+            commands.processes = vec![process("nuxt", command)];
+        }
+        Template::Vite => {
+            commands.install = vec![js_install];
+            let command = if bun {
+                "bun run dev --port {port} --strictPort --host 127.0.0.1"
+            } else {
+                "npm run dev -- --port {port} --strictPort --host 127.0.0.1"
+            };
+            commands.processes = vec![process("vite", command)];
+        }
+        Template::Existing => {
+            let detected = detect(folder);
+            web_root = detected.web_root.clone();
+            match engine {
+                None => commands.install = vec![InstallStep::Composer],
+                Some(_) => {
+                    commands.install = vec![js_install];
+                    if let Some(suggestion) = suggest_command(&detected, bun) {
+                        commands.processes = vec![process("dev", &suggestion.command)];
+                    }
+                }
+            }
+        }
+    }
+    (commands, web_root)
+}
+
+/// Builds the project record of a new project: checks that the template and runtime fit,
+/// picks free ports and fills in the template's commands. Nothing is written.
+///
+/// * `new` - the form.
+/// * `ranges` - Settings → Ports.
+/// * `reserved` - ports other projects and services already hold.
+/// * `is_free` - whether a port can be bound right now.
+///
+/// Returns the project, ready for [`check_conflicts`](crate::project::check_conflicts) and
+/// [`Creator::create`].
+pub fn build_project(
+    new: &NewProject,
+    ranges: &PortRanges,
+    reserved: &[Port],
+    is_free: &dyn Fn(Port) -> bool,
+) -> Result<Project, TemplateError> {
+    let name = ProjectId::new(&new.name).map_err(TemplateError::InvalidName)?;
+    let is_php = matches!(new.runtime, RuntimeChoice::Php { .. });
+    match needs_php(new.template) {
+        Some(true) if !is_php => {
+            return Err(TemplateError::WrongRuntime {
+                template: template_label(new.template),
+                needs: "PHP",
+            });
+        }
+        Some(false) if is_php => {
+            return Err(TemplateError::WrongRuntime {
+                template: template_label(new.template),
+                needs: "Node.js or Bun",
+            });
+        }
+        _ => {}
+    }
+    let runtime = match &new.runtime {
+        RuntimeChoice::Php {
+            php,
+            web_server,
+            node,
+            workers,
+        } => {
+            if new.template == Template::Laravel && node.is_none() {
+                return Err(TemplateError::NodeNeeded);
+            }
+            let workers = (*workers).max(1);
+            let (backend_port, fastcgi_port) = new_php_ports(workers, ranges, reserved, is_free)?;
+            Runtime::Php(PhpRuntime {
+                php: php.clone(),
+                web_server: web_server.clone(),
+                backend_port,
+                fastcgi_port,
+                workers,
+                node: node.clone(),
+            })
+        }
+        RuntimeChoice::Js { engine, version } => Runtime::Js(JsRuntime {
+            engine: *engine,
+            version: version.clone(),
+            app_port: new_app_port(ranges, reserved, is_free)?,
+        }),
+    };
+    let (commands, web_root) = default_commands(new.template, &runtime, &new.folder);
+    Ok(Project {
+        schema: 1,
+        name,
+        folder: new.folder.clone(),
+        web_root,
+        domain: new.domain.clone(),
+        aliases: new.aliases.clone(),
+        template: new.template,
+        runtime,
+        php: PhpOverrides::default(),
+        node: NodeOptions::default(),
+        environment: Default::default(),
+        commands,
+        proxy_read_timeout_secs: 300,
+        behaviour: Behaviour::default(),
+        xdebug: false,
+        needs_reinstall: false,
+    })
+}
+
+/// Returns the command that creates a project's files, or `None` for templates that only
+/// download (Joomla, WordPress) or create nothing (Blank, Existing folder). Laravel's
+/// Composer line is built by the runner, which knows the PHP and Composer paths.
+///
+/// * `template` - the template.
+/// * `engine` - Node.js or Bun.
+/// * `vite` - the Vite framework.
+pub fn scaffold_line(template: Template, engine: JsEngine, vite: ViteFlavour) -> Option<String> {
+    let bun = engine == JsEngine::Bun;
+    let line = match template {
+        Template::NextJs => {
+            let (runner, manager) = if bun {
+                ("bunx", "--use-bun")
+            } else {
+                ("npx --yes", "--use-npm")
+            };
+            format!(
+                "{runner} create-next-app@latest . --yes {manager} --skip-install --disable-git --no-agent-feedback"
+            )
+        }
+        Template::Nuxt => {
+            let (runner, manager) = if bun {
+                ("bunx", "bun")
+            } else {
+                ("npx --yes", "npm")
+            };
+            format!(
+                "{runner} nuxi@latest init . --template minimal --packageManager {manager} --no-install --no-gitInit --force"
+            )
+        }
+        Template::Vite => {
+            let template_name = vite.template_name();
+            if bun {
+                format!("bun create vite@latest . --template {template_name} --no-interactive")
+            } else {
+                format!("npm create vite@latest . -- --template {template_name} --no-interactive")
+            }
+        }
+        _ => return None,
+    };
+    Some(line)
+}
+
+/// A step of [`Creator::create`], for the progress line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CreateStep {
+    /// Finding the latest Joomla or WordPress release.
+    Checking,
+    /// Downloading, checking or unpacking it.
+    Package(Step),
+    /// Running a scaffolder; its output goes to `create.log`.
+    Running { label: String },
+}
+
+/// Creates projects. Holds what every creation needs.
+pub struct Creator<'a> {
+    pub paths: &'a Paths,
+    pub settings: &'a Settings,
+    pub downloader: &'a Downloader,
+    pub clock: Arc<dyn Clock>,
+}
+
+impl Creator<'_> {
+    /// Creates a project's files and saves the project. The folder is checked first: Existing
+    /// folder needs it to exist; Blank PHP accepts any folder (an empty one gets
+    /// [`BLANK_INDEX`]); every other template needs a missing or empty folder. When a step
+    /// fails, nothing is saved and the files already written stay (PenDevo never deletes a
+    /// code folder).
+    ///
+    /// * `project` - from [`build_project`].
+    /// * `vite` - the Vite framework (only read for Vite).
+    /// * `progress` - told about each step.
+    /// * `cancel` - set to `true` to stop.
+    ///
+    /// Returns nothing on success.
+    pub fn create(
+        &self,
+        project: &Project,
+        vite: ViteFlavour,
+        progress: &mut dyn FnMut(CreateStep),
+        cancel: &AtomicBool,
+    ) -> Result<(), TemplateError> {
+        let folder = &project.folder;
+        let is_php = matches!(project.runtime, Runtime::Php(_));
+        match project.template {
+            Template::Existing => {
+                if !folder.is_dir() {
+                    return Err(TemplateError::FolderMissing {
+                        path: folder.clone(),
+                    });
+                }
+            }
+            Template::Blank if is_php => {
+                create_folder(folder)?;
+                if is_empty(folder)? {
+                    let index = folder.join("index.php");
+                    std::fs::write(&index, BLANK_INDEX).map_err(|source| TemplateError::Io {
+                        action: "write",
+                        path: index.clone(),
+                        source,
+                    })?;
+                }
+            }
+            _ => {
+                if folder.exists() && !is_empty(folder)? {
+                    return Err(TemplateError::FolderNotEmpty {
+                        path: folder.clone(),
+                    });
+                }
+                create_folder(folder)?;
+                self.fill(project, vite, progress, cancel)?;
+            }
+        }
+        save(self.paths.data(), project)?;
+        Ok(())
+    }
+
+    /// Downloads or scaffolds the files of a template into its empty folder.
+    fn fill(
+        &self,
+        project: &Project,
+        vite: ViteFlavour,
+        progress: &mut dyn FnMut(CreateStep),
+        cancel: &AtomicBool,
+    ) -> Result<(), TemplateError> {
+        match project.template {
+            Template::Joomla | Template::WordPress => {
+                progress(CreateStep::Checking);
+                let release = if project.template == Template::Joomla {
+                    cms::latest_joomla(self.downloader)?
+                } else {
+                    cms::latest_wordpress(self.downloader)?
+                };
+                cms::install_release(
+                    self.paths,
+                    self.downloader,
+                    &release,
+                    &project.folder,
+                    &mut |step| progress(CreateStep::Package(step)),
+                    cancel,
+                )
+            }
+            Template::Laravel => {
+                let runner = self.runner(project)?;
+                let line = runner.composer_line(
+                    "create-project laravel/laravel . --no-interaction --prefer-dist",
+                )?;
+                self.run(
+                    &runner,
+                    "composer create-project laravel/laravel",
+                    &line,
+                    progress,
+                    cancel,
+                )
+            }
+            Template::NextJs | Template::Nuxt | Template::Vite => {
+                let Runtime::Js(js) = &project.runtime else {
+                    return Err(TemplateError::WrongRuntime {
+                        template: template_label(project.template),
+                        needs: "Node.js or Bun",
+                    });
+                };
+                let Some(line) = scaffold_line(project.template, js.engine, vite) else {
+                    return Ok(());
+                };
+                let runner = self.runner(project)?;
+                let label = line.clone();
+                self.run(&runner, &label, &line, progress, cancel)
+            }
+            // Blank with Node.js or Bun: the empty folder is the whole project.
+            Template::Blank | Template::Existing => Ok(()),
+        }
+    }
+
+    /// Prepares the runner whose environment the scaffolder runs in.
+    fn runner(&self, project: &Project) -> Result<ProjectRunner, TemplateError> {
+        Ok(ProjectRunner::prepare(
+            self.paths,
+            self.settings,
+            project,
+            self.clock.clone(),
+        )?)
+    }
+
+    /// Runs one scaffolder line.
+    fn run(
+        &self,
+        runner: &ProjectRunner,
+        label: &str,
+        line: &str,
+        progress: &mut dyn FnMut(CreateStep),
+        cancel: &AtomicBool,
+    ) -> Result<(), TemplateError> {
+        progress(CreateStep::Running {
+            label: label.to_owned(),
+        });
+        runner.run_once(label, line, CREATE_LOG, SCAFFOLD_TIMEOUT, cancel)?;
+        Ok(())
+    }
+}
+
+/// Creates a folder and its parents.
+fn create_folder(folder: &Path) -> Result<(), TemplateError> {
+    std::fs::create_dir_all(folder).map_err(|source| TemplateError::Io {
+        action: "create",
+        path: folder.to_path_buf(),
+        source,
+    })
+}
+
+/// Returns whether a folder has no entries.
+fn is_empty(folder: &Path) -> Result<bool, TemplateError> {
+    let mut entries = std::fs::read_dir(folder).map_err(|source| TemplateError::Io {
+        action: "read",
+        path: folder.to_path_buf(),
+        source,
+    })?;
+    Ok(entries.next().is_none())
+}
+
+/// Returns the runtime a folder suggests for Existing folder: PHP, Node.js or Bun.
+///
+/// * `folder` - the project folder.
+pub fn suggested_runtime(folder: &Path) -> FolderRuntime {
+    detect(folder).runtime
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::WebServerKind;
+
+    fn php_choice(node: Option<&str>) -> RuntimeChoice {
+        RuntimeChoice::Php {
+            php: "8.4.28".to_owned(),
+            web_server: WebServer {
+                kind: WebServerKind::Nginx,
+                version: "1.30.8".to_owned(),
+            },
+            node: node.map(str::to_owned),
+            workers: 4,
+        }
+    }
+
+    fn node_choice() -> RuntimeChoice {
+        RuntimeChoice::Js {
+            engine: JsEngine::Node,
+            version: "24.11.1".to_owned(),
+        }
+    }
+
+    fn new_project(name: &str, template: Template, runtime: RuntimeChoice) -> NewProject {
+        NewProject {
+            name: name.to_owned(),
+            folder: std::env::temp_dir()
+                .join(format!("pendevo-template-{name}-{}", std::process::id())),
+            domain: format!("{name}.localhost"),
+            aliases: Vec::new(),
+            template,
+            runtime,
+        }
+    }
+
+    fn build(new: &NewProject) -> Result<Project, TemplateError> {
+        build_project(new, &PortRanges::default(), &[], &|_| true)
+    }
+
+    #[test]
+    fn templates_get_the_spec_defaults() {
+        let laravel = build(&new_project(
+            "shop",
+            Template::Laravel,
+            php_choice(Some("24.11.1")),
+        ))
+        .unwrap();
+        assert_eq!(laravel.web_root, "public");
+        assert_eq!(
+            laravel.commands.install,
+            vec![InstallStep::Composer, InstallStep::Node]
+        );
+        assert_eq!(laravel.commands.processes[0].command, "npm run dev");
+        let Runtime::Php(php) = &laravel.runtime else {
+            panic!("PHP expected")
+        };
+        assert_eq!(php.node.as_deref(), Some("24.11.1"));
+        assert_eq!(php.backend_port, PortRanges::default().web);
+
+        let next = build(&new_project("web", Template::NextJs, node_choice())).unwrap();
+        assert_eq!(next.commands.install, vec![InstallStep::Node]);
+        assert_eq!(
+            next.commands.processes[0].command,
+            "npm run dev -- -p {port}"
+        );
+
+        let vite = build(&new_project("app", Template::Vite, node_choice())).unwrap();
+        assert_eq!(
+            vite.commands.processes[0].command,
+            "npm run dev -- --port {port} --strictPort --host 127.0.0.1"
+        );
+
+        let wordpress = build(&new_project("blog", Template::WordPress, php_choice(None))).unwrap();
+        assert_eq!(wordpress.commands.install, vec![InstallStep::Composer]);
+        assert!(wordpress.commands.processes.is_empty());
+
+        let blank_node = build(&new_project("landing", Template::Blank, node_choice())).unwrap();
+        assert!(blank_node.commands.processes.is_empty());
+    }
+
+    #[test]
+    fn a_template_needs_its_runtime() {
+        assert!(matches!(
+            build(&new_project("blog", Template::WordPress, node_choice())),
+            Err(TemplateError::WrongRuntime { needs: "PHP", .. })
+        ));
+        assert!(matches!(
+            build(&new_project("web", Template::Nuxt, php_choice(None))),
+            Err(TemplateError::WrongRuntime { .. })
+        ));
+        assert!(matches!(
+            build(&new_project("shop", Template::Laravel, php_choice(None))),
+            Err(TemplateError::NodeNeeded)
+        ));
+        assert!(matches!(
+            build(&new_project("Bad Name", Template::Blank, php_choice(None))),
+            Err(TemplateError::InvalidName(_))
+        ));
+    }
+
+    #[test]
+    fn scaffold_lines_never_prompt() {
+        assert_eq!(
+            scaffold_line(Template::Vite, JsEngine::Node, ViteFlavour::Vue).unwrap(),
+            "npm create vite@latest . -- --template vue-ts --no-interactive"
+        );
+        assert!(
+            scaffold_line(Template::NextJs, JsEngine::Node, ViteFlavour::React)
+                .unwrap()
+                .contains("--yes")
+        );
+        assert!(
+            scaffold_line(Template::Nuxt, JsEngine::Bun, ViteFlavour::React)
+                .unwrap()
+                .starts_with("bunx nuxi@latest init .")
+        );
+        assert_eq!(
+            scaffold_line(Template::Joomla, JsEngine::Node, ViteFlavour::React),
+            None
+        );
+    }
+
+    #[test]
+    fn blank_and_existing_check_their_folder() {
+        let root = std::env::temp_dir().join(format!("pendevo-create-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let settings = Settings::default();
+        let downloader = Downloader::new();
+        let creator = Creator {
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ignore = |_step: CreateStep| {};
+
+        let mut new = new_project("hello", Template::Blank, php_choice(None));
+        new.folder = root.join("www").join("hello");
+        let blank = build(&new).unwrap();
+        creator
+            .create(&blank, ViteFlavour::React, &mut ignore, &cancel)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(new.folder.join("index.php")).unwrap(),
+            BLANK_INDEX
+        );
+        assert!(
+            root.join("data")
+                .join("projects")
+                .join("hello")
+                .join("project.json")
+                .is_file()
+        );
+
+        let mut new = new_project("landing", Template::Blank, node_choice());
+        new.folder = root.join("www").join("hello");
+        let blank_node = build(&new).unwrap();
+        assert!(matches!(
+            creator.create(&blank_node, ViteFlavour::React, &mut ignore, &cancel),
+            Err(TemplateError::FolderNotEmpty { .. })
+        ));
+
+        let mut new = new_project("old", Template::Existing, node_choice());
+        new.folder = root.join("www").join("missing");
+        let existing = build(&new).unwrap();
+        assert!(matches!(
+            creator.create(&existing, ViteFlavour::React, &mut ignore, &cancel),
+            Err(TemplateError::FolderMissing { .. })
+        ));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

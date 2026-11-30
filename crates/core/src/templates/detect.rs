@@ -1,0 +1,288 @@
+//! Reading a project folder: which runtime it needs, its package manager, its `package.json`
+//! scripts, and the start command to suggest (spec: "Existing folder", "Suggested start
+//! command").
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use serde_json::Value;
+
+/// What a folder runs on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderRuntime {
+    Php,
+    Node,
+    Bun,
+}
+
+/// The package manager a folder uses, picked from its lockfile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackageManager {
+    Npm,
+    Pnpm,
+    Yarn,
+    Bun,
+}
+
+/// What [`detect`] found in a folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detected {
+    pub runtime: FolderRuntime,
+    pub package_manager: PackageManager,
+    /// `scripts` of `package.json`, in file order.
+    pub scripts: Vec<String>,
+    /// `dependencies` and `devDependencies` of `package.json`.
+    pub dependencies: BTreeSet<String>,
+    pub has_composer: bool,
+    pub has_package_json: bool,
+    /// The served folder: `public` for a Laravel-like folder (`artisan` and
+    /// `public/index.php`), otherwise the folder itself.
+    pub web_root: String,
+}
+
+/// A start command for a Node or Bun folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    /// The command, with `{port}` kept literally.
+    pub command: String,
+    /// `false` when the framework is unknown and the app must read `PORT` itself; the UI
+    /// then adds "Make sure the app listens on the PORT variable".
+    pub known_framework: bool,
+}
+
+/// Reads a folder.
+///
+/// * `folder` - the project folder.
+///
+/// Returns what it needs. A folder with `composer.json` or PHP files at the top runs on PHP
+/// even when it also has `package.json` (Laravel); one with only `package.json` runs on
+/// Node, or Bun when it has a Bun lockfile.
+pub fn detect(folder: &Path) -> Detected {
+    let has_composer = folder.join("composer.json").is_file();
+    let package = read_package_json(folder);
+    let has_package_json = package.is_some();
+    let package_manager = package_manager(folder);
+    let mut scripts = Vec::new();
+    let mut dependencies = BTreeSet::new();
+    if let Some(package) = &package {
+        if let Some(Value::Object(map)) = package.get("scripts") {
+            for name in map.keys() {
+                scripts.push(name.clone());
+            }
+        }
+        for key in ["dependencies", "devDependencies"] {
+            if let Some(Value::Object(map)) = package.get(key) {
+                for name in map.keys() {
+                    dependencies.insert(name.clone());
+                }
+            }
+        }
+    }
+    let runtime = if has_composer || has_php_files(folder) || !has_package_json {
+        FolderRuntime::Php
+    } else if package_manager == PackageManager::Bun {
+        FolderRuntime::Bun
+    } else {
+        FolderRuntime::Node
+    };
+    let is_laravel_like =
+        folder.join("artisan").is_file() && folder.join("public").join("index.php").is_file();
+    Detected {
+        runtime,
+        package_manager,
+        scripts,
+        dependencies,
+        has_composer,
+        has_package_json,
+        web_root: if is_laravel_like {
+            "public".to_owned()
+        } else {
+            String::new()
+        },
+    }
+}
+
+/// Picks the package manager from the lockfile; npm when there is none.
+///
+/// * `folder` - the project folder.
+pub fn package_manager(folder: &Path) -> PackageManager {
+    if folder.join("bun.lock").is_file() || folder.join("bun.lockb").is_file() {
+        PackageManager::Bun
+    } else if folder.join("pnpm-lock.yaml").is_file() {
+        PackageManager::Pnpm
+    } else if folder.join("yarn.lock").is_file() {
+        PackageManager::Yarn
+    } else {
+        PackageManager::Npm
+    }
+}
+
+/// Suggests the start command for a Node or Bun folder (spec: "Suggested start command"): the
+/// `dev` script (else `start`) with the port flag its framework needs.
+///
+/// * `detected` - from [`detect`].
+/// * `bun` - the project runs on Bun, so commands use `bun run`.
+///
+/// Returns `None` when `package.json` has neither a `dev` nor a `start` script.
+pub fn suggest_command(detected: &Detected, bun: bool) -> Option<Suggestion> {
+    let has = |name: &str| detected.dependencies.contains(name);
+    let has_script = |name: &str| detected.scripts.iter().any(|script| script == name);
+    let (script, flags, known) = if has("astro") {
+        ("dev", "--port {port} --host 127.0.0.1", true)
+    } else if has("vite") || has("@sveltejs/kit") || has("@remix-run/dev") {
+        ("dev", "--port {port} --strictPort --host 127.0.0.1", true)
+    } else if has("next") {
+        ("dev", "-p {port} -H 127.0.0.1", true)
+    } else if has("nuxt") {
+        ("dev", "--port {port} --host 127.0.0.1", true)
+    } else if has("@angular/cli") {
+        ("start", "--port {port} --host 127.0.0.1", true)
+    } else {
+        ("dev", "", false)
+    };
+    let script = if has_script(script) {
+        script
+    } else if has_script("start") {
+        "start"
+    } else {
+        return None;
+    };
+    let manager = if bun {
+        PackageManager::Bun
+    } else {
+        detected.package_manager
+    };
+    let mut command = match manager {
+        PackageManager::Npm => format!("npm run {script}"),
+        PackageManager::Pnpm => format!("pnpm {script}"),
+        PackageManager::Yarn => format!("yarn {script}"),
+        PackageManager::Bun => format!("bun run {script}"),
+    };
+    if !flags.is_empty() {
+        if manager == PackageManager::Npm {
+            command.push_str(" --");
+        }
+        command.push(' ');
+        command.push_str(flags);
+    }
+    Some(Suggestion {
+        command,
+        known_framework: known,
+    })
+}
+
+/// Reads `package.json`, or `None` when it is missing or not valid JSON.
+fn read_package_json(folder: &Path) -> Option<Value> {
+    let text = std::fs::read_to_string(folder.join("package.json")).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Returns whether the folder has a `.php` file at its top level.
+fn has_php_files(folder: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("php"))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder_with(name: &str, files: &[(&str, &str)]) -> std::path::PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-detect-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for (file, content) in files {
+            let path = folder.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, content).unwrap();
+        }
+        folder
+    }
+
+    #[test]
+    fn a_laravel_folder_is_php_with_a_public_web_root() {
+        let folder = folder_with(
+            "laravel",
+            &[
+                ("composer.json", "{}"),
+                ("artisan", ""),
+                ("public/index.php", "<?php"),
+                (
+                    "package.json",
+                    r#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"7"}}"#,
+                ),
+            ],
+        );
+        let detected = detect(&folder);
+        assert_eq!(detected.runtime, FolderRuntime::Php);
+        assert_eq!(detected.web_root, "public");
+        assert!(detected.has_package_json);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn suggestions_follow_the_framework_and_package_manager() {
+        let folder = folder_with(
+            "next",
+            &[(
+                "package.json",
+                r#"{"scripts":{"dev":"next dev","build":"next build"},"dependencies":{"next":"16","react":"19"}}"#,
+            )],
+        );
+        let detected = detect(&folder);
+        assert_eq!(detected.runtime, FolderRuntime::Node);
+        assert_eq!(detected.scripts, vec!["build", "dev"]);
+        let suggestion = suggest_command(&detected, false).unwrap();
+        assert_eq!(suggestion.command, "npm run dev -- -p {port} -H 127.0.0.1");
+        assert!(suggestion.known_framework);
+        assert_eq!(
+            suggest_command(&detected, true).unwrap().command,
+            "bun run dev -p {port} -H 127.0.0.1"
+        );
+        std::fs::write(folder.join("pnpm-lock.yaml"), "").unwrap();
+        assert_eq!(
+            suggest_command(&detect(&folder), false).unwrap().command,
+            "pnpm dev -p {port} -H 127.0.0.1"
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_app_relies_on_port_and_no_script_means_no_suggestion() {
+        let folder = folder_with(
+            "express",
+            &[
+                (
+                    "package.json",
+                    r#"{"scripts":{"start":"node server.js"},"dependencies":{"express":"5"}}"#,
+                ),
+                ("bun.lock", ""),
+            ],
+        );
+        let detected = detect(&folder);
+        assert_eq!(detected.runtime, FolderRuntime::Bun);
+        let suggestion = suggest_command(&detected, true).unwrap();
+        assert_eq!(suggestion.command, "bun run start");
+        assert!(!suggestion.known_framework);
+        std::fs::write(
+            folder.join("package.json"),
+            r#"{"scripts":{"build":"tsc"}}"#,
+        )
+        .unwrap();
+        assert_eq!(suggest_command(&detect(&folder), true), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+}

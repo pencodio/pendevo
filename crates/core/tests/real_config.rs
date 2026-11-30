@@ -120,6 +120,7 @@ fn project(
             backend_port: Port(backend),
             fastcgi_port: Port(fastcgi),
             workers: 4,
+            node: None,
         }),
         php: PhpOverrides::default(),
         node: NodeOptions::default(),

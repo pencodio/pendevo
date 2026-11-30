@@ -198,6 +198,10 @@ pub struct PhpRuntime {
     pub fastcgi_port: Port,
     /// PHP workers (`PHP_FCGI_CHILDREN`), at least 1.
     pub workers: u16,
+    /// Exact Node.js version for the project's npm commands (Laravel's Vite), or `None`
+    /// when the project runs no Node command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
 }
 
 /// Node.js or Bun.
@@ -420,6 +424,9 @@ impl Project {
                     WebServerKind::Nginx => ComponentKind::Nginx,
                 };
                 list.push((kind, php.web_server.version.clone()));
+                if let Some(node) = &php.node {
+                    list.push((ComponentKind::Node, node.clone()));
+                }
             }
             Runtime::Js(js) => {
                 let kind = match js.engine {
@@ -832,6 +839,7 @@ pub(crate) mod tests {
                 backend_port: Port(backend),
                 fastcgi_port: Port(fastcgi),
                 workers: 4,
+                node: None,
             }),
             php: PhpOverrides::default(),
             node: NodeOptions::default(),

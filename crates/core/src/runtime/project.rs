@@ -173,6 +173,9 @@ impl ProjectRunner {
             .prepend_path(std::slice::from_ref(&installed.php_dir));
         self.environment.set("PHPRC", etc.as_os_str());
         self.environment.set("PORT", php.backend_port.to_string());
+        if let Some(node) = &php.node {
+            self.add_node(node)?;
+        }
         self.environment.extend(&project.environment);
 
         let mut cgi_environment = self.environment.clone();
@@ -262,31 +265,7 @@ impl ProjectRunner {
         let project = self.project.clone();
         let bin = self.paths.bin();
         match js.engine {
-            JsEngine::Node => {
-                let node_dir = component_dir(&bin, ComponentKind::Node, &js.version);
-                let global = node_dir.join("global");
-                create_folder(&global)?;
-                self.environment.prepend_path(&[node_dir, global.clone()]);
-                self.environment
-                    .set("NPM_CONFIG_PREFIX", global.as_os_str());
-                let mut node_options = String::new();
-                if project.node.resolve_localhost {
-                    let preload = write_dns_preload(&self.paths)?;
-                    // Node reads NODE_OPTIONS like a shell line: a backslash inside the quotes is
-                    // an escape, so the path is given with forward slashes.
-                    node_options = format!("--require \"{}\"", slashed(&preload));
-                }
-                let own = project.node.node_options.trim();
-                if !own.is_empty() {
-                    if !node_options.is_empty() {
-                        node_options.push(' ');
-                    }
-                    node_options.push_str(own);
-                }
-                if !node_options.is_empty() {
-                    self.environment.set("NODE_OPTIONS", node_options);
-                }
-            }
+            JsEngine::Node => self.add_node(&js.version)?,
             JsEngine::Bun => {
                 let bun_dir = component_dir(&bin, ComponentKind::Bun, &js.version);
                 self.environment.prepend_path(&[bun_dir]);
@@ -299,6 +278,37 @@ impl ProjectRunner {
         self.environment.extend(&project.environment);
         let timeout = Duration::from_secs(u64::from(project.node.start_timeout_secs.max(1)));
         self.prepare_processes(js.app_port, Some((js.app_port, timeout)), clock);
+        Ok(())
+    }
+
+    /// Puts a Node.js version first on `PATH` with its own global folder, and sets
+    /// `NODE_OPTIONS` (the DNS preload in front of the project's own options).
+    ///
+    /// * `version` - the exact Node.js version.
+    fn add_node(&mut self, version: &str) -> Result<(), RunError> {
+        let node_dir = component_dir(&self.paths.bin(), ComponentKind::Node, version);
+        let global = node_dir.join("global");
+        create_folder(&global)?;
+        self.environment.prepend_path(&[node_dir, global.clone()]);
+        self.environment
+            .set("NPM_CONFIG_PREFIX", global.as_os_str());
+        let mut node_options = String::new();
+        if self.project.node.resolve_localhost {
+            let preload = write_dns_preload(&self.paths)?;
+            // Node reads NODE_OPTIONS like a shell line: a backslash inside the quotes is
+            // an escape, so the path is given with forward slashes.
+            node_options = format!("--require \"{}\"", slashed(&preload));
+        }
+        let own = self.project.node.node_options.trim();
+        if !own.is_empty() {
+            if !node_options.is_empty() {
+                node_options.push(' ');
+            }
+            node_options.push_str(own);
+        }
+        if !node_options.is_empty() {
+            self.environment.set("NODE_OPTIONS", node_options);
+        }
         Ok(())
     }
 
@@ -362,29 +372,22 @@ impl ProjectRunner {
         for step in &project.commands.install {
             match step {
                 InstallStep::Composer => {
-                    let Runtime::Php(php) = &project.runtime else {
-                        continue;
-                    };
-                    if !folder.join("composer.json").is_file() || folder.join("vendor").is_dir() {
+                    if !matches!(project.runtime, Runtime::Php(_)) {
                         continue;
                     }
-                    let composer = newest(&self.paths.bin(), ComponentKind::Composer).ok_or(
-                        RunError::MissingComponent {
-                            kind: ComponentKind::Composer,
-                            version: "any".to_owned(),
-                        },
-                    )?;
-                    let php_exe = component_dir(&self.paths.bin(), ComponentKind::Php, &php.php)
-                        .join("php.exe");
-                    let phar = composer.join("composer.phar");
+                    if !folder.join("composer.json").is_file()
+                        || !is_stale(
+                            &composer_vendor_dir(folder)
+                                .join("composer")
+                                .join("installed.json"),
+                            &[folder.join("composer.lock")],
+                        )
+                    {
+                        continue;
+                    }
                     installs.push(PlannedInstall {
                         label: "composer install".to_owned(),
-                        line: format!(
-                            "\"{}\" -c \"{}\" \"{}\" install --no-interaction",
-                            php_exe.display(),
-                            self.folders.etc.join("php.ini").display(),
-                            phar.display()
-                        ),
+                        line: self.composer_line("install --no-interaction")?,
                         remove_node_modules: false,
                     });
                 }
@@ -393,7 +396,8 @@ impl ProjectRunner {
                         continue;
                     }
                     let reinstall = project.needs_reinstall;
-                    if folder.join("node_modules").is_dir() && !reinstall {
+                    let (marker, lockfile) = node_install_marker(folder);
+                    if !reinstall && !is_stale(&marker, &[lockfile]) {
                         continue;
                     }
                     let is_bun = *step == InstallStep::Bun
@@ -408,6 +412,81 @@ impl ProjectRunner {
             }
         }
         self.installs = installs;
+        Ok(())
+    }
+
+    /// Returns a `cmd.exe` line that runs the project's `php.exe` with its `php.ini`.
+    ///
+    /// * `arguments` - PHP's arguments, such as `artisan migrate`.
+    pub fn php_line(&self, arguments: &str) -> Result<String, RunError> {
+        let Runtime::Php(php) = &self.project.runtime else {
+            return Err(RunError::MissingComponent {
+                kind: ComponentKind::Php,
+                version: "any".to_owned(),
+            });
+        };
+        let php_exe =
+            component_dir(&self.paths.bin(), ComponentKind::Php, &php.php).join("php.exe");
+        Ok(format!(
+            "\"{}\" -c \"{}\" {arguments}",
+            php_exe.display(),
+            self.folders.etc.join("php.ini").display()
+        ))
+    }
+
+    /// Returns a `cmd.exe` line that runs Composer on the project's PHP and `php.ini`.
+    ///
+    /// * `arguments` - Composer's arguments, such as `install --no-interaction`.
+    pub fn composer_line(&self, arguments: &str) -> Result<String, RunError> {
+        let composer = newest(&self.paths.bin(), ComponentKind::Composer).ok_or(
+            RunError::MissingComponent {
+                kind: ComponentKind::Composer,
+                version: "any".to_owned(),
+            },
+        )?;
+        self.php_line(&format!(
+            "\"{}\" {arguments}",
+            composer.join("composer.phar").display()
+        ))
+    }
+
+    /// Runs one command to its end in the project folder with the project's environment, its
+    /// output appended to a log in the project's log folder. Used to create a project from a
+    /// template (`composer create-project`, `create-next-app`, ...).
+    ///
+    /// * `label` - the heading written to the log.
+    /// * `line` - the command line, run through `cmd.exe`.
+    /// * `log_name` - the log file name, such as `create.log`.
+    /// * `timeout` - how long it may run.
+    /// * `cancel` - set to `true` to stop it.
+    ///
+    /// Returns nothing when the command exited with 0.
+    pub fn run_once(
+        &self,
+        label: &str,
+        line: &str,
+        log_name: &str,
+        timeout: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<(), RunError> {
+        let log = self.folders.logs.join(log_name);
+        write_heading(&log, label);
+        let command = OneShot {
+            program: cmd_exe(),
+            command_line: cmd_arguments(line),
+            working_dir: self.project.folder.clone(),
+            environment: self.environment.to_list(),
+            log_file: log.clone(),
+            timeout,
+        };
+        let code = oneshot::run(&command, Some(cancel))?;
+        if code != 0 {
+            return Err(RunError::InstallFailed {
+                step: label.to_owned(),
+                code,
+                log,
+            });
+        }
         Ok(())
     }
 
@@ -675,6 +754,70 @@ pub fn arguments<S: AsRef<str>>(list: &[S]) -> CommandLine {
     CommandLine::Arguments(arguments)
 }
 
+/// Returns the file a package manager writes into `node_modules` after an install, and the
+/// lockfile it is compared with (spec: "`npm install` when `node_modules/` is missing or
+/// `package-lock.json` is newer than `node_modules/.package-lock.json`").
+///
+/// * `folder` - the project folder.
+fn node_install_marker(folder: &Path) -> (PathBuf, PathBuf) {
+    let node_modules = folder.join("node_modules");
+    let pairs = [
+        ("pnpm-lock.yaml", ".modules.yaml"),
+        ("yarn.lock", ".yarn-state.yml"),
+        ("bun.lock", ".bun-tag"),
+        ("bun.lockb", ".bun-tag"),
+    ];
+    for (lockfile, marker) in pairs {
+        if folder.join(lockfile).is_file() {
+            let marker_path = node_modules.join(marker);
+            // Not every version writes a marker; the folder itself then stands in for it.
+            if marker_path.exists() {
+                return (marker_path, folder.join(lockfile));
+            }
+            return (node_modules, folder.join(lockfile));
+        }
+    }
+    (
+        node_modules.join(".package-lock.json"),
+        folder.join("package-lock.json"),
+    )
+}
+
+/// Returns the Composer vendor folder: `config.vendor-dir` of `composer.json` (Joomla uses
+/// `libraries/vendor`), else `vendor`.
+///
+/// * `folder` - the project folder.
+pub fn composer_vendor_dir(folder: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(folder.join("composer.json")).unwrap_or_default();
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap_or(serde_json::Value::Null);
+    match parsed
+        .pointer("/config/vendor-dir")
+        .and_then(serde_json::Value::as_str)
+    {
+        Some(vendor) if !vendor.trim().is_empty() => folder.join(vendor.trim()),
+        _ => folder.join("vendor"),
+    }
+}
+
+/// Returns whether an install is needed: its marker is missing, or one of the sources was
+/// changed after it.
+///
+/// * `marker` - what the last install wrote.
+/// * `sources` - files the install reads; missing ones are ignored.
+fn is_stale(marker: &Path, sources: &[PathBuf]) -> bool {
+    let Ok(marker_time) = std::fs::metadata(marker).and_then(|metadata| metadata.modified()) else {
+        return true;
+    };
+    for source in sources {
+        if let Ok(source_time) = std::fs::metadata(source).and_then(|metadata| metadata.modified())
+            && source_time > marker_time
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Returns the newest installed version folder of a component.
 fn newest(bin: &Path, kind: ComponentKind) -> Option<PathBuf> {
     let mut versions = installed_versions(bin, kind);
@@ -759,6 +902,23 @@ mod tests {
             install_command(&folder, true, true),
             "bun install --frozen-lockfile"
         );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_install_is_needed_when_missing_or_older_than_the_lockfile() {
+        let folder = std::env::temp_dir().join(format!("pendevo-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("node_modules")).unwrap();
+        let (marker, lockfile) = node_install_marker(&folder);
+        assert!(is_stale(&marker, std::slice::from_ref(&lockfile)));
+        std::fs::write(&lockfile, "{}").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&marker, "{}").unwrap();
+        assert!(!is_stale(&marker, std::slice::from_ref(&lockfile)));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&lockfile, "{ }").unwrap();
+        assert!(is_stale(&marker, &[lockfile]));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

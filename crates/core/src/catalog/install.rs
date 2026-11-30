@@ -298,11 +298,18 @@ pub fn remove(bin: &Path, kind: ComponentKind, version: &str) -> Result<(), Inst
     remove_dir(&target)
 }
 
-/// Unpacks a zip into `destination`.
+/// Unpacks a zip into `destination`. Every entry name is checked before anything is written,
+/// so no entry can land outside `destination`.
 ///
+/// * `archive` - the zip file.
 /// * `root` - the folder inside the zip to install; without it a single top-level folder is
 ///   unwrapped.
-fn unpack_zip(
+/// * `destination` - an existing folder.
+/// * `progress` - told how many entries are done.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns nothing on success.
+pub fn unpack_zip(
     archive: &Path,
     root: Option<&str>,
     destination: &Path,

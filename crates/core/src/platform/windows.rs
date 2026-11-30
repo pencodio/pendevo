@@ -26,7 +26,9 @@ use windows_sys::Win32::Foundation::{
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::Security::Cryptography::{
-    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
+    BCRYPT_HASH_HANDLE, BCRYPT_SHA1_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
+    BCryptFinishHash, BCryptHashData, CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN,
+    CryptProtectData, CryptUnprotectData,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -654,6 +656,73 @@ pub fn unprotect_secret(protected: &[u8]) -> io::Result<Vec<u8>> {
     Ok(take_blob(output))
 }
 
+/// Returns the SHA-1 of a file as lowercase hex, computed by Windows (CNG). Only for checking
+/// downloads whose source publishes nothing stronger (WordPress); PenDevo's own checks use
+/// SHA-256.
+///
+/// * `path` - the file.
+pub fn sha1_file(path: &Path) -> io::Result<String> {
+    let mut hash: BCRYPT_HASH_HANDLE = null_mut();
+    // SAFETY: the SHA-1 pseudo-handle needs no open provider; `hash` receives a new handle
+    // that is destroyed below on every path; no secret and no caller-owned hash object.
+    let status = unsafe {
+        BCryptCreateHash(
+            BCRYPT_SHA1_ALG_HANDLE,
+            &mut hash,
+            null_mut(),
+            0,
+            null(),
+            0,
+            0,
+        )
+    };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "BCryptCreateHash failed: {status:#x}"
+        )));
+    }
+    let result = hash_file_into(hash, path);
+    // SAFETY: `hash` was created above and is destroyed exactly once.
+    unsafe {
+        BCryptDestroyHash(hash);
+    }
+    result
+}
+
+/// Feeds a file into a CNG hash and returns the digest as hex.
+fn hash_file_into(hash: BCRYPT_HASH_HANDLE, path: &Path) -> io::Result<String> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let length = u32::try_from(read).map_err(io::Error::other)?;
+        // SAFETY: `buffer[..read]` is initialised and outlives the call; CNG only reads it.
+        let status = unsafe { BCryptHashData(hash, buffer.as_ptr(), length, 0) };
+        if status < 0 {
+            return Err(io::Error::other(format!(
+                "BCryptHashData failed: {status:#x}"
+            )));
+        }
+    }
+    let mut digest = [0u8; 20];
+    // SAFETY: `digest` is exactly the SHA-1 output size and is written by CNG only.
+    let status = unsafe { BCryptFinishHash(hash, digest.as_mut_ptr(), 20, 0) };
+    if status < 0 {
+        return Err(io::Error::other(format!(
+            "BCryptFinishHash failed: {status:#x}"
+        )));
+    }
+    let mut hex = String::new();
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    Ok(hex)
+}
+
 /// Describes a byte slice for DPAPI. DPAPI never writes through the input pointer.
 fn blob_for(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
     let Ok(length) = u32::try_from(bytes.len()) else {
@@ -814,6 +883,17 @@ pub fn build_environment_block(variables: &[(OsString, OsString)]) -> Vec<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha1_matches_the_known_answer() {
+        let file = std::env::temp_dir().join(format!("pendevo-sha1-{}.txt", std::process::id()));
+        std::fs::write(&file, b"abc").unwrap();
+        assert_eq!(
+            sha1_file(&file).unwrap(),
+            "a9993e364706816aba3e25717850c26c9cd0d89d"
+        );
+        std::fs::remove_file(&file).unwrap();
+    }
 
     fn quoted(text: &str) -> String {
         quote_argument(OsStr::new(text))

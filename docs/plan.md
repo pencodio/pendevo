@@ -11,8 +11,8 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 3 | Catalog and installer (download, verify SHA-256, unzip) | ✅ Done (2026-11-30) |
 | 4 | Project model, database instances, databases, users, ports, config generation | ✅ Done (2026-11-30) |
 | 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ✅ Done (2026-11-30) |
-| 6 | Project templates | ⏳ Next |
-| 7 | egui UI (every screen 1.1–4.1) | |
+| 6 | Project templates | ✅ Done (2026-11-30) |
+| 7 | egui UI (every screen 1.1–4.1) | ⏳ Next |
 | 8 | Crash safety and orphan recovery | |
 | 9 | Release hardening | |
 
@@ -275,3 +275,67 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 - `npm` still reads the user's own `~/.npmrc` (the test log shows a warning from it). The spec does not say whether projects should be isolated from it.
 - `conhost.exe` counts in the job's process count, so "worker count = process count" needs that allowance.
 
+## Milestone 6: project templates
+
+**Built**
+- `templates` (the spec's `templates.rs`, split into a folder):
+  - `build_project`: turns the New project form (`NewProject`, with a `RuntimeChoice` of PHP or Node.js/Bun) into a project record. It checks that the template fits the runtime, picks free ports and fills in the template's On start commands and web root (`default_commands`, the spec's "Template defaults" table).
+  - `Creator::create`: checks the folder, creates the files and saves the project.
+    - Existing folder: the folder must exist.
+    - Blank with PHP: any folder; an empty one gets a one-line `index.php` (`phpinfo()`).
+    - Every other template, Blank with Node.js or Bun included: the folder must be missing or empty, otherwise "... is not empty. Use Existing folder to add it as a project."
+    - On a failure nothing is saved and the files already written stay (PenDevo never deletes a code folder).
+  - Scaffolders run through the project's runner, in its environment (the project's Node or PHP first on `PATH`), with output in the project's `create.log`, a 20-minute limit and cancel. None of them installs packages; the first Start does, as for any project.
+    - Laravel: `composer create-project laravel/laravel . --no-interaction --prefer-dist`.
+    - Next.js: `npx --yes create-next-app@latest . --yes --use-npm --skip-install --disable-git --no-agent-feedback`.
+    - Nuxt: `npx --yes nuxi@latest init . --template minimal --packageManager npm --no-install --no-gitInit --force`.
+    - Vite: `npm create vite@latest . -- --template react-ts|vue-ts --no-interactive`.
+    - Bun projects use `bunx` / `bun create` and `--use-bun`.
+  - `templates::cms`: the latest Joomla release from GitHub (the full package zip and its SHA-256 digest) and the latest WordPress from `api.wordpress.org/core/version-check/1.7/` (the zip and its `.sha1` file). The zip is downloaded into `<data>\run`, checked, unpacked into the project folder (WordPress's `wordpress/` folder is unwrapped) and deleted.
+  - `templates::detect` for Existing folder: the runtime (PHP when there is `composer.json` or a top-level `.php` file, else Node.js, or Bun with a Bun lockfile), the package manager from the lockfile, the `package.json` scripts and dependencies, `public` as web root for a Laravel-like folder, and `suggest_command` (the spec's "Suggested start command" table, without `--` for pnpm, yarn and Bun).
+- `project::PhpRuntime` gained an optional `node` version. The runner puts that Node first on `PATH` for the project's npm commands (Laravel's Vite), with `NPM_CONFIG_PREFIX` and the DNS preload, as for Node projects.
+- `ProjectRunner`: `run_once` (one command to its end in the project's environment, with its own log), `php_line` and `composer_line`.
+- Installs before start now follow the spec's start sequence:
+  - `npm install` and the like run when `node_modules` has no install marker (`.package-lock.json`, `.modules.yaml`, ...) or the lockfile is newer than it.
+  - `composer install` runs when `vendor/composer/installed.json` is missing or older than `composer.lock`. The vendor folder comes from `config.vendor-dir` in `composer.json`.
+- `platform::windows::sha1_file`: SHA-1 through Windows CNG (`BCryptHashData`), only for the WordPress check.
+- `ports::is_free` now also binds 0.0.0.0 and IPv6, and asks whether anything answers on 127.0.0.1 or [::1] (see below).
+- The nightly tests' shared helpers moved to `crates/core/tests/common`.
+
+**Done when**
+- ✅ Each template creates a project that starts and serves its home page on Windows:
+  - `php_templates_serve_and_the_cms_installers_finish`: Blank PHP on Nginx, Existing folder with PHP files on Apache, WordPress 7.1.5 on Nginx, Joomla 6.2.1 on Apache.
+  - `laravel_template_serves_its_home_page`: Laravel on Nginx with Node 24; the Start runs `npm install`, then php-cgi, Nginx and Vite.
+  - `node_templates_serve_their_home_pages`: Next.js 16.4.6, Nuxt (minimal), Vite with React and with Vue, each on Node 24.
+- ✅ The Joomla and WordPress installers reach their database step:
+  - WordPress: `/` redirects to `setup-config.php`, whose step 1 shows the database form.
+  - Joomla: `/` redirects to `installation/`, which shows the database fields.
+- ✅ Both finish with a database and a user made with the same SQL as Databases (`admin::create_database` and `admin::create_user` with access to that database only) on a real MySQL 8.4:
+  - WordPress through its own web steps: `setup-config.php?step=2` writes `wp-config.php`, `install.php?step=2` installs, and the home page shows the site title.
+  - Joomla through its CLI installer (`installation\joomla.php install --no-interaction ...`), then the home page shows the site name.
+- Run with `cargo test -p pendevo-core --test real_templates -- --ignored --nocapture`.
+
+**Measured** (debug build, this machine)
+- WordPress: find the release, download (about 25 MB), SHA-1 check and unpack: 11–12 s.
+- Joomla: the same with SHA-256: 14–20 s.
+- `composer create-project laravel/laravel`: 122 s (packages not cached). Its first Start: `npm install` 10 s, then the three services in under 1 s.
+- Scaffolders with a warm npm cache: `create-next-app` 0.7–1.7 s, `nuxi init` 1.5–1.9 s, `create-vite` 0.6–1.2 s.
+- `npm install` on the first Start: Next.js 36–44 s, Nuxt 22 s, Vite 5–8 s.
+- Nightly runs: PHP templates 198 s, Laravel 136 s, Node templates 97 s.
+
+**Tests:** 142 unit tests in `pendevo-core`, 15 supervisor, 12 process and 11 installer tests, 1 forbidden-API check; 10 ignored tests that use the network (2 installer, 1 real config, 4 real services, 3 real templates). The milestone 5 nightly tests still pass.
+
+**Not done yet** (later milestones or follow-ups)
+- The New project form, the On start commands dialog and "Open a terminal in the folder after creating" (milestone 7). The core API they call is `build_project`, `check_conflicts` and `Creator::create`.
+- Watching a Not set up folder for `package.json` needs the `notify` crate, which is not added yet (to be asked with milestone 7). `detect` and `suggest_command` are ready for it.
+- Version hints from `.nvmrc`, `.node-version` and `engines.node` when a folder is added.
+- The Bun variants of Next.js, Nuxt and Vite are built but not covered by a nightly test.
+
+**Wrong or unclear in the spec** (found by the template tests)
+- **Port checks by binding miss other programs on Windows.** A Node 18 app on this machine listened on 0.0.0.0:3000 and [::]:3000, yet binding 127.0.0.1:3000, 0.0.0.0:3000 and [::]:3000 all succeeded. PenDevo gave port 3000 to the Next.js project, and the start was reported Running because the other app answered. `is_free` now binds and also tries to connect (50 ms per address); a port that answers is busy. The spec's "check the backend port by binding" should say "bind, and nothing answers".
+- **WordPress publishes no SHA-256.** Only `<zip>.sha1` (and MD5) exist; `.sha256` returns 404. The download is checked with SHA-1 through Windows CNG, against the rule "Downloads ... with SHA-256 checks". The file comes over HTTPS from `downloads.wordpress.org`, so this is weaker but not unchecked.
+- **A prompt does not fail with stdin = NUL, it waits.** Joomla's CLI installer (Symfony Console) asked for the public folder and hung until the 300 s timeout. Template commands must pass their own non-interactive flag (`--no-interaction`, `--yes`, `--no-interactive`).
+- The "Template defaults" table has no Node version for PHP projects, but Laravel runs `npm run dev`. `PhpRuntime` now has an optional `node`; Laravel requires it.
+- Vite and Nuxt listen on `localhost` by default, which can be ::1 only on Windows, while the proxy forwards to 127.0.0.1. Their template commands add `--host 127.0.0.1` (the table has only the port flags).
+- Laravel's `npm run dev` starts Vite on its own port (5173), not on a port PenDevo reserves. Two Laravel projects running at once give the second Vite another port; `public/hot` follows, so pages still work, but the port is not in the project's reservation.
+- The spec names one file, `templates.rs`. It is a folder (`mod.rs`, `cms.rs`, `detect.rs`) because the CMS downloads and the folder detection are separate concerns.

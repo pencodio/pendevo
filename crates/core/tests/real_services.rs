@@ -17,19 +17,15 @@
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use pendevo_core::catalog::download::Downloader;
-use pendevo_core::catalog::install::{component_dir, install, install_from_file, is_installed};
-use pendevo_core::catalog::{Catalog, ComponentKind, Release};
+use pendevo_core::catalog::install::component_dir;
+use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin;
 use pendevo_core::databases::instance::{Engine, Instance};
-use pendevo_core::paths::Paths;
 use pendevo_core::ports::{self, Port};
-use pendevo_core::power::{Clock, SleepAwareClock};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::process::supervisor::Service;
 use pendevo_core::project::{
@@ -39,125 +35,18 @@ use pendevo_core::project::{
 use pendevo_core::runtime::env::Environment;
 use pendevo_core::runtime::mysql::{MysqlServer, error_log, run_sql};
 use pendevo_core::runtime::oneshot::{self, OneShot};
-use pendevo_core::runtime::project::{ProjectRunner, StartStep, arguments};
+use pendevo_core::runtime::project::{ProjectRunner, arguments};
 use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::runtime::shared::{mailpit_spec, redis_spec};
 use pendevo_core::runtime::write_dns_preload;
-use pendevo_core::settings::{DatabaseSettings, Settings, WebServerKind};
+use pendevo_core::settings::{DatabaseSettings, WebServerKind};
+
+mod common;
+
+use common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-config")
-}
-
-fn clock() -> Arc<dyn Clock> {
-    Arc::new(SleepAwareClock::new())
-}
-
-/// Installs a release unless it is there already.
-fn ensure_installed(paths: &Paths, release: &Release) {
-    let bin = paths.bin();
-    if is_installed(&bin, release.kind, &release.version) {
-        return;
-    }
-    let cancel = AtomicBool::new(false);
-    let cached = root().join("downloads-cache").join(format!(
-        "{}-{}.zip",
-        release.kind.folder_name(),
-        release.version
-    ));
-    let result = if cached.is_file() {
-        install_from_file(&cached, release, &bin, &mut |_| {}, &cancel)
-    } else {
-        install(&Downloader::new(), release, &bin, &mut |_| {}, &cancel)
-    };
-    result.unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version));
-}
-
-/// Picks a release: the first whose version starts with `prefix`, or the first listed.
-fn release(catalog: &Catalog, kind: ComponentKind, prefix: &str) -> Release {
-    let releases = catalog.releases(kind);
-    let found = releases
-        .iter()
-        .find(|release| release.version.starts_with(prefix));
-    (*found.unwrap_or(&releases[0])).clone()
-}
-
-struct Setup {
-    paths: Paths,
-    settings: Settings,
-    php: Release,
-    apache: Release,
-    nginx: Release,
-}
-
-fn setup(extra: &[(ComponentKind, &str)]) -> Setup {
-    let paths = Paths::at(&root());
-    paths.create_folders().unwrap();
-    let catalog = Catalog::built_in().unwrap();
-    let php = release(&catalog, ComponentKind::Php, "8.4.");
-    let apache = release(&catalog, ComponentKind::Apache, "");
-    let nginx = catalog
-        .releases(ComponentKind::Nginx)
-        .into_iter()
-        .find(|release| release.build.contains("stable"))
-        .unwrap()
-        .clone();
-    let ca_bundle = release(&catalog, ComponentKind::CaBundle, "");
-    for item in [&php, &apache, &nginx, &ca_bundle] {
-        ensure_installed(&paths, item);
-    }
-    for (kind, prefix) in extra {
-        ensure_installed(&paths, &release(&catalog, *kind, prefix));
-    }
-    Setup {
-        paths,
-        settings: Settings::default(),
-        php,
-        apache,
-        nginx,
-    }
-}
-
-/// An HTTP response read with a plain socket, so any Host header can be sent.
-struct Response {
-    status: u16,
-    text: String,
-}
-
-fn http_get(port: Port, host: &str, path: &str) -> Option<Response> {
-    let mut stream = TcpStream::connect(("127.0.0.1", port.0)).ok()?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .ok()?;
-    let request = format!(
-        "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: text/html\r\n\r\n"
-    );
-    stream.write_all(request.as_bytes()).ok()?;
-    let mut bytes = Vec::new();
-    stream.read_to_end(&mut bytes).ok()?;
-    let text = String::from_utf8_lossy(&bytes).into_owned();
-    let status = text.split(' ').nth(1)?.parse().ok()?;
-    Some(Response { status, text })
-}
-
-/// Requests a page until its body contains `expected` or the time is up.
-fn wait_for_page(port: Port, host: &str, expected: &str, timeout: Duration) -> Response {
-    let started = Instant::now();
-    loop {
-        let response = http_get(port, host, "/");
-        if let Some(response) = response {
-            if response.text.contains(expected) || started.elapsed() > timeout {
-                return response;
-            }
-        } else if started.elapsed() > timeout {
-            panic!("no answer from 127.0.0.1:{port} for {host}");
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-}
 
 /// Opens a WebSocket like a browser on the page would, and returns the first answer.
 fn websocket_handshake(port: Port, host: &str, path: &str) -> String {
@@ -240,37 +129,12 @@ fn php_project(
             backend_port: Port(backend),
             fastcgi_port: Port(fastcgi),
             workers: 4,
+            node: None,
         }),
     );
     project.web_root = "public".to_owned();
     project.template = Template::Laravel;
     project
-}
-
-fn start(runner: &ProjectRunner) {
-    let cancel = AtomicBool::new(false);
-    let started = Instant::now();
-    let result = runner.start(
-        &mut |step| match step {
-            StartStep::Installing { step, total, label } => {
-                println!(
-                    "[{:>5.1}s] step {step} of {total}: {label}",
-                    started.elapsed().as_secs_f32()
-                );
-            }
-            StartStep::Starting { name } => {
-                println!(
-                    "[{:>5.1}s] starting {name}",
-                    started.elapsed().as_secs_f32()
-                );
-            }
-        },
-        &cancel,
-    );
-    if let Err(error) = result {
-        panic!("start failed: {error}");
-    }
-    println!("[{:>5.1}s] running", started.elapsed().as_secs_f32());
 }
 
 #[test]

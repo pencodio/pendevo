@@ -1,0 +1,516 @@
+//! Milestone 6 "done when", with real downloads and servers: each template creates a project
+//! that starts and serves its home page; the Joomla and WordPress installers reach their
+//! database step and finish with a database and user made the way Databases makes them.
+//!
+//! Run with `cargo test -p pendevo-core --test real_templates -- --ignored --nocapture`. The
+//! components are shared with `real_services.rs` in `target\tmp\real-config`; the tests also
+//! download Joomla, WordPress, Composer packages and npm packages.
+
+#![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use pendevo_core::catalog::download::Downloader;
+use pendevo_core::catalog::{Catalog, ComponentKind};
+use pendevo_core::databases::admin::{self, Access};
+use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::ports::{self, Port};
+use pendevo_core::project::{JsEngine, Project, Runtime, Template, WebServer};
+use pendevo_core::runtime::mysql::{MysqlServer, run_sql};
+use pendevo_core::runtime::project::ProjectRunner;
+use pendevo_core::settings::{DatabaseSettings, PortRanges, WebServerKind};
+use pendevo_core::templates::{
+    CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
+};
+
+/// The tests share one data folder, so they run one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// The admin password used for the CMS installs (long enough for Joomla's 12 characters).
+const PASSWORD: &str = "PenDevo-Test-2026";
+
+fn folder(name: &str) -> PathBuf {
+    root().join("www").join(name)
+}
+
+/// Builds and creates a project from a template, printing each step.
+fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour) -> Project {
+    let _ = std::fs::remove_dir_all(&new.folder);
+    let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
+    let downloader = Downloader::new();
+    let creator = Creator {
+        paths: &setup.paths,
+        settings: &setup.settings,
+        downloader: &downloader,
+        clock: clock(),
+    };
+    let cancel = AtomicBool::new(false);
+    let started = Instant::now();
+    let mut last = String::new();
+    let result = creator.create(
+        &project,
+        vite,
+        &mut |step| {
+            let line = match step {
+                CreateStep::Checking => "checking the latest release".to_owned(),
+                CreateStep::Package(step) => format!("{step:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+                CreateStep::Running { label } => label,
+            };
+            if line != last {
+                println!(
+                    "[{:>5.1}s] {} {line}",
+                    started.elapsed().as_secs_f32(),
+                    new.name
+                );
+                last = line;
+            }
+        },
+        &cancel,
+    );
+    if let Err(error) = result {
+        panic!("creating {} failed: {error}", new.name);
+    }
+    println!(
+        "[{:>5.1}s] {} created on port {}",
+        started.elapsed().as_secs_f32(),
+        new.name,
+        project.backend_port()
+    );
+    project
+}
+
+fn php_choice(setup: &Setup, kind: WebServerKind, node: Option<String>) -> RuntimeChoice {
+    let version = match kind {
+        WebServerKind::Apache => setup.apache.version.clone(),
+        WebServerKind::Nginx => setup.nginx.version.clone(),
+    };
+    RuntimeChoice::Php {
+        php: setup.php.version.clone(),
+        web_server: WebServer { kind, version },
+        node,
+        workers: 2,
+    }
+}
+
+fn new_project(name: &str, template: Template, runtime: RuntimeChoice) -> NewProject {
+    NewProject {
+        name: name.to_owned(),
+        folder: folder(name),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template,
+        runtime,
+    }
+}
+
+/// Sends a form like a browser and returns the response.
+fn http_post(port: Port, path: &str, form: &[(&str, &str)]) -> String {
+    let mut body = String::new();
+    for (key, value) in form {
+        if !body.is_empty() {
+            body.push('&');
+        }
+        body.push_str(&format!("{}={}", encode(key), encode(value)));
+    }
+    let mut stream = TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(120)))
+        .unwrap();
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    stream.read_to_end(&mut bytes).unwrap();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Percent-encodes a form value.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Creates a database and a user with access to it, as screens 2.3 and 2.4 do.
+fn create_database_and_user(setup: &Setup, instance: &Instance, database: &str, user: &str) {
+    let mut sql = vec![
+        format!("DROP DATABASE IF EXISTS `{database}`;"),
+        format!("DROP USER IF EXISTS '{user}'@'localhost', '{user}'@'127.0.0.1', '{user}'@'::1';"),
+        admin::create_database(database, admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION).unwrap(),
+    ];
+    sql.extend(
+        admin::create_user(
+            user,
+            PASSWORD,
+            &Access::Databases(vec![database.to_owned()]),
+        )
+        .unwrap(),
+    );
+    run_sql(&setup.paths, instance, &sql.join("\n")).unwrap();
+}
+
+fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
+    for line in response.lines() {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':')
+            && key.eq_ignore_ascii_case(name)
+        {
+            return Some(value.trim());
+        }
+    }
+    None
+}
+
+#[test]
+#[ignore = "downloads PHP, Apache, Nginx, MySQL, WordPress and Joomla; run with --ignored"]
+fn php_templates_serve_and_the_cms_installers_finish() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Mysql, "8.4.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
+    let mut instance = Instance {
+        name: "mysql-templates".to_owned(),
+        engine: Engine::Mysql,
+        version: mysql.version.clone(),
+        port: Port(13308),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
+    let mut server = MysqlServer::new(&setup.paths, clock());
+    server
+        .start(&mut instance, &DatabaseSettings::default())
+        .unwrap();
+
+    // Blank with PHP: an empty folder gets a one-line index.php.
+    let blank = create(
+        &setup,
+        &new_project(
+            "tpl-blank",
+            Template::Blank,
+            php_choice(&setup, WebServerKind::Nginx, None),
+        ),
+        ViteFlavour::React,
+    );
+    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &blank, clock()).unwrap();
+    start(&runner);
+    let page = wait_for_page(
+        blank.backend_port(),
+        "tpl-blank.localhost",
+        "PHP Version",
+        Duration::from_secs(10),
+    );
+    assert!(page.text.contains("PHP Version"), "{}", page.text);
+    runner.stop();
+
+    // Existing folder with PHP files.
+    let existing_folder = folder("tpl-existing");
+    let _ = std::fs::remove_dir_all(&existing_folder);
+    std::fs::create_dir_all(&existing_folder).unwrap();
+    std::fs::write(
+        existing_folder.join("index.php"),
+        "<?php echo 'existing ' . 'folder';",
+    )
+    .unwrap();
+    let mut new = new_project(
+        "tpl-existing",
+        Template::Existing,
+        php_choice(&setup, WebServerKind::Apache, None),
+    );
+    new.folder = existing_folder.clone();
+    let project = build_project(&new, &PortRanges::default(), &[], &ports::is_free).unwrap();
+    let downloader = Downloader::new();
+    let creator = Creator {
+        paths: &setup.paths,
+        settings: &setup.settings,
+        downloader: &downloader,
+        clock: clock(),
+    };
+    creator
+        .create(
+            &project,
+            ViteFlavour::React,
+            &mut |_| {},
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    start(&runner);
+    let page = wait_for_page(
+        project.backend_port(),
+        "tpl-existing.localhost",
+        "existing folder",
+        Duration::from_secs(10),
+    );
+    assert!(page.text.contains("existing folder"), "{}", page.text);
+    runner.stop();
+
+    // WordPress on Nginx: the installer opens at its database step; with a database and user
+    // it writes wp-config.php and installs.
+    let wordpress = create(
+        &setup,
+        &new_project(
+            "tpl-wordpress",
+            Template::WordPress,
+            php_choice(&setup, WebServerKind::Nginx, None),
+        ),
+        ViteFlavour::React,
+    );
+    assert!(wordpress.folder.join("wp-load.php").is_file());
+    let runner =
+        ProjectRunner::prepare(&setup.paths, &setup.settings, &wordpress, clock()).unwrap();
+    start(&runner);
+    let port = wordpress.backend_port();
+    let host = format!("127.0.0.1:{port}");
+    let home = http_get(port, &host, "/").unwrap();
+    assert_eq!(home.status, 302, "{}", home.text);
+    assert!(
+        header(&home.text, "Location")
+            .unwrap()
+            .contains("setup-config.php"),
+        "{}",
+        home.text
+    );
+    let step = http_get(port, &host, "/wp-admin/setup-config.php?step=1").unwrap();
+    assert!(
+        step.text.contains("name=\"dbname\""),
+        "no database step:\n{}",
+        step.text
+    );
+    println!("WordPress reached its database step");
+    create_database_and_user(&setup, &instance, "wp_blog", "wp_user");
+    let db_host = format!("127.0.0.1:{}", instance.port);
+    let written = http_post(
+        port,
+        "/wp-admin/setup-config.php?step=2",
+        &[
+            ("dbname", "wp_blog"),
+            ("uname", "wp_user"),
+            ("pwd", PASSWORD),
+            ("dbhost", &db_host),
+            ("prefix", "wp_"),
+            ("language", ""),
+            ("submit", "Submit"),
+        ],
+    );
+    assert!(
+        wordpress.folder.join("wp-config.php").is_file(),
+        "wp-config.php was not written:\n{written}"
+    );
+    let installed = http_post(
+        port,
+        "/wp-admin/install.php?step=2",
+        &[
+            ("weblog_title", "PenDevo Blog"),
+            ("user_name", "admin"),
+            ("admin_password", PASSWORD),
+            ("admin_password2", PASSWORD),
+            ("pw_weak", "on"),
+            ("admin_email", "admin@example.com"),
+            ("blog_public", "0"),
+            ("language", ""),
+        ],
+    );
+    assert!(
+        installed.contains("Success!"),
+        "WordPress did not install:\n{installed}"
+    );
+    let page = wait_for_page(port, &host, "PenDevo Blog", Duration::from_secs(10));
+    assert!(page.text.contains("PenDevo Blog"), "{}", page.text);
+    println!("WordPress installed");
+    runner.stop();
+
+    // Joomla on Apache: the web installer opens with its database fields; the install is
+    // finished with Joomla's own CLI installer.
+    let joomla = create(
+        &setup,
+        &new_project(
+            "tpl-joomla",
+            Template::Joomla,
+            php_choice(&setup, WebServerKind::Apache, None),
+        ),
+        ViteFlavour::React,
+    );
+    assert!(
+        joomla
+            .folder
+            .join("installation")
+            .join("joomla.php")
+            .is_file()
+    );
+    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &joomla, clock()).unwrap();
+    println!("planned installs: {:?}", runner.planned_installs());
+    start(&runner);
+    let port = joomla.backend_port();
+    let host = format!("127.0.0.1:{port}");
+    let home = http_get(port, &host, "/").unwrap();
+    assert!(home.status == 302 || home.status == 303, "{}", home.text);
+    assert!(
+        header(&home.text, "Location")
+            .unwrap()
+            .contains("installation"),
+        "{}",
+        home.text
+    );
+    let installer = http_get(port, &host, "/installation/index.php").unwrap();
+    assert_eq!(installer.status, 200, "{}", installer.text);
+    assert!(
+        installer.text.contains("jform_db_host"),
+        "no database step:\n{}",
+        installer.text
+    );
+    println!("Joomla reached its database step");
+    create_database_and_user(&setup, &instance, "jm_site", "jm_user");
+    let line = runner
+        .php_line(&format!(
+            "installation\\joomla.php install --no-interaction --site-name=\"PenDevo Site\" --admin-user=\"PenDevo Admin\" --admin-username=admin --admin-password={PASSWORD} --admin-email=admin@example.com --db-type=mysqli --db-host={db_host} --db-user=jm_user --db-pass={PASSWORD} --db-name=jm_site --db-prefix=jos_ --db-encryption=0"
+        ))
+        .unwrap();
+    if let Err(error) = runner.run_once(
+        "joomla install",
+        &line,
+        "create.log",
+        Duration::from_secs(300),
+        &AtomicBool::new(false),
+    ) {
+        panic!("Joomla CLI install failed: {error}");
+    }
+    let page = wait_for_page(port, &host, "PenDevo Site", Duration::from_secs(10));
+    assert!(page.text.contains("PenDevo Site"), "{}", page.text);
+    println!("Joomla installed");
+    runner.stop();
+
+    server.stop();
+}
+
+#[test]
+#[ignore = "downloads Composer, Laravel and npm packages; run with --ignored"]
+fn laravel_template_serves_its_home_page() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Composer, "")]);
+    let catalog = Catalog::built_in().unwrap();
+    let node = release(&catalog, ComponentKind::Node, "24.");
+    let laravel = create(
+        &setup,
+        &new_project(
+            "tpl-laravel",
+            Template::Laravel,
+            php_choice(&setup, WebServerKind::Nginx, Some(node.version.clone())),
+        ),
+        ViteFlavour::React,
+    );
+    assert!(laravel.folder.join("artisan").is_file());
+    assert!(laravel.folder.join("vendor").join("autoload.php").is_file());
+    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &laravel, clock()).unwrap();
+    println!("planned installs: {:?}", runner.planned_installs());
+    start(&runner);
+    let page = wait_for_page(
+        laravel.backend_port(),
+        "tpl-laravel.localhost",
+        "Laravel",
+        Duration::from_secs(30),
+    );
+    assert_eq!(page.status, 200, "{}", page.text);
+    assert!(page.text.contains("Laravel"), "{}", page.text);
+    for status in runner.statuses() {
+        println!("{status:?}");
+    }
+    runner.stop();
+}
+
+#[test]
+#[ignore = "downloads Node.js and npm packages; run with --ignored"]
+fn node_templates_serve_their_home_pages() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let node = release(&catalog, ComponentKind::Node, "24.");
+    let choice = RuntimeChoice::Js {
+        engine: JsEngine::Node,
+        version: node.version.clone(),
+    };
+    let cases = [
+        ("tpl-next", Template::NextJs, ViteFlavour::React, "__next"),
+        (
+            "tpl-nuxt",
+            Template::Nuxt,
+            ViteFlavour::React,
+            "<div id=\"__nuxt\">",
+        ),
+        (
+            "tpl-vite",
+            Template::Vite,
+            ViteFlavour::React,
+            "id=\"root\"",
+        ),
+        (
+            "tpl-vite-vue",
+            Template::Vite,
+            ViteFlavour::Vue,
+            "id=\"app\"",
+        ),
+    ];
+    for (name, template, vite, marker) in cases {
+        let project = create(&setup, &new_project(name, template, choice.clone()), vite);
+        assert!(project.folder.join("package.json").is_file());
+        assert!(
+            !project.folder.join("node_modules").exists(),
+            "the scaffolder installed packages"
+        );
+        let Runtime::Js(js) = &project.runtime else {
+            panic!("Node expected")
+        };
+        let runner =
+            ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+        start(&runner);
+        let page = wait_for_page(
+            js.app_port,
+            &format!("{name}.localhost"),
+            marker,
+            Duration::from_secs(60),
+        );
+        assert_eq!(page.status, 200, "{}", page.text);
+        assert!(
+            page.text.contains(marker),
+            "{name}: no {marker}:\n{}",
+            page.text
+        );
+        println!(
+            "{name} serves its home page; dev server says {:?}",
+            runner.local_url()
+        );
+        runner.stop();
+    }
+}
