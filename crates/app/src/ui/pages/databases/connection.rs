@@ -1,0 +1,165 @@
+// 2.1: the connection details behind Copy URL, Copy .env and the connection box.
+
+//! Connection details of a database: which user connects, and the URL and \`.env\` lines a
+//! project puts in its config. PenDevo always connects over 127.0.0.1 (spec: "Databases").
+
+use pendevo_core::databases::admin::Access;
+use pendevo_core::databases::instance::{Engine, Instance};
+
+/// What a password looks like on screen until it is copied.
+const MASK: &str = "••••••";
+
+/// Who connects to a database.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Login {
+    pub user: String,
+    /// The password; empty when the user has none.
+    pub password: String,
+}
+
+/// Returns whether an access rule covers a database.
+///
+/// * `access` - the rule.
+/// * `database` - the database.
+pub fn covers(access: &Access, database: &str) -> bool {
+    match access {
+        Access::All => true,
+        Access::Databases(names) => names.iter().any(|name| name == database),
+    }
+}
+
+/// Returns the user a project should connect as: the first PenDevo user that can use the
+/// database, else root. The password is read only when `reveal` is true, so drawing never
+/// decrypts anything.
+///
+/// * `instance` - the instance.
+/// * `database` - the database, or `None` for any.
+/// * `reveal` - decrypt the password (for copying).
+pub fn login_for(instance: &Instance, database: Option<&str>, reveal: bool) -> Login {
+    let user = instance.users.iter().find(|user| match database {
+        Some(database) => covers(&user.access, database),
+        None => true,
+    });
+    let (name, secret) = match user {
+        Some(user) => (user.name.clone(), Some(&user.password)),
+        None => ("root".to_owned(), instance.root_password.as_ref()),
+    };
+    let password = match secret {
+        Some(secret) if reveal => secret.reveal().unwrap_or_default(),
+        Some(_) => MASK.to_owned(),
+        None => String::new(),
+    };
+    Login {
+        user: name,
+        password,
+    }
+}
+
+/// Returns the password as it goes in a URL; the mask shown on screen is kept as it is.
+///
+/// * `password` - the plain password or the mask.
+fn password_part(password: &str) -> String {
+    if password == MASK {
+        password.to_owned()
+    } else {
+        encode(password)
+    }
+}
+
+/// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop`.
+///
+/// * `instance` - the instance.
+/// * `login` - who connects.
+/// * `database` - the database, or `None`.
+pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String {
+    let port = instance.port.0;
+    match instance.engine {
+        Engine::Redis => format!("redis://127.0.0.1:{port}"),
+        Engine::Mysql => {
+            let credentials = if login.password.is_empty() {
+                encode(&login.user)
+            } else {
+                format!("{}:{}", encode(&login.user), password_part(&login.password))
+            };
+            let path = database.map(encode).unwrap_or_default();
+            format!("mysql://{credentials}@127.0.0.1:{port}/{path}")
+        }
+    }
+}
+
+/// Returns the `.env` lines of a database: `DB_HOST`, `DB_PORT`, `DB_USER`,
+/// `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`.
+///
+/// * `instance` - the instance.
+/// * `login` - who connects.
+/// * `database` - the database.
+pub fn env_lines(instance: &Instance, login: &Login, database: &str) -> String {
+    format!(
+        "DB_HOST=127.0.0.1\nDB_PORT={}\nDB_USER={}\nDB_PASSWORD={}\nDB_NAME={}\nDATABASE_URL={}\n",
+        instance.port.0,
+        login.user,
+        login.password,
+        database,
+        url(instance, login, Some(database))
+    )
+}
+
+/// Percent-encodes everything but letters, digits and `-._~`, for a URL part.
+///
+/// * `text` - the text.
+fn encode(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(byte as char);
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pendevo_core::ports::Port;
+
+    /// Returns an initialized MySQL 8.4 instance on :3307 with no users.
+    fn mysql() -> Instance {
+        Instance {
+            name: "mysql-8.4".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.7".to_owned(),
+            port: Port(3307),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn root_without_password_connects_without_one() {
+        let instance = mysql();
+        let login = login_for(&instance, Some("shop"), true);
+        assert_eq!(login.user, "root");
+        assert_eq!(
+            url(&instance, &login, Some("shop")),
+            "mysql://root@127.0.0.1:3307/shop"
+        );
+    }
+
+    #[test]
+    fn passwords_are_encoded_in_urls() {
+        let login = Login {
+            user: "shop".to_owned(),
+            password: "a@b:c/d".to_owned(),
+        };
+        assert_eq!(
+            url(&mysql(), &login, Some("shop")),
+            "mysql://shop:a%40b%3Ac%2Fd@127.0.0.1:3307/shop"
+        );
+        assert!(env_lines(&mysql(), &login, "shop").contains("DB_PASSWORD=a@b:c/d\n"));
+    }
+}

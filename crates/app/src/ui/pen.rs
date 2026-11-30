@@ -13,10 +13,6 @@ use crate::ui::theme::theme;
 
 /// How a [`PenButton`] looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[expect(
-    dead_code,
-    reason = "the danger buttons come with the dialogs of step 7.5"
-)]
 pub enum ButtonKind {
     /// Filled blue with white text. One per screen or dialog.
     Primary,
@@ -614,7 +610,6 @@ impl<'a> Segment<'a> {
     /// Enables or disables the choice.
     ///
     /// * `enabled` - whether it can be picked.
-    #[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
     pub fn enabled(mut self, enabled: bool) -> Segment<'a> {
         self.enabled = enabled;
         self

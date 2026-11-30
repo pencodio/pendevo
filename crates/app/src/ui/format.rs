@@ -3,7 +3,7 @@
 //! Formatting helpers shared by the pages.
 
 use pendevo_core::api::{ProjectStatus, ProjectView};
-use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::project::{JsEngine, Runtime, Template};
 use pendevo_core::settings::WebServerKind;
 
@@ -121,6 +121,50 @@ pub fn file_size(bytes: u64) -> String {
     } else {
         format!("{} MB", megabytes.round() as u64)
     }
+}
+
+/// Returns an instance's short name, as the Databases list shows it: "MySQL 8.4".
+///
+/// * `instance` - the instance.
+pub fn instance_label(instance: &Instance) -> String {
+    format!(
+        "{} {}",
+        engine_name(instance.engine),
+        short_version(&instance.version, 2)
+    )
+}
+
+/// Returns a date as "Nov 29", in UTC.
+///
+/// * `at_ms` - milliseconds since 1970.
+pub fn month_day(at_ms: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let (_, month, day) = civil_date(at_ms / 86_400_000);
+    format!("{} {day}", MONTHS[(month - 1) as usize])
+}
+
+/// Returns the year, month (1 to 12) and day of a count of days since 1970-01-01.
+///
+/// * `days` - days since 1970-01-01.
+fn civil_date(days: u64) -> (u64, u64, u64) {
+    // Howard Hinnant's days-to-civil algorithm, for dates after 1970.
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let day_of_era = z - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+    (year, month, day)
 }
 
 /// Returns the name of a database engine.

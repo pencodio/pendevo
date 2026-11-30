@@ -150,3 +150,38 @@ fn screen_1_5_on_start_commands() {
 fn screen_1_6_delete_project() {
     check("1.6");
 }
+
+#[test]
+fn screen_2_1_databases() {
+    check("2.1");
+}
+
+#[test]
+fn screen_2_2_add_instance() {
+    check("2.2");
+}
+
+#[test]
+fn screen_2_3_create_database() {
+    check("2.3");
+}
+
+#[test]
+fn screen_2_4_create_user() {
+    check("2.4");
+}
+
+#[test]
+fn screen_2_5_edit_access() {
+    check("2.5");
+}
+
+#[test]
+fn screen_2_6_reset_password() {
+    check("2.6");
+}
+
+#[test]
+fn screen_2_7_import_database() {
+    check("2.7");
+}

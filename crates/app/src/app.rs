@@ -12,6 +12,7 @@ use pendevo_core::project::ProjectId;
 
 use crate::ui;
 use crate::ui::dialogs::DialogForms;
+use crate::ui::pages::databases::DatabasesState;
 use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
 use crate::ui::theme::theme;
@@ -83,6 +84,23 @@ pub enum Dialog {
     OnStart(ProjectId),
     DeleteProject(ProjectId),
     StopExternal(ProjectId),
+    AddInstance,
+    /// Create database on an instance.
+    CreateDatabase(String),
+    /// Drop a database: instance and database.
+    DropDatabase(String, String),
+    /// Import into a database: the instance, and the database when one was picked.
+    ImportDatabase(String, Option<String>),
+    /// Create user on an instance.
+    CreateUser(String),
+    /// Edit access: instance and user.
+    EditAccess(String, String),
+    /// Reset password: instance and user.
+    ResetPassword(String, String),
+    /// Delete user: instance and user.
+    DeleteUser(String, String),
+    /// Set root's password on an instance.
+    RootPassword(String),
 }
 
 /// What the user is looking at, kept for the session.
@@ -95,6 +113,8 @@ pub struct UiState {
     pub project: ProjectPageState,
     /// The forms of the dialogs.
     pub dialogs: DialogForms,
+    /// The Databases page: the selected instance.
+    pub databases: DatabasesState,
 }
 
 impl Default for UiState {
@@ -105,6 +125,7 @@ impl Default for UiState {
             projects: ProjectsState::default(),
             project: ProjectPageState::default(),
             dialogs: DialogForms::default(),
+            databases: DatabasesState::default(),
         }
     }
 }

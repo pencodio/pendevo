@@ -1,13 +1,21 @@
-// 1.4, 1.4b, 1.5, 1.6: the frame every dialog shares, and which dialog is open.
+// 1.4 to 1.6, 2.2 to 2.7: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
 //! bar with a close button, a body that scrolls when it is taller than the window, and a
 //! footer with the buttons. The page behind is dimmed, the sidebar is not (as in the designs).
 
+pub mod add_instance;
+pub mod create_database;
+pub mod create_user;
+pub mod db_form;
 pub mod delete_project;
+pub mod drop_database;
+pub mod edit_access;
+pub mod import_database;
 pub mod new_project;
 pub mod on_start;
+pub mod reset_password;
 pub mod stop_external;
 
 use eframe::egui::{
@@ -35,8 +43,14 @@ pub const FIELD_HEIGHT: f32 = 34.0;
 pub struct DialogForms {
     pub new_project: Option<new_project::Form>,
     pub on_start: Option<on_start::Form>,
-    /// What was typed in Delete project's confirmation field.
+    /// What was typed in Delete project's or Drop database's confirmation field.
     pub delete_typed: String,
+    pub add_instance: Option<add_instance::Form>,
+    pub create_database: Option<create_database::Form>,
+    pub create_user: Option<create_user::Form>,
+    pub edit_access: Option<edit_access::Form>,
+    pub reset_password: Option<reset_password::Form>,
+    pub import_database: Option<import_database::Form>,
     /// "Open a terminal in the folder after creating", remembered for the session.
     pub open_terminal: bool,
 }
@@ -47,6 +61,12 @@ impl Default for DialogForms {
             new_project: None,
             on_start: None,
             delete_typed: String::new(),
+            add_instance: None,
+            create_database: None,
+            create_user: None,
+            edit_access: None,
+            reset_password: None,
+            import_database: None,
             open_terminal: true,
         }
     }
@@ -58,6 +78,12 @@ impl DialogForms {
         self.new_project = None;
         self.on_start = None;
         self.delete_typed.clear();
+        self.add_instance = None;
+        self.create_database = None;
+        self.create_user = None;
+        self.edit_access = None;
+        self.reset_password = None;
+        self.import_database = None;
     }
 }
 
@@ -87,6 +113,37 @@ pub fn show(
         Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
         Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),
+        Dialog::AddInstance => add_instance::show(ctx, page, state, snapshot, core),
+        Dialog::CreateDatabase(instance) => {
+            create_database::show(ctx, page, state, snapshot, core, &instance)
+        }
+        Dialog::DropDatabase(instance, database) => {
+            drop_database::show_drop(ctx, page, state, core, &instance, &database)
+        }
+        Dialog::ImportDatabase(instance, database) => import_database::show(
+            ctx,
+            page,
+            state,
+            snapshot,
+            core,
+            &instance,
+            database.as_deref(),
+        ),
+        Dialog::CreateUser(instance) => {
+            create_user::show(ctx, page, state, snapshot, core, &instance)
+        }
+        Dialog::EditAccess(instance, user) => {
+            edit_access::show(ctx, page, state, snapshot, core, &instance, &user)
+        }
+        Dialog::ResetPassword(instance, user) => {
+            reset_password::show(ctx, page, state, snapshot, core, &instance, Some(&user))
+        }
+        Dialog::DeleteUser(instance, user) => {
+            drop_database::show_delete_user(ctx, page, state, core, &instance, &user)
+        }
+        Dialog::RootPassword(instance) => {
+            reset_password::show(ctx, page, state, snapshot, core, &instance, None)
+        }
     }
 }
 

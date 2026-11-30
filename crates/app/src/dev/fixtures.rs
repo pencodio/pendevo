@@ -9,12 +9,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    FolderInfo, Folders, Hint, InstalledComponent, InstanceView, LogFile, Notice, NoticeLevel,
-    ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning,
-    SharedService, Snapshot, SuggestionView, TerminalProcess, TerminalWindow,
+    BackupInfo, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView, LogFile,
+    Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
+    ProjectWarning, SharedService, Snapshot, SuggestionView, Task, TaskKind, TaskState,
+    TerminalProcess, TerminalWindow,
 };
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
-use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::databases::admin::Access;
+use pendevo_core::databases::instance::{DbUser, Engine, Instance};
+use pendevo_core::databases::secret::Secret;
 use pendevo_core::logs::clean::{Color, Span, Style, StyledLine};
 use pendevo_core::logs::tail::{LogBuffer, LogLine};
 use pendevo_core::ports::Port;
@@ -26,7 +29,11 @@ use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, We
 use pendevo_core::templates::detect::PackageManager;
 
 use crate::app::{Dialog, Page, ProjectTab, UiState};
-use crate::ui::dialogs::new_project;
+use crate::ui::dialogs::db_form::Ticks;
+use crate::ui::dialogs::{
+    add_instance, create_database, create_user, edit_access, import_database, new_project,
+    reset_password,
+};
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -81,6 +88,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1h" => first_run(&mut snapshot, now),
         _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
         "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
+        _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         _ => {}
     }
     snapshot
@@ -181,6 +189,178 @@ fn dialogs(snapshot: &mut Snapshot) {
             engines_node: None,
         };
         view.project.commands.install = vec![InstallStep::Composer, InstallStep::Node];
+    }
+}
+
+/// The Databases screens: MySQL 8.4 running with joomla_demo, shop and old_test (crm too in
+/// 2.5) and the user shop; MySQL 8.0 and Redis stopped; an import running in 2.7.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let day = 86_400_000;
+    let installed = [
+        (ComponentKind::Mysql, "8.4.11"),
+        (ComponentKind::Mysql, "8.0.46"),
+        (ComponentKind::Redis, "8.10.0"),
+    ];
+    snapshot.components.installed = installed
+        .iter()
+        .map(|(kind, version)| InstalledComponent {
+            kind: *kind,
+            version: (*version).to_owned(),
+            size_bytes: 250_000_000,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+        })
+        .collect();
+    if screen == "2.2" {
+        // The design adds the MySQL 8.0 instance, so it does not exist yet.
+        snapshot
+            .instances
+            .retain(|view| view.instance.name != "mysql-8.0");
+    }
+    for view in &mut snapshot.instances {
+        match view.instance.name.as_str() {
+            "mysql-8.4" => {
+                view.instance.version = "8.4.11".to_owned();
+                view.instance.start_on_open = true;
+                view.disk_bytes = Some(88_000_000);
+                let mut databases = vec![
+                    database("joomla_demo", 24, None),
+                    database("shop", 61, Some(now - day)),
+                    database("old_test", 3, Some(now - 2 * day)),
+                ];
+                if screen == "2.5" {
+                    databases.insert(2, database("crm", 2, None));
+                }
+                view.databases = databases;
+                if screen != "2.4" {
+                    let access = if screen == "2.5" {
+                        Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()])
+                    } else {
+                        Access::Databases(vec!["shop".to_owned()])
+                    };
+                    if let Ok(password) = Secret::protect("fixture-password") {
+                        view.instance.users.push(DbUser {
+                            name: "shop".to_owned(),
+                            password,
+                            access,
+                        });
+                    }
+                }
+                let backups = snapshot.folders.data.join("backups").join("mysql-8.4");
+                view.backups = (0..5)
+                    .map(|index| BackupInfo {
+                        database: "shop".to_owned(),
+                        path: backups.join(format!("shop-2026-11-{}-1012.sql.gz", 29 - index)),
+                        size_bytes: 61_000_000,
+                        made_ms: now - (index + 1) * day,
+                    })
+                    .collect();
+            }
+            "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
+            "redis" => view.instance.port = Port(6380),
+            _ => {}
+        }
+    }
+    if screen == "2.7" {
+        snapshot.tasks.push(Task {
+            id: 7,
+            kind: TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+                file: "shop-live-2026-11-28.sql.gz".to_owned(),
+                collation_changes: vec!["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci".to_owned()],
+            },
+            step: "Backup done · now importing".to_owned(),
+            done_bytes: 182_000_000,
+            total_bytes: Some(412_000_000),
+            state: TaskState::Running,
+        });
+    }
+}
+
+/// Opens the Databases page and the dialog of a 2.x screen, with the passwords of the
+/// designs instead of random ones.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+fn set_up_databases(screen: &str, state: &mut UiState) {
+    const PASSWORD: &str = "kq8-Vt2r-Xw9p-4mZ";
+    let instance = "mysql-8.4";
+    state.navigate(Page::Databases);
+    state.databases.selected = Some(instance.to_owned());
+    let dialog = match screen {
+        "2.2" => {
+            state.dialogs.add_instance = Some(add_instance::Form {
+                version: "8.0.46".to_owned(),
+                ..add_instance::Form::default()
+            });
+            Some(Dialog::AddInstance)
+        }
+        "2.3" => {
+            let mut form = create_database::Form::new(instance);
+            form.name = "crm".to_owned();
+            form.user = "crm".to_owned();
+            form.password = PASSWORD.to_owned();
+            state.dialogs.create_database = Some(form);
+            Some(Dialog::CreateDatabase(instance.to_owned()))
+        }
+        "2.4" => {
+            let mut form = create_user::Form::new(instance);
+            form.name = "shop".to_owned();
+            form.password = PASSWORD.to_owned();
+            form.ticks.databases = vec!["shop".to_owned()];
+            state.dialogs.create_user = Some(form);
+            Some(Dialog::CreateUser(instance.to_owned()))
+        }
+        "2.5" => {
+            state.dialogs.edit_access = Some(edit_access::Form {
+                instance: instance.to_owned(),
+                user: "shop".to_owned(),
+                ticks: Ticks {
+                    all: false,
+                    databases: vec!["shop".to_owned(), "crm".to_owned()],
+                },
+            });
+            Some(Dialog::EditAccess(instance.to_owned(), "shop".to_owned()))
+        }
+        "2.6" => {
+            let mut form = reset_password::Form::new(instance, Some("shop"));
+            form.password = PASSWORD.to_owned();
+            state.dialogs.reset_password = Some(form);
+            Some(Dialog::ResetPassword(
+                instance.to_owned(),
+                "shop".to_owned(),
+            ))
+        }
+        "2.7" => {
+            let mut form = import_database::Form::new(instance, Some("shop"));
+            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
+            form.started = true;
+            state.dialogs.import_database = Some(form);
+            Some(Dialog::ImportDatabase(
+                instance.to_owned(),
+                Some("shop".to_owned()),
+            ))
+        }
+        _ => None,
+    };
+    state.dialog = dialog;
+}
+
+/// A database of the Databases screens.
+///
+/// * `name` - its name.
+/// * `megabytes` - its size.
+/// * `last_backup_ms` - when it was last backed up.
+fn database(name: &str, megabytes: u64, last_backup_ms: Option<u64>) -> DatabaseInfo {
+    DatabaseInfo {
+        name: name.to_owned(),
+        size_bytes: megabytes * 1_000_000,
+        last_backup_ms,
     }
 }
 
@@ -673,6 +853,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.dialogs.new_project = Some(form);
         }
         "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
+        _ if screen.starts_with("2.") => set_up_databases(screen, state),
         "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
         _ => {}
     }

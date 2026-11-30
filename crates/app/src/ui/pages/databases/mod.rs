@@ -1,0 +1,435 @@
+// 2.1: Databases.
+
+//! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
+//! selected instance on the right with its databases, users and connection details.
+
+pub mod connection;
+mod tables;
+
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui,
+    UiBuilder, Vec2,
+};
+use pendevo_core::api::{Command, CoreHandle, InstanceView, ProcessState, Snapshot};
+use pendevo_core::databases::instance::Engine;
+
+use crate::app::{Dialog, UiState};
+use crate::ui::format;
+use crate::ui::pen::{self, ButtonKind, DotStyle, PenButton};
+use crate::ui::theme::theme;
+use crate::ui::widgets::services_strip::state_color;
+
+/// Width of the instance list.
+const LIST_WIDTH: f32 = 210.0;
+
+/// What the Databases page remembers.
+#[derive(Debug, Clone, Default)]
+pub struct DatabasesState {
+    /// The selected instance; the first one when none is.
+    pub selected: Option<String>,
+}
+
+/// Draws the Databases page.
+///
+/// * `ui` - the central panel.
+/// * `state` - the UI state.
+/// * `snapshot` - the instances.
+/// * `core` - for sending commands.
+pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let full = ui.max_rect();
+    let list_rect =
+        Rect::from_min_max(full.min, Pos2::new(full.left() + LIST_WIDTH, full.bottom()));
+    let detail_rect = Rect::from_min_max(Pos2::new(list_rect.right(), full.top()), full.max);
+    ui.painter()
+        .rect_filled(list_rect, CornerRadius::ZERO, theme.sidebar);
+    ui.painter().line_segment(
+        [
+            Pos2::new(list_rect.right() - 0.5, list_rect.top()),
+            Pos2::new(list_rect.right() - 0.5, list_rect.bottom()),
+        ],
+        theme.line_stroke(),
+    );
+
+    let selected = selected_instance(state, snapshot);
+    let mut list = ui.new_child(
+        UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    instance_list(&mut list, state, snapshot, selected.as_deref());
+
+    let mut detail = ui.new_child(
+        UiBuilder::new()
+            .max_rect(detail_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let view = selected.as_deref().and_then(|name| {
+        snapshot
+            .instances
+            .iter()
+            .find(|view| view.instance.name == name)
+    });
+    match view {
+        Some(view) => instance_detail(&mut detail, state, snapshot, core, view),
+        None => no_instances(&mut detail, state),
+    }
+}
+
+/// Returns the selected instance's name, falling back to the first instance when the saved
+/// one is gone.
+///
+/// * `state` - the UI state.
+/// * `snapshot` - the instances.
+fn selected_instance(state: &mut UiState, snapshot: &Snapshot) -> Option<String> {
+    let exists = |name: &String| {
+        snapshot
+            .instances
+            .iter()
+            .any(|view| &view.instance.name == name)
+    };
+    if !state.databases.selected.as_ref().is_some_and(exists) {
+        state.databases.selected = snapshot
+            .instances
+            .iter()
+            .find(|view| view.instance.engine == Engine::Mysql)
+            .or(snapshot.instances.first())
+            .map(|view| view.instance.name.clone());
+    }
+    state.databases.selected.clone()
+}
+
+/// Draws the title, the instances grouped by engine and + Add instance.
+///
+/// * `ui` - the list column.
+/// * `state` - the UI state; a click selects an instance.
+/// * `snapshot` - the instances.
+/// * `selected` - the selected instance.
+fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected: Option<&str>) {
+    let theme = theme();
+    let rect = ui.max_rect();
+    let inner = rect.shrink2(Vec2::new(12.0, 0.0));
+    ui.painter().text(
+        Pos2::new(rect.left() + 20.0, rect.top() + 38.0),
+        Align2::LEFT_CENTER,
+        "Databases",
+        theme.hand(32.0),
+        theme.ink,
+    );
+    let button_top = rect.bottom() - 20.0 - 32.0;
+    let list_rect = Rect::from_min_max(
+        Pos2::new(inner.left(), rect.top() + 72.0),
+        Pos2::new(inner.right(), button_top - 8.0),
+    );
+    let mut list = ui.new_child(
+        UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    ScrollArea::vertical()
+        .id_salt("instance-list")
+        .auto_shrink([false, false])
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (group, engine) in [("MYSQL", Engine::Mysql), ("CACHE", Engine::Redis)] {
+                let views: Vec<&InstanceView> = snapshot
+                    .instances
+                    .iter()
+                    .filter(|view| view.instance.engine == engine)
+                    .collect();
+                if views.is_empty() {
+                    continue;
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(8.0);
+                    pen::text(ui, group, theme.bold(11.0), theme.muted);
+                });
+                ui.add_space(8.0);
+                for view in views {
+                    let is_selected = selected == Some(view.instance.name.as_str());
+                    if instance_item(ui, view, is_selected).clicked() {
+                        state.databases.selected = Some(view.instance.name.clone());
+                    }
+                    ui.add_space(4.0);
+                }
+                ui.add_space(12.0);
+            }
+        });
+    let button_rect = Rect::from_min_size(
+        Pos2::new(inner.left(), button_top),
+        Vec2::new(inner.width(), 32.0),
+    );
+    let mut button_ui = ui.new_child(UiBuilder::new().max_rect(button_rect));
+    let button = PenButton::new("+ Add instance").min_width(inner.width());
+    if button_ui.add(button).clicked() {
+        state.dialog = Some(Dialog::AddInstance);
+    }
+}
+
+/// Draws one instance in the list: state dot, name, address and state.
+///
+/// * `ui` - the list.
+/// * `view` - the instance.
+/// * `selected` - whether it is the selected one.
+///
+/// Returns the item's response.
+fn instance_item(ui: &mut Ui, view: &InstanceView, selected: bool) -> egui::Response {
+    let theme = theme();
+    let width = ui.available_width();
+    let name = format::instance_label(&view.instance);
+    let detail = format!("127.0.0.1:{} · {}", view.instance.port.0, state_line(view));
+    let text_width = width - 28.0 - 12.0;
+    let galley = ui
+        .painter()
+        .layout(detail, theme.body(12.0), theme.muted, text_width);
+    let height = 12.0 + 18.0 + galley.size().y + 12.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let response = response.accessible_name(&name);
+    let fill = if selected {
+        Some(theme.chip)
+    } else if response.hovered() {
+        Some(theme.subtle)
+    } else {
+        None
+    };
+    let painter = ui.painter();
+    if let Some(fill) = fill {
+        painter.rect_filled(rect, CornerRadius::same(8), fill);
+    }
+    let name_center = rect.top() + 12.0 + 9.0;
+    pen::paint_dot(
+        painter,
+        Pos2::new(rect.left() + 15.0, name_center + 12.0),
+        7.0,
+        state_color(&view.state),
+        DotStyle::Filled,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 28.0, name_center),
+        Align2::LEFT_CENTER,
+        name,
+        theme.bold(13.0),
+        theme.ink,
+    );
+    painter.galley(
+        Pos2::new(rect.left() + 28.0, rect.top() + 12.0 + 18.0),
+        galley,
+        theme.muted,
+    );
+    response
+}
+
+/// Returns the second line of an instance in the list: "3 databases" while it runs,
+/// otherwise its state.
+///
+/// * `view` - the instance.
+fn state_line(view: &InstanceView) -> String {
+    if let Some(busy) = &view.busy {
+        return busy.to_lowercase();
+    }
+    match &view.state {
+        ProcessState::Running if view.instance.engine == Engine::Mysql => {
+            format::plural(view.databases.len() as u64, "database")
+        }
+        ProcessState::Running => "running".to_owned(),
+        ProcessState::Starting => "starting".to_owned(),
+        ProcessState::Stopping => "stopping".to_owned(),
+        ProcessState::Crashed { .. } | ProcessState::Failed { .. } => "crashed".to_owned(),
+        _ => "stopped".to_owned(),
+    }
+}
+
+/// Draws the right side when there is no instance yet.
+///
+/// * `ui` - the detail area.
+/// * `state` - the UI state; the button opens Add database instance.
+fn no_instances(ui: &mut Ui, state: &mut UiState) {
+    let theme = theme();
+    let rect = ui.max_rect();
+    pen::hatch(ui.painter(), rect);
+    let box_rect = Rect::from_center_size(rect.center(), Vec2::new(360.0, 150.0));
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(box_rect));
+    pen::card(Margin::same(20)).show(&mut inner, |ui| {
+        ui.set_width(320.0);
+        pen::text(ui, "No database instances yet", theme.hand(21.0), theme.ink);
+        ui.add_space(6.0);
+        pen::wrapped(
+            ui,
+            "Add a MySQL or Redis instance. Each one has its own port and data folder.",
+            theme.body(13.0),
+            theme.ink2,
+        );
+        ui.add_space(12.0);
+        if ui.add(PenButton::primary("+ Add instance")).clicked() {
+            state.dialog = Some(Dialog::AddInstance);
+        }
+    });
+}
+
+/// Draws the selected instance: header, buttons, Start when PenDevo opens, then the cards.
+///
+/// * `ui` - the detail area.
+/// * `state` - the UI state.
+/// * `snapshot` - folders and tasks.
+/// * `core` - for sending commands.
+/// * `view` - the instance.
+fn instance_detail(
+    ui: &mut Ui,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    view: &InstanceView,
+) {
+    let theme = theme();
+    let rect = ui.max_rect().shrink2(Vec2::new(28.0, 0.0));
+    let rect = Rect::from_min_max(Pos2::new(rect.left(), rect.top() + 22.0), rect.max);
+    let mut content = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let ui = &mut content;
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let name = view.instance.name.clone();
+    let is_mysql = view.instance.engine == Engine::Mysql;
+    let busy = view.busy.is_some();
+    let running = view.state == ProcessState::Running;
+
+    // Title, state tag and the buttons on the right.
+    ui.allocate_ui_with_layout(
+        Vec2::new(rect.width(), 34.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let stopped = matches!(
+                view.state,
+                ProcessState::Stopped | ProcessState::Crashed { .. } | ProcessState::Failed { .. }
+            );
+            if stopped {
+                let start = PenButton::new("Start")
+                    .kind(ButtonKind::PrimaryOutline)
+                    .enabled(!busy);
+                if ui.add(start).clicked() {
+                    core.send(Command::StartInstance(name.clone()));
+                }
+            } else {
+                if ui
+                    .add(PenButton::new("Stop").enabled(running && !busy))
+                    .clicked()
+                {
+                    core.send(Command::StopInstance(name.clone()));
+                }
+                if ui
+                    .add(PenButton::new("Restart").enabled(running && !busy))
+                    .clicked()
+                {
+                    core.send(Command::RestartInstance(name.clone()));
+                }
+            }
+            // The Service log dialog (3.4) is built with Services in step 7.6.
+            ui.add(PenButton::new("Log").enabled(false));
+            if is_mysql {
+                let root = PenButton::new("Root password").enabled(running && !busy);
+                if ui.add(root).clicked() {
+                    state.dialog = Some(Dialog::RootPassword(name.clone()));
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                pen::text(
+                    ui,
+                    format::instance_label(&view.instance),
+                    theme.hand(28.0),
+                    theme.ink,
+                );
+                let (word, fill, color) = state_tag(view);
+                pen::tag(ui, &word, fill, color);
+            });
+        },
+    );
+    ui.add_space(4.0);
+
+    // Server version, address, disk size and data folder.
+    let data_folder = view.instance.data_folder(&snapshot.folders.data);
+    let shown_folder = data_folder
+        .strip_prefix(&snapshot.folders.root)
+        .map(|relative| relative.to_path_buf())
+        .unwrap_or(data_folder.clone());
+    let shown_folder = shown_folder
+        .strip_prefix("data")
+        .map(|relative| std::path::Path::new("data").join(relative))
+        .unwrap_or(shown_folder.clone());
+    let mut line = format!(
+        "Server {} · 127.0.0.1:{}",
+        view.instance.version, view.instance.port.0
+    );
+    if let Some(bytes) = view.disk_bytes {
+        line.push_str(&format!(" · {}", format::megabytes(bytes)));
+    }
+    line.push_str(" · ");
+    let folder_text = shown_folder.display().to_string();
+    let info_width = (rect.width() - 360.0).max(240.0);
+    ui.allocate_ui_with_layout(
+        Vec2::new(info_width, 0.0),
+        Layout::top_down(Align::Min),
+        |ui| {
+            crate::ui::dialogs::paragraph(
+                ui,
+                &[
+                    (line.as_str(), crate::ui::dialogs::Part::Plain),
+                    (folder_text.as_str(), crate::ui::dialogs::Part::Code),
+                ],
+                12.0,
+                theme.muted,
+                theme.ink2,
+            );
+        },
+    );
+    ui.add_space(8.0);
+    let mut start_on_open = view.instance.start_on_open;
+    if pen::checkbox(ui, &mut start_on_open, "Start when PenDevo opens", true).changed() {
+        core.send(Command::SetInstanceStartOnOpen {
+            instance: name.clone(),
+            on: start_on_open,
+        });
+    }
+    ui.add_space(14.0);
+
+    ScrollArea::vertical()
+        .id_salt(("instance-detail", name.as_str()))
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if is_mysql {
+                tables::databases_card(ui, state, snapshot, core, view);
+                ui.add_space(12.0);
+                tables::users_card(ui, state, view);
+                ui.add_space(12.0);
+            } else {
+                tables::redis_card(ui);
+                ui.add_space(12.0);
+            }
+            tables::connection_box(ui, core, view);
+            ui.add_space(24.0);
+        });
+}
+
+/// Returns the state tag beside the title: its word and colours.
+///
+/// * `view` - the instance.
+fn state_tag(view: &InstanceView) -> (String, egui::Color32, egui::Color32) {
+    let theme = theme();
+    if let Some(busy) = &view.busy {
+        return (busy.clone(), theme.warn_box, theme.warn_text);
+    }
+    match &view.state {
+        ProcessState::Running => ("Running".to_owned(), theme.ok_tint, theme.ok),
+        ProcessState::Starting => ("Starting".to_owned(), theme.warn_box, theme.warn_text),
+        ProcessState::Stopping => ("Stopping".to_owned(), theme.warn_box, theme.warn_text),
+        ProcessState::Crashed { .. } | ProcessState::Failed { .. } => {
+            ("Crashed".to_owned(), theme.error_box, theme.error_text)
+        }
+        _ => ("Stopped".to_owned(), theme.chip, theme.muted),
+    }
+}

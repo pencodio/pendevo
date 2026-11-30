@@ -1,0 +1,485 @@
+// 2.7: Import into a database.
+
+//! Import into a database (spec: 2.7): the instance and database, the source (a dump file or
+//! one of PenDevo's backups of that database), back up first and drop all tables, and the
+//! progress of the running import.
+
+use eframe::egui::{self, CornerRadius, Margin, Rect, Sense, Ui, Vec2};
+use pendevo_core::api::{
+    BackupInfo, Command, CoreHandle, ImportSource, InstanceView, Snapshot, Task, TaskKind,
+    TaskState,
+};
+
+use crate::app::UiState;
+use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
+use crate::ui::format;
+use crate::ui::pages::project::form;
+use crate::ui::pen::{self, PenButton};
+use crate::ui::theme::theme;
+
+/// Width of the dialog.
+const WIDTH: f32 = 600.0;
+
+/// The form.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub instance: String,
+    pub database: String,
+    /// Import one of PenDevo's backups instead of a file.
+    pub from_backup: bool,
+    pub path: String,
+    pub backup_first: bool,
+    pub drop_tables: bool,
+    /// Import was clicked: the progress of this import is shown.
+    pub started: bool,
+}
+
+impl Form {
+    /// Creates the form.
+    ///
+    /// * `instance` - the instance.
+    /// * `database` - the database the dialog was opened for, if any.
+    pub fn new(instance: &str, database: Option<&str>) -> Form {
+        Form {
+            instance: instance.to_owned(),
+            database: database.unwrap_or_default().to_owned(),
+            from_backup: false,
+            path: String::new(),
+            backup_first: true,
+            drop_tables: true,
+            started: false,
+        }
+    }
+
+    /// Returns the command, or why the import cannot start.
+    ///
+    /// * `view` - the instance.
+    fn request(&self, view: &InstanceView) -> Result<Command, String> {
+        if !view
+            .databases
+            .iter()
+            .any(|database| database.name == self.database)
+        {
+            return Err("Pick a database.".to_owned());
+        }
+        let source = if self.from_backup {
+            match backups_of(view, &self.database).first() {
+                Some(backup) => ImportSource::Backup(backup.path.clone()),
+                None => return Err(format!("There is no backup of {} yet.", self.database)),
+            }
+        } else {
+            let path = self.path.trim();
+            if path.is_empty() {
+                return Err(String::new());
+            }
+            let lower = path.to_lowercase();
+            if !(lower.ends_with(".sql") || lower.ends_with(".sql.gz") || lower.ends_with(".zip")) {
+                return Err("Pick a .sql, .sql.gz or .zip file.".to_owned());
+            }
+            ImportSource::File(path.into())
+        };
+        Ok(Command::ImportDatabase {
+            instance: self.instance.clone(),
+            database: self.database.clone(),
+            source,
+            backup_first: self.backup_first,
+            drop_tables: self.drop_tables,
+        })
+    }
+}
+
+/// Returns PenDevo's backups of a database, newest first.
+///
+/// * `view` - the instance.
+/// * `database` - the database.
+fn backups_of<'a>(view: &'a InstanceView, database: &str) -> Vec<&'a BackupInfo> {
+    view.backups
+        .iter()
+        .filter(|backup| backup.database == database)
+        .collect()
+}
+
+/// Returns the newest import task of a database.
+///
+/// * `snapshot` - the tasks.
+/// * `instance` - the instance.
+/// * `database` - the database.
+fn import_task<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
+    snapshot.tasks.iter().rev().find(|task| {
+        matches!(&task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
+            if task_instance == instance && task_database == database)
+    })
+}
+
+/// Draws Import into a database.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area.
+/// * `state` - the UI state with the form.
+/// * `snapshot` - instances, backups and tasks.
+/// * `core` - for sending the command.
+/// * `instance` - the instance.
+/// * `database` - the database the dialog was opened for, if any.
+pub fn show(
+    ctx: &egui::Context,
+    page: Rect,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    instance: &str,
+    database: Option<&str>,
+) {
+    let mut form = state
+        .dialogs
+        .import_database
+        .take()
+        .unwrap_or_else(|| Form::new(instance, database));
+    let Some(view) = db_form::instance(snapshot, &form.instance) else {
+        dialogs::close(state);
+        return;
+    };
+    if form.database.is_empty()
+        && let Some(first) = view.databases.first()
+    {
+        form.database = first.name.clone();
+    }
+    let task = import_task(snapshot, &form.instance, &form.database);
+    let running = task.is_some_and(|task| task.state == TaskState::Running);
+    // A running import is shown even when the dialog was opened again.
+    let shown_task = task.filter(|task| form.started || task.state == TaskState::Running);
+    let finished = shown_task.is_some_and(|task| task.state == TaskState::Done);
+    let request = form.request(view);
+    let mut import = false;
+    let mut cancel = false;
+    let closed = dialogs::frame(
+        ctx,
+        page,
+        "import-database",
+        "Import into a database",
+        WIDTH,
+        &mut form,
+        |ui, form| {
+            ui.add_enabled_ui(!running, |ui| body(ui, form, snapshot, view));
+            if let Some(task) = shown_task {
+                ui.add_space(14.0);
+                progress(ui, task);
+            }
+        },
+        |ui, _| {
+            if finished {
+                if ui.add(PenButton::primary("Close")).clicked() {
+                    cancel = true;
+                }
+                return;
+            }
+            let button = PenButton::primary("Import").enabled(request.is_ok() && !running);
+            if ui.add(button).clicked() {
+                import = true;
+            }
+            if ui.add(PenButton::new("Cancel")).clicked() {
+                cancel = true;
+            }
+            if !running {
+                let problem = request.as_ref().err().filter(|problem| !problem.is_empty());
+                db_form::problem(ui, problem.map(String::as_str));
+            }
+        },
+    );
+    if import && let Ok(command) = request {
+        core.send(command);
+        form.started = true;
+    }
+    if cancel || closed {
+        // Cancel stops a running import; the backup made first can restore the database.
+        if running && let Some(task) = task {
+            core.send(Command::CancelTask(task.id));
+        }
+        dialogs::close(state);
+        return;
+    }
+    state.dialogs.import_database = Some(form);
+}
+
+/// Draws the instance, the database, the source and the two options.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `snapshot` - the instances.
+/// * `view` - the picked instance.
+fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) {
+    let width = ui.available_width();
+    let column = ((width - 12.0) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Instance");
+            if db_form::instance_select(ui, snapshot, &mut form.instance, column) {
+                form.database.clear();
+            }
+        });
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Into database");
+            let names: Vec<String> = view
+                .databases
+                .iter()
+                .map(|database| database.name.clone())
+                .collect();
+            let labels: Vec<String> = if view.databases.is_empty() {
+                vec!["No databases yet".to_owned()]
+            } else {
+                view.databases
+                    .iter()
+                    .map(|database| {
+                        format!(
+                            "{} ({})",
+                            database.name,
+                            format::megabytes(database.size_bytes)
+                        )
+                    })
+                    .collect()
+            };
+            let mut index = names
+                .iter()
+                .position(|name| name == &form.database)
+                .unwrap_or(0);
+            if form::select_sized(
+                ui,
+                "Into database",
+                &mut index,
+                &labels,
+                column,
+                FIELD_HEIGHT,
+            ) && let Some(name) = names.get(index)
+            {
+                form.database = name.clone();
+            }
+        });
+    });
+    ui.add_space(14.0);
+
+    dialogs::label(ui, "Source");
+    let file_choice = db_form::choice_card(
+        ui,
+        !form.from_backup,
+        true,
+        "A file",
+        &[
+            (".sql", Part::Code),
+            (", ", Part::Plain),
+            (".sql.gz", Part::Code),
+            (" or ", Part::Plain),
+            (".zip", Part::Code),
+            (
+                " with one .sql inside. Dumps from phpMyAdmin, Adminer, mysqldump and hosting panels work.",
+                Part::Plain,
+            ),
+        ],
+    );
+    if file_choice {
+        form.from_backup = false;
+    }
+    if !form.from_backup {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.add_space(30.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let field = ui.available_width() - 76.0 - 6.0;
+            dialogs::input(
+                ui,
+                "File",
+                &mut form.path,
+                field,
+                true,
+                "C:\\path\\to\\dump.sql.gz",
+            );
+            if ui.add(PenButton::new("Browse").min_width(76.0)).clicked() {
+                let picked = rfd::FileDialog::new()
+                    .add_filter("SQL dumps", &["sql", "gz", "zip"])
+                    .pick_file();
+                if let Some(path) = picked {
+                    form.path = path.display().to_string();
+                }
+            }
+        });
+    }
+    ui.add_space(10.0);
+    let backups = backups_of(view, &form.database);
+    let backup_text = match backups.split_first() {
+        Some((newest, rest)) => {
+            let file = newest
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let mut text = format!(
+                " · {} · made {}",
+                format::megabytes(newest.size_bytes),
+                format::month_day(newest.made_ms)
+            );
+            if !rest.is_empty() {
+                text.push_str(&format!(
+                    " · {}",
+                    format::plural(rest.len() as u64, "more backup")
+                ));
+            }
+            Some((file, text))
+        }
+        None => None,
+    };
+    let no_backup = format!("No backup of {} yet.", form.database);
+    let description: Vec<(&str, Part)> = match &backup_text {
+        Some((file, text)) => vec![(file.as_str(), Part::Code), (text.as_str(), Part::Plain)],
+        None => vec![(no_backup.as_str(), Part::Plain)],
+    };
+    let backup_choice = db_form::choice_card(
+        ui,
+        form.from_backup,
+        backup_text.is_some(),
+        "A PenDevo backup",
+        &description,
+    );
+    if backup_choice {
+        form.from_backup = true;
+    }
+    ui.add_space(14.0);
+
+    let backup_path = format!("(backups\\{}\\{}-…sql.gz)", form.instance, form.database);
+    let database = form.database.clone();
+    option_line(
+        ui,
+        &mut form.backup_first,
+        "Back up first",
+        &[
+            ("Back up ", Part::Plain),
+            (database.as_str(), Part::Code),
+            (" first ", Part::Plain),
+            (backup_path.as_str(), Part::Plain),
+        ],
+    );
+    ui.add_space(8.0);
+    option_line(
+        ui,
+        &mut form.drop_tables,
+        "Drop all tables first",
+        &[
+            ("Drop all tables in ", Part::Plain),
+            (database.as_str(), Part::Code),
+            (" before importing", Part::Plain),
+        ],
+    );
+}
+
+/// Draws a checkbox whose label has code parts.
+///
+/// * `ui` - the dialog body.
+/// * `checked` - the checkbox.
+/// * `name` - the name for screen readers.
+/// * `parts` - the label.
+fn option_line(ui: &mut Ui, checked: &mut bool, name: &str, parts: &[(&str, Part)]) {
+    let theme = theme();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+        let response = response.accessible_name(name);
+        if response.clicked() {
+            *checked = !*checked;
+        }
+        pen::paint_checkbox(ui.painter(), rect.shrink(1.0), *checked, true);
+        let label = dialogs::paragraph(ui, parts, 13.0, theme.ink, theme.ink);
+        let label = ui.interact(
+            label.rect,
+            ui.scope_id().with(("option", name)),
+            Sense::click(),
+        );
+        if label.clicked() {
+            *checked = !*checked;
+        }
+    });
+}
+
+/// Draws the progress area: the file, MB read of total, percentage, bar and status line.
+///
+/// * `ui` - the dialog body.
+/// * `task` - the import task.
+fn progress(ui: &mut Ui, task: &Task) {
+    let theme = theme();
+    let (file, changes) = match &task.kind {
+        TaskKind::Import {
+            file,
+            collation_changes,
+            ..
+        } => (file.as_str(), collation_changes.clone()),
+        _ => ("", Vec::new()),
+    };
+    let fraction = match task.total_bytes {
+        Some(total) if total > 0 => (task.done_bytes as f32 / total as f32).clamp(0.0, 1.0),
+        _ => 0.0,
+    };
+    let (verb, color) = match &task.state {
+        TaskState::Running => ("Importing ", theme.ink2),
+        TaskState::Done => ("Imported ", theme.ok),
+        TaskState::Failed { .. } => ("Import failed: ", theme.error_text),
+        TaskState::Cancelled => ("Cancelled: ", theme.muted),
+    };
+    let amount = match task.total_bytes {
+        Some(total) => format!(
+            " · {} of {}",
+            format::megabytes(task.done_bytes).trim_end_matches(" MB"),
+            format::megabytes(total)
+        ),
+        None => format!(" · {} read", format::megabytes(task.done_bytes)),
+    };
+    let mut status = task.step.clone();
+    if !changes.is_empty() {
+        status.push_str(&format!(" · collations mapped: {}", changes.join(", ")));
+    }
+    if let TaskState::Failed { message } = &task.state {
+        status = format!("{message} The backup made before the import can restore the database.");
+    }
+    egui::Frame::new()
+        .fill(theme.subtle)
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    pen::text(
+                        ui,
+                        format!("{}%", (fraction * 100.0).round() as u32),
+                        theme.body(12.0),
+                        theme.ink2,
+                    );
+                },
+                |ui| {
+                    dialogs::paragraph(
+                        ui,
+                        &[
+                            (verb, Part::Plain),
+                            (file, Part::Code),
+                            (amount.as_str(), Part::Plain),
+                        ],
+                        12.0,
+                        color,
+                        theme.ink,
+                    );
+                },
+            );
+            ui.add_space(6.0);
+            let (bar, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+            ui.painter()
+                .rect_filled(bar, CornerRadius::same(3), theme.line);
+            let mut filled = bar;
+            filled.set_width(bar.width() * fraction);
+            ui.painter()
+                .rect_filled(filled, CornerRadius::same(3), theme.primary);
+            ui.add_space(6.0);
+            if !status.is_empty() {
+                pen::wrapped(ui, status, theme.body(12.0), theme.muted);
+            }
+        });
+}

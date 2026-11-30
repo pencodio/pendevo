@@ -1,0 +1,289 @@
+// 2.2: Add database instance.
+
+//! Add database instance (spec: 2.2): engine, name, installed version, port and Start when
+//! PenDevo opens. MariaDB, PostgreSQL and MongoDB come after the MVP and are shown disabled.
+
+use eframe::egui::{self, Rect, Ui};
+use pendevo_core::api::{Command, CoreHandle, Snapshot};
+use pendevo_core::databases::instance::{
+    Engine, new_instance_port, suggest_name, validate_instance_name,
+};
+use pendevo_core::ports::Port;
+
+use crate::app::UiState;
+use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
+use crate::ui::pages::project::form;
+use crate::ui::pen::{self, PenButton, Segment};
+
+/// Width of the dialog.
+const WIDTH: f32 = 640.0;
+
+/// The form.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub engine: Engine,
+    pub name: String,
+    /// The user typed a name; it no longer follows the version.
+    pub name_edited: bool,
+    pub version: String,
+    /// The typed port; empty for Auto.
+    pub port: String,
+    pub start_on_open: bool,
+}
+
+impl Default for Form {
+    fn default() -> Form {
+        Form {
+            engine: Engine::Mysql,
+            name: String::new(),
+            name_edited: false,
+            version: String::new(),
+            port: String::new(),
+            start_on_open: true,
+        }
+    }
+}
+
+impl Form {
+    /// Fills the version and name the user has not picked.
+    ///
+    /// * `snapshot` - installed components and instances.
+    fn fill(&mut self, snapshot: &Snapshot) {
+        let versions = snapshot
+            .components
+            .installed_versions(self.engine.component());
+        if !versions.contains(&self.version) {
+            self.version = versions.first().cloned().unwrap_or_default();
+        }
+        if !self.name_edited && !self.version.is_empty() {
+            self.name = suggest_name(self.engine, &self.version, &taken_names(snapshot));
+        }
+    }
+
+    /// Returns the command, or why the instance cannot be added.
+    ///
+    /// * `snapshot` - instances and components.
+    fn request(&self, snapshot: &Snapshot) -> Result<Command, String> {
+        let name = self.name.trim();
+        validate_instance_name(name)?;
+        if taken_names(snapshot).iter().any(|taken| taken == name) {
+            return Err(format!("An instance named {name} already exists."));
+        }
+        if self.version.is_empty() {
+            return Err(format!(
+                "No {} version is installed. Install one in Components.",
+                crate::ui::format::engine_name(self.engine)
+            ));
+        }
+        let port = match self.port.trim() {
+            "" => None,
+            text => match text.parse::<u16>() {
+                Ok(number) if number > 0 => Some(Port(number)),
+                _ => return Err("The port must be a number from 1 to 65535.".to_owned()),
+            },
+        };
+        Ok(Command::AddInstance {
+            engine: self.engine,
+            name: name.to_owned(),
+            version: self.version.clone(),
+            port,
+            start_on_open: self.start_on_open,
+        })
+    }
+}
+
+/// Returns the names of the existing instances.
+///
+/// * `snapshot` - the instances.
+fn taken_names(snapshot: &Snapshot) -> Vec<String> {
+    snapshot
+        .instances
+        .iter()
+        .map(|view| view.instance.name.clone())
+        .collect()
+}
+
+/// Returns the port Auto will pick, from the saved ports (the core checks it again by
+/// binding).
+///
+/// * `snapshot` - projects, instances and shared services.
+/// * `engine` - the engine.
+fn auto_port(snapshot: &Snapshot, engine: Engine) -> Option<Port> {
+    let mut reserved = Vec::new();
+    for view in &snapshot.projects {
+        reserved.extend(view.project.ports());
+    }
+    for view in &snapshot.instances {
+        reserved.push(view.instance.port);
+    }
+    for service in [&snapshot.proxy, &snapshot.mailpit] {
+        reserved.extend(service.port);
+        reserved.extend(service.ui_port);
+    }
+    new_instance_port(engine, &snapshot.settings.ports, &reserved, &|_| true).ok()
+}
+
+/// Draws Add database instance.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area.
+/// * `state` - the UI state with the form.
+/// * `snapshot` - components and instances.
+/// * `core` - for sending the command.
+pub fn show(
+    ctx: &egui::Context,
+    page: Rect,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let mut form = state.dialogs.add_instance.take().unwrap_or_default();
+    form.fill(snapshot);
+    let request = form.request(snapshot);
+    let mut add = false;
+    let mut cancel = false;
+    let closed = dialogs::frame(
+        ctx,
+        page,
+        "add-instance",
+        "Add database instance",
+        WIDTH,
+        &mut form,
+        |ui, form| body(ui, form, snapshot),
+        |ui, _| {
+            if ui
+                .add(PenButton::primary("Add instance").enabled(request.is_ok()))
+                .clicked()
+            {
+                add = true;
+            }
+            if ui.add(PenButton::new("Cancel")).clicked() {
+                cancel = true;
+            }
+            db_form::problem(ui, request.as_ref().err().map(String::as_str));
+        },
+    );
+    if add && let Ok(command) = request {
+        core.send(command);
+        dialogs::close(state);
+        return;
+    }
+    if closed || cancel {
+        dialogs::close(state);
+        return;
+    }
+    state.dialogs.add_instance = Some(form);
+}
+
+/// Draws the engine, name, version, port, the switch and the note.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `snapshot` - versions and ports.
+fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
+    dialogs::label(ui, "Engine");
+    let segments = [
+        Segment::new("MySQL"),
+        Segment::new("MariaDB · later").enabled(false),
+        Segment::new("PostgreSQL · later").enabled(false),
+        Segment::new("MongoDB · later").enabled(false),
+        Segment::new("Redis"),
+    ];
+    let mut selected = if form.engine == Engine::Mysql { 0 } else { 4 };
+    if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
+        form.engine = if selected == 4 {
+            Engine::Redis
+        } else {
+            Engine::Mysql
+        };
+        form.version.clear();
+        form.fill(snapshot);
+    }
+    ui.add_space(14.0);
+
+    let gap = 12.0;
+    let column = ((ui.available_width() - 2.0 * gap) / 3.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Name");
+            if dialogs::input(ui, "Name", &mut form.name, column, false, "").changed() {
+                form.name_edited = true;
+            }
+        });
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Version");
+            let versions = snapshot
+                .components
+                .installed_versions(form.engine.component());
+            let labels: Vec<String> = if versions.is_empty() {
+                vec!["None installed".to_owned()]
+            } else {
+                versions
+                    .iter()
+                    .map(|version| format!("{version} (installed)"))
+                    .collect()
+            };
+            let mut index = versions
+                .iter()
+                .position(|version| version == &form.version)
+                .unwrap_or(0);
+            if form::select_sized(ui, "Version", &mut index, &labels, column, FIELD_HEIGHT)
+                && let Some(version) = versions.get(index)
+            {
+                form.version = version.clone();
+                if !form.name_edited {
+                    form.name = suggest_name(form.engine, version, &taken_names(snapshot));
+                }
+            }
+        });
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Port");
+            let hint = match auto_port(snapshot, form.engine) {
+                Some(port) => format!("Auto ({port})"),
+                None => "Auto".to_owned(),
+            };
+            dialogs::input(ui, "Port", &mut form.port, column, false, &hint);
+        });
+    });
+    ui.add_space(14.0);
+    pen::checkbox(
+        ui,
+        &mut form.start_on_open,
+        "Start when PenDevo opens",
+        true,
+    );
+    ui.add_space(14.0);
+
+    let folder = format!("data\\{}", form.name.trim());
+    let parts: Vec<(&str, Part)> = match form.engine {
+        Engine::Mysql => vec![
+            (
+                "The first start creates an empty data folder in ",
+                Part::Plain,
+            ),
+            (folder.as_str(), Part::Code),
+            (
+                " (10 to 30 seconds), user root with no password, plus PenDevo's own ",
+                Part::Plain,
+            ),
+            ("pendevo_admin", Part::Code),
+            (
+                " user. Listens on 127.0.0.1 only. Install more versions in Components.",
+                Part::Plain,
+            ),
+        ],
+        Engine::Redis => vec![
+            ("Redis keeps its data in ", Part::Plain),
+            (folder.as_str(), Part::Code),
+            (
+                " and has no password. Listens on 127.0.0.1 only. Install more versions in Components.",
+                Part::Plain,
+            ),
+        ],
+    };
+    db_form::note(ui, &parts);
+}

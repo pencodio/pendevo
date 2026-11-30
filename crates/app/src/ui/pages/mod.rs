@@ -2,6 +2,7 @@
 
 //! The pages right of the sidebar.
 
+pub mod databases;
 pub mod project;
 pub mod projects;
 
@@ -28,7 +29,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             project::show(ui, state, snapshot, core, &name, tab);
             return;
         }
-        Page::Databases => "Databases".to_owned(),
+        Page::Databases => {
+            databases::show(ui, state, snapshot, core);
+            return;
+        }
         Page::Services => "Services".to_owned(),
         Page::Components => "Components".to_owned(),
         Page::Settings => "Settings".to_owned(),

@@ -350,7 +350,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.2 | Projects: 1.1 to 1.1h, the ··· menu 1.2 and 1.2b, Services strip, filter, sort, list columns | ✅ |
 | 7.3 | Project page: 1.3 to 1.3g, the log view widget | ✅ |
 | 7.4 | Dialogs 1.4, 1.4b, 1.5, 1.6 | ✅ |
-| 7.5 | Databases: 2.1 to 2.7 | |
+| 7.5 | Databases: 2.1 to 2.7 | ✅ |
 | 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | |
 | 7.7 | `core::engine`: the command thread and worker threads that run the runtime and publish the `Snapshot`; the core features the screens need that do not exist yet (backup and import, Adminer, HeidiSQL, terminals and activate scripts, Running in terminal detection, the `package.json` watch, diagnostics, update check, single instance, Xdebug download) | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
@@ -360,6 +360,14 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - 7.2 differences from the designs, on purpose: the list is sorted by the saved sort (Name by default, as the spec says), so rows appear in another order than in the pictures; process names are mono regular (no mono bold is embedded); the 1.1b preview uses Sort: Last started so the starting row is on screen. The Filter chips are a little narrower than in the HTML, so 1.1e fits all ten on two lines instead of showing "+2 more".
 - 7.3 differences from the designs, on purpose: the PHP table shows all seven settings (the rendered picture squashes it to four); the Xdebug title has no version, as there is no Xdebug component yet (7.7); the composer.json PHP requirement note and the .htaccess rule count are not shown, as `FolderInfo` has neither; the Logs tab hint ("terminal") follows the saved project, not the unsaved draft; log symbols the mono fonts lack (such as Next.js's "✓") are drawn as a look-alike ("√").
 - 7.4 differences from the designs, on purpose: the real Projects page stays visible under the dimmed layer (the pictures show an empty page); Delete project's button stays disabled until the name is typed, as the spec says (the picture shows it red with an empty field); the Vite template adds a React | Vue switch beside the app port (no design); Stop… for a process started from a terminal has no design and uses the shared dialog frame. Escape and ✕ close a dialog; a click on the dimmed page does not, so a half-filled form is not lost. New project → Browse uses `rfd` (Stack: UI extras), the only Windows call the app crate makes itself.
+- 7.5 differences from the designs, on purpose:
+  - Instances are shown as "MySQL 8.4"; the stored name (also the data folder) is folder-safe, "mysql-8.4", so Add database instance's Name field shows that form.
+  - Data the core does not keep is not shown: the date a password was set, the table count of a database, and whether HeidiSQL is installed (so there is no "Install HeidiSQL" label).
+  - Backup dates are shown in UTC until the core gives the local time zone (7.7).
+  - The instance's Log button stays disabled until the Service log dialog (3.4) is built in 7.6.
+  - Edit access lists the real GRANT and REVOKE statements, one per host, with `_` escaped as MySQL needs (`old\_test`).
+  - Drop database (type the name, "Back up and drop"), Delete user and Root password have no design; they use the shared dialog frame. Root password reuses the Reset password layout, and an empty password means no password.
+  - Passwords are decrypted only when copied; the screen shows a mask, also in the connection URL.
 - The General, Node, Environment and Proxy tabs have no design screens; they use the Runtime tab's card and rows.
 - The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine (7.7) must create the instance only after the download has finished.
 - The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.
