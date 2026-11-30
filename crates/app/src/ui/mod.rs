@@ -1,5 +1,6 @@
 //! Everything drawn on screen.
 
+pub mod dialogs;
 pub mod fonts;
 pub mod format;
 pub mod pages;

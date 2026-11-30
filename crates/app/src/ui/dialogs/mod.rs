@@ -1,0 +1,334 @@
+// 1.4, 1.4b, 1.5, 1.6: the frame every dialog shares, and which dialog is open.
+
+//! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
+//! the Stop… question for a process started from a terminal. They share one frame: a title
+//! bar with a close button, a body that scrolls when it is taller than the window, and a
+//! footer with the buttons. The page behind is dimmed, the sidebar is not (as in the designs).
+
+pub mod delete_project;
+pub mod new_project;
+pub mod on_start;
+pub mod stop_external;
+
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, Frame, Id, Key, LayerId, Layout, Margin, Order,
+    Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, text::LayoutJob,
+};
+use egui_phosphor::regular as icon;
+use pendevo_core::api::{CoreHandle, Snapshot};
+
+use crate::app::{Dialog, UiState};
+use crate::ui::pen::{self, PenButton};
+use crate::ui::theme::theme;
+
+/// Height of the title bar: 18 + 32 + 18 and the line under it.
+const HEADER_HEIGHT: f32 = 69.0;
+
+/// Height of the footer: 14 + 32 + 14 and the line above it.
+const FOOTER_HEIGHT: f32 = 61.0;
+
+/// Height of text fields, dropdowns and segmented controls in dialogs.
+pub const FIELD_HEIGHT: f32 = 34.0;
+
+/// The forms of the open dialogs, kept between frames.
+#[derive(Debug, Clone)]
+pub struct DialogForms {
+    pub new_project: Option<new_project::Form>,
+    pub on_start: Option<on_start::Form>,
+    /// What was typed in Delete project's confirmation field.
+    pub delete_typed: String,
+    /// "Open a terminal in the folder after creating", remembered for the session.
+    pub open_terminal: bool,
+}
+
+impl Default for DialogForms {
+    fn default() -> DialogForms {
+        DialogForms {
+            new_project: None,
+            on_start: None,
+            delete_typed: String::new(),
+            open_terminal: true,
+        }
+    }
+}
+
+impl DialogForms {
+    /// Forgets the forms of closed dialogs; remembered choices stay.
+    pub fn clear(&mut self) {
+        self.new_project = None;
+        self.on_start = None;
+        self.delete_typed.clear();
+    }
+}
+
+/// Draws the open dialog, if any, above the page.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area: it is dimmed and the dialog is centred on it.
+/// * `state` - the UI state with the open dialog and its form.
+/// * `snapshot` - the latest snapshot.
+/// * `core` - for sending commands.
+pub fn show(
+    ctx: &egui::Context,
+    page: Rect,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let Some(dialog) = state.dialog.clone() else {
+        return;
+    };
+    let theme = theme();
+    let scrim = LayerId::new(Order::Middle, Id::unique("dialog-scrim"));
+    ctx.layer_painter(scrim)
+        .rect_filled(page, CornerRadius::ZERO, theme.overlay);
+    match dialog {
+        Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
+        Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
+        Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
+        Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),
+    }
+}
+
+/// Closes the open dialog and forgets its form.
+///
+/// * `state` - the UI state.
+pub fn close(state: &mut UiState) {
+    state.dialog = None;
+    state.dialogs.clear();
+}
+
+/// Draws a dialog: title bar, scrolling body and footer.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `id` - a name unique among the dialogs.
+/// * `title` - the title.
+/// * `width` - the dialog's width.
+/// * `data` - what the body and the footer both read or change, such as the form.
+/// * `body` - draws the body, inside 24 × 18 points of padding.
+/// * `footer` - draws the footer, laid out right to left: the primary button first.
+///
+/// Returns true when the close button or Escape asked to close the dialog.
+#[allow(clippy::too_many_arguments)]
+pub fn frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    id: &str,
+    title: &str,
+    width: f32,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) -> bool {
+    let theme = theme();
+    let modal_id = Id::unique(("dialog", id));
+    let offset = page.center() - ctx.content_rect().center();
+    let area = egui::Modal::default_area(modal_id).anchor(Align2::CENTER_CENTER, offset);
+    let max_height = theme.dialog_max_height.min(page.height() - 40.0);
+    let body_height = (max_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0);
+    let response = egui::Modal::new(modal_id)
+        .area(area)
+        .backdrop_color(Color32::TRANSPARENT)
+        .frame(
+            Frame::new()
+                .fill(theme.surface)
+                .corner_radius(CornerRadius::same(theme.radius_dialog)),
+        )
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let mut close = false;
+            Frame::new()
+                .inner_margin(Margin::symmetric(24, 18))
+                .show(ui, |ui| {
+                    ui.set_width(width - 48.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width - 48.0, 32.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            let button = PenButton::new("").icon(icon::X).min_width(32.0);
+                            if ui.add(button).accessible_name("Close").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                pen::text(ui, title, theme.hand(25.0), theme.ink);
+                            });
+                        },
+                    );
+                });
+            divider(ui, width);
+            ScrollArea::vertical()
+                .id_salt(("dialog-body", id))
+                .max_height(body_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(24, 18))
+                        .show(ui, |ui| {
+                            ui.set_width(width - 48.0);
+                            body(ui, data);
+                        });
+                });
+            divider(ui, width);
+            Frame::new()
+                .inner_margin(Margin::symmetric(24, 14))
+                .show(ui, |ui| {
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width - 48.0, 32.0),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            footer(ui, data);
+                        },
+                    );
+                });
+            close
+        });
+    let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+    response.inner || escape
+}
+
+/// Paints the 1-point line between the parts of a dialog.
+///
+/// * `ui` - the dialog.
+/// * `width` - the dialog's width.
+fn divider(ui: &mut Ui, width: f32) {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, theme.divider);
+}
+
+/// How a part of a [`paragraph`] is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    Plain,
+    /// Mono, in the ink colour: commands, file names and domains.
+    Code,
+    Bold,
+}
+
+/// Draws wrapped text made of plain, code and bold parts.
+///
+/// * `ui` - where to draw.
+/// * `parts` - the text and how to draw each part.
+/// * `size` - the font size.
+/// * `color` - the colour of plain and bold parts.
+/// * `code_color` - the colour of code parts.
+///
+/// Returns the response of the text.
+pub fn paragraph(
+    ui: &mut Ui,
+    parts: &[(&str, Part)],
+    size: f32,
+    color: Color32,
+    code_color: Color32,
+) -> egui::Response {
+    let theme = theme();
+    let mut job = LayoutJob::default();
+    for (text, part) in parts {
+        let format = match part {
+            Part::Plain => egui::TextFormat::simple(theme.body(size), color),
+            Part::Code => egui::TextFormat::simple(theme.mono(size), code_color),
+            Part::Bold => egui::TextFormat::simple(theme.bold(size), color),
+        };
+        job.append(text, 0.0, format);
+    }
+    job.wrap.max_width = ui.available_width();
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, color);
+    response
+}
+
+/// Draws the label above a form field.
+///
+/// * `ui` - where to draw.
+/// * `text` - the label.
+pub fn label(ui: &mut Ui, text: &str) {
+    let theme = theme();
+    pen::text(ui, text, theme.body(13.0), theme.ink);
+    ui.add_space(4.0);
+}
+
+/// Draws a text field with a grey border, [`FIELD_HEIGHT`] tall.
+///
+/// * `ui` - where to draw.
+/// * `name` - what the field holds, for screen readers.
+/// * `text` - the text, changed as the user types.
+/// * `width` - the field's width.
+/// * `mono` - use the 12-point mono font (paths, domains); otherwise the 13-point body font.
+/// * `hint` - grey text shown while the field is empty.
+///
+/// Returns the text edit's response.
+pub fn input(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    width: f32,
+    mono: bool,
+    hint: &str,
+) -> egui::Response {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FIELD_HEIGHT), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        theme.surface,
+        Stroke::new(theme.stroke_line, theme.control),
+        StrokeKind::Inside,
+    );
+    edit_in(
+        ui,
+        rect.shrink2(Vec2::new(10.0, 1.0)),
+        name,
+        text,
+        mono,
+        hint,
+    )
+}
+
+/// Draws a frameless single-line text edit inside a rectangle.
+///
+/// * `ui` - where to draw.
+/// * `rect` - the space for the text.
+/// * `name` - what the field holds, for screen readers.
+/// * `text` - the text, changed as the user types.
+/// * `mono` - use the 12-point mono font; otherwise the 13-point body font.
+/// * `hint` - grey text shown while the field is empty.
+///
+/// Returns the text edit's response.
+pub fn edit_in(
+    ui: &mut Ui,
+    rect: Rect,
+    name: &str,
+    text: &mut String,
+    mono: bool,
+    hint: &str,
+) -> egui::Response {
+    let theme = theme();
+    let font = if mono {
+        theme.mono(12.0)
+    } else {
+        theme.body(13.0)
+    };
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child
+        .add(
+            egui::TextEdit::singleline(text)
+                .frame(Frame::NONE)
+                .font(font.clone())
+                .text_color(theme.ink)
+                .hint_text(egui::RichText::new(hint).font(font).color(theme.disabled))
+                .margin(Margin::ZERO)
+                .align(Align2::LEFT_CENTER)
+                .min_size(rect.size())
+                .desired_width(rect.width()),
+        )
+        .accessible_name(name)
+}

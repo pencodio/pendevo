@@ -130,3 +130,23 @@ fn screen_1_3f_project_behaviour() {
 fn screen_1_3g_project_logs_terminal() {
     check("1.3g");
 }
+
+#[test]
+fn screen_1_4_new_project() {
+    check("1.4");
+}
+
+#[test]
+fn screen_1_4b_new_project_blank() {
+    check("1.4b");
+}
+
+#[test]
+fn screen_1_5_on_start_commands() {
+    check("1.5");
+}
+
+#[test]
+fn screen_1_6_delete_project() {
+    check("1.6");
+}

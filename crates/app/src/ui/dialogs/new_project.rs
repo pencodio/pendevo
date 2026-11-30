@@ -1,0 +1,1528 @@
+// 1.4, 1.4b: New project.
+
+//! New project (spec: 1.4 and 1.4b): template, name, folder, domain, runtime and ports, the
+//! On start summary with Edit, and what the template does. Create sends one
+//! [`CreateProject`] command; the core downloads missing versions first and the footer shows
+//! its progress.
+
+use std::path::PathBuf;
+
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    text::LayoutJob,
+};
+use egui_phosphor::regular as icon;
+use pendevo_core::api::{
+    Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, TaskKind, TaskState,
+};
+use pendevo_core::catalog::ComponentKind;
+use pendevo_core::ports::{Port, allocate};
+use pendevo_core::project::{
+    Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProjectId, Runtime, Template, WebServer,
+};
+use pendevo_core::settings::WebServerKind;
+use pendevo_core::templates::{ViteFlavour, default_commands, needs_php, scaffold_line};
+
+use crate::app::{Page, UiState};
+use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, on_start};
+use crate::ui::format;
+use crate::ui::pages::project::form;
+use crate::ui::pen::{self, ButtonSize, PenButton, Segment};
+use crate::ui::theme::theme;
+
+/// Width of the dialog.
+const WIDTH: f32 = 760.0;
+
+/// The templates in the order of the grid.
+const TEMPLATES: [Template; 8] = [
+    Template::Blank,
+    Template::Joomla,
+    Template::WordPress,
+    Template::Laravel,
+    Template::NextJs,
+    Template::Nuxt,
+    Template::Vite,
+    Template::Existing,
+];
+
+/// The runtime picked in the form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RuntimeKind {
+    Php,
+    Node,
+    Bun,
+}
+
+/// The New project form.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub template: Template,
+    pub name: String,
+    /// The user typed a name; it is no longer suggested.
+    pub name_edited: bool,
+    pub folder: String,
+    /// The user typed or picked a folder; it no longer follows the name.
+    pub folder_edited: bool,
+    /// The domain without ".localhost".
+    pub domain: String,
+    /// The user typed a domain; it no longer follows the name.
+    pub domain_edited: bool,
+    pub aliases: String,
+    pub runtime: RuntimeKind,
+    pub php: String,
+    pub web_server: WebServerKind,
+    pub server_version: String,
+    pub node: String,
+    pub bun: String,
+    /// The port typed by the user; empty for Auto.
+    pub port: String,
+    pub vite: ViteFlavour,
+    /// The commands from On start commands, or `None` for the template's defaults.
+    pub commands: Option<Commands>,
+    /// On start commands is open on top of this dialog.
+    pub editing_commands: Option<on_start::Form>,
+    /// The name of the project being created, while the core works on it.
+    pub creating: Option<String>,
+    /// Why the last create failed.
+    pub error: Option<String>,
+}
+
+impl Form {
+    /// Creates an empty form for a template; names, folders and versions are filled in on
+    /// the first frame.
+    ///
+    /// * `template` - the selected template.
+    pub fn new(template: Template) -> Form {
+        let runtime = match needs_php(template) {
+            Some(false) => RuntimeKind::Node,
+            _ => RuntimeKind::Php,
+        };
+        Form {
+            template,
+            name: String::new(),
+            name_edited: false,
+            folder: String::new(),
+            folder_edited: false,
+            domain: String::new(),
+            domain_edited: false,
+            aliases: String::new(),
+            runtime,
+            php: String::new(),
+            web_server: WebServerKind::Apache,
+            server_version: String::new(),
+            node: String::new(),
+            bun: String::new(),
+            port: String::new(),
+            vite: ViteFlavour::React,
+            commands: None,
+            editing_commands: None,
+            creating: None,
+            error: None,
+        }
+    }
+
+    /// Picks another template: the runtime follows what it needs and the commands go back to
+    /// its defaults.
+    ///
+    /// * `template` - the new template.
+    fn set_template(&mut self, template: Template) {
+        if self.template == template {
+            return;
+        }
+        self.template = template;
+        match needs_php(template) {
+            Some(true) => self.runtime = RuntimeKind::Php,
+            Some(false) if self.runtime == RuntimeKind::Php => self.runtime = RuntimeKind::Node,
+            _ => {}
+        }
+        self.commands = None;
+        if !self.name_edited {
+            self.name.clear();
+        }
+    }
+
+    /// Returns the selected Node.js or Bun version.
+    fn js_version(&self) -> &str {
+        if self.runtime == RuntimeKind::Bun {
+            &self.bun
+        } else {
+            &self.node
+        }
+    }
+
+    /// Returns whether this is a Blank project with Node.js or Bun (1.4b).
+    fn is_blank_js(&self) -> bool {
+        self.template == Template::Blank && self.runtime != RuntimeKind::Php
+    }
+
+    /// Fills what the user has not typed: a free name, the folder and domain from the name,
+    /// and the default versions.
+    ///
+    /// * `snapshot` - the projects, folders, settings and components.
+    fn fill(&mut self, snapshot: &Snapshot) {
+        if !self.name_edited && self.name.is_empty() {
+            self.name = free_name(snapshot, suggested_name(self.template));
+        }
+        if !self.folder_edited {
+            self.folder = snapshot
+                .folders
+                .projects
+                .join(&self.name)
+                .display()
+                .to_string();
+        }
+        if !self.domain_edited {
+            self.domain = self.name.clone();
+        }
+        let defaults = &snapshot.settings.defaults;
+        if self.php.is_empty() {
+            self.php = default_version(snapshot, ComponentKind::Php, &defaults.php);
+        }
+        if self.server_version.is_empty() {
+            self.server_version = default_server(snapshot, self.web_server);
+        }
+        if self.node.is_empty() {
+            self.node = default_version(snapshot, ComponentKind::Node, &defaults.node);
+        }
+        if self.bun.is_empty() {
+            self.bun = default_version(snapshot, ComponentKind::Bun, &defaults.bun);
+        }
+    }
+
+    /// Returns a runtime with the picked versions, for the template's default commands.
+    fn runtime_for_defaults(&self) -> Runtime {
+        match self.runtime {
+            RuntimeKind::Php => Runtime::Php(PhpRuntime {
+                php: self.php.clone(),
+                web_server: WebServer {
+                    kind: self.web_server,
+                    version: self.server_version.clone(),
+                },
+                backend_port: Port(0),
+                fastcgi_port: Port(0),
+                workers: 1,
+                node: None,
+            }),
+            RuntimeKind::Node | RuntimeKind::Bun => Runtime::Js(JsRuntime {
+                engine: self.engine(),
+                version: self.js_version().to_owned(),
+                app_port: Port(0),
+            }),
+        }
+    }
+
+    /// Returns Node.js or Bun.
+    fn engine(&self) -> JsEngine {
+        if self.runtime == RuntimeKind::Bun {
+            JsEngine::Bun
+        } else {
+            JsEngine::Node
+        }
+    }
+
+    /// Returns the On start commands the project will get: the edited ones, or the
+    /// template's defaults. `None` for Existing folder, whose commands come from the folder.
+    fn shown_commands(&self) -> Option<Commands> {
+        if let Some(commands) = &self.commands {
+            return Some(commands.clone());
+        }
+        if self.template == Template::Existing {
+            return None;
+        }
+        let (commands, _) = default_commands(
+            self.template,
+            &self.runtime_for_defaults(),
+            std::path::Path::new(""),
+        );
+        Some(commands)
+    }
+
+    /// Returns the command that creates the project, or why it cannot be created yet.
+    ///
+    /// * `snapshot` - the existing projects and components.
+    /// * `open_terminal` - "Open a terminal in the folder after creating".
+    fn request(&self, snapshot: &Snapshot, open_terminal: bool) -> Result<CreateProject, String> {
+        let name = self.name.trim();
+        let id = ProjectId::new(name)?;
+        for view in &snapshot.projects {
+            if view.project.name == id {
+                return Err(format!("A project named {name} already exists."));
+            }
+        }
+        let folder = self.folder.trim();
+        if folder.is_empty() {
+            return Err("Pick a folder for the project.".to_owned());
+        }
+        let folder = PathBuf::from(folder);
+        for view in &snapshot.projects {
+            if view.project.folder == folder {
+                return Err(format!(
+                    "That folder belongs to the project {}.",
+                    view.name()
+                ));
+            }
+        }
+        let domain = full_domain(&self.domain)?;
+        let aliases = parse_aliases(&self.aliases)?;
+        for view in &snapshot.projects {
+            let mut used = vec![view.project.domain.clone()];
+            used.extend(view.project.aliases.iter().cloned());
+            for name in std::iter::once(&domain).chain(aliases.iter()) {
+                if used.contains(name) {
+                    return Err(format!("{name} is used by the project {}.", view.name()));
+                }
+            }
+        }
+        let port = match self.port.trim() {
+            "" => None,
+            text => match text.parse::<u16>() {
+                Ok(number) if number > 0 => Some(Port(number)),
+                _ => return Err("The port must be a number from 1 to 65535.".to_owned()),
+            },
+        };
+        let runtime = match self.runtime {
+            RuntimeKind::Php => {
+                if self.php.is_empty() {
+                    return Err("No PHP version is installed or in the catalog.".to_owned());
+                }
+                if self.server_version.is_empty() {
+                    return Err(format!(
+                        "No {} version is installed or in the catalog.",
+                        format::web_server_name(self.web_server)
+                    ));
+                }
+                // Laravel runs Vite through npm, so it gets a Node.js version too.
+                let node = if self.template == Template::Laravel && !self.node.is_empty() {
+                    Some(self.node.clone())
+                } else {
+                    None
+                };
+                RuntimeRequest::Php {
+                    php: self.php.clone(),
+                    web_server: self.web_server,
+                    web_server_version: self.server_version.clone(),
+                    node,
+                }
+            }
+            RuntimeKind::Node | RuntimeKind::Bun => {
+                if self.js_version().is_empty() {
+                    return Err(format!(
+                        "No {} version is installed or in the catalog.",
+                        format::engine_full_name(self.engine())
+                    ));
+                }
+                RuntimeRequest::Js {
+                    engine: self.engine(),
+                    version: self.js_version().to_owned(),
+                }
+            }
+        };
+        Ok(CreateProject {
+            name: name.to_owned(),
+            folder,
+            domain,
+            aliases,
+            template: self.template,
+            runtime,
+            commands: self.commands.clone(),
+            vite: self.vite,
+            port,
+            open_terminal: self.is_blank_js() && open_terminal,
+        })
+    }
+}
+
+/// What the body asked for besides typing.
+#[derive(Debug, Default)]
+struct Actions {
+    edit_commands: bool,
+    open_databases: bool,
+    browse: bool,
+}
+
+/// Draws New project and creates the project on Create.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area.
+/// * `state` - the UI state with the form.
+/// * `snapshot` - the latest snapshot.
+/// * `core` - for sending the command.
+pub fn show(
+    ctx: &egui::Context,
+    page: Rect,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let mut form = state
+        .dialogs
+        .new_project
+        .take()
+        .unwrap_or_else(|| Form::new(Template::Blank));
+    form.fill(snapshot);
+    if let Some(name) = form.creating.clone() {
+        match creation_state(snapshot, &name) {
+            Creation::Running => {}
+            Creation::Failed(message) => {
+                form.error = Some(message);
+                form.creating = None;
+            }
+            Creation::Finished => {
+                dialogs::close(state);
+                return;
+            }
+        }
+    }
+    let mut open_terminal = state.dialogs.open_terminal;
+    let request = form.request(snapshot, open_terminal);
+    let busy = form.creating.is_some();
+    let mut actions = Actions::default();
+    let mut create = false;
+    let mut cancel = false;
+    let closed = dialogs::frame(
+        ctx,
+        page,
+        "new-project",
+        "New project",
+        WIDTH,
+        &mut (&mut form, &mut open_terminal),
+        |ui, (form, open_terminal)| {
+            ui.add_enabled_ui(!busy, |ui| {
+                body(ui, form, snapshot, open_terminal, &mut actions);
+            });
+        },
+        |ui, (form, open_terminal)| {
+            let label = if form.is_blank_js() && **open_terminal {
+                "Create and open terminal"
+            } else {
+                "Create project"
+            };
+            let button = PenButton::primary(label).enabled(request.is_ok() && !busy);
+            if ui.add(button).clicked() {
+                create = true;
+            }
+            if ui.add(PenButton::new("Cancel").enabled(!busy)).clicked() {
+                cancel = true;
+            }
+            ui.add_space(4.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                footer_text(ui, form, snapshot, &request);
+            });
+        },
+    );
+    state.dialogs.open_terminal = open_terminal;
+
+    if let Some(mut commands_form) = form.editing_commands.take() {
+        let title = format!("On start commands · {}", form.name);
+        let folder = PathBuf::from(&form.folder);
+        let outcome = on_start::draw(
+            ctx,
+            page,
+            &mut commands_form,
+            &title,
+            &folder,
+            &FolderInfo::default(),
+            "Used from the project's first start.",
+        );
+        match outcome {
+            on_start::Outcome::Open => form.editing_commands = Some(commands_form),
+            on_start::Outcome::Save(commands) => form.commands = Some(commands),
+            on_start::Outcome::Cancel => {}
+        }
+    } else if (closed || cancel) && !busy {
+        dialogs::close(state);
+        return;
+    }
+
+    if actions.edit_commands {
+        let commands = form.shown_commands().unwrap_or_default();
+        let engine = match form.runtime {
+            RuntimeKind::Php => on_start::Engine::Php {
+                with_node: form.template == Template::Laravel,
+            },
+            RuntimeKind::Node => on_start::Engine::Node,
+            RuntimeKind::Bun => on_start::Engine::Bun,
+        };
+        form.editing_commands = Some(on_start::Form::new(
+            on_start::Target::NewProject,
+            &commands,
+            &FolderInfo::default(),
+            engine,
+        ));
+    }
+    if actions.browse {
+        browse(&mut form, snapshot);
+    }
+    if create && let Ok(request) = request {
+        form.error = None;
+        form.creating = Some(request.name.clone());
+        core.send(Command::CreateProject(request));
+    }
+    if actions.open_databases {
+        dialogs::close(state);
+        state.navigate(Page::Databases);
+        return;
+    }
+    state.dialogs.new_project = Some(form);
+}
+
+/// How the creation of a project is going.
+enum Creation {
+    Running,
+    Failed(String),
+    Finished,
+}
+
+/// Reads the creation task of a project from the snapshot.
+///
+/// * `snapshot` - the tasks and projects.
+/// * `name` - the project being created.
+fn creation_state(snapshot: &Snapshot, name: &str) -> Creation {
+    let task = snapshot.tasks.iter().rev().find(|task| {
+        matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
+    });
+    match task.map(|task| &task.state) {
+        Some(TaskState::Running) => Creation::Running,
+        Some(TaskState::Failed { message }) => Creation::Failed(message.clone()),
+        Some(TaskState::Cancelled) => Creation::Failed("Cancelled.".to_owned()),
+        Some(TaskState::Done) => Creation::Finished,
+        None => {
+            let exists = snapshot.projects.iter().any(|view| view.name() == name);
+            if exists {
+                Creation::Finished
+            } else {
+                Creation::Running
+            }
+        }
+    }
+}
+
+/// Draws the text left of the footer buttons: the create progress, the last error, or why
+/// Create is disabled.
+///
+/// * `ui` - the footer.
+/// * `form` - the form.
+/// * `snapshot` - for the task progress.
+/// * `request` - the command, or why there is none.
+fn footer_text(
+    ui: &mut Ui,
+    form: &Form,
+    snapshot: &Snapshot,
+    request: &Result<CreateProject, String>,
+) {
+    let theme = theme();
+    if let Some(name) = &form.creating {
+        let task = snapshot.tasks.iter().rev().find(|task| {
+            matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
+        });
+        let text = match task {
+            Some(task) => match task.total_bytes {
+                Some(total) if total > 0 => {
+                    let percent = task.done_bytes.saturating_mul(100) / total;
+                    format!("{} · {percent}%", task.step)
+                }
+                _ => task.step.clone(),
+            },
+            None => "Creating…".to_owned(),
+        };
+        pen::wrapped(ui, text, theme.body(12.0), theme.muted);
+        return;
+    }
+    if let Some(error) = &form.error {
+        pen::wrapped(ui, error.as_str(), theme.body(12.0), theme.error_text);
+        return;
+    }
+    if let Err(problem) = request
+        && !form.name.trim().is_empty()
+    {
+        pen::wrapped(ui, problem.as_str(), theme.body(12.0), theme.error_text);
+    }
+}
+
+/// Draws the form.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `snapshot` - versions, ports and Mailpit.
+/// * `open_terminal` - "Open a terminal in the folder after creating".
+/// * `actions` - what was clicked.
+fn body(
+    ui: &mut Ui,
+    form: &mut Form,
+    snapshot: &Snapshot,
+    open_terminal: &mut bool,
+    actions: &mut Actions,
+) {
+    let theme = theme();
+    pen::text(ui, "Template", theme.bold(13.0), theme.ink);
+    ui.add_space(8.0);
+    template_grid(ui, form);
+    ui.add_space(16.0);
+    fields(ui, form, snapshot, actions);
+    ui.add_space(16.0);
+    on_start_line(ui, form, actions);
+    ui.add_space(16.0);
+    if form.is_blank_js() {
+        pen::checkbox(
+            ui,
+            open_terminal,
+            "Open a terminal in the folder after creating",
+            true,
+        );
+        ui.add_space(16.0);
+    } else if form.runtime == RuntimeKind::Php {
+        info_boxes(ui, form, snapshot, actions);
+        ui.add_space(16.0);
+    }
+    template_note(ui, form);
+}
+
+/// Draws the eight template tiles in two rows.
+///
+/// * `ui` - the body.
+/// * `form` - the form; a click picks the template.
+fn template_grid(ui: &mut Ui, form: &mut Form) {
+    let theme = theme();
+    let gap = 8.0;
+    let width = ((ui.available_width() - 3.0 * gap) / 4.0).floor();
+    let top = ui.cursor().top();
+    let left = ui.cursor().left();
+    for (index, template) in TEMPLATES.iter().enumerate() {
+        let column = (index % 4) as f32;
+        let row = (index / 4) as f32;
+        let rect = Rect::from_min_size(
+            Pos2::new(left + column * (width + gap), top + row * (44.0 + gap)),
+            Vec2::new(width, 44.0),
+        );
+        let label = template_title(*template);
+        let response = ui
+            .interact(
+                rect,
+                ui.scope_id().with(("template", index)),
+                Sense::click(),
+            )
+            .accessible_name(label);
+        if response.clicked() {
+            form.set_template(*template);
+        }
+        let selected = form.template == *template;
+        let (fill, stroke) = if selected {
+            (theme.primary_tint, Stroke::new(2.0, theme.primary))
+        } else if response.hovered() {
+            (
+                theme.subtle,
+                Stroke::new(theme.stroke_control, theme.control),
+            )
+        } else {
+            (
+                theme.surface,
+                Stroke::new(theme.stroke_control, theme.control),
+            )
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(7),
+            fill,
+            stroke,
+            StrokeKind::Inside,
+        );
+        painter.text(
+            Pos2::new(rect.left() + 13.0, rect.center().y - 6.0),
+            Align2::LEFT_CENTER,
+            label,
+            theme.hand(17.0),
+            theme.ink,
+        );
+        painter.text(
+            Pos2::new(rect.left() + 13.0, rect.center().y + 11.0),
+            Align2::LEFT_CENTER,
+            template_detail(*template),
+            theme.body(10.0),
+            theme.muted,
+        );
+    }
+    ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), 2.0 * 44.0 + gap),
+        Sense::hover(),
+    );
+}
+
+/// Returns a template's name on its tile.
+///
+/// * `template` - the template.
+fn template_title(template: Template) -> &'static str {
+    if template == Template::Existing {
+        "Existing folder"
+    } else {
+        format::template_name(template)
+    }
+}
+
+/// Returns the small line under a template's name.
+///
+/// * `template` - the template.
+fn template_detail(template: Template) -> &'static str {
+    match template {
+        Template::Blank => "PHP, Node or Bun",
+        Template::Joomla | Template::WordPress => "latest · PHP",
+        Template::Laravel => "Composer · PHP",
+        Template::NextJs | Template::Nuxt => "Node or Bun",
+        Template::Vite => "React or Vue",
+        Template::Existing => "PHP or Node",
+    }
+}
+
+/// Draws the two-column fields: name, folder, domain, aliases, runtime and ports.
+///
+/// * `ui` - the body.
+/// * `form` - the form.
+/// * `snapshot` - versions and ports.
+/// * `actions` - Browse.
+fn fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actions) {
+    let column = ((ui.available_width() - 16.0) / 2.0).floor();
+    two_columns(
+        ui,
+        column,
+        form,
+        |ui, form| {
+            dialogs::label(ui, "Name");
+            if dialogs::input(ui, "Name", &mut form.name, column, false, "").changed() {
+                form.name_edited = true;
+                form.name = form.name.to_lowercase();
+            }
+        },
+        |ui, form| {
+            dialogs::label(ui, "Folder");
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let browse = PenButton::new("Browse");
+                let browse_width = 72.0;
+                let field = column - browse_width - 6.0;
+                if dialogs::input(ui, "Folder", &mut form.folder, field, true, "").changed() {
+                    form.folder_edited = true;
+                }
+                if ui.add(browse.min_width(browse_width)).clicked() {
+                    actions.browse = true;
+                }
+            });
+        },
+    );
+    ui.add_space(14.0);
+    two_columns(
+        ui,
+        column,
+        form,
+        |ui, form| {
+            dialogs::label(ui, "Domain");
+            if domain_field(ui, &mut form.domain, column).changed() {
+                form.domain_edited = true;
+            }
+        },
+        |ui, form| {
+            dialogs::label(ui, "Aliases");
+            dialogs::input(
+                ui,
+                "Aliases",
+                &mut form.aliases,
+                column,
+                true,
+                "Optional, e.g. j5.localhost",
+            );
+        },
+    );
+    ui.add_space(14.0);
+    two_columns(
+        ui,
+        column,
+        form,
+        |ui, form| runtime_fields(ui, form, snapshot, column),
+        |ui, form| server_fields(ui, form, snapshot, column),
+    );
+}
+
+/// Lays out two equal columns side by side.
+///
+/// * `ui` - the body.
+/// * `width` - the width of each column.
+/// * `form` - the form both columns change.
+/// * `left` - draws the left column.
+/// * `right` - draws the right column.
+fn two_columns(
+    ui: &mut Ui,
+    width: f32,
+    form: &mut Form,
+    left: impl FnOnce(&mut Ui, &mut Form),
+    right: impl FnOnce(&mut Ui, &mut Form),
+) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            left(ui, form)
+        });
+        ui.allocate_ui_with_layout(Vec2::new(width, 0.0), Layout::top_down(Align::Min), |ui| {
+            right(ui, form)
+        });
+    });
+}
+
+/// Draws the domain field with its fixed ".localhost" ending.
+///
+/// * `ui` - the column.
+/// * `domain` - the domain without the ending.
+/// * `width` - the field's width.
+///
+/// Returns the text edit's response.
+fn domain_field(ui: &mut Ui, domain: &mut String, width: f32) -> egui::Response {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FIELD_HEIGHT), Sense::hover());
+    let suffix =
+        ui.painter()
+            .layout_no_wrap(".localhost".to_owned(), theme.mono(12.0), theme.muted);
+    let suffix_width = suffix.size().x + 20.0;
+    let suffix_rect =
+        Rect::from_min_max(Pos2::new(rect.right() - suffix_width, rect.top()), rect.max);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), theme.surface);
+    painter.rect_filled(
+        suffix_rect,
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: 6,
+            se: 6,
+        },
+        theme.paper,
+    );
+    painter.line_segment(
+        [suffix_rect.left_top(), suffix_rect.left_bottom()],
+        Stroke::new(theme.stroke_line, theme.control),
+    );
+    painter.galley(
+        Pos2::new(
+            suffix_rect.left() + 10.0,
+            rect.center().y - suffix.size().y / 2.0,
+        ),
+        suffix,
+        theme.muted,
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(6),
+        Stroke::new(theme.stroke_line, theme.control),
+        StrokeKind::Inside,
+    );
+    let text_rect = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.top() + 1.0),
+        Pos2::new(suffix_rect.left() - 6.0, rect.bottom() - 1.0),
+    );
+    dialogs::edit_in(ui, text_rect, "Domain", domain, true, "")
+}
+
+/// Draws the left part of the runtime row: PHP version, or Runtime and Version.
+///
+/// * `ui` - the left column.
+/// * `form` - the form.
+/// * `snapshot` - the versions.
+/// * `width` - the column's width.
+fn runtime_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) {
+    let needs = needs_php(form.template);
+    if needs == Some(true) {
+        dialogs::label(ui, "PHP version");
+        version_select(
+            ui,
+            "PHP version",
+            snapshot,
+            ComponentKind::Php,
+            &mut form.php,
+            width,
+        );
+        return;
+    }
+    let mut kinds = Vec::new();
+    if needs.is_none() {
+        kinds.push(RuntimeKind::Php);
+    }
+    kinds.push(RuntimeKind::Node);
+    kinds.push(RuntimeKind::Bun);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let segment_width = ui
+            .vertical(|ui| {
+                dialogs::label(ui, "Runtime");
+                let labels: Vec<Segment<'_>> = kinds
+                    .iter()
+                    .map(|kind| {
+                        Segment::new(match kind {
+                            RuntimeKind::Php => "PHP",
+                            RuntimeKind::Node => "Node.js",
+                            RuntimeKind::Bun => "Bun",
+                        })
+                    })
+                    .collect();
+                let mut selected = kinds
+                    .iter()
+                    .position(|kind| *kind == form.runtime)
+                    .unwrap_or(0);
+                if pen::segmented(ui, &mut selected, &labels, FIELD_HEIGHT, 13.0) {
+                    form.runtime = kinds[selected];
+                    form.commands = None;
+                }
+            })
+            .response
+            .rect
+            .width();
+        ui.vertical(|ui| {
+            dialogs::label(ui, "Version");
+            let rest = width - segment_width - 10.0;
+            match form.runtime {
+                RuntimeKind::Php => version_select(
+                    ui,
+                    "PHP version",
+                    snapshot,
+                    ComponentKind::Php,
+                    &mut form.php,
+                    rest,
+                ),
+                RuntimeKind::Node => version_select(
+                    ui,
+                    "Node.js version",
+                    snapshot,
+                    ComponentKind::Node,
+                    &mut form.node,
+                    rest,
+                ),
+                RuntimeKind::Bun => version_select(
+                    ui,
+                    "Bun version",
+                    snapshot,
+                    ComponentKind::Bun,
+                    &mut form.bun,
+                    rest,
+                ),
+            }
+        });
+    });
+}
+
+/// Draws the right part of the runtime row: web server, its version and the backend port,
+/// or the app port (and React | Vue for Vite).
+///
+/// * `ui` - the right column.
+/// * `form` - the form.
+/// * `snapshot` - versions and ports.
+/// * `width` - the column's width.
+fn server_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let mut used = 0.0;
+        if form.runtime == RuntimeKind::Php {
+            used += ui
+                .vertical(|ui| {
+                    dialogs::label(ui, "Web server");
+                    let mut selected = match form.web_server {
+                        WebServerKind::Apache => 0,
+                        WebServerKind::Nginx => 1,
+                    };
+                    let segments = [Segment::new("Apache"), Segment::new("Nginx")];
+                    if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
+                        form.web_server = if selected == 0 {
+                            WebServerKind::Apache
+                        } else {
+                            WebServerKind::Nginx
+                        };
+                        form.server_version = default_server(snapshot, form.web_server);
+                    }
+                })
+                .response
+                .rect
+                .width()
+                + 10.0;
+            ui.vertical(|ui| {
+                dialogs::label(ui, "Version");
+                let kind = match form.web_server {
+                    WebServerKind::Apache => ComponentKind::Apache,
+                    WebServerKind::Nginx => ComponentKind::Nginx,
+                };
+                version_select(
+                    ui,
+                    "Web server version",
+                    snapshot,
+                    kind,
+                    &mut form.server_version,
+                    96.0,
+                );
+            });
+            used += 106.0;
+        } else if form.template == Template::Vite {
+            used += ui
+                .vertical(|ui| {
+                    dialogs::label(ui, "Framework");
+                    let mut selected = match form.vite {
+                        ViteFlavour::React => 0,
+                        ViteFlavour::Vue => 1,
+                    };
+                    let segments = [Segment::new("React"), Segment::new("Vue")];
+                    if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
+                        form.vite = if selected == 0 {
+                            ViteFlavour::React
+                        } else {
+                            ViteFlavour::Vue
+                        };
+                    }
+                })
+                .response
+                .rect
+                .width()
+                + 10.0;
+        }
+        ui.vertical(|ui| {
+            let (label, port) = if form.runtime == RuntimeKind::Php {
+                (
+                    "Backend port",
+                    next_port(snapshot, snapshot.settings.ports.web),
+                )
+            } else {
+                (
+                    "App port",
+                    next_port(snapshot, snapshot.settings.ports.node),
+                )
+            };
+            dialogs::label(ui, label);
+            let hint = match port {
+                Some(port) => format!("Auto ({port})"),
+                None => "Auto".to_owned(),
+            };
+            dialogs::input(ui, label, &mut form.port, width - used, false, &hint);
+        });
+    });
+}
+
+/// Draws a version dropdown: installed versions first, then downloadable ones.
+///
+/// * `ui` - where to draw.
+/// * `name` - what it picks, unique in the dialog.
+/// * `snapshot` - the components.
+/// * `kind` - the component.
+/// * `current` - the picked version, changed on a pick.
+/// * `width` - the dropdown's width.
+fn version_select(
+    ui: &mut Ui,
+    name: &str,
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+    current: &mut String,
+    width: f32,
+) {
+    let (values, labels) = version_choices(snapshot, kind);
+    if values.is_empty() {
+        let mut nothing = 0;
+        form::select_sized(
+            ui,
+            name,
+            &mut nothing,
+            &["Nothing to install".to_owned()],
+            width,
+            FIELD_HEIGHT,
+        );
+        return;
+    }
+    let mut selected = values
+        .iter()
+        .position(|value| value == current)
+        .unwrap_or(0);
+    if form::select_sized(ui, name, &mut selected, &labels, width, FIELD_HEIGHT)
+        && let Some(value) = values.get(selected)
+    {
+        *current = value.clone();
+    }
+}
+
+/// Returns the versions a dropdown offers and their labels: installed ones newest first as
+/// "8.3 (installed)", then the catalog's other releases as "8.2.29 (download)".
+///
+/// * `snapshot` - the components.
+/// * `kind` - the component.
+fn version_choices(snapshot: &Snapshot, kind: ComponentKind) -> (Vec<String>, Vec<String>) {
+    let installed = snapshot.components.installed_versions(kind);
+    let server = matches!(kind, ComponentKind::Apache | ComponentKind::Nginx);
+    let mut values = Vec::new();
+    let mut labels = Vec::new();
+    for version in &installed {
+        let short = format::short_version(version, 2);
+        let same_short = installed
+            .iter()
+            .filter(|other| format::short_version(other, 2) == short)
+            .count();
+        let shown = if same_short > 1 || server {
+            version.clone()
+        } else {
+            short
+        };
+        labels.push(if server {
+            shown
+        } else {
+            format!("{shown} (installed)")
+        });
+        values.push(version.clone());
+    }
+    for release in snapshot.components.releases(kind) {
+        if installed.contains(&release.version) {
+            continue;
+        }
+        labels.push(format!("{} (download)", release.version));
+        values.push(release.version.clone());
+    }
+    (values, labels)
+}
+
+/// Returns the version a new project starts with: the default from Settings, else the
+/// newest installed one, else the newest release in the catalog.
+///
+/// * `snapshot` - settings and components.
+/// * `kind` - the component.
+/// * `setting` - the default from Settings.
+fn default_version(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<String>) -> String {
+    if let Some(version) = setting {
+        return version.clone();
+    }
+    let (values, _) = version_choices(snapshot, kind);
+    values.into_iter().next().unwrap_or_default()
+}
+
+/// Returns the default version of a web server.
+///
+/// * `snapshot` - settings and components.
+/// * `kind` - Apache or Nginx.
+fn default_server(snapshot: &Snapshot, kind: WebServerKind) -> String {
+    let defaults = &snapshot.settings.defaults;
+    match kind {
+        WebServerKind::Apache => default_version(snapshot, ComponentKind::Apache, &defaults.apache),
+        WebServerKind::Nginx => default_version(snapshot, ComponentKind::Nginx, &defaults.nginx),
+    }
+}
+
+/// Returns the port Auto will pick: the first one from the range start that nothing saved
+/// uses. The core checks it again by binding when the project is created.
+///
+/// * `snapshot` - projects, instances and shared services.
+/// * `start` - the first port of the range.
+fn next_port(snapshot: &Snapshot, start: Port) -> Option<Port> {
+    let mut reserved = Vec::new();
+    for view in &snapshot.projects {
+        reserved.extend(view.project.ports());
+    }
+    for view in &snapshot.instances {
+        reserved.push(view.instance.port);
+    }
+    for service in [&snapshot.proxy, &snapshot.mailpit] {
+        reserved.extend(service.port);
+        reserved.extend(service.ui_port);
+    }
+    allocate(start, 1, &reserved, &|_| true).ok()
+}
+
+/// Draws the On start summary line with Edit.
+///
+/// * `ui` - the body.
+/// * `form` - the form.
+/// * `actions` - Edit.
+fn on_start_line(ui: &mut Ui, form: &Form, actions: &mut Actions) {
+    let theme = theme();
+    let commands = form.shown_commands();
+    let js = form.runtime != RuntimeKind::Php;
+    egui::Frame::new()
+        .stroke(Stroke::new(theme.stroke_line, theme.line))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    let edit = PenButton::new("Edit").size(ButtonSize::Small);
+                    if ui
+                        .add(edit)
+                        .accessible_name("Edit on start commands")
+                        .clicked()
+                    {
+                        actions.edit_commands = true;
+                    }
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    pen::text(ui, "On start", theme.body(13.0), theme.ink);
+                    let job = summary(commands.as_ref(), js, ui.available_width() - 4.0);
+                    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+                    ui.label(galley);
+                },
+            );
+        });
+}
+
+/// Returns the On start summary on one line, cut with "…": the install steps and processes,
+/// for example "`composer install` if composer.json exists · no extra processes".
+///
+/// * `commands` - the commands; `None` when they come from the folder.
+/// * `js` - the project runs Node.js or Bun.
+/// * `width` - the room for the line.
+fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
+    let theme = theme();
+    let plain = egui::TextFormat::simple(theme.body(13.0), theme.muted);
+    let code = egui::TextFormat::simple(theme.mono(13.0), theme.ink);
+    let mut job = LayoutJob::default();
+    match commands {
+        None => job.append(
+            "Read from the folder when the project is created",
+            0.0,
+            plain.clone(),
+        ),
+        Some(commands) if js && commands.processes.is_empty() => job.append(
+            "Nothing yet · PenDevo suggests one when package.json appears",
+            0.0,
+            plain.clone(),
+        ),
+        Some(commands) => {
+            for (index, step) in commands.install.iter().enumerate() {
+                if index > 0 {
+                    job.append(", ", 0.0, plain.clone());
+                }
+                let (command, file) = match step {
+                    InstallStep::Composer => ("composer install", "composer.json"),
+                    InstallStep::Node => ("npm install", "package.json"),
+                    InstallStep::Bun => ("bun install", "package.json"),
+                };
+                job.append(command, 0.0, code.clone());
+                job.append(&format!(" if {file} exists"), 0.0, plain.clone());
+            }
+            if !commands.install.is_empty() {
+                job.append(" · ", 0.0, plain.clone());
+            }
+            match commands.processes.split_first() {
+                None => job.append("no extra processes", 0.0, plain.clone()),
+                Some((first, rest)) => {
+                    job.append("runs ", 0.0, plain.clone());
+                    job.append(&first.command, 0.0, code.clone());
+                    if !rest.is_empty() {
+                        job.append(&format!(" and {} more", rest.len()), 0.0, plain.clone());
+                    }
+                }
+            }
+        }
+    }
+    job.wrap.max_width = width.max(10.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    job
+}
+
+/// Draws the Database and Mail boxes of PHP projects.
+///
+/// * `ui` - the body.
+/// * `form` - the form, for the installer's name.
+/// * `snapshot` - Mailpit's port.
+/// * `actions` - a click on the Databases box.
+fn info_boxes(ui: &mut Ui, form: &Form, snapshot: &Snapshot, actions: &mut Actions) {
+    let column = ((ui.available_width() - 12.0) / 2.0).floor();
+    let database_text = match form.template {
+        Template::Joomla | Template::WordPress => format!(
+            ". Create one there and enter its details in the {} installer.",
+            format::template_name(form.template)
+        ),
+        _ => ". Create one there and put its details in the project's settings.".to_owned(),
+    };
+    let mail_port = snapshot
+        .mailpit
+        .port
+        .unwrap_or(snapshot.settings.ports.mailpit_smtp);
+    let mail_text = format!(
+        "PHP mail() goes to the Mailpit service on :{mail_port}. Start Mailpit in Services to read it."
+    );
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        let database = info_box(
+            ui,
+            column,
+            icon::DATABASE,
+            "Database",
+            &[
+                ("Databases are managed on their own in ", Part::Plain),
+                ("Databases", Part::Bold),
+                (database_text.as_str(), Part::Plain),
+            ],
+        );
+        if database.clicked() {
+            actions.open_databases = true;
+        }
+        info_box(
+            ui,
+            column,
+            icon::ENVELOPE,
+            "Mail",
+            &[(mail_text.as_str(), Part::Plain)],
+        );
+    });
+}
+
+/// Draws one info box: an icon, a bold title and a short text.
+///
+/// * `ui` - the row of boxes.
+/// * `width` - the box's width.
+/// * `glyph` - the icon.
+/// * `title` - the title.
+/// * `text` - the text.
+///
+/// Returns the box's response; a click on it can open a page.
+fn info_box(
+    ui: &mut Ui,
+    width: f32,
+    glyph: &str,
+    title: &str,
+    text: &[(&str, Part)],
+) -> egui::Response {
+    let theme = theme();
+    let inner = egui::Frame::new()
+        .fill(theme.paper)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(width - 24.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                pen::text(ui, glyph, theme.body(16.0), theme.primary);
+                ui.vertical(|ui| {
+                    pen::text(ui, title, theme.bold(12.0), theme.ink);
+                    dialogs::paragraph(ui, text, 12.0, theme.ink2, theme.ink2);
+                });
+            });
+        });
+    ui.interact(
+        inner.response.rect,
+        ui.scope_id().with(("info-box", title)),
+        Sense::click(),
+    )
+}
+
+/// Draws the grey note that says what the template does.
+///
+/// * `ui` - the body.
+/// * `form` - the form.
+fn template_note(ui: &mut Ui, form: &Form) {
+    let theme = theme();
+    let domain = format!("{}.localhost", form.domain);
+    let engine = form.engine();
+    let engine_name = format!(
+        "{} {}",
+        format::engine_full_name(engine),
+        format::short_version(form.js_version(), 1)
+    );
+    let (create_one, create_two) = if engine == JsEngine::Bun {
+        ("bun create astro@latest .", "bun create hono@latest .")
+    } else {
+        ("npm create astro@latest .", "npm create hono@latest .")
+    };
+    let intro = format!(
+        "PenDevo creates an empty folder and opens a terminal with {engine_name} on PATH. Run any setup tool there, for example "
+    );
+    let scaffold = scaffold_line(form.template, engine, form.vite).unwrap_or_default();
+    let parts: Vec<(&str, Part)> = match form.template {
+        Template::Blank if form.runtime != RuntimeKind::Php => vec![
+            (intro.as_str(), Part::Plain),
+            (create_one, Part::Code),
+            (" or ", Part::Plain),
+            (create_two, Part::Code),
+            (" The project shows ", Part::Plain),
+            ("Not set up yet", Part::Bold),
+            (" until it has a start command.", Part::Plain),
+        ],
+        Template::Blank => vec![
+            ("PenDevo creates the folder with an ", Part::Plain),
+            ("index.php", Part::Code),
+            (" that shows phpinfo(). Put your code there.", Part::Plain),
+        ],
+        Template::Joomla => vec![
+            (
+                "The latest Joomla full package is downloaded from GitHub. After the project starts, open ",
+                Part::Plain,
+            ),
+            (domain.as_str(), Part::Code),
+            (
+                " to finish the Joomla installer, using a database you create in Databases.",
+                Part::Plain,
+            ),
+        ],
+        Template::WordPress => vec![
+            (
+                "The latest WordPress is downloaded from wordpress.org. After the project starts, open ",
+                Part::Plain,
+            ),
+            (domain.as_str(), Part::Code),
+            (
+                " to finish the WordPress installer, using a database you create in Databases.",
+                Part::Plain,
+            ),
+        ],
+        Template::Laravel => vec![
+            ("PenDevo runs ", Part::Plain),
+            ("composer create-project laravel/laravel .", Part::Code),
+            (
+                " in the empty folder. The first start installs the npm packages and runs Vite.",
+                Part::Plain,
+            ),
+        ],
+        Template::NextJs | Template::Nuxt | Template::Vite => vec![
+            ("PenDevo runs ", Part::Plain),
+            (scaffold.as_str(), Part::Code),
+            (
+                " in the empty folder. The first start installs the packages.",
+                Part::Plain,
+            ),
+        ],
+        Template::Existing => vec![(
+            "PenDevo uses the files already in the folder and changes nothing in them. Its composer.json and package.json fill in the On start commands.",
+            Part::Plain,
+        )],
+    };
+    egui::Frame::new()
+        .fill(theme.subtle)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            dialogs::paragraph(ui, &parts, 12.0, theme.ink2, theme.ink2);
+        });
+}
+
+/// Opens the Windows folder picker and takes the picked folder. For Existing folder an
+/// untouched name follows the folder's name.
+///
+/// * `form` - the form.
+/// * `snapshot` - for the projects folder the picker starts in.
+fn browse(form: &mut Form, snapshot: &Snapshot) {
+    let picked = rfd::FileDialog::new()
+        .set_directory(&snapshot.folders.projects)
+        .pick_folder();
+    let Some(folder) = picked else {
+        return;
+    };
+    form.folder = folder.display().to_string();
+    form.folder_edited = true;
+    if !form.name_edited
+        && let Some(name) = folder.file_name()
+    {
+        form.name = name_from(&name.to_string_lossy());
+    }
+}
+
+/// Turns a folder name into a project name: lowercase, with other characters as "-".
+///
+/// * `text` - the folder name.
+fn name_from(text: &str) -> String {
+    let mut name = String::new();
+    for character in text.to_lowercase().chars() {
+        if character.is_ascii_lowercase() || character.is_ascii_digit() {
+            name.push(character);
+        } else if !name.ends_with('-') {
+            name.push('-');
+        }
+    }
+    name.trim_matches('-').to_owned()
+}
+
+/// Returns the name a template suggests.
+///
+/// * `template` - the template.
+fn suggested_name(template: Template) -> &'static str {
+    match template {
+        Template::Blank => "site",
+        Template::Joomla => "joomla",
+        Template::WordPress => "wordpress",
+        Template::Laravel => "laravel",
+        Template::NextJs => "next-app",
+        Template::Nuxt => "nuxt-app",
+        Template::Vite => "vite-app",
+        Template::Existing => "project",
+    }
+}
+
+/// Returns `base`, or `base-2`, `base-3`… when a project already has that name.
+///
+/// * `snapshot` - the projects.
+/// * `base` - the name to start from.
+fn free_name(snapshot: &Snapshot, base: &str) -> String {
+    let taken = |name: &str| snapshot.projects.iter().any(|view| view.name() == name);
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let mut number = 2;
+    loop {
+        let name = format!("{base}-{number}");
+        if !taken(&name) {
+            return name;
+        }
+        number += 1;
+    }
+}
+
+/// Returns the full domain, or why the typed one is not allowed.
+///
+/// * `typed` - the domain without ".localhost" (a typed ending is accepted too).
+fn full_domain(typed: &str) -> Result<String, String> {
+    let typed = typed.trim().to_lowercase();
+    let name = typed.strip_suffix(".localhost").unwrap_or(&typed);
+    let allowed = !name.is_empty()
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.chars().all(|character| {
+                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
+                })
+        });
+    if !allowed {
+        return Err("The domain may use a-z, 0-9 and -.".to_owned());
+    }
+    Ok(format!("{name}.localhost"))
+}
+
+/// Reads the aliases: separated by commas or spaces, each ending in ".localhost" (added when
+/// missing).
+///
+/// * `typed` - the field's text.
+fn parse_aliases(typed: &str) -> Result<Vec<String>, String> {
+    let mut aliases = Vec::new();
+    for alias in typed.split([',', ' ']) {
+        if alias.trim().is_empty() {
+            continue;
+        }
+        let alias = full_domain(alias)
+            .map_err(|_| format!("The alias {} is not a valid name.", alias.trim()))?;
+        aliases.push(alias);
+    }
+    Ok(aliases)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn domains_get_their_localhost_ending() {
+        assert_eq!(full_domain("Shop").unwrap(), "shop.localhost");
+        assert_eq!(
+            full_domain("api.shop.localhost").unwrap(),
+            "api.shop.localhost"
+        );
+        assert!(full_domain("shop_1").is_err());
+        assert_eq!(
+            parse_aliases("j5, admin.localhost").unwrap(),
+            vec!["j5.localhost".to_owned(), "admin.localhost".to_owned()]
+        );
+    }
+
+    #[test]
+    fn folder_names_become_project_names() {
+        assert_eq!(name_from("My Shop (old)"), "my-shop-old");
+    }
+}

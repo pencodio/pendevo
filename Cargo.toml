@@ -48,6 +48,8 @@ vte = "0.15.0"
 # constants are used.
 egui_extras = { version = "=0.37.0", default-features = false }
 egui-phosphor = "0.14.0"
+# The Windows folder picker for New project → Browse (spec: Stack, UI extras).
+rfd = { version = "=0.18.0", default-features = false }
 egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] }
 
 [workspace.lints.clippy]

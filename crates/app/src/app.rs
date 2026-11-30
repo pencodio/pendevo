@@ -11,6 +11,7 @@ use pendevo_core::api::{CoreHandle, Snapshot};
 use pendevo_core::project::ProjectId;
 
 use crate::ui;
+use crate::ui::dialogs::DialogForms;
 use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
 use crate::ui::theme::theme;
@@ -92,6 +93,8 @@ pub struct UiState {
     pub projects: ProjectsState,
     /// The project page: the draft of unsaved settings and the Logs tab.
     pub project: ProjectPageState,
+    /// The forms of the dialogs.
+    pub dialogs: DialogForms,
 }
 
 impl Default for UiState {
@@ -101,6 +104,7 @@ impl Default for UiState {
             dialog: None,
             projects: ProjectsState::default(),
             project: ProjectPageState::default(),
+            dialogs: DialogForms::default(),
         }
     }
 }
@@ -188,11 +192,14 @@ impl PenDevoApp {
             ],
             theme.line_stroke(),
         );
-        CentralPanel::default()
+        let page = CentralPanel::default()
             .frame(Frame::new().fill(theme.paper))
             .show(ui, |ui| {
                 ui::pages::show(ui, &mut self.state, snapshot, &self.core);
-            });
+            })
+            .response
+            .rect;
+        ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
     }
 }
 

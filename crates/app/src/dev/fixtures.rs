@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    Folders, Hint, InstalledComponent, InstanceView, LogFile, Notice, NoticeLevel, ProcessKind,
-    ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
-    SuggestionView, TerminalProcess, TerminalWindow,
+    FolderInfo, Folders, Hint, InstalledComponent, InstanceView, LogFile, Notice, NoticeLevel,
+    ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning,
+    SharedService, Snapshot, SuggestionView, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
 use pendevo_core::databases::instance::{Engine, Instance};
@@ -19,13 +19,14 @@ use pendevo_core::logs::clean::{Color, Span, Style, StyledLine};
 use pendevo_core::logs::tail::{LogBuffer, LogLine};
 use pendevo_core::ports::Port;
 use pendevo_core::project::{
-    Behaviour, Commands, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
+    Behaviour, Commands, InstallStep, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
     ProcessCommand, Project, ProjectId, RunIn, Runtime, Template, WebServer,
 };
 use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, WebServerKind};
 use pendevo_core::templates::detect::PackageManager;
 
-use crate::app::{Page, ProjectTab, UiState};
+use crate::app::{Dialog, Page, ProjectTab, UiState};
+use crate::ui::dialogs::new_project;
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -79,6 +80,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
         _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
+        "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
         _ => {}
     }
     snapshot
@@ -128,6 +130,57 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "docs-vite" if screen == "1.3g" => docs_vite_terminal(view, &logs, now),
             _ => {}
         }
+    }
+}
+
+/// The components and folder contents behind the dialogs: PHP 8.4 and 8.3, Apache 2.4.71 and
+/// Node.js 24 installed, PHP 8.2 to download; joomla-demo has composer.json and package.json.
+///
+/// * `snapshot` - the snapshot to change.
+fn dialogs(snapshot: &mut Snapshot) {
+    let installed = [
+        (ComponentKind::Php, "8.4.15"),
+        (ComponentKind::Php, "8.3.28"),
+        (ComponentKind::Apache, "2.4.71"),
+        (ComponentKind::Nginx, "1.30.8"),
+        (ComponentKind::Node, "24.11.0"),
+        (ComponentKind::Bun, "1.3.2"),
+    ];
+    snapshot.components.installed = installed
+        .iter()
+        .map(|(kind, version)| InstalledComponent {
+            kind: *kind,
+            version: (*version).to_owned(),
+            size_bytes: 30_000_000,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+        })
+        .collect();
+    snapshot.components.catalog = vec![release(ComponentKind::Php, "8.2.29", "NTS x64", 30, false)];
+    snapshot.settings.defaults.php = Some("8.3.28".to_owned());
+    snapshot.settings.defaults.apache = Some("2.4.71".to_owned());
+    for view in &mut snapshot.projects {
+        if view.name() != "joomla-demo" {
+            continue;
+        }
+        view.folder_info = FolderInfo {
+            exists: true,
+            has_composer_json: true,
+            has_package_json: true,
+            lockfile: Some("package-lock.json".to_owned()),
+            package_manager: Some(PackageManager::Npm),
+            scripts: [
+                ("watch", "node build.mjs --watch"),
+                ("dev", "vite"),
+                ("build", "node build.mjs"),
+                ("lint", "eslint src"),
+            ]
+            .iter()
+            .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
+            .collect(),
+            engines_node: None,
+        };
+        view.project.commands.install = vec![InstallStep::Composer, InstallStep::Node];
     }
 }
 
@@ -602,6 +655,26 @@ pub fn set_up(screen: &str, state: &mut UiState) {
     }
     if screen.starts_with("1.3") {
         set_up_project_page(screen, state);
+    }
+    match screen {
+        "1.4" => {
+            let mut form = new_project::Form::new(Template::Joomla);
+            form.name = "joomla-demo-2".to_owned();
+            form.name_edited = true;
+            state.dialog = Some(Dialog::NewProject);
+            state.dialogs.new_project = Some(form);
+        }
+        "1.4b" => {
+            let mut form = new_project::Form::new(Template::Blank);
+            form.name = "landing".to_owned();
+            form.name_edited = true;
+            form.runtime = new_project::RuntimeKind::Node;
+            state.dialog = Some(Dialog::NewProject);
+            state.dialogs.new_project = Some(form);
+        }
+        "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
+        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
+        _ => {}
     }
     if screen == "1.1f" {
         for name in ["joomla-demo", "shop-api"] {

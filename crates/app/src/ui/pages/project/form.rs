@@ -280,12 +280,33 @@ pub fn select(
     choices: &[String],
     width: f32,
 ) -> bool {
+    select_sized(ui, name, selected, choices, width, 30.0)
+}
+
+/// Draws a dropdown of any height (dialogs use 32 points).
+///
+/// * `ui` - where to draw.
+/// * `name` - what the dropdown picks, unique on the page; also read by screen readers.
+/// * `selected` - the index of the picked choice.
+/// * `choices` - the labels.
+/// * `width` - the dropdown's width.
+/// * `height` - the dropdown's height.
+///
+/// Returns whether the choice changed.
+pub fn select_sized(
+    ui: &mut Ui,
+    name: &str,
+    selected: &mut usize,
+    choices: &[String],
+    width: f32,
+    height: f32,
+) -> bool {
     let theme = theme();
     let before = *selected;
     let text = choices.get(*selected).cloned().unwrap_or_default();
     ui.scope(|ui| {
-        ui.spacing_mut().interact_size.y = 30.0;
-        ui.spacing_mut().button_padding = Vec2::new(8.0, 6.0);
+        ui.spacing_mut().interact_size.y = height;
+        ui.spacing_mut().button_padding = Vec2::new(8.0, (height - 18.0) / 2.0);
         let visuals = ui.visuals_mut();
         for widget in [
             &mut visuals.widgets.inactive,
