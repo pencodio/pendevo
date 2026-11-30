@@ -5,9 +5,13 @@
 #![deny(unsafe_code)]
 
 pub mod catalog;
+pub mod databases;
 pub mod paths;
 pub mod platform;
 pub mod ports;
 pub mod power;
 pub mod process;
+pub mod project;
+pub mod services;
+pub mod settings;
 pub mod sync;

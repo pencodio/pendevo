@@ -22,7 +22,11 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE, HANDLE_FLAG_INHERIT,
-    INVALID_HANDLE_VALUE, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    INVALID_HANDLE_VALUE, LocalFree, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
+};
+use windows_sys::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
@@ -590,6 +594,94 @@ fn to_wide_null(text: &OsStr) -> Vec<u16> {
     wide
 }
 
+/// Encrypts a secret (a database password) with Windows DPAPI for the current user, so only
+/// this Windows account on this machine can read it back.
+///
+/// * `secret` - the bytes to protect.
+///
+/// Returns the encrypted bytes.
+pub fn protect_secret(secret: &[u8]) -> io::Result<Vec<u8>> {
+    let input = blob_for(secret)?;
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // SAFETY: `input` points to `secret`, which outlives the call; the other pointers are null
+    // (optional); on success Windows allocates `output` with LocalAlloc, freed in take_blob.
+    let ok = unsafe {
+        CryptProtectData(
+            &input,
+            null(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_blob(output))
+}
+
+/// Decrypts bytes made by [`protect_secret`] under the same Windows account.
+///
+/// * `protected` - the encrypted bytes.
+///
+/// Returns the original secret.
+pub fn unprotect_secret(protected: &[u8]) -> io::Result<Vec<u8>> {
+    let input = blob_for(protected)?;
+    let mut output = CRYPT_INTEGER_BLOB {
+        cbData: 0,
+        pbData: null_mut(),
+    };
+    // SAFETY: as in protect_secret; the description out pointer is null, so none is returned.
+    let ok = unsafe {
+        CryptUnprotectData(
+            &input,
+            null_mut(),
+            null(),
+            null(),
+            null(),
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(take_blob(output))
+}
+
+/// Describes a byte slice for DPAPI. DPAPI never writes through the input pointer.
+fn blob_for(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
+    let Ok(length) = u32::try_from(bytes.len()) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "secret too large",
+        ));
+    };
+    Ok(CRYPT_INTEGER_BLOB {
+        cbData: length,
+        pbData: bytes.as_ptr().cast_mut(),
+    })
+}
+
+/// Copies a DPAPI output blob into a Vec and frees the Windows allocation.
+fn take_blob(blob: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+    if blob.pbData.is_null() {
+        return Vec::new();
+    }
+    // SAFETY: on success DPAPI returns `cbData` readable bytes at `pbData`.
+    let bytes = unsafe { std::slice::from_raw_parts(blob.pbData, blob.cbData as usize) }.to_vec();
+    // SAFETY: `pbData` was allocated by DPAPI with LocalAlloc and is freed exactly once here.
+    unsafe {
+        LocalFree(blob.pbData.cast());
+    }
+    bytes
+}
+
 /// Builds the full command line: the quoted program followed by its arguments.
 ///
 /// * `program` - the executable path, always quoted as the first token.
@@ -727,6 +819,14 @@ mod tests {
         quote_argument(OsStr::new(text))
             .to_string_lossy()
             .into_owned()
+    }
+
+    #[test]
+    fn a_protected_secret_reads_back_and_is_not_plain_text() {
+        let protected = protect_secret(b"s3cret-password").unwrap();
+        assert!(!protected.windows(6).any(|part| part == b"s3cret"));
+        assert_eq!(unprotect_secret(&protected).unwrap(), b"s3cret-password");
+        assert!(unprotect_secret(b"not dpapi data").is_err());
     }
 
     #[test]

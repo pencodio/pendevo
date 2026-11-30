@@ -1,0 +1,240 @@
+//! The Web proxy: one shared Nginx on 127.0.0.1:80 that sends each `<name>.localhost` to the
+//! project's backend port (spec: "Web proxy and domains"). Files live in `<data>\proxy`:
+//! `nginx.conf`, `sites\<project>.conf`, `html` and `logs`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::ports::Port;
+use crate::project::Project;
+use crate::services::{ConfigError, render, slashed, write_file};
+
+const MAIN_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-proxy.conf");
+const SITE_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-site.conf");
+
+/// The proxy's folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProxyFolders {
+    /// `<data>\proxy`, also the proxy Nginx's prefix (`-p`).
+    pub root: PathBuf,
+}
+
+impl ProxyFolders {
+    /// Returns the proxy folders under `<data>`.
+    ///
+    /// * `data_dir` - `<data>`.
+    pub fn at(data_dir: &Path) -> ProxyFolders {
+        ProxyFolders {
+            root: data_dir.join("proxy"),
+        }
+    }
+
+    pub fn sites(&self) -> PathBuf {
+        self.root.join("sites")
+    }
+
+    pub fn html(&self) -> PathBuf {
+        self.root.join("html")
+    }
+
+    pub fn logs(&self) -> PathBuf {
+        self.root.join("logs")
+    }
+
+    pub fn temp(&self) -> PathBuf {
+        self.root.join("temp")
+    }
+
+    /// The route file of one project.
+    pub fn site_file(&self, project: &str) -> PathBuf {
+        self.sites().join(format!("{project}.conf"))
+    }
+}
+
+/// Generates the proxy's main `nginx.conf`.
+///
+/// * `folders` - the proxy folders.
+/// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
+/// * `port` - the proxy port (80 by default).
+///
+/// Returns the file content.
+pub fn proxy_conf(
+    folders: &ProxyFolders,
+    nginx_dir: &Path,
+    port: Port,
+) -> Result<String, ConfigError> {
+    let mut values: BTreeMap<&str, String> = BTreeMap::new();
+    values.insert("sites_dir", slashed(&folders.sites()));
+    values.insert("pid_file", slashed(&folders.root.join("nginx.pid")));
+    values.insert("error_log", slashed(&folders.logs().join("error.log")));
+    values.insert("access_log", slashed(&folders.logs().join("access.log")));
+    values.insert(
+        "mime_types",
+        slashed(&nginx_dir.join("conf").join("mime.types")),
+    );
+    values.insert("temp_dir", slashed(&folders.temp()));
+    values.insert("port", port.to_string());
+    values.insert("html_dir", slashed(&folders.html()));
+    render("nginx-proxy.conf", MAIN_TEMPLATE, &values)
+}
+
+/// Generates the route file of one project: its domain and aliases to its backend port.
+///
+/// * `folders` - the proxy folders.
+/// * `project` - the project.
+/// * `port` - the proxy port.
+///
+/// Returns the file content.
+pub fn site_conf(
+    folders: &ProxyFolders,
+    project: &Project,
+    port: Port,
+) -> Result<String, ConfigError> {
+    let mut names = vec![project.domain.clone()];
+    names.extend(project.aliases.iter().cloned());
+    let mut values: BTreeMap<&str, String> = BTreeMap::new();
+    values.insert("project", project.name.to_string());
+    values.insert("port", port.to_string());
+    values.insert("server_names", names.join(" "));
+    values.insert("backend_port", project.backend_port().to_string());
+    values.insert("read_timeout", project.proxy_read_timeout_secs.to_string());
+    values.insert("html_dir", slashed(&folders.html()));
+    render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// The page the proxy shows for a stopped project (`error_page 502`).
+const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Project stopped</title></head>\n<body style=\"font-family: sans-serif; margin: 4em auto; max-width: 36em; color: #222\">\n<h1>This project is not running</h1>\n<p>Press <strong>Start</strong> on the project in PenDevo, then reload this page.</p>\n</body></html>\n";
+
+/// Writes every proxy file: `nginx.conf`, one route per project, the built-in pages, and the
+/// `logs` and `temp` folders Nginx needs. Route files of projects that no longer exist are
+/// deleted. The caller runs `nginx -t` and `nginx -s reload` afterwards.
+///
+/// * `folders` - the proxy folders.
+/// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
+/// * `port` - the proxy port.
+/// * `projects` - every project.
+///
+/// Returns nothing on success.
+pub fn write_proxy_files(
+    folders: &ProxyFolders,
+    nginx_dir: &Path,
+    port: Port,
+    projects: &[Project],
+) -> Result<(), ConfigError> {
+    for folder in [
+        folders.sites(),
+        folders.html(),
+        folders.logs(),
+        folders.temp(),
+    ] {
+        if let Err(source) = std::fs::create_dir_all(&folder) {
+            return Err(ConfigError::Write {
+                path: folder,
+                source,
+            });
+        }
+    }
+    write_file(
+        &folders.root.join("nginx.conf"),
+        &proxy_conf(folders, nginx_dir, port)?,
+    )?;
+    let mut wanted = Vec::new();
+    for project in projects {
+        let file = folders.site_file(project.name.as_str());
+        write_file(&file, &site_conf(folders, project, port)?)?;
+        wanted.push(file);
+    }
+    if let Ok(entries) = std::fs::read_dir(folders.sites()) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let is_route = path
+                .extension()
+                .is_some_and(|extension| extension == "conf");
+            if is_route && !wanted.contains(&path) {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+    write_file(&folders.html().join("pendevo-stopped.html"), STOPPED_PAGE)?;
+    let index = folders.html().join("index.html");
+    if !index.exists() {
+        // The page listing every project is written by the running proxy service; this is
+        // the placeholder until then.
+        write_file(
+            &index,
+            "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>PenDevo</title></head><body><h1>PenDevo</h1></body></html>\n",
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::tests::php_project;
+    use crate::project::{JsEngine, JsRuntime, Runtime};
+    use crate::services::tests_support::fixture_paths;
+
+    #[test]
+    fn proxy_conf_snapshot() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::at(paths.data());
+        let nginx_dir = paths.bin().join("nginx").join("1.30.8");
+        insta::assert_snapshot!(
+            "proxy_nginx_conf",
+            proxy_conf(&folders, &nginx_dir, Port(80)).unwrap()
+        );
+    }
+
+    #[test]
+    fn site_conf_snapshots() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::at(paths.data());
+        let mut php = php_project("joomla-demo", 8081, 9104);
+        php.aliases.push("www.joomla-demo.localhost".to_owned());
+        insta::assert_snapshot!(
+            "proxy_site_php",
+            site_conf(&folders, &php, Port(80)).unwrap()
+        );
+
+        let mut node = php_project("shop-next", 1, 2);
+        node.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        node.proxy_read_timeout_secs = 600;
+        insta::assert_snapshot!(
+            "proxy_site_node",
+            site_conf(&folders, &node, Port(8000)).unwrap()
+        );
+        assert_eq!(
+            folders.site_file("shop-next"),
+            paths
+                .data()
+                .join("proxy")
+                .join("sites")
+                .join("shop-next.conf")
+        );
+    }
+
+    #[test]
+    fn write_keeps_routes_in_step_with_the_projects() {
+        let data = std::env::temp_dir().join(format!("pendevo-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        let folders = ProxyFolders::at(&data);
+        std::fs::create_dir_all(folders.sites()).unwrap();
+        std::fs::write(folders.site_file("deleted-project"), "server {}").unwrap();
+        let projects = vec![
+            php_project("shop", 8080, 9100),
+            php_project("blog", 8081, 9104),
+        ];
+        write_proxy_files(&folders, &data.join("bin"), Port(80), &projects).unwrap();
+        assert!(folders.site_file("shop").is_file());
+        assert!(folders.site_file("blog").is_file());
+        assert!(!folders.site_file("deleted-project").exists());
+        assert!(folders.html().join("pendevo-stopped.html").is_file());
+        assert!(folders.temp().is_dir());
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+}

@@ -9,8 +9,8 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 1 | Workspace, `platform::windows` (Job Object, `CreateProcessW` wrapper), `fakesvc` | ✅ Done (2026-11-30) |
 | 2 | Service state machine and supervisor | ✅ Done (2026-11-30) |
 | 3 | Catalog and installer (download, verify SHA-256, unzip) | ✅ Done (2026-11-30) |
-| 4 | Project model, database instances, databases, users, ports, config generation | ⏳ Next |
-| 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | |
+| 4 | Project model, database instances, databases, users, ports, config generation | ✅ Done (2026-11-30) |
+| 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ⏳ Next |
 | 6 | Project templates | |
 | 7 | egui UI (every screen 1.1–4.1) | |
 | 8 | Crash safety and orphan recovery | |
@@ -114,3 +114,76 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
   - Blocking Remove while a project or instance uses the version is milestone 4 (projects do not exist yet).
   - Warnings for OneDrive or long paths in `PENDEVO_HOME` come with the UI (milestone 7).
   - Resuming a partial download is not supported; a failed download starts over.
+
+## Milestone 4: projects, database instances, ports and config generation
+
+**Built**
+- `settings`: `<data>\settings.json` with every field defaulted. The defaults come from screen 4.1: proxy on port 80; ports from 8080, 3000, 9100, 3307, 6380, 1025 and 8025; PHP 512M / 128M / 300 s / UTC; buffer pool 128M. It is written through a temporary file.
+- `project`: `<data>\projects\<name>\project.json`.
+  - `ProjectId` and domain checks: `a-z 0-9 -`, and the domain ends in `.localhost`. Names PenDevo uses itself (`proxy`, `adminer`) and Windows device names are refused.
+  - The runtime is an enum: PHP, with its exact PHP and web server versions, backend port, first php-cgi port and worker count; or Node/Bun, with its exact version and app port.
+  - Also stored: PHP overrides, the Node tab, environment variables, On start commands, proxy timeout, Behaviour and Xdebug.
+  - Functions to load, save and delete a project. Delete keeps the code folder and databases.
+  - Conflict checks for name, domain and ports against other projects and instances. A PHP project reserves its whole php-cgi block (one port per worker).
+  - `projects_using` and `instances_using` give the list for blocking Remove in Components.
+- `ports::allocate`: picks the first free block of N consecutive ports from a range, skipping every reserved port.
+  - `reassign_ports` gives new ports to the roles whose port is busy, or to the roles asked for. Never a port of another project, nor the project's own old ones.
+- `databases`:
+  - `instance`: `<data>\instances.json`, data folder `<data>\data\<instance>`, name suggestion `mysql-8.4`. Switching to another release series is refused once the instance holds data.
+  - `secret`: generated passwords (20 letters and digits, from `getrandom`). Passwords are stored DPAPI-encrypted as hex; `protect_secret` and `unprotect_secret` live in `platform::windows`.
+  - `admin`: builds every SQL statement from checked names:
+    - CREATE and DROP DATABASE.
+    - CREATE USER for `127.0.0.1` and `localhost`, with GRANT and REVOKE as the difference between old and new access.
+    - Reset password, delete user, set root password.
+    - The `--init-file` that creates `pendevo_admin`, and the one-time root recovery file.
+    - Copy URL and Copy .env text.
+- `services` (config only; the processes come in milestone 5):
+  - A `{{placeholder}}` renderer that fails on any missing value.
+  - `EffectivePhp`: project overrides on top of the Settings defaults. `post_max_size` is never below `upload_max_filesize`. The web server's upload limit follows it, and the FastCGI timeout follows `max_execution_time`.
+  - `php.ini`:
+    - Only extensions whose DLL exists are enabled, including `gd2` on PHP 7.4 and no OPcache DLL on 8.5+.
+    - CA bundle for curl and openssl, `mail()` to Mailpit.
+    - Xdebug lines when on. `php.override.ini` is appended last.
+  - `httpd.conf`:
+    - Only modules that exist are loaded. Own `PidFile`. Logs go through `rotatelogs.exe`.
+    - `LimitRequestBody` and `ProxyTimeout` are kept in step with PHP.
+    - `IncludeOptional apache.override.conf`.
+  - Project `nginx.conf`:
+    - Own pid file and every `*_temp_path` under `etc\<project>`.
+    - `try_files` to `index.php` for Joomla, WordPress and Laravel. `client_max_body_size` and `fastcgi_read_timeout` are kept in step.
+    - Includes `nginx.override.conf`.
+  - `my.ini`: `bind-address=127.0.0.1`, `mysqlx=OFF`, `performance_schema=OFF`, small buffer pool, optional `sql_mode`, no binary log.
+  - Web proxy:
+    - `nginx.conf`: one worker, `worker_shutdown_timeout 10m`, the `$connection_upgrade` map, a default server and `include sites/*.conf`.
+    - One route file per project: `Host $host`, X-Forwarded headers, WebSocket upgrade, `client_max_body_size 0`, `proxy_read_timeout`, and a 502 page.
+    - `write_proxy_files` also deletes routes of projects that no longer exist.
+  - `write_php_project` and `write_my_ini` write the files. They create the folders Nginx and PHP need, and create empty override files once; those files are never rewritten.
+
+**Done when**
+- ✅ Snapshot tests (`insta`) for `httpd.conf`, `nginx.conf`, `php.ini` and `my.ini`, one per version in the catalog: 8 PHP, 1 Apache, 3 Nginx and 2 MySQL. Also snapshots for the proxy config and its routes, and for `php.ini` with overrides, Xdebug and an override file.
+- ✅ Port reassign works: `reassign_replaces_only_busy_ports`, `reassign_moves_a_fastcgi_block_when_one_worker_port_is_busy`, `forced_reassign_of_a_node_project`.
+- Extra check, beyond the spec: `the_servers_accept_the_generated_config` (ignored by default; it downloads the components once into `target\tmp\real-config`). The real servers accept the generated files:
+  - `httpd -t` prints "Syntax OK".
+  - `nginx -t` passes for a project and for the Web proxy.
+  - `php -m` loads curl, openssl, mbstring, pdo_mysql and OPcache without a warning, and `curl.cainfo` points at `cacert.pem`.
+  - `php-cgi -v` runs.
+  - `mysqld --validate-config` passes.
+
+**Tests:** 109 unit tests in `pendevo-core` (18 config snapshots), 11 installer, 13 supervisor and 12 process tests, 1 forbidden-API check; 3 ignored tests that use the network.
+
+**Wrong or unclear in the spec**
+- The spec gives two log size limits: "about 50 MB" (Service-specific rules) and a default of 20 MB (Log pipeline); the design 4.1 shows 50 MB. The default is 20 MB, from the more specific Log pipeline text.
+- The spec does not say where database instances are stored. They are in `<data>\instances.json` (one new file; no new folder).
+- MySQL 8.4 deprecates wildcard characters in GRANT database names. PenDevo still needs them twice:
+  - "All databases, including new ones" is granted on `\`%\`.*`, which is the only way to cover future databases without global admin rights.
+  - In real names, `_` is escaped (`shop\_db`) so a grant matches only that database.
+  - Both need a fresh check when a MySQL 9.x series is added.
+- Typed database passwords cannot contain a backslash, because its meaning in a SQL string depends on `sql_mode`. Generated passwords are letters and digits only.
+- DPAPI ties stored passwords to the Windows account. A data folder copied to another machine (the spec calls it portable) keeps the databases, but PenDevo has to ask for those passwords again.
+- `php.override.ini` is "loaded last" by appending its content at the end of the generated `php.ini`. PHP has no include directive, and a scan folder would load `php.ini` twice.
+- The proxy sends `Host $host` as the spec says. With a proxy port other than 80, `$host` drops the port, so WordPress would build URLs without it; `$http_host` would keep it. To decide when the proxy port setting is built (milestone 7).
+- Apache's `rotatelogs.exe` uses `-n 3`, so the rotated files are named `apache-error.log.1` and `.2`, not `apache-error.1.log` as the log pipeline text says for other logs.
+- Not done in this milestone, on purpose:
+  - Running the SQL through the instance's `mysql` client as `pendevo_admin`, MySQL first start and root recovery restarts: milestone 5 (they need a running MySQL).
+  - The php-cgi worker fallback (N separate processes behind an Nginx `upstream` or Apache balancer): milestone 5 decides whether it is needed. The ports are already reserved as a block.
+  - Redis and Mailpit config: milestone 5.

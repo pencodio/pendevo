@@ -1,0 +1,305 @@
+//! Database instances (spec: "Instances", screens 2.1 and 2.2), stored in
+//! `<data>\instances.json`.
+//!
+//! An instance has a name, an engine, an exact version, its own port and data folder. Its
+//! MySQL data folder belongs to one release series (8.4, 8.0): a patch upgrade keeps the
+//! data, a series change needs a new instance.
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::catalog::ComponentKind;
+use crate::databases::admin::Access;
+use crate::databases::secret::Secret;
+use crate::ports::{NoFreePort, Port, allocate};
+use crate::project::Reservation;
+use crate::settings::{PortRanges, SettingsError, read_json, write_json};
+
+/// Name of the instance list in `<data>`.
+pub const INSTANCES_FILE: &str = "instances.json";
+
+/// A database engine. MariaDB, PostgreSQL and MongoDB come after the MVP.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Engine {
+    Mysql,
+    Redis,
+}
+
+impl Engine {
+    /// Returns the component that provides this engine.
+    pub fn component(self) -> ComponentKind {
+        match self {
+            Engine::Mysql => ComponentKind::Mysql,
+            Engine::Redis => ComponentKind::Redis,
+        }
+    }
+}
+
+/// A user PenDevo created on a MySQL instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbUser {
+    pub name: String,
+    pub password: Secret,
+    pub access: Access,
+}
+
+/// One database instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Instance {
+    /// Also the folder name under `data`, `logs` and `backups`.
+    pub name: String,
+    pub engine: Engine,
+    /// Exact version, run from `bin\<engine>\<version>`.
+    pub version: String,
+    pub port: Port,
+    #[serde(default)]
+    pub start_on_open: bool,
+    /// Set after the first start created the data folder and `pendevo_admin`.
+    #[serde(default)]
+    pub initialized: bool,
+    /// The password of `pendevo_admin` (MySQL only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub admin_password: Option<Secret>,
+    /// Root's password when the user set one in PenDevo; `None` means empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_password: Option<Secret>,
+    #[serde(default)]
+    pub users: Vec<DbUser>,
+}
+
+impl Instance {
+    /// Returns `<data>\data\<instance>`.
+    ///
+    /// * `data_dir` - `<data>`.
+    pub fn data_folder(&self, data_dir: &Path) -> PathBuf {
+        data_dir.join("data").join(&self.name)
+    }
+
+    /// Returns what this instance reserves, for conflict checks with projects.
+    pub fn reservation(&self) -> Reservation {
+        Reservation {
+            owner: format!("instance {}", self.name),
+            name: Some(self.name.clone()),
+            domains: Vec::new(),
+            ports: vec![self.port],
+        }
+    }
+
+    /// Checks whether the instance may switch to another version of its engine. MySQL keeps
+    /// its data only within one release series.
+    ///
+    /// * `new_version` - the version to switch to.
+    ///
+    /// Returns a message for the user when the switch is not allowed.
+    pub fn can_switch_to(&self, new_version: &str) -> Result<(), String> {
+        match self.engine {
+            Engine::Mysql => {
+                if self.initialized && series(&self.version) != series(new_version) {
+                    return Err(format!(
+                        "{} holds MySQL {} data. A different series ({}) cannot open it; add a new instance instead.",
+                        self.name,
+                        series(&self.version),
+                        series(new_version)
+                    ));
+                }
+                Ok(())
+            }
+            Engine::Redis => Ok(()),
+        }
+    }
+}
+
+/// Returns the release series of a version: "8.4.13" gives "8.4".
+///
+/// * `version` - an exact version.
+pub fn series(version: &str) -> String {
+    let parts: Vec<&str> = version.split('.').collect();
+    if parts.len() >= 2 {
+        format!("{}.{}", parts[0], parts[1])
+    } else {
+        version.to_owned()
+    }
+}
+
+/// Suggests a name for a new instance: "mysql-8.4", then "mysql-8.4-2" and so on.
+///
+/// * `engine` - the engine.
+/// * `version` - the exact version.
+/// * `taken` - names already used by instances and projects.
+pub fn suggest_name(engine: Engine, version: &str, taken: &[String]) -> String {
+    let base = match engine {
+        Engine::Mysql => format!("mysql-{}", series(version)),
+        Engine::Redis => format!("redis-{}", version.split('.').next().unwrap_or("0")),
+    };
+    if !taken.contains(&base) {
+        return base;
+    }
+    let mut number = 2;
+    loop {
+        let candidate = format!("{base}-{number}");
+        if !taken.contains(&candidate) {
+            return candidate;
+        }
+        number += 1;
+    }
+}
+
+/// Checks an instance name. Like a project name, but dots are allowed ("mysql-8.4").
+///
+/// * `name` - the name to check.
+pub fn validate_instance_name(name: &str) -> Result<(), String> {
+    let without_dots = name.replace('.', "-");
+    crate::project::validate_name(&without_dots)?;
+    if name.contains("..") || name.starts_with('.') || name.ends_with('.') {
+        return Err("Dots must sit between other characters.".to_owned());
+    }
+    Ok(())
+}
+
+/// Picks the port of a new instance.
+///
+/// * `engine` - MySQL starts at Settings' MySQL port, Redis at the Redis port.
+/// * `ranges` - the port ranges.
+/// * `reserved` - every port saved anywhere.
+/// * `is_free` - the bind check.
+pub fn new_instance_port(
+    engine: Engine,
+    ranges: &PortRanges,
+    reserved: &[Port],
+    is_free: &dyn Fn(Port) -> bool,
+) -> Result<Port, NoFreePort> {
+    let start = match engine {
+        Engine::Mysql => ranges.mysql,
+        Engine::Redis => ranges.redis,
+    };
+    allocate(start, 1, reserved, is_free)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct InstancesFile {
+    #[serde(default)]
+    schema: u32,
+    #[serde(default)]
+    instances: Vec<Instance>,
+}
+
+/// Loads `<data>\instances.json`; no file means no instances.
+///
+/// * `data_dir` - `<data>`.
+pub fn load_instances(data_dir: &Path) -> Result<Vec<Instance>, SettingsError> {
+    match read_json::<InstancesFile>(&data_dir.join(INSTANCES_FILE))? {
+        Some(file) => Ok(file.instances),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// Saves the instance list.
+///
+/// * `data_dir` - `<data>`.
+/// * `instances` - every instance.
+pub fn save_instances(data_dir: &Path, instances: &[Instance]) -> Result<(), SettingsError> {
+    let file = InstancesFile {
+        schema: 1,
+        instances: instances.to_vec(),
+    };
+    write_json(&data_dir.join(INSTANCES_FILE), &file)
+}
+
+/// Returns the instances that run a component version, for blocking Remove in Components.
+///
+/// * `instances` - every instance.
+/// * `kind` - the component.
+/// * `version` - the version about to be removed.
+pub fn instances_using(instances: &[Instance], kind: ComponentKind, version: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for instance in instances {
+        if instance.engine.component() == kind && instance.version == version {
+            names.push(instance.name.clone());
+        }
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mysql(name: &str, version: &str, port: u16) -> Instance {
+        Instance {
+            name: name.to_owned(),
+            engine: Engine::Mysql,
+            version: version.to_owned(),
+            port: Port(port),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn series_and_names() {
+        assert_eq!(series("8.4.13"), "8.4");
+        assert_eq!(suggest_name(Engine::Mysql, "8.4.13", &[]), "mysql-8.4");
+        let taken = vec!["mysql-8.4".to_owned(), "mysql-8.4-2".to_owned()];
+        assert_eq!(suggest_name(Engine::Mysql, "8.4.13", &taken), "mysql-8.4-3");
+        assert_eq!(suggest_name(Engine::Redis, "8.12.0", &[]), "redis-8");
+        assert!(validate_instance_name("mysql-8.4").is_ok());
+        for bad in ["mysql..8", ".mysql", "MySQL", "proxy", "a/b"] {
+            assert!(validate_instance_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_mysql_instance_keeps_its_series() {
+        let instance = mysql("mysql-8.4", "8.4.13", 3307);
+        assert!(instance.can_switch_to("8.4.14").is_ok());
+        let error = instance.can_switch_to("8.0.46").unwrap_err();
+        assert!(error.contains("new instance"), "{error}");
+        let mut fresh = instance.clone();
+        fresh.initialized = false;
+        assert!(
+            fresh.can_switch_to("8.0.46").is_ok(),
+            "no data yet, so any version is fine"
+        );
+    }
+
+    #[test]
+    fn instance_ports_skip_reserved_ones() {
+        let ranges = PortRanges::default();
+        let port = new_instance_port(Engine::Mysql, &ranges, &[Port(3307)], &|_| true).unwrap();
+        assert_eq!(port, Port(3308));
+        assert_eq!(
+            new_instance_port(Engine::Redis, &ranges, &[], &|_| true).unwrap(),
+            Port(6380)
+        );
+    }
+
+    #[test]
+    fn instances_round_trip_and_block_removal() {
+        let data = std::env::temp_dir().join(format!("pendevo-instances-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(load_instances(&data).unwrap().is_empty());
+        let mut instance = mysql("mysql-8.4", "8.4.13", 3307);
+        instance.users.push(DbUser {
+            name: "shop".to_owned(),
+            password: serde_json::from_str("\"00ff\"").unwrap(),
+            access: Access::Databases(vec!["shop".to_owned()]),
+        });
+        let instances = vec![instance, mysql("mysql-8.0", "8.0.46", 3308)];
+        save_instances(&data, &instances).unwrap();
+        assert_eq!(load_instances(&data).unwrap(), instances);
+        assert_eq!(
+            instances_using(&instances, ComponentKind::Mysql, "8.0.46"),
+            vec!["mysql-8.0"]
+        );
+        assert_eq!(
+            instances[0].data_folder(&data),
+            data.join("data").join("mysql-8.4")
+        );
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+}
