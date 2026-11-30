@@ -1,0 +1,639 @@
+//! The engine (spec: "Architecture principles"): one command thread owns every project,
+//! database instance and shared service. Slow work (starting, stopping, downloads) runs on
+//! worker threads that report back over a channel, and after each change the command thread
+//! publishes a new [`Snapshot`] for the UI.
+//!
+//! Start it with [`start`]; the returned [`CoreHandle`] is the UI's only way in.
+
+mod components;
+mod instances;
+mod open;
+mod projects;
+mod shared;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::api::{
+    Closing, Command, CoreHandle, Folders, LogFile, Notice, NoticeLevel, Snapshot, TaskState,
+};
+use crate::catalog::Catalog;
+use crate::catalog::download::Downloader;
+use crate::databases::instance::load_instances;
+use crate::logs::rotate::{KEEP_OLD_FILES, LogWatcher, rotated_path};
+use crate::logs::tail::{LogTail, StartAt};
+use crate::paths::Paths;
+use crate::power::{Clock, SleepAwareClock};
+use crate::project::{self, ProjectId};
+use crate::settings::{Settings, read_json, write_json};
+use crate::sync::lock;
+
+use components::TaskEntry;
+use instances::InstanceEntry;
+use projects::ProjectEntry;
+use shared::{MailpitEntry, ProxyEntry};
+
+/// Asks the UI to draw again; called after each published snapshot.
+pub type Repaint = Arc<dyn Fn() + Send + Sync>;
+
+/// How long the command thread waits for a command before it looks at the services again.
+const TICK: Duration = Duration::from_millis(200);
+
+/// A snapshot is rebuilt at least this often, for log sizes and the dev server's URL.
+const FULL_REFRESH: Duration = Duration::from_secs(2);
+
+/// Toasts kept in the snapshot.
+const MAX_NOTICES: usize = 50;
+
+/// How long a finished task stays in the snapshot, so the UI can show its result.
+const TASK_KEEP: Duration = Duration::from_secs(8);
+
+/// Spec: "On P`_APMRESUMEAUTOMATIC: wait a 10-second grace period".
+const RESUME_GRACE: Duration = Duration::from_secs(10);
+
+/// Projects that were running, for Settings → "Restart projects that were running".
+const RUNNING_FILE: &str = "running.json";
+
+/// What a worker thread reports to the command thread.
+#[derive(Debug)]
+enum Event {
+    ProjectProgress {
+        name: ProjectId,
+        step: crate::runtime::project::StartStep,
+    },
+    ProjectStarted {
+        name: ProjectId,
+        result: Result<crate::runtime::project::StartOutcome, projects::StartFailure>,
+    },
+    ProjectStopped {
+        name: ProjectId,
+        then_start: bool,
+    },
+    InstanceDone {
+        name: String,
+        result: Result<(), String>,
+        /// The instance after a MySQL start, which may have initialized it.
+        updated: Option<crate::databases::instance::Instance>,
+    },
+    ProxyDone {
+        result: Result<(), String>,
+    },
+    ProxyReloaded {
+        result: Result<(), String>,
+    },
+    MailpitDone {
+        result: Result<(), String>,
+    },
+    TaskProgress {
+        id: u64,
+        step: String,
+        done: u64,
+        total: Option<u64>,
+    },
+    TaskFinished {
+        id: u64,
+        state: TaskState,
+    },
+    CatalogRefreshed {
+        id: u64,
+        report: crate::catalog::refresh::RefreshReport,
+        checked_at: u64,
+    },
+    ClosingProgress {
+        finished: String,
+    },
+    ClosingDone,
+}
+
+/// Starts the engine on its own thread and returns the UI's handle.
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+///
+/// Returns the handle, or the error when the thread could not be started.
+pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
+    let (sender, receiver) = mpsc::channel();
+    let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+    let mut core = Core::load(paths, Arc::clone(&slot), repaint);
+    core.publish();
+    std::thread::Builder::new()
+        .name("pendevo-engine".to_owned())
+        .spawn(move || core.run(&receiver))?;
+    Ok(CoreHandle::new(sender, slot))
+}
+
+/// Returns the time in milliseconds since 1970.
+fn now_ms() -> u64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_millis() as u64,
+        Err(_) => 0,
+    }
+}
+
+/// Turns the result of a service start into what the UI reports: a start that ended in a
+/// crash is a failure too.
+///
+/// * `result` - what the start returned.
+///
+/// Returns the reason when the service is not running.
+fn service_result<E: std::fmt::Display>(
+    result: Result<crate::process::supervisor::ServiceStatus, E>,
+) -> Result<(), String> {
+    match result {
+        Ok(status) => match status.state {
+            crate::process::state::ServiceState::Crashed { reason, .. } => Err(reason.to_string()),
+            _ => Ok(()),
+        },
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Returns the size of a folder and everything in it, in bytes.
+///
+/// * `folder` - the folder.
+fn folder_size(folder: &Path) -> u64 {
+    let mut total = 0;
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return 0;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            total += folder_size(&entry.path());
+        } else if let Ok(metadata) = entry.metadata() {
+            total += metadata.len();
+        }
+    }
+    total
+}
+
+/// Everything the engine owns. Only the command thread touches it.
+struct Core {
+    paths: Paths,
+    slot: Arc<RwLock<Arc<Snapshot>>>,
+    repaint: Repaint,
+    clock: Arc<SleepAwareClock>,
+    events: Sender<Event>,
+    events_in: Receiver<Event>,
+    downloader: Downloader,
+    settings: Settings,
+    projects: Vec<ProjectEntry>,
+    instances: Vec<InstanceEntry>,
+    proxy: ProxyEntry,
+    mailpit: MailpitEntry,
+    catalog: Catalog,
+    installed: Vec<crate::api::InstalledComponent>,
+    refreshing: bool,
+    /// Instances added before their version was installed; started once the install ends.
+    waiting_for_install: Vec<String>,
+    tasks: Vec<TaskEntry>,
+    next_id: u64,
+    notices: Vec<Notice>,
+    tails: HashMap<PathBuf, LogTail>,
+    log_watcher: LogWatcher,
+    closing: Option<Closing>,
+    version: u64,
+    /// Something changed that the service states do not show; publish on the next tick.
+    dirty: bool,
+    last_signature: String,
+    last_full: Instant,
+}
+
+impl Core {
+    /// Reads settings, projects, instances and the catalog from `<data>`. Problems become
+    /// notices; nothing is started here.
+    ///
+    /// * `paths` - the app folders.
+    /// * `slot` - where snapshots are published.
+    /// * `repaint` - asks the UI to draw again.
+    fn load(paths: Paths, slot: Arc<RwLock<Arc<Snapshot>>>, repaint: Repaint) -> Core {
+        let (events, events_in) = mpsc::channel();
+        let mut problems: Vec<String> = Vec::new();
+        if let Err(error) = paths.create_folders() {
+            problems.push(error.to_string());
+        }
+        let settings = match Settings::load(paths.data()) {
+            Ok(settings) => settings,
+            Err(error) => {
+                problems.push(format!("{error} PenDevo uses the default settings."));
+                Settings::default()
+            }
+        };
+        let (loaded, broken) = project::load_all(paths.data());
+        for file in broken {
+            problems.push(format!("{}: {}", file.path.display(), file.message));
+        }
+        let instances = match load_instances(paths.data()) {
+            Ok(list) => list,
+            Err(error) => {
+                problems.push(error.to_string());
+                Vec::new()
+            }
+        };
+        let catalog = match Catalog::load(paths.data()) {
+            Ok(catalog) => catalog,
+            Err(error) => {
+                problems.push(error.to_string());
+                Catalog::built_in().unwrap_or_default()
+            }
+        };
+        let clock = Arc::new(SleepAwareClock::new());
+        let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
+        let mut core = Core {
+            proxy: ProxyEntry::new(),
+            mailpit: MailpitEntry::new(),
+            instances: Vec::new(),
+            projects: Vec::new(),
+            paths,
+            slot,
+            repaint,
+            clock,
+            events,
+            events_in,
+            downloader: Downloader::new(),
+            settings,
+            catalog,
+            installed: Vec::new(),
+            refreshing: false,
+            waiting_for_install: Vec::new(),
+            tasks: Vec::new(),
+            next_id: 1,
+            notices: Vec::new(),
+            tails: HashMap::new(),
+            log_watcher: LogWatcher::start(limit),
+            closing: None,
+            version: 0,
+            dirty: true,
+            last_signature: String::new(),
+            last_full: Instant::now(),
+        };
+        for project in loaded {
+            core.projects.push(ProjectEntry::new(project));
+        }
+        for instance in instances {
+            let entry = InstanceEntry::new(instance, &core.paths, core.clock());
+            core.instances.push(entry);
+        }
+        for index in 0..core.projects.len() {
+            core.projects[index].read_folder();
+        }
+        core.rescan_installed();
+        for problem in problems {
+            core.notify(NoticeLevel::Error, problem);
+        }
+        core
+    }
+
+    /// Returns the clock services use for their timeouts.
+    fn clock(&self) -> Arc<dyn Clock> {
+        Arc::clone(&self.clock) as Arc<dyn Clock>
+    }
+
+    /// The command thread: handles commands and worker reports, and publishes snapshots.
+    ///
+    /// * `commands` - the UI's commands.
+    fn run(mut self, commands: &Receiver<Command>) {
+        self.start_on_open();
+        loop {
+            match commands.recv_timeout(TICK) {
+                Ok(command) => {
+                    self.handle(command);
+                    self.dirty = true;
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    // The window is gone without a proper close: stop everything here.
+                    self.stop_everything_now();
+                    return;
+                }
+            }
+            while let Ok(event) = self.events_in.try_recv() {
+                self.on_event(event);
+                self.dirty = true;
+            }
+            self.forget_old_tasks();
+            self.publish_if_changed();
+        }
+    }
+
+    /// Carries out one command from the UI.
+    ///
+    /// * `command` - what to do.
+    fn handle(&mut self, command: Command) {
+        if self.closing.is_some() {
+            return;
+        }
+        match command {
+            Command::StartProject(name) => self.start_project(&name),
+            Command::StopProject(name) => self.stop_project(&name, false),
+            Command::RestartProject(name) => self.restart_project(&name),
+            Command::RestartProcess { project, process } => {
+                self.restart_process(&project, &process);
+            }
+            Command::StartInstance(name) => self.start_instance(&name),
+            Command::StopInstance(name) => self.stop_instance(&name),
+            Command::RestartInstance(name) => self.restart_instance(&name),
+            Command::AddInstance {
+                engine,
+                name,
+                version,
+                port,
+                start_on_open,
+            } => self.add_instance(engine, &name, &version, port, start_on_open),
+            Command::SetInstanceStartOnOpen { instance, on } => {
+                self.set_instance_start_on_open(&instance, on);
+            }
+            Command::StartProxy => self.start_proxy(),
+            Command::StopProxy => self.stop_proxy(),
+            Command::ReloadProxy => self.reload_proxy(),
+            Command::StartMailpit => self.start_mailpit(),
+            Command::StopMailpit => self.stop_mailpit(),
+            Command::RestartMailpit => self.restart_mailpit(),
+            Command::SetSharedStartOnOpen { mailpit, on } => {
+                let mut settings = self.settings.clone();
+                if mailpit {
+                    settings.mailpit_start_on_open = on;
+                } else {
+                    settings.proxy.start_on_open = on;
+                }
+                self.save_settings(settings);
+            }
+            Command::Install { kind, version } => self.install(kind, &version),
+            Command::CancelTask(id) => self.cancel_task(id),
+            Command::RemoveComponent { kind, version } => self.remove_component(kind, &version),
+            Command::RefreshCatalog => self.refresh_catalog(),
+            Command::SaveSettings(settings) => self.save_settings(*settings),
+            Command::Open(target) => self.open(target),
+            Command::ClearLog(buffer) => lock(&buffer).clear(),
+            Command::WindowFocused => {
+                for entry in &mut self.projects {
+                    entry.read_folder();
+                }
+            }
+            Command::PowerSuspend => self.clock.suspend(),
+            Command::PowerResume => {
+                let clock = Arc::clone(&self.clock);
+                std::thread::spawn(move || {
+                    std::thread::sleep(RESUME_GRACE);
+                    clock.resume();
+                });
+            }
+            Command::StopAllForExit => self.stop_all_for_exit(),
+            other => self.not_built_yet(&other),
+        }
+    }
+
+    /// Tells the user that a command has no engine support yet (spec milestone 7, step 7.7b
+    /// to 7.7d), instead of ignoring the click.
+    ///
+    /// * `command` - the command.
+    fn not_built_yet(&mut self, command: &Command) {
+        let text = format!("{command:?}");
+        let name = text
+            .split(|character: char| !character.is_alphanumeric())
+            .next()
+            .unwrap_or("This action")
+            .to_owned();
+        self.notify(
+            NoticeLevel::Warning,
+            format!("{name} is not available in this build yet."),
+        );
+    }
+
+    /// Applies a worker's report.
+    ///
+    /// * `event` - the report.
+    fn on_event(&mut self, event: Event) {
+        match event {
+            Event::ProjectProgress { name, step } => self.on_project_progress(&name, step),
+            Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
+            Event::ProjectStopped { name, then_start } => {
+                self.on_project_stopped(&name, then_start);
+            }
+            Event::InstanceDone {
+                name,
+                result,
+                updated,
+            } => self.on_instance_done(&name, result, updated),
+            Event::ProxyDone { result } => self.on_proxy_done(result),
+            Event::ProxyReloaded { result } => self.on_proxy_reloaded(result),
+            Event::MailpitDone { result } => self.on_mailpit_done(result),
+            Event::TaskProgress {
+                id,
+                step,
+                done,
+                total,
+            } => self.on_task_progress(id, step, done, total),
+            Event::TaskFinished { id, state } => self.on_task_finished(id, state),
+            Event::CatalogRefreshed {
+                id,
+                report,
+                checked_at,
+            } => self.on_catalog_refreshed(id, report, checked_at),
+            Event::ClosingProgress { finished } => {
+                if let Some(closing) = &mut self.closing {
+                    closing.waiting_for.retain(|name| name != &finished);
+                }
+            }
+            Event::ClosingDone => {
+                if let Some(closing) = &mut self.closing {
+                    closing.waiting_for.clear();
+                    closing.done = true;
+                }
+            }
+        }
+    }
+
+    /// Adds a toast message.
+    ///
+    /// * `level` - how it is shown.
+    /// * `text` - the message.
+    fn notify(&mut self, level: NoticeLevel, text: String) {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.notices.push(Notice {
+            id,
+            level,
+            text,
+            at_ms: now_ms(),
+        });
+        if self.notices.len() > MAX_NOTICES {
+            let extra = self.notices.len() - MAX_NOTICES;
+            self.notices.drain(0..extra);
+        }
+        self.dirty = true;
+    }
+
+    /// Saves new settings and applies what changes at once (the log size limit).
+    ///
+    /// * `settings` - the new settings.
+    fn save_settings(&mut self, settings: Settings) {
+        if let Err(error) = settings.save(self.paths.data()) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.log_watcher
+            .set_limit(u64::from(settings.max_log_size_mb) * 1024 * 1024);
+        self.settings = settings;
+    }
+
+    /// Returns a log file for the snapshot, following the file from now on.
+    ///
+    /// * `path` - the log file.
+    /// * `label` - the tab label.
+    fn log_file(&mut self, path: &Path, label: &str) -> LogFile {
+        let tail = self
+            .tails
+            .entry(path.to_path_buf())
+            .or_insert_with(|| LogTail::start(path, label, StartAt::RecentLines));
+        let buffer = tail.buffer();
+        let size = std::fs::metadata(path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        let mut rotated = Vec::new();
+        for number in 1..=KEEP_OLD_FILES {
+            let old = rotated_path(path, number);
+            if old.is_file() {
+                rotated.push(old);
+            }
+        }
+        LogFile {
+            label: label.to_owned(),
+            path: path.to_path_buf(),
+            size,
+            rotated,
+            buffer,
+        }
+    }
+
+    /// Starts what Settings and each project or instance ask to start when PenDevo opens.
+    fn start_on_open(&mut self) {
+        let mut names = Vec::new();
+        for entry in &self.instances {
+            if entry.instance.start_on_open {
+                names.push(entry.instance.name.clone());
+            }
+        }
+        for name in names {
+            self.start_instance(&name);
+        }
+        if self.settings.proxy.start_on_open && self.proxy_nginx().is_some() {
+            self.start_proxy();
+        }
+        if self.settings.mailpit_start_on_open && self.mailpit_version().is_some() {
+            self.start_mailpit();
+        }
+        let was_running: Vec<String> = if self.settings.restart_running_projects {
+            read_json(&self.paths.run().join(RUNNING_FILE))
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut to_start = Vec::new();
+        for entry in &self.projects {
+            let name = entry.project.name.as_str().to_owned();
+            if entry.project.behaviour.start_on_open || was_running.contains(&name) {
+                to_start.push(entry.project.name.clone());
+            }
+        }
+        for name in to_start {
+            self.start_project(&name);
+        }
+    }
+
+    /// Writes which projects run now, for "Restart projects that were running".
+    fn save_running(&mut self) {
+        let mut running = Vec::new();
+        for entry in &self.projects {
+            if entry.is_up() {
+                running.push(entry.project.name.as_str().to_owned());
+            }
+        }
+        if let Err(error) = write_json(&self.paths.run().join(RUNNING_FILE), &running) {
+            self.notify(NoticeLevel::Warning, error.to_string());
+        }
+    }
+
+    /// Publishes a snapshot when something changed, or when the last one is getting old.
+    fn publish_if_changed(&mut self) {
+        let signature = self.signature();
+        let changed = signature != self.last_signature;
+        if self.dirty || changed || self.last_full.elapsed() >= FULL_REFRESH {
+            self.last_signature = signature;
+            self.publish();
+        }
+    }
+
+    /// A short text that changes whenever a service changes state.
+    fn signature(&self) -> String {
+        let mut text = String::new();
+        for entry in &self.projects {
+            text.push_str(&entry.signature());
+        }
+        for entry in &self.instances {
+            text.push_str(&entry.signature());
+        }
+        text.push_str(&self.proxy.signature());
+        text.push_str(&self.mailpit.signature());
+        text
+    }
+
+    /// Builds a snapshot from the current state, swaps it in and asks the UI to draw.
+    fn publish(&mut self) {
+        self.version += 1;
+        let mut projects = Vec::new();
+        for index in 0..self.projects.len() {
+            projects.push(self.project_view(index));
+        }
+        let mut instances = Vec::new();
+        for index in 0..self.instances.len() {
+            instances.push(self.instance_view(index));
+        }
+        let proxy = self.proxy_view();
+        let mailpit = self.mailpit_view();
+        let components = self.components_view();
+        let mut tasks = Vec::new();
+        for entry in &self.tasks {
+            tasks.push(entry.task.clone());
+        }
+        let snapshot = Snapshot {
+            version: self.version,
+            folders: Folders {
+                root: self.paths.root().to_path_buf(),
+                data: self.paths.data().to_path_buf(),
+                projects: self
+                    .settings
+                    .projects_folder
+                    .clone()
+                    .unwrap_or_else(|| self.paths.www().to_path_buf()),
+                is_fallback: self.paths.is_fallback(),
+                warnings: Vec::new(),
+            },
+            settings: self.settings.clone(),
+            projects,
+            instances,
+            proxy,
+            mailpit,
+            components,
+            tasks,
+            notices: self.notices.clone(),
+            footer: self.notices.last().cloned(),
+            auto_terminal: String::new(),
+            closing: self.closing.clone(),
+        };
+        match self.slot.write() {
+            Ok(mut guard) => *guard = Arc::new(snapshot),
+            Err(poisoned) => *poisoned.into_inner() = Arc::new(snapshot),
+        }
+        self.dirty = false;
+        self.last_full = Instant::now();
+        (self.repaint)();
+    }
+}

@@ -49,6 +49,8 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
     WaitForSingleObject,
 };
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 /// A kernel handle that PenDevo owns. It is closed exactly once, when the value is dropped,
 /// so no error path can leak it.
@@ -594,6 +596,41 @@ fn to_wide_null(text: &OsStr) -> Vec<u16> {
     let mut wide: Vec<u16> = text.encode_wide().collect();
     wide.push(0);
     wide
+}
+
+/// Opens a file, folder or address with its default program, or runs a program with
+/// parameters, through the Windows shell (Explorer, the browser, the editor).
+///
+/// * `file` - the file, folder, address or program.
+/// * `parameters` - the program's parameters, or `None`.
+///
+/// Returns an error when the shell could not open it.
+pub fn shell_open(file: &OsStr, parameters: Option<&OsStr>) -> io::Result<()> {
+    let operation = to_wide_null(OsStr::new("open"));
+    let file_wide = to_wide_null(file);
+    let parameters_wide = parameters.map(to_wide_null);
+    let parameters_pointer = match &parameters_wide {
+        Some(wide) => wide.as_ptr(),
+        None => null(),
+    };
+    // SAFETY: every string is null-terminated UTF-16 that lives until the call returns; a
+    // null window handle and a null directory are allowed.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            operation.as_ptr(),
+            file_wide.as_ptr(),
+            parameters_pointer,
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // ShellExecuteW returns a value above 32 on success.
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// Encrypts a secret (a database password) with Windows DPAPI for the current user, so only

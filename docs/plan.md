@@ -351,8 +351,11 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.3 | Project page: 1.3 to 1.3g, the log view widget | ✅ |
 | 7.4 | Dialogs 1.4, 1.4b, 1.5, 1.6 | ✅ |
 | 7.5 | Databases: 2.1 to 2.7 | ✅ |
-| 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | |
-| 7.7 | `core::engine`: the command thread and worker threads that run the runtime and publish the `Snapshot`; the core features the screens need that do not exist yet (backup and import, Adminer, HeidiSQL, terminals and activate scripts, Running in terminal detection, the `package.json` watch, diagnostics, update check, single instance, Xdebug download) | |
+| 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | ✅ |
+| 7.7a | `core::engine`: the command thread, worker threads and `Snapshot` publishing; projects, database instances, Web proxy and Mailpit start, stop and restart; component install, removal and catalog refresh; Save settings, Open, Clear log, power events, the close sequence; `main.rs` runs the engine | ✅ |
+| 7.7b | Database admin: databases, users, passwords, backup and import, Adminer, HeidiSQL | |
+| 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
+| 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
 **Notes so far**
@@ -374,7 +377,14 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Times ("running since 07:41", "checked today 09:12") are shown in UTC until the core gives a local offset.
   - Settings: the core has no setting for the data folder, so Data folder is read-only. Version dropdowns show full versions and "Newest" (the newest installed) instead of the short labels in the picture. Save is enabled only when the draft differs from the saved settings, and shows what is wrong when a field does not parse. Copy diagnostics is greyed out until the core can build the report (7.7).
   - Two cards in a row share a height; the row remembers the taller card from the last frame, so the first frame after a change can be uneven.
+- 7.7a notes:
+  - Commands of 7.7b to 7.7d are not handled yet; the engine answers each with a warning toast ("… is not available in this build yet") instead of ignoring the click.
+  - Not filled in yet: RAM and child processes of a process, Mailpit's message count, `InstanceView.databases` and `backups` (7.7b), the detected framework, terminal windows, `Snapshot.auto_terminal`.
+  - Settings gained `mailpit_start_on_open` (default on) for Services → Mailpit → Start on open.
+  - An instance added before its version is installed (the first-run box) starts when the install ends.
+  - Snapshots are published after each command or worker report, when a service changes state, and at least every 2 seconds.
+  - When the window closes, `main.rs` sends `StopAllForExit` and waits up to 60 s for the engine to stop projects, the proxy, Mailpit, Redis and MySQL in that order. The "Stopping services" view comes in 7.8.
 - The General, Node, Environment and Proxy tabs have no design screens; they use the Runtime tab's card and rows.
-- The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine (7.7) must create the instance only after the download has finished.
+- The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine starts the instance once the download has finished (7.7a).
 - The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.
 - `design\render.ps1` fails under Windows PowerShell 5.1 because Edge writes to stderr and the script sets `$ErrorActionPreference = "Stop"`. It works with PowerShell 7: `pwsh -File design\render.ps1`.

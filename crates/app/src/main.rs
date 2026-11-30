@@ -12,15 +12,20 @@ mod dev;
 mod snapshots;
 mod ui;
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
-use pendevo_core::api::{CoreHandle, Folders, Snapshot};
+use pendevo_core::api::{Command, CoreHandle};
+use pendevo_core::engine::{self, Repaint};
 use pendevo_core::paths::Paths;
-use pendevo_core::settings::Settings;
 
 /// Minimum and default window size in logical points (UI rules 14).
 pub const WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
+
+/// How long the app waits for services to stop when it closes. MySQL may need a while to
+/// shut down gracefully.
+const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn main() -> eframe::Result {
     #[cfg(windows)]
@@ -41,24 +46,23 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
-    let settings = Settings::load(paths.data()).unwrap_or_default();
-    // The core's engine comes in step 7.7; until then the app shows the folders and settings.
-    let snapshot = Snapshot {
-        folders: Folders {
-            root: paths.root().to_path_buf(),
-            data: paths.data().to_path_buf(),
-            projects: settings
-                .projects_folder
-                .clone()
-                .unwrap_or_else(|| paths.www().to_path_buf()),
-            is_fallback: paths.is_fallback(),
-            warnings: Vec::new(),
-        },
-        settings,
-        ..Snapshot::default()
+    // The engine asks for a repaint after each snapshot; the egui context exists only once
+    // the window is up, so it is handed over when the app is created.
+    let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
+    let repaint_context = Arc::clone(&context);
+    let repaint: Repaint = Arc::new(move || {
+        if let Some(context) = repaint_context.get() {
+            context.request_repaint();
+        }
+    });
+    let core = match engine::start(paths.clone(), repaint) {
+        Ok(core) => core,
+        Err(error) => {
+            eprintln!("PenDevo cannot start its engine: {error}");
+            std::process::exit(1);
+        }
     };
-    let (sender, _receiver) = std::sync::mpsc::channel();
-    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let exit_handle = core.clone();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -69,14 +73,35 @@ fn main() -> eframe::Result {
         persistence_path: Some(paths.data().to_path_buf()),
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "PenDevo",
         options,
-        Box::new(|creation_context| {
+        Box::new(move |creation_context| {
+            let _ = context.set(creation_context.egui_ctx.clone());
             Ok(Box::new(app::PenDevoApp::new(
                 &creation_context.egui_ctx,
                 core,
             )))
         }),
-    )
+    );
+    stop_services(&exit_handle);
+    result
+}
+
+/// Stops every service before the process exits (spec: "Shutdown order") and waits until
+/// the engine reports that all of them have stopped, or [`EXIT_TIMEOUT`] has passed.
+///
+/// * `core` - the handle to the engine.
+fn stop_services(core: &CoreHandle) {
+    core.send(Command::StopAllForExit);
+    let started = Instant::now();
+    while started.elapsed() < EXIT_TIMEOUT {
+        let snapshot = core.snapshot();
+        if let Some(closing) = &snapshot.closing
+            && closing.done
+        {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

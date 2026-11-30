@@ -63,6 +63,8 @@ pub struct Settings {
     pub max_log_size_mb: u32,
     /// Program for Open in editor and Open file; empty uses the Windows default.
     pub editor: String,
+    /// Start Mailpit when PenDevo opens (Services → Mailpit → Start on open).
+    pub mailpit_start_on_open: bool,
     /// Status tab, filters and sort of the Projects screen, restored on the next launch.
     pub projects_view: ProjectsView,
 }
@@ -83,6 +85,7 @@ impl Default for Settings {
             download_proxy: String::new(),
             max_log_size_mb: 20,
             editor: String::new(),
+            mailpit_start_on_open: true,
             projects_view: ProjectsView::default(),
         }
     }

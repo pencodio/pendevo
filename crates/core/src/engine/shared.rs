@@ -1,0 +1,547 @@
+//! The Web proxy and Mailpit in the engine (spec: "Web proxy", "Mailpit"), and stopping
+//! everything when the app closes (spec: "Shutdown order").
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::{Core, Event, now_ms, service_result};
+use crate::api::{NoticeLevel, ProcessState, SharedService};
+use crate::catalog::install::{component_dir, installed_versions};
+use crate::catalog::{ComponentKind, compare_versions};
+use crate::process::supervisor::Service;
+use crate::runtime::mysql::MysqlServer;
+use crate::runtime::project::ProjectRunner;
+use crate::runtime::proxy::ProxyServer;
+use crate::runtime::shared::mailpit_spec;
+use crate::services::proxy::ProxyFolders;
+use crate::sync::lock;
+
+use super::projects::process_state;
+
+/// How long a proxy reload may take before the UI hears it failed.
+const RELOAD_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The Web proxy's live state.
+pub(super) struct ProxyEntry {
+    server: Option<Arc<ProxyServer>>,
+    /// The Nginx version and port the server was built with.
+    built_for: Option<(String, crate::ports::Port)>,
+    busy: bool,
+    started_ms: Option<u64>,
+    last_reload_ms: Option<u64>,
+}
+
+impl ProxyEntry {
+    /// Creates the entry of a proxy that was never started.
+    pub fn new() -> ProxyEntry {
+        ProxyEntry {
+            server: None,
+            built_for: None,
+            busy: false,
+            started_ms: None,
+            last_reload_ms: None,
+        }
+    }
+
+    /// A short text that changes when the proxy's state changes.
+    pub fn signature(&self) -> String {
+        match &self.server {
+            Some(server) => {
+                let status = server.status();
+                format!(
+                    "{:?}{}{:?}{}",
+                    status.state.kind(),
+                    status.generation,
+                    status.pid,
+                    self.busy
+                )
+            }
+            None => format!("-{}", self.busy),
+        }
+    }
+}
+
+/// Mailpit's live state.
+pub(super) struct MailpitEntry {
+    service: Option<Arc<Service>>,
+    /// The version the service was built with.
+    built_for: Option<String>,
+    busy: bool,
+    started_ms: Option<u64>,
+}
+
+impl MailpitEntry {
+    /// Creates the entry of a Mailpit that was never started.
+    pub fn new() -> MailpitEntry {
+        MailpitEntry {
+            service: None,
+            built_for: None,
+            busy: false,
+            started_ms: None,
+        }
+    }
+
+    /// A short text that changes when Mailpit's state changes.
+    pub fn signature(&self) -> String {
+        match &self.service {
+            Some(service) => {
+                let status = service.status();
+                format!(
+                    "{:?}{}{:?}{}",
+                    status.state.kind(),
+                    status.generation,
+                    status.pid,
+                    self.busy
+                )
+            }
+            None => format!("-{}", self.busy),
+        }
+    }
+}
+
+/// What has to stop when the app closes, in the spec's order.
+pub(super) struct ShutdownPlan {
+    projects: Vec<(String, Arc<ProjectRunner>)>,
+    proxy: Option<Arc<ProxyServer>>,
+    mailpit: Option<Arc<Service>>,
+    redis: Vec<(String, Arc<Service>)>,
+    mysql: Vec<(String, Arc<Mutex<MysqlServer>>)>,
+}
+
+impl ShutdownPlan {
+    /// Returns the names of everything the plan stops, for "Stopping services".
+    pub fn names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for (name, _) in &self.projects {
+            names.push(name.clone());
+        }
+        if self.proxy.is_some() {
+            names.push("Web proxy".to_owned());
+        }
+        if self.mailpit.is_some() {
+            names.push("Mailpit".to_owned());
+        }
+        for (name, _) in &self.redis {
+            names.push(name.clone());
+        }
+        for (name, _) in &self.mysql {
+            names.push(name.clone());
+        }
+        names
+    }
+
+    /// Stops projects first (all at once), then the proxy, Mailpit, Redis and MySQL.
+    /// Blocks until everything has stopped.
+    ///
+    /// * `finished` - called with each name once it has stopped.
+    pub fn run(self, finished: &dyn Fn(String)) {
+        let mut workers = Vec::new();
+        for (name, runner) in self.projects {
+            workers.push(std::thread::spawn(move || {
+                runner.stop();
+                name
+            }));
+        }
+        for worker in workers {
+            if let Ok(name) = worker.join() {
+                finished(name);
+            }
+        }
+        if let Some(proxy) = self.proxy {
+            proxy.stop();
+            finished("Web proxy".to_owned());
+        }
+        if let Some(mailpit) = self.mailpit {
+            let _ = mailpit.stop();
+            finished("Mailpit".to_owned());
+        }
+        for (name, redis) in self.redis {
+            let _ = redis.stop();
+            finished(name);
+        }
+        for (name, mysql) in self.mysql {
+            lock(&mysql).stop();
+            finished(name);
+        }
+    }
+}
+
+/// Picks the newest version from a list.
+///
+/// * `versions` - installed versions.
+fn newest(versions: Vec<String>) -> Option<String> {
+    let mut best: Option<String> = None;
+    for version in versions {
+        let is_better = match &best {
+            Some(current) => compare_versions(&version, current).is_gt(),
+            None => true,
+        };
+        if is_better {
+            best = Some(version);
+        }
+    }
+    best
+}
+
+impl Core {
+    /// Returns the Nginx version the proxy runs: the one from Settings when it is installed,
+    /// else the newest installed one.
+    pub(super) fn proxy_nginx(&self) -> Option<String> {
+        let installed = installed_versions(&self.paths.bin(), ComponentKind::Nginx);
+        if let Some(chosen) = &self.settings.proxy.nginx
+            && installed.contains(chosen)
+        {
+            return Some(chosen.clone());
+        }
+        newest(installed)
+    }
+
+    /// Returns the Mailpit version to run: the newest installed one.
+    pub(super) fn mailpit_version(&self) -> Option<String> {
+        newest(installed_versions(
+            &self.paths.bin(),
+            ComponentKind::Mailpit,
+        ))
+    }
+
+    /// Starts the proxy on a worker thread with every project's route.
+    pub(super) fn start_proxy(&mut self) {
+        if self.proxy.busy {
+            return;
+        }
+        let Some(version) = self.proxy_nginx() else {
+            self.notify(
+                NoticeLevel::Error,
+                "The Web proxy needs Nginx. Install it in Components.".to_owned(),
+            );
+            return;
+        };
+        let port = self.settings.proxy.port;
+        let wanted = (version.clone(), port);
+        let rebuild = self.proxy.built_for.as_ref() != Some(&wanted);
+        if rebuild {
+            if let Some(old) = &self.proxy.server
+                && process_state(&old.status().state).is_up()
+            {
+                // Settings changed while it runs: the new server starts after a restart.
+                return;
+            }
+            let nginx_dir = component_dir(&self.paths.bin(), ComponentKind::Nginx, &version);
+            let server = ProxyServer::new(&self.paths, &nginx_dir, port, self.clock());
+            self.proxy.server = Some(Arc::new(server));
+            self.proxy.built_for = Some(wanted);
+        }
+        let Some(server) = self.proxy.server.clone() else {
+            return;
+        };
+        let mut projects = Vec::new();
+        for entry in &self.projects {
+            projects.push(entry.project.clone());
+        }
+        self.proxy.busy = true;
+        self.proxy.started_ms = Some(now_ms());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = service_result(server.start(&projects));
+            let _ = events.send(Event::ProxyDone { result });
+        });
+    }
+
+    /// Stops the proxy on a worker thread.
+    pub(super) fn stop_proxy(&mut self) {
+        if self.proxy.busy {
+            return;
+        }
+        let Some(server) = self.proxy.server.clone() else {
+            return;
+        };
+        self.proxy.busy = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            server.stop();
+            let _ = events.send(Event::ProxyDone { result: Ok(()) });
+        });
+    }
+
+    /// Writes every route again and reloads the proxy.
+    pub(super) fn reload_proxy(&mut self) {
+        let Some(server) = self.proxy.server.clone() else {
+            return;
+        };
+        let mut projects = Vec::new();
+        for entry in &self.projects {
+            projects.push(entry.project.clone());
+        }
+        let ticket = server.update(projects);
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = match ticket.wait(RELOAD_TIMEOUT) {
+                Some(result) => result,
+                None => Err("The reload did not finish in time.".to_owned()),
+            };
+            let _ = events.send(Event::ProxyReloaded { result });
+        });
+    }
+
+    /// Applies the end of a proxy start or stop.
+    ///
+    /// * `result` - the error message when it failed.
+    pub(super) fn on_proxy_done(&mut self, result: Result<(), String>) {
+        self.proxy.busy = false;
+        if let Err(message) = result {
+            self.notify(
+                NoticeLevel::Error,
+                format!("The Web proxy did not start. {message}"),
+            );
+        }
+    }
+
+    /// Applies the end of a proxy reload.
+    ///
+    /// * `result` - Nginx's message when the new config was refused.
+    pub(super) fn on_proxy_reloaded(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.proxy.last_reload_ms = Some(now_ms());
+                self.notify(NoticeLevel::Success, "Web proxy reloaded.".to_owned());
+            }
+            Err(message) => self.notify(
+                NoticeLevel::Error,
+                format!("The Web proxy kept its old config. {message}"),
+            ),
+        }
+    }
+
+    /// Starts Mailpit on a worker thread.
+    pub(super) fn start_mailpit(&mut self) {
+        if self.mailpit.busy {
+            return;
+        }
+        let Some(version) = self.mailpit_version() else {
+            self.notify(
+                NoticeLevel::Error,
+                "Mailpit is not installed. Install it in Components.".to_owned(),
+            );
+            return;
+        };
+        if self.mailpit.built_for.as_ref() != Some(&version) {
+            let ranges = self.settings.ports;
+            let spec = match mailpit_spec(
+                &self.paths,
+                &version,
+                ranges.mailpit_smtp,
+                ranges.mailpit_ui,
+            ) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    self.notify(
+                        NoticeLevel::Error,
+                        format!("Mailpit did not start. {error}"),
+                    );
+                    return;
+                }
+            };
+            self.mailpit.service = Some(Service::new(spec, self.clock()));
+            self.mailpit.built_for = Some(version);
+        }
+        let Some(service) = self.mailpit.service.clone() else {
+            return;
+        };
+        self.mailpit.busy = true;
+        self.mailpit.started_ms = Some(now_ms());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = service_result(service.start());
+            let _ = events.send(Event::MailpitDone { result });
+        });
+    }
+
+    /// Stops Mailpit on a worker thread.
+    pub(super) fn stop_mailpit(&mut self) {
+        if self.mailpit.busy {
+            return;
+        }
+        let Some(service) = self.mailpit.service.clone() else {
+            return;
+        };
+        self.mailpit.busy = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let _ = service.stop();
+            let _ = events.send(Event::MailpitDone { result: Ok(()) });
+        });
+    }
+
+    /// Restarts Mailpit on a worker thread.
+    pub(super) fn restart_mailpit(&mut self) {
+        if self.mailpit.busy {
+            return;
+        }
+        let Some(service) = self.mailpit.service.clone() else {
+            self.start_mailpit();
+            return;
+        };
+        self.mailpit.busy = true;
+        self.mailpit.started_ms = Some(now_ms());
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = service_result(service.restart());
+            let _ = events.send(Event::MailpitDone { result });
+        });
+    }
+
+    /// Applies the end of a Mailpit start or stop.
+    ///
+    /// * `result` - the error message when it failed.
+    pub(super) fn on_mailpit_done(&mut self, result: Result<(), String>) {
+        self.mailpit.busy = false;
+        if let Err(message) = result {
+            self.notify(
+                NoticeLevel::Error,
+                format!("Mailpit did not start. {message}"),
+            );
+        }
+    }
+
+    /// Builds the proxy's view.
+    pub(super) fn proxy_view(&mut self) -> SharedService {
+        let (state, pid) = match &self.proxy.server {
+            Some(server) => {
+                let status = server.status();
+                (process_state(&status.state), status.pid)
+            }
+            None => (ProcessState::Stopped, None),
+        };
+        let logs_folder = ProxyFolders::at(self.paths.data()).logs();
+        let logs = vec![
+            self.log_file(&logs_folder.join("access.log"), "access.log"),
+            self.log_file(&logs_folder.join("error.log"), "error.log"),
+        ];
+        SharedService {
+            started_ms: if state.is_up() {
+                self.proxy.started_ms
+            } else {
+                None
+            },
+            state,
+            pid,
+            port: Some(self.settings.proxy.port),
+            ui_port: None,
+            version: self.proxy_nginx(),
+            count: Some(self.projects.len() as u64),
+            last_reload_ms: self.proxy.last_reload_ms,
+            start_on_open: self.settings.proxy.start_on_open,
+            logs,
+            busy: self.proxy.busy,
+        }
+    }
+
+    /// Builds Mailpit's view.
+    pub(super) fn mailpit_view(&mut self) -> SharedService {
+        let (state, pid) = match &self.mailpit.service {
+            Some(service) => {
+                let status = service.status();
+                (process_state(&status.state), status.pid)
+            }
+            None => (ProcessState::Stopped, None),
+        };
+        let log = self.paths.logs().join("mailpit").join("mailpit.log");
+        let logs = vec![self.log_file(&log, "mailpit.log")];
+        SharedService {
+            started_ms: if state.is_up() {
+                self.mailpit.started_ms
+            } else {
+                None
+            },
+            state,
+            pid,
+            port: Some(self.settings.ports.mailpit_smtp),
+            ui_port: Some(self.settings.ports.mailpit_ui),
+            version: self.mailpit_version(),
+            count: None,
+            last_reload_ms: None,
+            start_on_open: self.settings.mailpit_start_on_open,
+            logs,
+            busy: self.mailpit.busy,
+        }
+    }
+
+    /// Collects everything that has to stop when the app closes.
+    pub(super) fn shutdown_plan(&self) -> ShutdownPlan {
+        let mut projects = Vec::new();
+        for entry in &self.projects {
+            if let Some(runner) = entry.runner_if_up() {
+                projects.push((entry.project.name.as_str().to_owned(), runner));
+            }
+        }
+        let proxy = match &self.proxy.server {
+            Some(server) if process_state(&server.status().state).is_up() => {
+                Some(Arc::clone(server))
+            }
+            _ => None,
+        };
+        let mailpit = match &self.mailpit.service {
+            Some(service) if process_state(&service.status().state).is_up() => {
+                Some(Arc::clone(service))
+            }
+            _ => None,
+        };
+        let mut redis = Vec::new();
+        let mut mysql = Vec::new();
+        for entry in &self.instances {
+            if !entry.is_up() {
+                continue;
+            }
+            let name = entry.instance.name.clone();
+            if let Some(service) = entry.redis_service() {
+                redis.push((name.clone(), service));
+            }
+            if let Some(server) = entry.mysql_server() {
+                mysql.push((name, server));
+            }
+        }
+        ShutdownPlan {
+            projects,
+            proxy,
+            mailpit,
+            redis,
+            mysql,
+        }
+    }
+
+    /// Starts stopping everything for the app's exit; the UI shows "Stopping services" until
+    /// `closing.done`.
+    pub(super) fn stop_all_for_exit(&mut self) {
+        if self.closing.is_some() {
+            return;
+        }
+        self.save_running();
+        let plan = self.shutdown_plan();
+        self.closing = Some(crate::api::Closing {
+            waiting_for: plan.names(),
+            done: false,
+        });
+        for entry in &self.projects {
+            entry.cancel_start();
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let progress = events.clone();
+            plan.run(&move |finished| {
+                let _ = progress.send(Event::ClosingProgress { finished });
+            });
+            let _ = events.send(Event::ClosingDone);
+        });
+    }
+
+    /// Stops everything on this thread; used when the UI went away without closing properly.
+    pub(super) fn stop_everything_now(&mut self) {
+        if self.closing.is_none() {
+            self.save_running();
+        }
+        for entry in &self.projects {
+            entry.cancel_start();
+        }
+        self.shutdown_plan().run(&|_| {});
+    }
+}

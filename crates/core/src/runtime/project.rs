@@ -827,7 +827,7 @@ fn newest(bin: &Path, kind: ComponentKind) -> Option<PathBuf> {
 }
 
 /// Keeps letters, digits, `-` and `_` of a process name for its log file name.
-fn safe_file_name(name: &str) -> String {
+pub fn safe_file_name(name: &str) -> String {
     let mut cleaned = String::new();
     for character in name.chars() {
         if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
