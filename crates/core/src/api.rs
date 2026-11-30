@@ -1,0 +1,780 @@
+//! The contract between the core and the UI (spec: UI rules 2, 3 and 4).
+//!
+//! The UI sends [`Command`] values over a channel and draws the latest [`Snapshot`]. The
+//! snapshot is immutable plain data: the core builds a new one after every change and swaps it
+//! in behind a lock, so the UI clones one `Arc` per frame and never sees half an update.
+//! Log lines are the one exception: each log source is a shared ring buffer filled by its tail
+//! thread, and the UI copies the lines it shows (see [`LogFile`]).
+
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, RwLock};
+
+use crate::catalog::{ComponentKind, Release};
+use crate::databases::admin::Access;
+use crate::databases::instance::{Engine, Instance};
+use crate::logs::tail::LogBuffer;
+use crate::ports::Port;
+use crate::project::{Commands, JsEngine, Project, ProjectId, Template};
+use crate::settings::{Settings, WebServerKind};
+use crate::sync::lock;
+use crate::templates::ViteFlavour;
+use crate::templates::detect::PackageManager;
+
+/// A log buffer shared between its tail thread and the UI.
+pub type LogHandle = Arc<Mutex<LogBuffer>>;
+
+/// Everything the UI draws.
+#[derive(Debug, Clone, Default)]
+pub struct Snapshot {
+    /// Goes up by one with every published snapshot.
+    pub version: u64,
+    pub folders: Folders,
+    pub settings: Settings,
+    pub projects: Vec<ProjectView>,
+    pub instances: Vec<InstanceView>,
+    pub proxy: SharedService,
+    pub mailpit: SharedService,
+    pub components: Components,
+    /// Downloads, imports, backups and project creation that are running or just ended.
+    pub tasks: Vec<Task>,
+    /// Messages for toasts, oldest first. The UI shows each id once.
+    pub notices: Vec<Notice>,
+    /// The latest notable event, shown in the footer line of the Projects screen.
+    pub footer: Option<Notice>,
+    /// What Settings → Terminal → Auto found, for example "pwsh 7".
+    pub auto_terminal: String,
+    /// Set while the app is closing and services are being stopped.
+    pub closing: Option<Closing>,
+}
+
+/// The app folders (spec: "Folders live next to the exe by default").
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Folders {
+    /// `<root>`, the folder of `pendevo.exe` or `PENDEVO_HOME`.
+    pub root: PathBuf,
+    /// `<data>`.
+    pub data: PathBuf,
+    /// Where new projects are created.
+    pub projects: PathBuf,
+    /// `%LOCALAPPDATA%\\PenDevo` is used because `<root>` was not writable.
+    pub is_fallback: bool,
+    /// OneDrive, spaces or a long path: shown in Settings and in diagnostics.
+    pub warnings: Vec<String>,
+}
+
+/// The state of a whole project, as the list shows it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProjectStatus {
+    #[default]
+    Stopped,
+    /// A Node or Bun project without a start command.
+    NotSetUp,
+    Starting,
+    Running,
+    Stopping,
+    Crashed,
+    /// Its app port is served by a process started from a terminal.
+    InTerminal,
+}
+
+impl ProjectStatus {
+    /// Returns the status filter this status counts under: Starting and Stopping count as
+    /// Running so rows do not jump between tabs, In terminal as Running, Not set up as
+    /// Stopped.
+    pub fn filter_group(self) -> StatusGroup {
+        match self {
+            ProjectStatus::Starting
+            | ProjectStatus::Running
+            | ProjectStatus::Stopping
+            | ProjectStatus::InTerminal => StatusGroup::Running,
+            ProjectStatus::Crashed => StatusGroup::Crashed,
+            ProjectStatus::Stopped | ProjectStatus::NotSetUp => StatusGroup::Stopped,
+        }
+    }
+}
+
+/// The status tabs of the Projects screen (except All).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum StatusGroup {
+    Running,
+    Crashed,
+    Stopped,
+}
+
+/// One project with its live state.
+#[derive(Debug, Clone)]
+pub struct ProjectView {
+    pub project: Project,
+    pub status: ProjectStatus,
+    /// Install steps first, then the web server and php-cgi, then the long-running commands.
+    pub processes: Vec<ProcessView>,
+    /// The error line of a crash or a failed start.
+    pub error: Option<String>,
+    /// What a start is doing, for example "Step 1 of 2 · reinstalling dependencies".
+    pub progress: Option<String>,
+    /// A start command suggested from `package.json` (Not set up yet).
+    pub suggestion: Option<SuggestionView>,
+    /// A process started from a terminal that serves this project.
+    pub terminal_process: Option<TerminalProcess>,
+    /// A warning shown in the opened row, for example a process on the wrong port.
+    pub warning: Option<ProjectWarning>,
+    /// The URL the dev server printed (`Local: http://...`).
+    pub local_url: Option<String>,
+    /// When the project last started, milliseconds since 1970.
+    pub last_started_ms: Option<u64>,
+    /// A command for this project is being carried out; its buttons are disabled.
+    pub busy: bool,
+    /// `<data>\\logs\\<project>`.
+    pub log_folder: PathBuf,
+    /// The framework shown in the Server column for Node and Bun projects ("Next.js", "Hono").
+    pub framework: Option<String>,
+    /// What the project folder holds, for the On start commands dialog.
+    pub folder_info: FolderInfo,
+    /// Newer installed versions of what the project runs, for "Nginx 1.31.10 is installed.
+    /// Switch?" hints.
+    pub newer_installed: Vec<(ComponentKind, String)>,
+    /// The project has a `.htaccess` file (warning when switching to Nginx).
+    pub has_htaccess: bool,
+}
+
+impl ProjectView {
+    /// Returns the project's name.
+    pub fn name(&self) -> &str {
+        self.project.name.as_str()
+    }
+}
+
+/// What the project folder holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FolderInfo {
+    pub exists: bool,
+    pub has_composer_json: bool,
+    pub has_package_json: bool,
+    /// The lockfile that picked the package manager, if any (`package-lock.json`).
+    pub lockfile: Option<String>,
+    pub package_manager: Option<PackageManager>,
+    /// `package.json` scripts: name and command.
+    pub scripts: Vec<(String, String)>,
+    /// `engines.node` from `package.json`.
+    pub engines_node: Option<String>,
+}
+
+/// A suggested start command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SuggestionView {
+    /// The framework that was detected ("Astro"), or `None` when unknown.
+    pub framework: Option<String>,
+    /// The command with `{port}` still in it.
+    pub command: String,
+    /// The command with the project's port filled in, for display.
+    pub display_command: String,
+}
+
+/// A process started from a terminal that listens on the project's port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalProcess {
+    pub image: String,
+    pub pid: u32,
+    pub port: Port,
+}
+
+/// A warning for the opened row of a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectWarning {
+    /// A process from a PenDevo terminal listens on another port than the project's.
+    WrongPort { listening: Port, expected: Port },
+    /// Any other warning.
+    Text(String),
+}
+
+/// What kind of process a [`ProcessView`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessKind {
+    /// A dependency install before start.
+    Install,
+    WebServer,
+    FastCgi,
+    /// A long-running command (the dev server, a queue worker).
+    App,
+}
+
+/// The state of one process of a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessState {
+    Stopped,
+    /// Not started yet because an earlier step is still running.
+    Waiting {
+        on: String,
+    },
+    Starting,
+    Running,
+    Stopping,
+    Crashed {
+        reason: String,
+        exit_code: Option<u32>,
+        will_restart: bool,
+    },
+    /// An install step that finished.
+    Done {
+        at_ms: u64,
+    },
+    /// An install step that failed.
+    Failed {
+        exit_code: u32,
+    },
+    /// An install step that was not needed this time.
+    Skipped,
+}
+
+impl ProcessState {
+    /// Returns whether the process is up (Starting or Running).
+    pub fn is_up(&self) -> bool {
+        matches!(self, ProcessState::Starting | ProcessState::Running)
+    }
+
+    /// Returns whether the process failed: a crash or an install with an exit code other
+    /// than 0.
+    pub fn is_failure(&self) -> bool {
+        matches!(
+            self,
+            ProcessState::Crashed { .. } | ProcessState::Failed { .. }
+        )
+    }
+}
+
+/// One process of a project: an install step, a web server, php-cgi or a long-running command.
+#[derive(Debug, Clone)]
+pub struct ProcessView {
+    /// Stable key within the project ("install-npm", "nginx", "php-cgi", "app", "queue").
+    pub key: String,
+    /// Shown in mono ("npm install", "nginx", "php-cgi 8.4", "next dev").
+    pub label: String,
+    /// The short name used as the prefix in All ("nginx", "php", "vite", "queue").
+    pub prefix: String,
+    pub kind: ProcessKind,
+    pub state: ProcessState,
+    pub port: Option<Port>,
+    pub pid: Option<u32>,
+    /// php-cgi workers.
+    pub workers: Option<u16>,
+    /// Automatic restarts used in the current window, and the limit.
+    pub restarts_used: u32,
+    pub started_ms: Option<u64>,
+    /// Memory of the whole process tree, in bytes.
+    pub ram_bytes: Option<u64>,
+    /// Child processes, for the Services table.
+    pub children: Vec<ChildProcess>,
+    /// Set when the process runs in its own terminal window.
+    pub terminal_window: Option<TerminalWindow>,
+    /// The process's log files; the first is the main one.
+    pub logs: Vec<LogFile>,
+    /// A known error found in its log.
+    pub hint: Option<Hint>,
+}
+
+/// A child process shown indented in the Services table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildProcess {
+    pub image: String,
+    pub pid: u32,
+    pub ram_bytes: u64,
+}
+
+/// A process that runs in its own console window (Behaviour → Terminal window).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalWindow {
+    pub title: String,
+    /// "pwsh 7", "Windows PowerShell" or "cmd".
+    pub shell: String,
+    pub shell_pid: u32,
+}
+
+/// One log file and the buffer of its cleaned lines.
+#[derive(Debug, Clone)]
+pub struct LogFile {
+    /// Shown on the tab ("app.log", "access", "errors").
+    pub label: String,
+    pub path: PathBuf,
+    pub size: u64,
+    /// Rotated copies (`app.1.log`, `app.2.log`) that exist.
+    pub rotated: Vec<PathBuf>,
+    pub buffer: LogHandle,
+}
+
+impl LogFile {
+    /// Returns how many lines were ever added to the buffer, without copying them.
+    pub fn added(&self) -> u64 {
+        lock(&self.buffer).added()
+    }
+}
+
+/// A known problem found in a log, with what to do about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hint {
+    pub text: String,
+    /// Text a button copies (for example the `--require` flag), with its label.
+    pub copy: Option<(String, String)>,
+}
+
+/// One database instance with its live state.
+#[derive(Debug, Clone)]
+pub struct InstanceView {
+    pub instance: Instance,
+    pub state: ProcessState,
+    pub pid: Option<u32>,
+    /// Size of the data folder in bytes.
+    pub disk_bytes: Option<u64>,
+    /// The databases, read from the running server.
+    pub databases: Vec<DatabaseInfo>,
+    /// What the instance is doing, for a spinner ("Initializing", "Stopping").
+    pub busy: Option<String>,
+    pub logs: Vec<LogFile>,
+    /// PenDevo backups of this instance, newest first.
+    pub backups: Vec<BackupInfo>,
+    pub started_ms: Option<u64>,
+}
+
+impl InstanceView {
+    /// Returns the instance's name.
+    pub fn name(&self) -> &str {
+        &self.instance.name
+    }
+}
+
+/// One database of an instance.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseInfo {
+    pub name: String,
+    pub size_bytes: u64,
+    /// The newest backup, milliseconds since 1970.
+    pub last_backup_ms: Option<u64>,
+}
+
+/// One backup file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupInfo {
+    pub database: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+    pub made_ms: u64,
+}
+
+/// The Web proxy or Mailpit.
+#[derive(Debug, Clone)]
+pub struct SharedService {
+    pub state: ProcessState,
+    pub pid: Option<u32>,
+    /// The proxy's port, or Mailpit's SMTP port.
+    pub port: Option<Port>,
+    /// Mailpit's web inbox port.
+    pub ui_port: Option<Port>,
+    /// The version it runs; `None` when it is not installed.
+    pub version: Option<String>,
+    pub started_ms: Option<u64>,
+    /// Proxy: the number of routes. Mailpit: the number of messages.
+    pub count: Option<u64>,
+    /// Proxy: when the config was last reloaded.
+    pub last_reload_ms: Option<u64>,
+    pub start_on_open: bool,
+    pub logs: Vec<LogFile>,
+    pub busy: bool,
+}
+
+impl Default for SharedService {
+    fn default() -> SharedService {
+        SharedService {
+            state: ProcessState::Stopped,
+            pid: None,
+            port: None,
+            ui_port: None,
+            version: None,
+            started_ms: None,
+            count: None,
+            last_reload_ms: None,
+            start_on_open: false,
+            logs: Vec::new(),
+            busy: false,
+        }
+    }
+}
+
+/// Installed components and the catalog.
+#[derive(Debug, Clone, Default)]
+pub struct Components {
+    pub installed: Vec<InstalledComponent>,
+    /// Every installable release.
+    pub catalog: Vec<Release>,
+    /// When the version lists were last checked, Unix seconds.
+    pub checked_at: Option<u64>,
+    pub refreshing: bool,
+}
+
+impl Components {
+    /// Returns the installed versions of one component, newest first.
+    ///
+    /// * `kind` - the component.
+    pub fn installed_versions(&self, kind: ComponentKind) -> Vec<String> {
+        let mut list = Vec::new();
+        for component in &self.installed {
+            if component.kind == kind {
+                list.push(component.version.clone());
+            }
+        }
+        list.sort_by(|first, second| crate::catalog::compare_versions(second, first));
+        list
+    }
+
+    /// Returns whether a version is installed.
+    ///
+    /// * `kind` - the component.
+    /// * `version` - the exact version.
+    pub fn is_installed(&self, kind: ComponentKind, version: &str) -> bool {
+        self.installed
+            .iter()
+            .any(|component| component.kind == kind && component.version == version)
+    }
+
+    /// Returns the releases of one component, newest first.
+    ///
+    /// * `kind` - the component.
+    pub fn releases(&self, kind: ComponentKind) -> Vec<&Release> {
+        let mut list: Vec<&Release> = Vec::new();
+        for release in &self.catalog {
+            if release.kind == kind {
+                list.push(release);
+            }
+        }
+        list.sort_by(|first, second| {
+            crate::catalog::compare_versions(&second.version, &first.version)
+        });
+        list
+    }
+}
+
+/// One installed version of a component.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledComponent {
+    pub kind: ComponentKind,
+    pub version: String,
+    pub size_bytes: u64,
+    /// Projects that use this version.
+    pub used_by_projects: Vec<String>,
+    /// Instances that use this version.
+    pub used_by_instances: Vec<String>,
+}
+
+/// Work with progress: a download, an import, a backup or a new project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: u64,
+    pub kind: TaskKind,
+    /// What it is doing now ("Downloading", "Checking SHA-256", "Unpacking").
+    pub step: String,
+    pub done_bytes: u64,
+    /// `None` when the size is not known.
+    pub total_bytes: Option<u64>,
+    pub state: TaskState,
+}
+
+impl Task {
+    /// Returns the progress from 0 to 1, when the total is known.
+    pub fn fraction(&self) -> Option<f32> {
+        match self.total_bytes {
+            Some(total) if total > 0 => Some((self.done_bytes as f64 / total as f64) as f32),
+            _ => None,
+        }
+    }
+}
+
+/// What a [`Task`] does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskKind {
+    Install {
+        kind: ComponentKind,
+        version: String,
+    },
+    CreateProject {
+        name: String,
+    },
+    Backup {
+        instance: String,
+        database: String,
+    },
+    Import {
+        instance: String,
+        database: String,
+        /// The file being read.
+        file: String,
+        /// Collations that were mapped, "from → to".
+        collation_changes: Vec<String>,
+    },
+    RefreshCatalog,
+}
+
+/// Whether a [`Task`] still runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskState {
+    Running,
+    Done,
+    Failed { message: String },
+    Cancelled,
+}
+
+/// A message for a toast or the footer line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub id: u64,
+    pub level: NoticeLevel,
+    /// The message. `{ago}` in it is replaced with the time since `at_ms` when drawn
+    /// ("2 minutes ago").
+    pub text: String,
+    pub at_ms: u64,
+}
+
+/// How a [`Notice`] is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeLevel {
+    Info,
+    Success,
+    Warning,
+    Error,
+}
+
+/// The "Stopping services" view while the app closes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Closing {
+    /// What is still stopping ("MySQL 8.4", "shop-api").
+    pub waiting_for: Vec<String>,
+    /// Every service has stopped; the app may exit.
+    pub done: bool,
+}
+
+/// What the New project form sends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateProject {
+    pub name: String,
+    pub folder: PathBuf,
+    pub domain: String,
+    pub aliases: Vec<String>,
+    pub template: Template,
+    pub runtime: RuntimeRequest,
+    /// The On start commands as edited in the dialog; `None` keeps the template defaults.
+    pub commands: Option<Commands>,
+    pub vite: ViteFlavour,
+    /// The backend or app port; `None` picks a free one.
+    pub port: Option<Port>,
+    /// Open a terminal in the folder after creating (Blank with Node.js or Bun).
+    pub open_terminal: bool,
+}
+
+/// The runtime chosen in New project. Versions that are not installed are downloaded first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RuntimeRequest {
+    Php {
+        php: String,
+        web_server: WebServerKind,
+        web_server_version: String,
+        node: Option<String>,
+    },
+    Js {
+        engine: JsEngine,
+        version: String,
+    },
+}
+
+/// Where an Import reads from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImportSource {
+    File(PathBuf),
+    Backup(PathBuf),
+}
+
+/// A file or folder action that starts a program, which only the core may do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// A folder in Explorer.
+    Folder(PathBuf),
+    /// `explorer /select,<file>`.
+    ShowInFolder(PathBuf),
+    /// A file in the editor from Settings, or the Windows default program.
+    InEditor(PathBuf),
+    /// An address in the default browser.
+    Url(String),
+}
+
+/// What the UI asks the core to do. Commands are idempotent; the core rejects illegal ones.
+#[derive(Debug, Clone)]
+pub enum Command {
+    StartProject(ProjectId),
+    StopProject(ProjectId),
+    RestartProject(ProjectId),
+    /// Restart one process of a running project.
+    RestartProcess {
+        project: ProjectId,
+        process: String,
+    },
+    CreateProject(CreateProject),
+    /// Save changed project settings; a running project restarts only what changed.
+    SaveProject(Box<Project>),
+    DeleteProject(ProjectId),
+    ReassignPorts(ProjectId),
+    ReinstallDependencies(ProjectId),
+    /// Save the suggested start command (Use this).
+    UseSuggestion(ProjectId),
+    OpenTerminal(ProjectId),
+    /// Copying happens in the UI; this only asks the core for the activate scripts.
+    WriteActivateScripts(ProjectId),
+    /// Stop a process that was started from a terminal (after the user confirmed).
+    StopTerminalProcess {
+        project: ProjectId,
+        pid: u32,
+    },
+    BringWindowToFront {
+        project: ProjectId,
+        process: String,
+    },
+    SetXdebug {
+        project: ProjectId,
+        on: bool,
+    },
+
+    StartInstance(String),
+    StopInstance(String),
+    RestartInstance(String),
+    AddInstance {
+        engine: Engine,
+        name: String,
+        version: String,
+        port: Option<Port>,
+        start_on_open: bool,
+    },
+    SetInstanceStartOnOpen {
+        instance: String,
+        on: bool,
+    },
+    CreateDatabase {
+        instance: String,
+        name: String,
+        charset: String,
+        collation: String,
+        /// A user that gets all privileges on the new database, with its password.
+        user: Option<(String, String)>,
+    },
+    DropDatabase {
+        instance: String,
+        name: String,
+    },
+    BackupDatabase {
+        instance: String,
+        name: String,
+    },
+    ImportDatabase {
+        instance: String,
+        database: String,
+        source: ImportSource,
+        backup_first: bool,
+        drop_tables: bool,
+    },
+    CreateUser {
+        instance: String,
+        name: String,
+        password: String,
+        access: Access,
+    },
+    ChangeAccess {
+        instance: String,
+        user: String,
+        access: Access,
+    },
+    ResetPassword {
+        instance: String,
+        user: String,
+        password: String,
+    },
+    DeleteUser {
+        instance: String,
+        user: String,
+    },
+    SetRootPassword {
+        instance: String,
+        password: String,
+    },
+    RecoverRoot(String),
+    OpenAdminer(String),
+    OpenHeidiSql(String),
+
+    StartProxy,
+    StopProxy,
+    ReloadProxy,
+    StartMailpit,
+    StopMailpit,
+    RestartMailpit,
+    SetSharedStartOnOpen {
+        mailpit: bool,
+        on: bool,
+    },
+
+    Install {
+        kind: ComponentKind,
+        version: String,
+    },
+    CancelTask(u64),
+    RemoveComponent {
+        kind: ComponentKind,
+        version: String,
+    },
+    RefreshCatalog,
+
+    SaveSettings(Box<Settings>),
+    Open(OpenTarget),
+    /// Empty the view of a log buffer (Clear). The file is not touched.
+    ClearLog(LogHandle),
+    CheckForUpdates,
+    /// The window got focus: re-check folders and terminal processes now.
+    WindowFocused,
+    /// The PC is going to sleep or woke up.
+    PowerSuspend,
+    PowerResume,
+    /// Stop everything and report through [`Snapshot::closing`].
+    StopAllForExit,
+}
+
+impl PartialEq for LogFile {
+    fn eq(&self, other: &LogFile) -> bool {
+        self.path == other.path && Arc::ptr_eq(&self.buffer, &other.buffer)
+    }
+}
+
+/// The UI's side of the core: sends commands and reads the latest snapshot.
+#[derive(Debug, Clone)]
+pub struct CoreHandle {
+    sender: Sender<Command>,
+    snapshot: Arc<RwLock<Arc<Snapshot>>>,
+}
+
+impl CoreHandle {
+    /// Creates a handle from the core's channel and snapshot slot.
+    ///
+    /// * `sender` - the command channel.
+    /// * `snapshot` - the slot the core publishes into.
+    pub fn new(sender: Sender<Command>, snapshot: Arc<RwLock<Arc<Snapshot>>>) -> CoreHandle {
+        CoreHandle { sender, snapshot }
+    }
+
+    /// Sends a command and returns at once. A closed channel (the core has stopped) is
+    /// ignored: nothing can be done about it from the UI.
+    ///
+    /// * `command` - what to do.
+    pub fn send(&self, command: Command) {
+        let _ = self.sender.send(command);
+    }
+
+    /// Returns the latest snapshot.
+    pub fn snapshot(&self) -> Arc<Snapshot> {
+        match self.snapshot.read() {
+            Ok(guard) => Arc::clone(&guard),
+            Err(poisoned) => Arc::clone(&poisoned.into_inner()),
+        }
+    }
+}

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::ports::Port;
+use crate::project::Template;
 
 /// Name of the settings file in `<data>`.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -62,6 +63,8 @@ pub struct Settings {
     pub max_log_size_mb: u32,
     /// Program for Open in editor and Open file; empty uses the Windows default.
     pub editor: String,
+    /// Status tab, filters and sort of the Projects screen, restored on the next launch.
+    pub projects_view: ProjectsView,
 }
 
 impl Default for Settings {
@@ -80,7 +83,61 @@ impl Default for Settings {
             download_proxy: String::new(),
             max_log_size_mb: 20,
             editor: String::new(),
+            projects_view: ProjectsView::default(),
         }
+    }
+}
+
+/// The status tab of the Projects screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum StatusTab {
+    #[default]
+    All,
+    Running,
+    Crashed,
+    Stopped,
+}
+
+/// One Runtime choice of the Projects filter.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeFilter {
+    /// Any PHP version.
+    Php,
+    /// One PHP version, as shown in the runtime chip ("8.4").
+    PhpVersion(String),
+    Node,
+    Bun,
+}
+
+/// How the project list is sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectSort {
+    #[default]
+    Name,
+    /// Crashed first, then running, starting, stopped.
+    Status,
+    /// The most recently started first.
+    LastStarted,
+}
+
+/// What the Projects screen shows: status tab, filter choices and sort.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectsView {
+    pub status: StatusTab,
+    pub runtime: Vec<RuntimeFilter>,
+    pub web_server: Vec<WebServerKind>,
+    pub template: Vec<Template>,
+    pub sort: ProjectSort,
+}
+
+impl ProjectsView {
+    /// Returns how many filter choices are ticked (the Filter button's badge).
+    pub fn filter_count(&self) -> usize {
+        self.runtime.len() + self.web_server.len() + self.template.len()
     }
 }
 

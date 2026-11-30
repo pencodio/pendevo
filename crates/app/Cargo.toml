@@ -6,9 +6,18 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# The design fixtures and --preview / --screenshot (spec: Design files and the preview loop).
+# Never part of a release build.
+design-preview = []
+
 [dependencies]
 pendevo-core.workspace = true
 eframe.workspace = true
+egui-phosphor.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
 
 [lints]
 workspace = true

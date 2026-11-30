@@ -143,6 +143,9 @@ fn tls_lines(installed: &Installed) -> String {
     }
 }
 
+/// The port Xdebug connects back to (the IDE listens on it).
+pub const XDEBUG_PORT: u16 = 9003;
+
 /// Xdebug for this project only, when its switch is on and the DLL is downloaded.
 fn xdebug_lines(enabled: bool, installed: &Installed) -> String {
     if !enabled {
@@ -150,8 +153,9 @@ fn xdebug_lines(enabled: bool, installed: &Installed) -> String {
     }
     match &installed.xdebug_dll {
         Some(dll) => format!(
-            "[xdebug]\nzend_extension = \"{}\"\nxdebug.mode = debug\nxdebug.start_with_request = yes\nxdebug.client_host = 127.0.0.1\nxdebug.client_port = 9003",
-            dll.display()
+            "[xdebug]\nzend_extension = \"{}\"\nxdebug.mode = debug\nxdebug.start_with_request = yes\nxdebug.client_host = 127.0.0.1\nxdebug.client_port = {}",
+            dll.display(),
+            XDEBUG_PORT
         ),
         None => "; Xdebug is on for this project, but its DLL is not downloaded yet.".to_owned(),
     }

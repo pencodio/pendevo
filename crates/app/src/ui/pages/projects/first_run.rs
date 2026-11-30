@@ -1,0 +1,426 @@
+// 1.1h: Projects · first run, Install the basics.
+
+//! The first-run box on the Projects screen (spec: MVP features → First run). It offers
+//! Nginx (required), PHP, Node.js and MySQL, downloads the ticked ones one after another and
+//! shows the progress of each row. It never comes back once anything is installed.
+
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
+};
+use pendevo_core::api::{Command, CoreHandle, Snapshot, Task, TaskKind, TaskState};
+use pendevo_core::catalog::{ComponentKind, Release};
+use pendevo_core::databases::instance::Engine;
+
+use super::ProjectsState;
+use crate::app::{Page, UiState};
+use crate::ui::format::megabytes;
+use crate::ui::pen::{self, ButtonSize, PenButton};
+use crate::ui::theme::theme;
+use crate::ui::widgets::empty_state;
+
+/// The port of the MySQL instance created after the first-run download.
+const FIRST_MYSQL_PORT: u16 = 3307;
+
+/// One row of Install the basics.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Basic {
+    pub release: Release,
+    pub purpose: &'static str,
+    /// Nginx: always ticked.
+    pub required: bool,
+}
+
+/// Returns the components the box offers: the newest Nginx, the newest supported PHP NTS
+/// x64, the newest Node.js LTS and the newest MySQL 8.4. A component missing from the
+/// catalog is left out.
+///
+/// * `snapshot` - the core's snapshot with the catalog.
+pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
+    let components = &snapshot.components;
+    let mut list = Vec::new();
+    if let Some(release) = components.releases(ComponentKind::Nginx).first() {
+        list.push(Basic {
+            release: (*release).clone(),
+            purpose: "Web proxy for *.localhost · required",
+            required: true,
+        });
+    }
+    let php = components
+        .releases(ComponentKind::Php)
+        .into_iter()
+        .find(|release| {
+            !release.end_of_life && release.build.contains("NTS") && release.build.contains("x64")
+        });
+    if let Some(release) = php {
+        list.push(Basic {
+            release: release.clone(),
+            purpose: "For PHP projects, with Composer",
+            required: false,
+        });
+    }
+    let node = components
+        .releases(ComponentKind::Node)
+        .into_iter()
+        .find(|release| release.lts);
+    if let Some(release) = node {
+        list.push(Basic {
+            release: release.clone(),
+            purpose: "For Node projects, with npm and corepack",
+            required: false,
+        });
+    }
+    let mysql = components
+        .releases(ComponentKind::Mysql)
+        .into_iter()
+        .find(|release| release.version.starts_with("8.4."));
+    if let Some(release) = mysql {
+        list.push(Basic {
+            release: release.clone(),
+            purpose: "One instance on :3307, created after the download",
+            required: false,
+        });
+    }
+    list
+}
+
+/// Returns whether the Projects screen shows the first-run box: no projects and nothing
+/// installed, or a first-run download still in progress.
+///
+/// * `snapshot` - the core's snapshot.
+pub fn should_show(snapshot: &Snapshot) -> bool {
+    if !snapshot.projects.is_empty() {
+        return false;
+    }
+    let downloading = snapshot.tasks.iter().any(|task| {
+        matches!(task.kind, TaskKind::Install { .. }) && task.state == TaskState::Running
+    });
+    snapshot.components.installed.is_empty() || downloading
+}
+
+/// Draws the hatched empty state with the Install the basics box.
+///
+/// * `ui` - the area under the Services strip.
+/// * `state` - the UI state.
+/// * `snapshot` - the core's snapshot.
+/// * `core` - for sending commands.
+pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    let size = Vec2::new(ui.available_width(), ui.available_height());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut install = false;
+    let mut choose_versions = false;
+    let rows = basics(snapshot);
+    empty_state::show(ui, rect, |ui| {
+        pen::card(Margin::symmetric(22, 18)).show(ui, |ui| {
+            ui.set_width(476.0);
+            box_contents(
+                ui,
+                &mut state.projects,
+                snapshot,
+                core,
+                &rows,
+                &mut install,
+                &mut choose_versions,
+            );
+        });
+    });
+    if choose_versions {
+        state.navigate(Page::Components);
+    }
+    if install {
+        for row in &rows {
+            if row.required || !state.projects.basics_unticked.contains(&row.release.kind) {
+                send_install(core, &row.release);
+            }
+        }
+    }
+}
+
+/// The title, the rows and the footer of the box.
+fn box_contents(
+    ui: &mut Ui,
+    projects: &mut ProjectsState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    rows: &[Basic],
+    install: &mut bool,
+    choose_versions: &mut bool,
+) {
+    let theme = theme();
+    ui.spacing_mut().item_spacing = Vec2::ZERO;
+    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+        pen::text(ui, "Install the basics", theme.hand(25.0), theme.ink);
+        ui.add_space(2.0);
+        let mut intro = egui::text::LayoutJob::default();
+        let muted = egui::TextFormat::simple(theme.body(12.0), theme.muted);
+        let mono = egui::TextFormat::simple(theme.mono(12.0), theme.ink2);
+        intro.append(
+            "PenDevo downloads these from their official sites into ",
+            0.0,
+            muted.clone(),
+        );
+        intro.append("<data>\\bin", 0.0, mono);
+        intro.append(
+            ". Untick what you don't need; everything else is in Components.",
+            0.0,
+            muted,
+        );
+        intro.wrap.max_width = ui.available_width();
+        ui.label(intro);
+        ui.add_space(10.0);
+
+        let mut total_bytes = 0;
+        let mut count = 0;
+        for row in rows {
+            let task = task_of(snapshot, &row.release);
+            let mut ticked = row.required || !projects.basics_unticked.contains(&row.release.kind);
+            if basic_row(ui, row, &mut ticked, task, core) {
+                if ticked {
+                    projects
+                        .basics_unticked
+                        .retain(|kind| *kind != row.release.kind);
+                } else {
+                    projects.basics_unticked.push(row.release.kind);
+                }
+            }
+            if ticked {
+                count += 1;
+                total_bytes += row.release.size.unwrap_or(0);
+            }
+        }
+
+        divider(ui);
+        ui.add_space(12.0);
+        let busy = snapshot.tasks.iter().any(|task| {
+            matches!(task.kind, TaskKind::Install { .. }) && task.state == TaskState::Running
+        });
+        let (footer, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
+        ui.painter().text(
+            Pos2::new(footer.left(), footer.center().y),
+            Align2::LEFT_CENTER,
+            format!(
+                "{} · about {}",
+                crate::ui::format::plural(count as u64, "component"),
+                megabytes(total_bytes)
+            ),
+            theme.body(12.0),
+            theme.muted,
+        );
+        let mut buttons = ui.new_child(
+            UiBuilder::new()
+                .max_rect(footer)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        buttons.spacing_mut().item_spacing.x = 10.0;
+        let label = format!(
+            "Install {}",
+            crate::ui::format::plural(count as u64, "component")
+        );
+        if buttons
+            .add(PenButton::primary(label).enabled(count > 0 && !busy))
+            .clicked()
+        {
+            *install = true;
+        }
+        if buttons.add(PenButton::new("Choose versions…")).clicked() {
+            *choose_versions = true;
+        }
+    });
+}
+
+/// One row: checkbox, name, version, purpose, and the size or the download's progress.
+/// Returns whether the checkbox was clicked.
+fn basic_row(
+    ui: &mut Ui,
+    row: &Basic,
+    ticked: &mut bool,
+    task: Option<&Task>,
+    core: &CoreHandle,
+) -> bool {
+    let theme = theme();
+    divider(ui);
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
+    let painter = ui.painter();
+    let locked = row.required || task.is_some();
+    let box_rect = Rect::from_center_size(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Vec2::splat(16.0),
+    );
+    pen::paint_checkbox(painter, box_rect, *ticked, !locked);
+
+    let text_left = rect.left() + 30.0;
+    let name = painter.layout_no_wrap(
+        row.release.kind.display_name().to_owned(),
+        theme.bold(15.0),
+        theme.ink,
+    );
+    let name_width = name.size().x;
+    painter.galley(Pos2::new(text_left, rect.top() + 12.0), name, theme.ink);
+    let mut version = row.release.version.clone();
+    if !row.release.build.is_empty() {
+        version = format!("{version} {}", row.release.build);
+    } else if row.release.lts {
+        version = format!("{version} LTS");
+    }
+    painter.text(
+        Pos2::new(text_left + name_width + 5.0, rect.top() + 22.0),
+        Align2::LEFT_CENTER,
+        version,
+        theme.mono(12.0),
+        theme.ink2,
+    );
+    painter.text(
+        Pos2::new(text_left, rect.top() + 44.0),
+        Align2::LEFT_CENTER,
+        row.purpose,
+        theme.body(12.0),
+        theme.muted,
+    );
+
+    let right = Rect::from_min_max(Pos2::new(rect.right() - 120.0, rect.top()), rect.max);
+    match task {
+        None => {
+            let size = row.release.size.map(megabytes).unwrap_or_default();
+            painter.text(
+                Pos2::new(rect.right(), rect.center().y),
+                Align2::RIGHT_CENTER,
+                size,
+                theme.body(12.0),
+                theme.muted,
+            );
+        }
+        Some(task) => task_status(ui, right, task, &row.release, core),
+    }
+    if !locked
+        && response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+    {
+        *ticked = !*ticked;
+        return true;
+    }
+    false
+}
+
+/// The right side of a row with a download: progress and Cancel, Retry, or Installed.
+fn task_status(ui: &mut Ui, area: Rect, task: &Task, release: &Release, core: &CoreHandle) {
+    let theme = theme();
+    let mut right = ui.new_child(
+        UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    right.spacing_mut().item_spacing.x = 8.0;
+    match &task.state {
+        TaskState::Running => {
+            if pen::link(&mut right, "Cancel", 12.0).clicked() {
+                core.send(Command::CancelTask(task.id));
+            }
+            let (bar, _) = right.allocate_exact_size(Vec2::new(60.0, 6.0), Sense::hover());
+            let painter = right.painter();
+            painter.rect_filled(bar, CornerRadius::same(3), theme.chip);
+            let fraction = task.fraction().unwrap_or(0.0).clamp(0.0, 1.0);
+            let mut done = bar;
+            done.set_width(bar.width() * fraction);
+            painter.rect_filled(done, CornerRadius::same(3), theme.primary);
+        }
+        TaskState::Done => {
+            pen::text(&mut right, "Installed", theme.body(12.0), theme.ok);
+        }
+        TaskState::Failed { .. } | TaskState::Cancelled => {
+            if right
+                .add(PenButton::new("Retry").size(ButtonSize::Tiny))
+                .clicked()
+            {
+                send_install(core, release);
+            }
+            let word = if task.state == TaskState::Cancelled {
+                "Cancelled"
+            } else {
+                "Failed"
+            };
+            pen::text(&mut right, word, theme.body(12.0), theme.error_text);
+        }
+    }
+}
+
+/// Returns the latest task that downloads a release.
+fn task_of<'a>(snapshot: &'a Snapshot, release: &Release) -> Option<&'a Task> {
+    snapshot.tasks.iter().rev().find(|task| match &task.kind {
+        TaskKind::Install { kind, version } => *kind == release.kind && *version == release.version,
+        _ => false,
+    })
+}
+
+/// Asks the core to download one component; for MySQL it also asks for the first instance,
+/// which the core creates once the download has finished.
+fn send_install(core: &CoreHandle, release: &Release) {
+    core.send(Command::Install {
+        kind: release.kind,
+        version: release.version.clone(),
+    });
+    if release.kind == ComponentKind::Mysql {
+        core.send(Command::AddInstance {
+            engine: Engine::Mysql,
+            name: format!(
+                "mysql-{}",
+                crate::ui::format::short_version(&release.version, 2)
+            ),
+            version: release.version.clone(),
+            port: Some(pendevo_core::ports::Port(FIRST_MYSQL_PORT)),
+            start_on_open: false,
+        });
+    }
+}
+
+/// A 1-point line in the chip colour across the box.
+fn divider(ui: &mut Ui) {
+    let theme = theme();
+    let (line, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    ui.painter()
+        .rect_filled(line, CornerRadius::ZERO, theme.chip);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(kind: ComponentKind, version: &str, build: &str, lts: bool) -> Release {
+        Release {
+            kind,
+            version: version.to_owned(),
+            build: build.to_owned(),
+            urls: Vec::new(),
+            sha256: None,
+            sha256_source: None,
+            size: Some(1_000_000),
+            archive: pendevo_core::catalog::ArchiveKind::Zip,
+            root: None,
+            file_name: None,
+            lts,
+            end_of_life: false,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn basics_pick_the_newest_suitable_releases() {
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![
+            release(ComponentKind::Nginx, "1.30.8", "", false),
+            release(ComponentKind::Php, "8.5.0", "TS x64", false),
+            release(ComponentKind::Php, "8.4.15", "NTS x64", false),
+            release(ComponentKind::Node, "25.2.0", "", false),
+            release(ComponentKind::Node, "24.11.0", "", true),
+            release(ComponentKind::Mysql, "9.5.0", "", false),
+            release(ComponentKind::Mysql, "8.4.7", "", false),
+        ];
+        let picked: Vec<String> = basics(&snapshot)
+            .iter()
+            .map(|basic| basic.release.version.clone())
+            .collect();
+        assert_eq!(picked, ["1.30.8", "8.4.15", "24.11.0", "8.4.7"]);
+        assert!(should_show(&snapshot));
+    }
+}

@@ -1,0 +1,649 @@
+//! The sample data of the design screens as a fake [`Snapshot`] (spec: Design files and the
+//! preview loop). Ten projects: shop-next crashed; shop-api with nginx, php-cgi 8.4, npm run
+//! dev, queue:work, schedule:work and reverb:start; docs-vite and api-bun running; MySQL 8.4
+//! running, MySQL 8.0 and Redis stopped; Web proxy and Mailpit running.
+//!
+//! This is the only place where the designs' example data may appear.
+
+use std::path::PathBuf;
+
+use pendevo_core::api::{
+    Folders, InstanceView, Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView,
+    ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView,
+    TerminalProcess,
+};
+use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
+use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::ports::Port;
+use pendevo_core::project::{
+    Behaviour, Commands, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
+    ProcessCommand, Project, ProjectId, Runtime, Template, WebServer,
+};
+use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, WebServerKind};
+
+use crate::app::UiState;
+
+/// Returns the snapshot a screen is drawn from.
+///
+/// * `screen` - the screen number ("1.1", "1.3d").
+pub fn snapshot(screen: &str) -> Snapshot {
+    let now = now_ms();
+    let mut snapshot = Snapshot {
+        version: 1,
+        folders: Folders {
+            root: PathBuf::from(r"D:\PenDevo"),
+            data: PathBuf::from(r"D:\PenDevo\data"),
+            projects: PathBuf::from(r"D:\PenDevo\www"),
+            is_fallback: false,
+            warnings: Vec::new(),
+        },
+        settings: Settings {
+            editor: r"C:\Program Files\Microsoft VS Code\Code.exe".to_owned(),
+            ..Settings::default()
+        },
+        projects: projects(now),
+        instances: instances(now),
+        proxy: SharedService {
+            state: ProcessState::Running,
+            pid: Some(4120),
+            port: Some(Port(80)),
+            version: Some("1.30.8".to_owned()),
+            started_ms: Some(now - 3_600_000),
+            count: Some(7),
+            ..SharedService::default()
+        },
+        mailpit: SharedService {
+            state: ProcessState::Running,
+            pid: Some(4388),
+            port: Some(Port(1025)),
+            ui_port: Some(Port(8025)),
+            version: Some("1.27.10".to_owned()),
+            started_ms: Some(now - 3_600_000),
+            ..SharedService::default()
+        },
+        footer: Some(Notice {
+            id: 1,
+            level: NoticeLevel::Warning,
+            text: "shop-next crashed {ago} · 0 of 3 automatic restarts used".to_owned(),
+            at_ms: now - 2 * 60_000 - 5_000,
+        }),
+        auto_terminal: "pwsh 7".to_owned(),
+        ..Snapshot::default()
+    };
+    match screen {
+        "1.1b" => node_starting(&mut snapshot, now),
+        "1.1g" => blank_states(&mut snapshot, now),
+        "1.1h" => first_run(&mut snapshot, now),
+        _ => {}
+    }
+    snapshot
+}
+
+/// 1.1b: shop-next reinstalls its dependencies after a Node 22 → 24 change.
+fn node_starting(snapshot: &mut Snapshot, now: u64) {
+    let Some(shop_next) = snapshot
+        .projects
+        .iter_mut()
+        .find(|project| project.name() == "shop-next")
+    else {
+        return;
+    };
+    shop_next.project.runtime = js(JsEngine::Node, "24.11.0", 3000);
+    shop_next.status = ProjectStatus::Starting;
+    shop_next.error = None;
+    shop_next.progress = Some(
+        "Step 1 of 2 · reinstalling dependencies after the Node 22 → 24 change · 38 s".to_owned(),
+    );
+    let mut install = process(
+        "install-npm",
+        "npm ci",
+        ProcessKind::Install,
+        ProcessState::Running,
+        None,
+    );
+    install.started_ms = Some(now - 38_000);
+    let app = process(
+        "app",
+        "next dev",
+        ProcessKind::App,
+        ProcessState::Waiting {
+            on: "npm ci".to_owned(),
+        },
+        Some(3000),
+    );
+    shop_next.processes = vec![install, app];
+    shop_next.last_started_ms = Some(now - 38_000);
+    snapshot.footer = Some(Notice {
+        id: 2,
+        level: NoticeLevel::Warning,
+        text: "shop-next is starting: npm ci, then next dev on :3000 (start timeout 120 s after install)"
+            .to_owned(),
+        at_ms: now - 38_000,
+    });
+}
+
+/// 1.1g: projects that are not set up, suggested commands and processes from a terminal.
+fn blank_states(snapshot: &mut Snapshot, now: u64) {
+    let mut list = Vec::new();
+
+    let landing = project(
+        "landing",
+        Template::Blank,
+        js(JsEngine::Node, "24.11.0", 3006),
+    );
+    let mut landing = view(landing, ProjectStatus::NotSetUp);
+    landing.folder_info.exists = true;
+    list.push(landing);
+
+    let docs = project(
+        "docs-site",
+        Template::Existing,
+        js(JsEngine::Node, "24.11.0", 4322),
+    );
+    let mut docs = view(docs, ProjectStatus::NotSetUp);
+    docs.framework = Some("Astro".to_owned());
+    docs.folder_info.exists = true;
+    docs.folder_info.has_package_json = true;
+    docs.suggestion = Some(SuggestionView {
+        framework: Some("Astro".to_owned()),
+        command: "npm run dev -- --port {port} --host 127.0.0.1".to_owned(),
+        display_command: "npm run dev -- --port 4322 --host 127.0.0.1".to_owned(),
+    });
+    list.push(docs);
+
+    let bun_api = project(
+        "bun-api",
+        Template::Existing,
+        js(JsEngine::Bun, "1.3.2", 3004),
+    );
+    let mut bun_api = view(bun_api, ProjectStatus::InTerminal);
+    bun_api.framework = Some("Hono".to_owned());
+    bun_api.terminal_process = Some(TerminalProcess {
+        image: "bun.exe".to_owned(),
+        pid: 18240,
+        port: Port(3004),
+    });
+    list.push(bun_api);
+
+    let vite_lab = project(
+        "vite-lab",
+        Template::Vite,
+        js(JsEngine::Node, "22.21.1", 3005),
+    );
+    let mut vite_lab = view(vite_lab, ProjectStatus::InTerminal);
+    vite_lab.framework = Some("Vite".to_owned());
+    vite_lab.warning = Some(ProjectWarning::WrongPort {
+        listening: Port(5173),
+        expected: Port(3005),
+    });
+    list.push(vite_lab);
+
+    for project in projects(now) {
+        if project.name() == "joomla-demo" || project.name() == "wp-test" {
+            list.push(project);
+        }
+    }
+    snapshot.projects = list;
+    snapshot.footer = Some(Notice {
+        id: 3,
+        level: NoticeLevel::Warning,
+        text: "vite-lab is on the wrong port · 2 projects not set up yet".to_owned(),
+        at_ms: now,
+    });
+}
+
+/// 1.1h: nothing installed yet; the catalog offers the basics.
+fn first_run(snapshot: &mut Snapshot, now: u64) {
+    snapshot.projects.clear();
+    snapshot.instances.clear();
+    snapshot.proxy = SharedService::default();
+    snapshot.mailpit = SharedService::default();
+    snapshot.components.catalog = vec![
+        release(ComponentKind::Nginx, "1.30.8", "", 2, false),
+        release(ComponentKind::Php, "8.4.15", "NTS x64", 32, false),
+        release(ComponentKind::Php, "8.3.28", "NTS x64", 31, false),
+        release(ComponentKind::Node, "25.2.0", "", 32, false),
+        release(ComponentKind::Node, "24.11.0", "", 31, true),
+        release(ComponentKind::Mysql, "8.4.7", "", 260, false),
+        release(ComponentKind::Mysql, "8.0.44", "", 250, false),
+    ];
+    snapshot.footer = Some(Notice {
+        id: 4,
+        level: NoticeLevel::Info,
+        text: format!(
+            "Welcome to PenDevo · data in {}, projects in {}",
+            snapshot.folders.data.display(),
+            snapshot.folders.projects.display()
+        ),
+        at_ms: now,
+    });
+}
+
+fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts: bool) -> Release {
+    Release {
+        kind,
+        version: version.to_owned(),
+        build: build.to_owned(),
+        urls: Vec::new(),
+        sha256: None,
+        sha256_source: None,
+        size: Some(megabytes * 1_000_000),
+        archive: ArchiveKind::Zip,
+        root: None,
+        file_name: None,
+        lts,
+        end_of_life: false,
+        note: None,
+    }
+}
+
+/// Returns the window size of a screen in points: 1600 × 900 for the maximised screen,
+/// otherwise the default window size.
+///
+/// * `screen` - the screen number.
+pub fn screen_size(screen: &str) -> [f32; 2] {
+    if screen == "1.1f" {
+        [1600.0, 900.0]
+    } else {
+        crate::WINDOW_SIZE
+    }
+}
+
+/// Puts the UI in the state a screen shows: the page, an open dialog or popup.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state to change.
+pub fn set_up(screen: &str, state: &mut UiState) {
+    if screen == "1.1" {
+        // The design shows the row under the pointer; a preview has no pointer.
+        state.projects.preview_hover = ProjectId::new("docs-vite").ok();
+    }
+    let view = &mut state.projects.view;
+    match screen {
+        "1.1c" => {
+            view.status = StatusTab::Running;
+            view.runtime = vec![RuntimeFilter::Php];
+        }
+        "1.1d" => {
+            view.runtime = vec![RuntimeFilter::Php];
+            state.projects.filter_open = true;
+        }
+        "1.1e" => {
+            view.runtime = vec![
+                RuntimeFilter::PhpVersion("8.4".to_owned()),
+                RuntimeFilter::PhpVersion("8.3".to_owned()),
+                RuntimeFilter::Bun,
+            ];
+            view.web_server = vec![WebServerKind::Nginx];
+            view.template = vec![
+                Template::Laravel,
+                Template::WordPress,
+                Template::Nuxt,
+                Template::Existing,
+                Template::Joomla,
+                Template::Vite,
+            ];
+        }
+        // Sorted by name, the starting row would be below the fold.
+        "1.1b" => view.sort = ProjectSort::LastStarted,
+        "1.2" => state.projects.menu = Some(id("joomla-demo")),
+        "1.2b" => {
+            // The row nearest the bottom of the visible list (sorted by name).
+            state.projects.menu = Some(id("shop-api"));
+            state.projects.preview_hover = Some(id("shop-api"));
+        }
+        _ => {}
+    }
+    if screen != "1.1" {
+        state.projects.view_loaded = true;
+    }
+    if screen == "1.1f" {
+        for name in ["joomla-demo", "shop-api"] {
+            state.projects.open_rows.insert(id(name), true);
+        }
+    }
+}
+
+/// The time the fixtures are drawn at: 30 November 2026, 12:00 UTC. The UI clock is frozen
+/// to it, so "2 minutes ago" and "38 s" never change between runs.
+pub const NOW_MS: u64 = 1_796_040_000_000;
+
+fn now_ms() -> u64 {
+    crate::ui::format::freeze_clock(NOW_MS);
+    NOW_MS
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "fixture names are constants that are known to be valid"
+)]
+fn id(name: &str) -> ProjectId {
+    ProjectId::new(name).expect("fixture names are valid")
+}
+
+/// A project with the settings every fixture shares.
+fn project(name: &str, template: Template, runtime: Runtime) -> Project {
+    Project {
+        schema: 1,
+        name: id(name),
+        folder: PathBuf::from(format!(r"D:\PenDevo\www\{name}")),
+        web_root: String::new(),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template,
+        runtime,
+        php: PhpOverrides::default(),
+        node: NodeOptions::default(),
+        environment: Default::default(),
+        commands: Commands::default(),
+        proxy_read_timeout_secs: 60,
+        behaviour: Behaviour::default(),
+        xdebug: false,
+        needs_reinstall: false,
+    }
+}
+
+fn php(
+    version: &str,
+    server: WebServerKind,
+    server_version: &str,
+    port: u16,
+    fastcgi: u16,
+) -> Runtime {
+    Runtime::Php(PhpRuntime {
+        php: version.to_owned(),
+        web_server: WebServer {
+            kind: server,
+            version: server_version.to_owned(),
+        },
+        backend_port: Port(port),
+        fastcgi_port: Port(fastcgi),
+        workers: 4,
+        node: None,
+    })
+}
+
+fn js(engine: JsEngine, version: &str, port: u16) -> Runtime {
+    Runtime::Js(JsRuntime {
+        engine,
+        version: version.to_owned(),
+        app_port: Port(port),
+    })
+}
+
+fn command(name: &str, command: &str) -> ProcessCommand {
+    ProcessCommand {
+        name: name.to_owned(),
+        command: command.to_owned(),
+        auto_restart: true,
+    }
+}
+
+/// A view of a project with no processes and nothing to report.
+fn view(project: Project, status: ProjectStatus) -> ProjectView {
+    let log_folder = PathBuf::from(format!(r"D:\PenDevo\data\logs\{}", project.name));
+    ProjectView {
+        project,
+        status,
+        processes: Vec::new(),
+        error: None,
+        progress: None,
+        suggestion: None,
+        terminal_process: None,
+        warning: None,
+        local_url: None,
+        last_started_ms: None,
+        busy: false,
+        log_folder,
+        framework: None,
+        folder_info: Default::default(),
+        newer_installed: Vec::new(),
+        has_htaccess: false,
+    }
+}
+
+fn process(
+    key: &str,
+    label: &str,
+    kind: ProcessKind,
+    state: ProcessState,
+    port: Option<u16>,
+) -> ProcessView {
+    ProcessView {
+        key: key.to_owned(),
+        label: label.to_owned(),
+        prefix: key.to_owned(),
+        kind,
+        state,
+        port: port.map(Port),
+        pid: None,
+        workers: None,
+        restarts_used: 0,
+        started_ms: None,
+        ram_bytes: None,
+        children: Vec::new(),
+        terminal_window: None,
+        logs: Vec::new(),
+        hint: None,
+    }
+}
+
+fn running(key: &str, label: &str, kind: ProcessKind, port: Option<u16>) -> ProcessView {
+    process(key, label, kind, ProcessState::Running, port)
+}
+
+fn php_processes(server: &str, php: &str, port: u16, fastcgi: u16) -> Vec<ProcessView> {
+    let mut fastcgi_view = running(
+        "php-cgi",
+        &format!("php-cgi {php}"),
+        ProcessKind::FastCgi,
+        Some(fastcgi),
+    );
+    fastcgi_view.workers = Some(4);
+    vec![
+        running(server, server, ProcessKind::WebServer, Some(port)),
+        fastcgi_view,
+    ]
+}
+
+fn projects(now: u64) -> Vec<ProjectView> {
+    let mut list = Vec::new();
+
+    let mut joomla = project(
+        "joomla-demo",
+        Template::Joomla,
+        php("8.3.28", WebServerKind::Apache, "2.4.66", 8080, 9100),
+    );
+    joomla.xdebug = true;
+    joomla.commands.processes = vec![command("watch", "npm run watch")];
+    let mut joomla = view(joomla, ProjectStatus::Running);
+    joomla.processes = php_processes("apache", "8.3", 8080, 9100);
+    joomla
+        .processes
+        .push(running("watch", "npm run watch", ProcessKind::App, None));
+    joomla.last_started_ms = Some(now - 40 * 60_000);
+    list.push(joomla);
+
+    let mut shop_next = project(
+        "shop-next",
+        Template::NextJs,
+        js(JsEngine::Node, "22.21.1", 3000),
+    );
+    shop_next.commands.processes = vec![command("app", "next dev")];
+    let mut shop_next = view(shop_next, ProjectStatus::Crashed);
+    shop_next.framework = Some("Next.js".to_owned());
+    shop_next.error = Some(
+        "app exited with code 1 · connect ECONNREFUSED ::1:3307 · 0 of 3 automatic restarts used"
+            .to_owned(),
+    );
+    shop_next.processes = vec![
+        process(
+            "install-npm",
+            "npm install",
+            ProcessKind::Install,
+            ProcessState::Done {
+                at_ms: now - 3 * 60_000,
+            },
+            None,
+        ),
+        process(
+            "app",
+            "next dev",
+            ProcessKind::App,
+            ProcessState::Crashed {
+                reason: "connect ECONNREFUSED ::1:3307".to_owned(),
+                exit_code: Some(1),
+                will_restart: false,
+            },
+            Some(3000),
+        ),
+    ];
+    shop_next.last_started_ms = Some(now - 3 * 60_000);
+    list.push(shop_next);
+
+    let mut shop_api = project(
+        "shop-api",
+        Template::Laravel,
+        php("8.4.15", WebServerKind::Nginx, "1.30.8", 8081, 9101),
+    );
+    shop_api.web_root = "public".to_owned();
+    shop_api.commands.processes = vec![
+        command("vite", "npm run dev"),
+        command("queue", "php artisan queue:work"),
+        command("schedule", "php artisan schedule:work"),
+        command("reverb", "php artisan reverb:start --port={port}"),
+    ];
+    let mut shop_api = view(shop_api, ProjectStatus::Running);
+    shop_api.processes = php_processes("nginx", "8.4", 8081, 9101);
+    shop_api
+        .processes
+        .push(running("vite", "npm run dev", ProcessKind::App, Some(5174)));
+    shop_api
+        .processes
+        .push(running("queue", "queue:work", ProcessKind::App, None));
+    shop_api
+        .processes
+        .push(running("schedule", "schedule:work", ProcessKind::App, None));
+    shop_api.processes.push(running(
+        "reverb",
+        "reverb:start",
+        ProcessKind::App,
+        Some(8090),
+    ));
+    shop_api.last_started_ms = Some(now - 30 * 60_000);
+    list.push(shop_api);
+
+    let mut docs_vite = project(
+        "docs-vite",
+        Template::Vite,
+        js(JsEngine::Node, "24.11.0", 3001),
+    );
+    docs_vite.commands.processes = vec![command("app", "npm run dev")];
+    let mut docs_vite = view(docs_vite, ProjectStatus::Running);
+    docs_vite.framework = Some("Vite".to_owned());
+    docs_vite.processes = vec![running("app", "npm run dev", ProcessKind::App, Some(3001))];
+    docs_vite.last_started_ms = Some(now - 20 * 60_000);
+    list.push(docs_vite);
+
+    let mut api_bun = project(
+        "api-bun",
+        Template::Existing,
+        js(JsEngine::Bun, "1.3.2", 3002),
+    );
+    api_bun.commands.processes = vec![command("app", "bun run dev")];
+    let mut api_bun = view(api_bun, ProjectStatus::Running);
+    api_bun.framework = Some("Hono".to_owned());
+    api_bun.processes = vec![running("app", "bun run dev", ProcessKind::App, Some(3002))];
+    api_bun.last_started_ms = Some(now - 10 * 60_000);
+    list.push(api_bun);
+
+    list.push(view(
+        project(
+            "wp-test",
+            Template::WordPress,
+            php("8.2.29", WebServerKind::Nginx, "1.30.8", 8082, 9105),
+        ),
+        ProjectStatus::Stopped,
+    ));
+    list.push(view(
+        project(
+            "blog-wp",
+            Template::WordPress,
+            php("8.3.28", WebServerKind::Apache, "2.4.66", 8083, 9109),
+        ),
+        ProjectStatus::Stopped,
+    ));
+    let mut crm = project(
+        "crm-laravel",
+        Template::Laravel,
+        php("8.4.15", WebServerKind::Nginx, "1.30.8", 8084, 9113),
+    );
+    crm.commands.processes = vec![command("queue", "php artisan queue:work")];
+    list.push(view(crm, ProjectStatus::Stopped));
+    let mut nuxt = project(
+        "landing-nuxt",
+        Template::Nuxt,
+        js(JsEngine::Bun, "1.3.2", 3003),
+    );
+    nuxt.commands.processes = vec![command("app", "nuxt dev")];
+    let mut nuxt = view(nuxt, ProjectStatus::Stopped);
+    nuxt.framework = Some("Nuxt".to_owned());
+    list.push(nuxt);
+    list.push(view(
+        project(
+            "legacy-site",
+            Template::Existing,
+            php("7.4.33", WebServerKind::Apache, "2.4.66", 8085, 9117),
+        ),
+        ProjectStatus::Stopped,
+    ));
+    list
+}
+
+fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
+    Instance {
+        name: name.to_owned(),
+        engine,
+        version: version.to_owned(),
+        port: Port(port),
+        start_on_open: false,
+        initialized: true,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+    }
+}
+
+fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64>) -> InstanceView {
+    InstanceView {
+        instance,
+        state,
+        pid: None,
+        disk_bytes: None,
+        databases: Vec::new(),
+        busy: None,
+        logs: Vec::new(),
+        backups: Vec::new(),
+        started_ms,
+    }
+}
+
+fn instances(now: u64) -> Vec<InstanceView> {
+    vec![
+        instance_view(
+            instance("mysql-8.4", Engine::Mysql, "8.4.7", 3307),
+            ProcessState::Running,
+            Some(now - 3_600_000),
+        ),
+        instance_view(
+            instance("mysql-8.0", Engine::Mysql, "8.0.44", 3308),
+            ProcessState::Stopped,
+            None,
+        ),
+        instance_view(
+            instance("redis", Engine::Redis, "8.10.0", 6379),
+            ProcessState::Stopped,
+            None,
+        ),
+    ]
+}

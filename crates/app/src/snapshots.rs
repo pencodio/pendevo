@@ -1,0 +1,97 @@
+//! `egui_kittest` snapshot tests: each design screen drawn from the fixtures (spec: Testing
+//! strategy → UI). A theme or layout change that alters a screen fails its test; run with
+//! `UPDATE_SNAPSHOTS=1` to accept the new pictures in `tests/snapshots`.
+
+use std::sync::{Arc, RwLock};
+
+use eframe::egui;
+use egui_kittest::Harness;
+use pendevo_core::api::CoreHandle;
+
+use crate::app::{PenDevoApp, set_up_context};
+use crate::dev::fixtures;
+
+/// Builds a harness that draws one screen at its design size, one pixel per point.
+///
+/// * `screen` - the screen number.
+fn harness(screen: &str) -> Harness<'static, PenDevoApp> {
+    let snapshot = Arc::new(fixtures::snapshot(screen));
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(snapshot)));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up(screen, &mut app.state);
+    let size = fixtures::screen_size(screen);
+    Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app)
+}
+
+/// Sets up fonts and theme like the app, without animations, so popups are drawn in full.
+///
+/// * `context` - the harness's context.
+fn set_up_test_context(context: &egui::Context) {
+    set_up_context(context);
+    context.all_styles_mut(|style| style.animation_time = 0.0);
+}
+
+/// Draws a screen until it settles and compares it with its snapshot.
+///
+/// * `screen` - the screen number.
+fn check(screen: &str) {
+    let mut harness = harness(screen);
+    harness.run_steps(4);
+    harness.snapshot(screen);
+}
+
+#[test]
+fn screen_1_1_projects() {
+    check("1.1");
+}
+
+#[test]
+fn screen_1_1b_projects_starting() {
+    check("1.1b");
+}
+
+#[test]
+fn screen_1_1c_projects_filtered() {
+    check("1.1c");
+}
+
+#[test]
+fn screen_1_1d_projects_filter_popup() {
+    check("1.1d");
+}
+
+#[test]
+fn screen_1_1e_projects_many_filters() {
+    check("1.1e");
+}
+
+#[test]
+fn screen_1_1f_projects_maximised() {
+    check("1.1f");
+}
+
+#[test]
+fn screen_1_1g_projects_blank_states() {
+    check("1.1g");
+}
+
+#[test]
+fn screen_1_1h_projects_first_run() {
+    check("1.1h");
+}
+
+#[test]
+fn screen_1_2_project_menu() {
+    check("1.2");
+}
+
+#[test]
+fn screen_1_2b_project_menu_upward() {
+    check("1.2b");
+}

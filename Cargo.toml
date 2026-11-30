@@ -44,6 +44,12 @@ insta = "1.49.0"
 # Real services and logs (milestone 5).
 vte = "0.15.0"
 
+# UI (milestone 7). egui-phosphor 0.14 is built for egui 0.36: only its font bytes and glyph
+# constants are used.
+egui_extras = { version = "=0.37.0", default-features = false }
+egui-phosphor = "0.14.0"
+egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] }
+
 [workspace.lints.clippy]
 # Rust coding rules: no unwrap(), expect() or panic!() outside tests.
 unwrap_used = "deny"

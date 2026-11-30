@@ -1,0 +1,189 @@
+// Every screen: the Page enum, routing between pages, dialogs and keyboard shortcuts.
+
+//! The app: which page is shown, the dialogs, and the per-session UI state (spec: UI rules 8
+//! and 19). Everything about services comes from the core's snapshot; this file keeps only
+//! what the user is looking at.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, CentralPanel, Frame, Margin, Panel};
+use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::project::ProjectId;
+
+use crate::ui;
+use crate::ui::pages::projects::ProjectsState;
+use crate::ui::theme::theme;
+
+/// The tabs of the project page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[expect(dead_code, reason = "the project page tabs come in step 7.4")]
+pub enum ProjectTab {
+    Logs,
+    General,
+    Runtime,
+    Php,
+    Node,
+    Environment,
+    Proxy,
+    Behaviour,
+}
+
+/// The page shown right of the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Page {
+    Projects,
+    Project(ProjectId, ProjectTab),
+    Databases,
+    Services,
+    Components,
+    Settings,
+}
+
+/// The sidebar items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NavItem {
+    Projects,
+    Databases,
+    Services,
+    Components,
+    Settings,
+}
+
+impl NavItem {
+    /// Returns the page the item opens.
+    pub fn page(self) -> Page {
+        match self {
+            NavItem::Projects => Page::Projects,
+            NavItem::Databases => Page::Databases,
+            NavItem::Services => Page::Services,
+            NavItem::Components => Page::Components,
+            NavItem::Settings => Page::Settings,
+        }
+    }
+}
+
+impl Page {
+    /// Returns the sidebar item that is highlighted on this page.
+    pub fn nav_item(&self) -> NavItem {
+        match self {
+            Page::Projects | Page::Project(_, _) => NavItem::Projects,
+            Page::Databases => NavItem::Databases,
+            Page::Services => NavItem::Services,
+            Page::Components => NavItem::Components,
+            Page::Settings => NavItem::Settings,
+        }
+    }
+}
+
+/// The dialog shown above the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Dialog {
+    NewProject,
+    OnStart(ProjectId),
+    DeleteProject(ProjectId),
+    StopExternal(ProjectId),
+}
+
+/// What the user is looking at, kept for the session.
+#[derive(Debug, Clone)]
+pub struct UiState {
+    pub page: Page,
+    pub dialog: Option<Dialog>,
+    pub projects: ProjectsState,
+}
+
+impl Default for UiState {
+    fn default() -> UiState {
+        UiState {
+            page: Page::Projects,
+            dialog: None,
+            projects: ProjectsState::default(),
+        }
+    }
+}
+
+impl UiState {
+    /// Opens a page.
+    ///
+    /// * `page` - the page.
+    pub fn navigate(&mut self, page: Page) {
+        self.page = page;
+    }
+}
+
+/// Installs the fonts and applies the theme. Called once, before the first frame.
+///
+/// * `context` - the egui context.
+pub fn set_up_context(context: &egui::Context) {
+    ui::fonts::install(context);
+    theme().apply(context);
+}
+
+/// The eframe app.
+pub struct PenDevoApp {
+    core: CoreHandle,
+    pub state: UiState,
+}
+
+impl PenDevoApp {
+    /// Creates the app. Fonts and the theme are installed here, before the first frame.
+    ///
+    /// * `context` - the egui context.
+    /// * `core` - the handle to the core.
+    pub fn new(context: &egui::Context, core: CoreHandle) -> PenDevoApp {
+        set_up_context(context);
+        PenDevoApp::from_core(core)
+    }
+
+    /// Creates the app without touching a context (the snapshot tests set it up themselves).
+    ///
+    /// * `core` - the handle to the core.
+    pub fn from_core(core: CoreHandle) -> PenDevoApp {
+        PenDevoApp {
+            core,
+            state: UiState::default(),
+        }
+    }
+
+    /// Draws one frame from a snapshot. Split from [`eframe::App::ui`] so the preview and
+    /// the snapshot tests draw exactly what the app draws.
+    ///
+    /// * `ui` - the root ui.
+    /// * `snapshot` - the core's latest snapshot.
+    pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
+        let theme = theme();
+        let sidebar = Panel::left("nav")
+            .exact_size(theme.sidebar_width)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                Frame::new()
+                    .fill(theme.sidebar)
+                    .inner_margin(Margin::symmetric(12, 0)),
+            )
+            .show(ui, |ui| {
+                ui::sidebar::show(ui, &mut self.state);
+            });
+        // The sidebar's 1 pt border on the right.
+        let rect = sidebar.response.rect;
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.right() - 0.5, rect.top()),
+                egui::pos2(rect.right() - 0.5, rect.bottom()),
+            ],
+            theme.line_stroke(),
+        );
+        CentralPanel::default()
+            .frame(Frame::new().fill(theme.paper))
+            .show(ui, |ui| {
+                ui::pages::show(ui, &mut self.state, snapshot, &self.core);
+            });
+    }
+}
+
+impl eframe::App for PenDevoApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let snapshot = self.core.snapshot();
+        self.draw(ui, &snapshot);
+    }
+}

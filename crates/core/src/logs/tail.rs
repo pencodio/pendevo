@@ -80,7 +80,11 @@ impl LogBuffer {
         self.partial = None;
     }
 
-    fn push(&mut self, line: LogLine) {
+    /// Adds one line, dropping the oldest when the buffer is full. The tail thread calls it;
+    /// so do the design fixtures.
+    ///
+    /// * `line` - the line.
+    pub fn push(&mut self, line: LogLine) {
         if self.lines.len() == MAX_LINES {
             self.lines.pop_front();
         }

@@ -1,0 +1,201 @@
+// Every screen: short texts built from numbers (versions, times, sizes).
+
+//! Formatting helpers shared by the pages.
+
+use pendevo_core::api::{ProjectStatus, ProjectView};
+use pendevo_core::databases::instance::Engine;
+use pendevo_core::project::{JsEngine, Runtime, Template};
+use pendevo_core::settings::WebServerKind;
+
+/// Returns the first `parts` dot-separated parts of a version ("8.3.28", 2 → "8.3").
+///
+/// * `version` - the full version.
+/// * `parts` - how many parts to keep.
+pub fn short_version(version: &str, parts: usize) -> String {
+    version
+        .split('.')
+        .take(parts)
+        .collect::<Vec<&str>>()
+        .join(".")
+}
+
+/// Returns the runtime chip of a project: "PHP 8.3", "Node 22" or "Bun 1.3".
+///
+/// * `runtime` - the project's runtime.
+pub fn runtime_label(runtime: &Runtime) -> String {
+    match runtime {
+        Runtime::Php(php) => format!("PHP {}", short_version(&php.php, 2)),
+        Runtime::Js(js) => match js.engine {
+            JsEngine::Node => format!("Node {}", short_version(&js.version, 1)),
+            JsEngine::Bun => format!("Bun {}", short_version(&js.version, 2)),
+        },
+    }
+}
+
+/// Returns the name of a web server.
+///
+/// * `kind` - the web server.
+pub fn web_server_name(kind: WebServerKind) -> &'static str {
+    match kind {
+        WebServerKind::Apache => "Apache",
+        WebServerKind::Nginx => "Nginx",
+    }
+}
+
+/// Returns the name of a template.
+///
+/// * `template` - the template.
+pub fn template_name(template: Template) -> &'static str {
+    match template {
+        Template::Blank => "Blank",
+        Template::Joomla => "Joomla",
+        Template::WordPress => "WordPress",
+        Template::Laravel => "Laravel",
+        Template::NextJs => "Next.js",
+        Template::Nuxt => "Nuxt",
+        Template::Vite => "Vite",
+        Template::Existing => "Existing",
+    }
+}
+
+/// Returns the Server column of a project: the web server of a PHP project, otherwise the
+/// framework (or the template when no framework was detected).
+///
+/// * `view` - the project.
+pub fn server_label(view: &ProjectView) -> String {
+    match &view.project.runtime {
+        Runtime::Php(php) => web_server_name(php.web_server.kind).to_owned(),
+        Runtime::Js(_) => match &view.framework {
+            Some(framework) => framework.clone(),
+            None => template_name(view.project.template).to_owned(),
+        },
+    }
+}
+
+/// Returns the status word of a project.
+///
+/// * `status` - the status.
+pub fn status_word(status: ProjectStatus) -> &'static str {
+    match status {
+        ProjectStatus::Stopped => "Stopped",
+        ProjectStatus::NotSetUp => "Not set up",
+        ProjectStatus::Starting => "Starting",
+        ProjectStatus::Running => "Running",
+        ProjectStatus::Stopping => "Stopping",
+        ProjectStatus::Crashed => "Crashed",
+        ProjectStatus::InTerminal => "In terminal",
+    }
+}
+
+/// Returns the name of a database engine.
+///
+/// * `engine` - the engine.
+pub fn engine_name(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Mysql => "MySQL",
+        Engine::Redis => "Redis",
+    }
+}
+
+/// Returns how long ago something happened: "just now", "2 minutes ago", "3 hours ago".
+///
+/// * `at_ms` - when it happened, milliseconds since 1970.
+/// * `now_ms` - the current time, milliseconds since 1970.
+pub fn ago(at_ms: u64, now_ms: u64) -> String {
+    let seconds = now_ms.saturating_sub(at_ms) / 1000;
+    if seconds < 60 {
+        return "just now".to_owned();
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return plural(minutes, "minute") + " ago";
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return plural(hours, "hour") + " ago";
+    }
+    plural(hours / 24, "day") + " ago"
+}
+
+/// Returns a duration as "38 s", "4 min" or "2 h 5 min".
+///
+/// * `milliseconds` - the duration.
+pub fn duration(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    if seconds < 60 {
+        return format!("{seconds} s");
+    }
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes} min");
+    }
+    format!("{} h {} min", minutes / 60, minutes % 60)
+}
+
+/// Returns "1 minute" or "2 minutes".
+///
+/// * `count` - the number.
+/// * `word` - the singular word.
+pub fn plural(count: u64, word: &str) -> String {
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
+/// Returns a download size in whole megabytes ("32 MB"), at least 1 MB.
+///
+/// * `bytes` - the size.
+pub fn megabytes(bytes: u64) -> String {
+    let whole = (bytes as f64 / 1_000_000.0).round() as u64;
+    format!("{} MB", whole.max(1))
+}
+
+/// A fixed "now" for design previews and snapshot tests; 0 means the real clock.
+#[cfg(any(test, feature = "design-preview"))]
+static FROZEN_NOW_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Makes [`now_ms`] return a fixed time, so pictures of the fixtures never change.
+///
+/// * `milliseconds` - the time to return, milliseconds since 1970.
+#[cfg(any(test, feature = "design-preview"))]
+pub fn freeze_clock(milliseconds: u64) {
+    FROZEN_NOW_MS.store(milliseconds, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Returns the time now in milliseconds since 1970.
+pub fn now_ms() -> u64 {
+    #[cfg(any(test, feature = "design-preview"))]
+    {
+        let frozen = FROZEN_NOW_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if frozen != 0 {
+            return frozen;
+        }
+    }
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions_are_shortened() {
+        assert_eq!(short_version("8.3.28", 2), "8.3");
+        assert_eq!(short_version("22.21.1", 1), "22");
+        assert_eq!(short_version("8", 2), "8");
+    }
+
+    #[test]
+    fn times_read_naturally() {
+        assert_eq!(ago(0, 30_000), "just now");
+        assert_eq!(ago(0, 60_000), "1 minute ago");
+        assert_eq!(ago(0, 125_000), "2 minutes ago");
+        assert_eq!(ago(0, 7_200_000), "2 hours ago");
+        assert_eq!(duration(38_000), "38 s");
+    }
+}

@@ -12,7 +12,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 4 | Project model, database instances, databases, users, ports, config generation | ✅ Done (2026-11-30) |
 | 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ✅ Done (2026-11-30) |
 | 6 | Project templates | ✅ Done (2026-11-30) |
-| 7 | egui UI (every screen 1.1–4.1) | ⏳ Next |
+| 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
 | 8 | Crash safety and orphan recovery | |
 | 9 | Release hardening | |
 
@@ -327,15 +327,37 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 
 **Not done yet** (later milestones or follow-ups)
 - The New project form, the On start commands dialog and "Open a terminal in the folder after creating" (milestone 7). The core API they call is `build_project`, `check_conflicts` and `Creator::create`.
-- Watching a Not set up folder for `package.json` needs the `notify` crate, which is not added yet (to be asked with milestone 7). `detect` and `suggest_command` are ready for it.
+- Watching a Not set up folder for `package.json` needs the `notify` crate (named in the spec). Adding it in milestone 7 was agreed on 2026-11-30. `detect` and `suggest_command` are ready for it.
 - Version hints from `.nvmrc`, `.node-version` and `engines.node` when a folder is added.
 - The Bun variants of Next.js, Nuxt and Vite are built but not covered by a nightly test.
 
 **Wrong or unclear in the spec** (found by the template tests)
 - **Port checks by binding miss other programs on Windows.** A Node 18 app on this machine listened on 0.0.0.0:3000 and [::]:3000, yet binding 127.0.0.1:3000, 0.0.0.0:3000 and [::]:3000 all succeeded. PenDevo gave port 3000 to the Next.js project, and the start was reported Running because the other app answered. `is_free` now binds and also tries to connect (50 ms per address); a port that answers is busy. The spec's "check the backend port by binding" should say "bind, and nothing answers".
-- **WordPress publishes no SHA-256.** Only `<zip>.sha1` (and MD5) exist; `.sha256` returns 404. The download is checked with SHA-1 through Windows CNG, against the rule "Downloads ... with SHA-256 checks". The file comes over HTTPS from `downloads.wordpress.org`, so this is weaker but not unchecked.
+- **WordPress publishes no SHA-256.** Only `<zip>.sha1` (and MD5) exist; `.sha256` returns 404. The download is checked with SHA-1 through Windows CNG, against the rule "Downloads ... with SHA-256 checks". The file comes over HTTPS from `downloads.wordpress.org`, so this is weaker but not unchecked. Deliberate change from the spec, agreed on 2026-11-30.
 - **A prompt does not fail with stdin = NUL, it waits.** Joomla's CLI installer (Symfony Console) asked for the public folder and hung until the 300 s timeout. Template commands must pass their own non-interactive flag (`--no-interaction`, `--yes`, `--no-interactive`).
 - The "Template defaults" table has no Node version for PHP projects, but Laravel runs `npm run dev`. `PhpRuntime` now has an optional `node`; Laravel requires it.
 - Vite and Nuxt listen on `localhost` by default, which can be ::1 only on Windows, while the proxy forwards to 127.0.0.1. Their template commands add `--host 127.0.0.1` (the table has only the port flags).
 - Laravel's `npm run dev` starts Vite on its own port (5173), not on a port PenDevo reserves. Two Laravel projects running at once give the second Vite another port; `public/hot` follows, so pages still work, but the port is not in the project's reservation.
 - The spec names one file, `templates.rs`. It is a folder (`mod.rs`, `cms.rs`, `detect.rs`) because the CMS downloads and the folder detection are separate concerns.
+
+## Milestone 7: egui UI
+
+Too large for one step, so it is built in the order below. Each step ends with fmt, clippy and tests passing, and each screen with the preview loop (preview screenshot next to `design\render.ps1 -Only <screen>`).
+
+| Step | What | Status |
+|---|---|---|
+| 7.1 | Crates; `core::api` (`Snapshot`, `Command`); app skeleton: fonts, icons, `Theme`, `pen` helpers, sidebar, `Page` routing; `dev/fixtures.rs` and `--preview` / `--screenshot`; `egui_kittest` harness | ✅ |
+| 7.2 | Projects: 1.1 to 1.1h, the ··· menu 1.2 and 1.2b, Services strip, filter, sort, list columns | ✅ |
+| 7.3 | Project page: 1.3 to 1.3g, the log view widget | |
+| 7.4 | Dialogs 1.4, 1.4b, 1.5, 1.6 | |
+| 7.5 | Databases: 2.1 to 2.7 | |
+| 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | |
+| 7.7 | `core::engine`: the command thread and worker threads that run the runtime and publish the `Snapshot`; the core features the screens need that do not exist yet (backup and import, Adminer, HeidiSQL, terminals and activate scripts, Running in terminal detection, the `package.json` watch, diagnostics, update check, single instance, Xdebug download) | |
+| 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
+
+**Notes so far**
+- `egui-phosphor` 0.14 (the newest) depends on egui 0.36, not the pinned 0.37. Only its font bytes and glyph constants are used, and the font is added to egui 0.37's `FontDefinitions` by PenDevo's own code; its `add_to_fonts` cannot be called. Cargo builds egui 0.36 once as an unused dependency (build time only; nothing of it is linked).
+- 7.2 differences from the designs, on purpose: the list is sorted by the saved sort (Name by default, as the spec says), so rows appear in another order than in the pictures; process names are mono regular (no mono bold is embedded); the 1.1b preview uses Sort: Last started so the starting row is on screen. The Filter chips are a little narrower than in the HTML, so 1.1e fits all ten on two lines instead of showing "+2 more".
+- The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine (7.7) must create the instance only after the download has finished.
+- The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.
+- `design\render.ps1` fails under Windows PowerShell 5.1 because Edge writes to stderr and the script sets `$ErrorActionPreference = "Stop"`. It works with PowerShell 7: `pwsh -File design\render.ps1`.
