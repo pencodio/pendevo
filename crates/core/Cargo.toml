@@ -1,0 +1,13 @@
+[package]
+name = "pendevo-core"
+description = "PenDevo core: process supervision, config generation and Windows platform code (no UI)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true

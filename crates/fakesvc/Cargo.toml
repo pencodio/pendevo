@@ -1,0 +1,13 @@
+[package]
+name = "fakesvc"
+description = "Fake service used by PenDevo's integration tests."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+pendevo-core.workspace = true
+
+[lints]
+workspace = true

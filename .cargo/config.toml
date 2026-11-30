@@ -1,0 +1,5 @@
+[target.x86_64-pc-windows-msvc]
+# no Visual C++ Redistributable needed on user machines
+rustflags = ["-C", "target-feature=+crt-static"]
+# faster links while iterating (rust-lld ships with rustup)
+linker = "rust-lld.exe"
