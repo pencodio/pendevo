@@ -353,6 +353,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.5 | Databases: 2.1 to 2.7 | ✅ |
 | 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | ✅ |
 | 7.7a | `core::engine`: the command thread, worker threads and `Snapshot` publishing; projects, database instances, Web proxy and Mailpit start, stop and restart; component install, removal and catalog refresh; Save settings, Open, Clear log, power events, the close sequence; `main.rs` runs the engine | ✅ |
+| 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | |
 | 7.7b | Database admin: databases, users, passwords, backup and import, Adminer, HeidiSQL | |
 | 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
@@ -377,6 +378,15 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Times ("running since 07:41", "checked today 09:12") are shown in UTC until the core gives a local offset.
   - Settings: the core has no setting for the data folder, so Data folder is read-only. Version dropdowns show full versions and "Newest" (the newest installed) instead of the short labels in the picture. Save is enabled only when the draft differs from the saved settings, and shows what is wrong when a field does not parse. Copy diagnostics is greyed out until the core can build the report (7.7).
   - Two cards in a row share a height; the row remembers the taller card from the last frame, so the first frame after a change can be uneven.
+- Data folder layout, agreed changes (step 7.7a2, not done yet). The spec's "`data/<instance>`" and its other paths stay the reference; these are deliberate changes:
+  - Instance data moves from `<data>\data\<instance>` to `<data>\databases\<instance>`, and Mailpit's database from `<data>\data\mailpit` to `<data>\mailpit\mailpit.db`.
+  - Projects and instances no longer share folders (today a project and an instance with the same name write into the same `etc\<name>` and `logs\<name>`): `etc\projects\<name>`, `etc\instances\<name>`, `logs\projects\<name>`, `logs\instances\<name>`.
+  - Every log lives under `<data>\logs`: `logs\proxy\` (was `proxy\logs`), `logs\mailpit\`, `logs\pendevo.log`.
+  - `etc` holds only generated config. Runtime files move to `run`: `run\projects\<name>\{temp, sessions, *.pid}` and `run\proxy\{temp, nginx.pid}`.
+  - Unfinished downloads move from `bin\.downloads` to `<data>\downloads`, so `bin` holds only installed components.
+  - Unchanged, as the spec says: npm global packages in `bin\node\<version>\global` and the Xdebug DLL in `bin\php\<version>\ext`.
+  - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
+  - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - 7.7a notes:
   - Commands of 7.7b to 7.7d are not handled yet; the engine answers each with a warning toast ("… is not available in this build yet") instead of ignoring the click.
   - Not filled in yet: RAM and child processes of a process, Mailpit's message count, `InstanceView.databases` and `backups` (7.7b), the detected framework, terminal windows, `Snapshot.auto_terminal`.
