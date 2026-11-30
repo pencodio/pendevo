@@ -87,6 +87,42 @@ pub fn status_word(status: ProjectStatus) -> &'static str {
     }
 }
 
+/// Returns the short name of a JavaScript engine for tab hints ("Node", "Bun").
+///
+/// * `engine` - the engine.
+pub fn engine_label(engine: JsEngine) -> &'static str {
+    match engine {
+        JsEngine::Node => "Node",
+        JsEngine::Bun => "Bun",
+    }
+}
+
+/// Returns the full name of a JavaScript engine ("Node.js", "Bun").
+///
+/// * `engine` - the engine.
+pub fn engine_full_name(engine: JsEngine) -> &'static str {
+    match engine {
+        JsEngine::Node => "Node.js",
+        JsEngine::Bun => "Bun",
+    }
+}
+
+/// Returns a file size: "640 KB", "1.2 MB", "32 MB".
+///
+/// * `bytes` - the size in bytes.
+pub fn file_size(bytes: u64) -> String {
+    let kilobytes = bytes as f64 / 1024.0;
+    if kilobytes < 1024.0 {
+        return format!("{} KB", kilobytes.ceil().max(1.0) as u64);
+    }
+    let megabytes = kilobytes / 1024.0;
+    if megabytes < 10.0 {
+        format!("{megabytes:.1} MB")
+    } else {
+        format!("{} MB", megabytes.round() as u64)
+    }
+}
+
 /// Returns the name of a database engine.
 ///
 /// * `engine` - the engine.

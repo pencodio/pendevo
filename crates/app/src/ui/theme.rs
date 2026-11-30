@@ -48,6 +48,8 @@ pub struct Theme {
     pub log_text: Color32,
     /// The dim text of log timestamps and markers.
     pub log_dim: Color32,
+    /// The background of selected log lines.
+    pub log_selection: Color32,
     /// Prefix colours of the sources in the All log view, in order of use.
     pub log_sources: [Color32; 6],
     /// The 16 ANSI colours of the log panel (0-7 normal, 8-15 bright).
@@ -107,6 +109,7 @@ pub const SKETCHBOOK: Theme = Theme {
     log_bg: Color32::from_rgb(0x2B, 0x2B, 0x28),
     log_text: Color32::from_rgb(0xE7, 0xE6, 0xE0),
     log_dim: Color32::from_rgb(0xA3, 0xA3, 0x9D),
+    log_selection: Color32::from_rgb(0x3D, 0x4A, 0x6B),
     log_sources: [
         Color32::from_rgb(0x7F, 0xC8, 0xF8),
         Color32::from_rgb(0xC3, 0x9B, 0xF0),
@@ -194,6 +197,26 @@ impl Theme {
     /// Returns the card and table border stroke.
     pub fn line_stroke(&self) -> Stroke {
         Stroke::new(self.stroke_line, self.line)
+    }
+
+    /// Returns a colour of the 256-colour terminal palette: 0-15 from the theme, 16-231 the
+    /// 6 × 6 × 6 cube, 232-255 the grey ramp.
+    ///
+    /// * `index` - the palette index.
+    pub fn ansi_256(&self, index: u8) -> Color32 {
+        if index < 16 {
+            return self.ansi[index as usize];
+        }
+        if index >= 232 {
+            let level = 8 + (index - 232) * 10;
+            return Color32::from_rgb(level, level, level);
+        }
+        let cube = index - 16;
+        Color32::from_rgb(
+            cube_level(cube / 36),
+            cube_level((cube / 6) % 6),
+            cube_level(cube % 6),
+        )
     }
 
     /// Returns the shadow under popups and menus.
@@ -302,4 +325,11 @@ impl Theme {
             style.url_in_tooltip = false;
         });
     }
+}
+
+/// Returns the channel value of one step (0-5) of the 256-colour cube.
+///
+/// * `step` - the step.
+fn cube_level(step: u8) -> u8 {
+    if step == 0 { 0 } else { 55 + step * 40 }
 }

@@ -1,0 +1,380 @@
+// 1.3, 1.3b, 1.3c, 1.3f: the parts the settings tabs are built from.
+
+//! Form parts of the project settings tabs: the tab title, the white card with labelled rows,
+//! text fields, dropdowns and the "changed" chip.
+
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Response, Sense, Ui, UiBuilder,
+    Vec2,
+};
+
+use crate::ui::pen;
+use crate::ui::theme::theme;
+
+/// Draws the title of a tab and the line under it.
+///
+/// * `ui` - where to draw.
+/// * `title` - "PHP", "Runtime".
+/// * `subtitle` - the line under it.
+pub fn title(ui: &mut Ui, title: &str, subtitle: &str) {
+    let theme = theme();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        pen::text(ui, title, theme.hand(22.0), theme.ink);
+        pen::wrapped(ui, subtitle, theme.body(12.0), theme.muted);
+    });
+}
+
+/// Draws a white card with a border and returns what the content returned.
+///
+/// * `ui` - where to draw.
+/// * `content` - draws the rows.
+pub fn card<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let theme = theme();
+    egui::Frame::new()
+        .fill(theme.surface)
+        .stroke(theme.line_stroke())
+        .corner_radius(CornerRadius::same(theme.radius_card))
+        .inner_margin(Margin::ZERO)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 0.0;
+            content(ui)
+        })
+        .inner
+}
+
+/// How a row of a card is laid out.
+#[derive(Debug, Clone, Copy)]
+pub struct RowLayout {
+    /// Width of the label column.
+    pub label_width: f32,
+    /// Space above and below the content.
+    pub padding_y: f32,
+    /// Put the label at the top instead of the middle.
+    pub label_on_top: bool,
+}
+
+/// The layout of the Runtime tab: 150-point labels in the middle of the row.
+pub const RUNTIME_ROW: RowLayout = RowLayout {
+    label_width: 150.0,
+    padding_y: 9.0,
+    label_on_top: false,
+};
+
+/// The layout of the Behaviour tab: 170-point labels at the top.
+pub const BEHAVIOUR_ROW: RowLayout = RowLayout {
+    label_width: 170.0,
+    padding_y: 12.0,
+    label_on_top: true,
+};
+
+/// What sits at the right of a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowStatus {
+    None,
+    /// The "changed" chip with a link ("Undo", "Reset").
+    Changed(&'static str),
+}
+
+/// Draws one labelled row of a card.
+///
+/// * `ui` - the card's ui.
+/// * `layout` - column widths and padding.
+/// * `first` - the first row has no line above it.
+/// * `label` - the bold label.
+/// * `status` - what sits at the right.
+/// * `content` - draws the middle column.
+///
+/// Returns whether the status link was clicked.
+pub fn row(
+    ui: &mut Ui,
+    layout: RowLayout,
+    first: bool,
+    label: &str,
+    status: RowStatus,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    let theme = theme();
+    let status_width = 110.0;
+    let gap = 12.0;
+    let full = ui.available_rect_before_wrap();
+    let left = full.left();
+    let right = full.right();
+    let top = full.top();
+    let content_rect = Rect::from_min_max(
+        Pos2::new(
+            left + 14.0 + layout.label_width + gap,
+            top + layout.padding_y,
+        ),
+        Pos2::new(right - 14.0 - status_width - gap, f32::INFINITY),
+    );
+    let mut middle = ui.new_child(
+        UiBuilder::new()
+            .max_rect(content_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    middle.spacing_mut().item_spacing.y = if layout.label_on_top { 6.0 } else { 4.0 };
+    content(&mut middle);
+    let content_height = middle.min_rect().height().max(30.0);
+    let height = content_height + 2.0 * layout.padding_y;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(full.width(), height), Sense::hover());
+    let painter = ui.painter();
+    if !first {
+        painter.line_segment(
+            [
+                Pos2::new(rect.left(), rect.top() + 0.5),
+                Pos2::new(rect.right(), rect.top() + 0.5),
+            ],
+            theme.line_stroke_of(theme.divider),
+        );
+    }
+    let label_y = if layout.label_on_top {
+        rect.top() + layout.padding_y + 15.0
+    } else {
+        rect.center().y
+    };
+    painter.text(
+        Pos2::new(rect.left() + 14.0, label_y),
+        Align2::LEFT_CENTER,
+        label,
+        theme.bold(13.0),
+        theme.ink,
+    );
+    let RowStatus::Changed(link) = status else {
+        return false;
+    };
+    let status_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - 14.0 - status_width, label_y - 11.0),
+        Vec2::new(status_width, 22.0),
+    );
+    let mut right_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(status_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    right_ui.spacing_mut().item_spacing.x = 8.0;
+    changed_chip(&mut right_ui);
+    pen::link(&mut right_ui, link, 12.0).clicked()
+}
+
+/// Draws the amber "changed" chip.
+///
+/// * `ui` - where to draw.
+pub fn changed_chip(ui: &mut Ui) -> Response {
+    let theme = theme();
+    pen::tag(ui, "changed", theme.warn_box, theme.warn_text)
+}
+
+/// Draws a grey chip with mono text ("npm", "pwsh 7").
+///
+/// * `ui` - where to draw.
+/// * `text` - the text.
+pub fn code_chip(ui: &mut Ui, text: &str) -> Response {
+    let theme = theme();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme.mono(12.0), theme.ink2);
+    let size = Vec2::new(galley.size().x + 16.0, 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme.radius_chip), theme.chip);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme.ink2,
+    );
+    response
+}
+
+/// Draws a 30-point text field.
+///
+/// * `ui` - where to draw.
+/// * `name` - what the field holds, for screen readers.
+/// * `text` - the text, changed as the user types.
+/// * `width` - the field's width.
+/// * `mono` - use the mono font (values, ports, commands).
+/// * `highlight` - draw it blue, for a value that differs from the default.
+///
+/// Returns the text edit's response.
+pub fn text_field(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    width: f32,
+    mono: bool,
+    highlight: bool,
+) -> Response {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    let (fill, border) = if highlight {
+        (theme.primary_tint, theme.primary)
+    } else {
+        (theme.surface, theme.control)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        fill,
+        theme.line_stroke_of(border),
+        egui::StrokeKind::Inside,
+    );
+    let field_rect = rect.shrink2(Vec2::new(10.0, 1.0));
+    let mut field = ui.new_child(
+        UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let font = if mono {
+        theme.mono(13.0)
+    } else {
+        theme.body(13.0)
+    };
+    field
+        .add(
+            egui::TextEdit::singleline(text)
+                .frame(egui::Frame::NONE)
+                .font(font)
+                .text_color(theme.ink)
+                .margin(Margin::ZERO)
+                .align(Align2::LEFT_CENTER)
+                .min_size(field_rect.size())
+                .desired_width(field_rect.width()),
+        )
+        .accessible_name(name)
+}
+
+/// Draws a value that cannot be edited, in a field-sized grey box.
+///
+/// * `ui` - where to draw.
+/// * `text` - the value.
+/// * `width` - the box's width.
+pub fn fixed_value(ui: &mut Ui, text: &str, width: f32) -> Response {
+    let theme = theme();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(6), theme.paper);
+    ui.painter().text(
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme.mono(13.0),
+        theme.ink2,
+    );
+    response
+}
+
+/// Draws a 30-point dropdown. Each choice is a label; the picked index is written back.
+///
+/// * `ui` - where to draw.
+/// * `name` - what the dropdown picks, unique on the page; also read by screen readers.
+/// * `selected` - the index of the picked choice.
+/// * `choices` - the labels.
+/// * `width` - the dropdown's width.
+///
+/// Returns whether the choice changed.
+pub fn select(
+    ui: &mut Ui,
+    name: &str,
+    selected: &mut usize,
+    choices: &[String],
+    width: f32,
+) -> bool {
+    let theme = theme();
+    let before = *selected;
+    let text = choices.get(*selected).cloned().unwrap_or_default();
+    ui.scope(|ui| {
+        ui.spacing_mut().interact_size.y = 30.0;
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 6.0);
+        let visuals = ui.visuals_mut();
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.bg_fill = theme.surface;
+            widget.weak_bg_fill = theme.surface;
+            widget.bg_stroke = theme.line_stroke_of(theme.control);
+            widget.corner_radius = CornerRadius::same(6);
+            widget.fg_stroke.color = theme.ink;
+            widget.expansion = 0.0;
+        }
+        egui::ComboBox::from_id_salt(name)
+            .selected_text(
+                egui::RichText::new(text)
+                    .font(theme.body(13.0))
+                    .color(theme.ink),
+            )
+            .width(width)
+            .show_ui(ui, |ui| {
+                for (index, choice) in choices.iter().enumerate() {
+                    ui.selectable_value(
+                        selected,
+                        index,
+                        egui::RichText::new(choice).font(theme.body(13.0)),
+                    );
+                }
+            })
+            .response
+            .accessible_name(name);
+    });
+    *selected != before
+}
+
+/// Draws a grey note under a field.
+///
+/// * `ui` - where to draw.
+/// * `text` - the note.
+pub fn note(ui: &mut Ui, text: &str) -> Response {
+    let theme = theme();
+    pen::wrapped(ui, text, theme.body(12.0), theme.muted)
+}
+
+/// Draws a grey note with parts in mono, such as file names and commands.
+///
+/// * `ui` - where to draw.
+/// * `parts` - (text, mono) pairs.
+pub fn note_with_code(ui: &mut Ui, parts: &[(&str, bool)]) -> Response {
+    let theme = theme();
+    let spans: Vec<(&str, egui::FontId, egui::Color32)> = parts
+        .iter()
+        .map(|(text, mono)| {
+            let font = if *mono {
+                theme.mono(12.0)
+            } else {
+                theme.body(12.0)
+            };
+            (*text, font, theme.muted)
+        })
+        .collect();
+    pen::spans(ui, &spans)
+}
+
+/// Draws an amber box with a bold title on the left and text on the right.
+///
+/// * `ui` - where to draw.
+/// * `title` - the bold part.
+/// * `parts` - (text, mono) pairs of the explanation.
+pub fn warning(ui: &mut Ui, title: &str, parts: &[(&str, bool)]) {
+    let theme = theme();
+    pen::warn_box(Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            pen::text(ui, title, theme.bold(12.0), theme.warn_text);
+            let spans: Vec<(&str, egui::FontId, egui::Color32)> = parts
+                .iter()
+                .map(|(text, mono)| {
+                    let font = if *mono {
+                        theme.mono(12.0)
+                    } else {
+                        theme.body(12.0)
+                    };
+                    (*text, font, theme.warn_text)
+                })
+                .collect();
+            pen::spans(ui, &spans);
+        });
+    });
+}

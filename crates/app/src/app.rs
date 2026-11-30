@@ -11,12 +11,12 @@ use pendevo_core::api::{CoreHandle, Snapshot};
 use pendevo_core::project::ProjectId;
 
 use crate::ui;
+use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
 use crate::ui::theme::theme;
 
 /// The tabs of the project page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[expect(dead_code, reason = "the project page tabs come in step 7.4")]
 pub enum ProjectTab {
     Logs,
     General,
@@ -90,6 +90,8 @@ pub struct UiState {
     pub page: Page,
     pub dialog: Option<Dialog>,
     pub projects: ProjectsState,
+    /// The project page: the draft of unsaved settings and the Logs tab.
+    pub project: ProjectPageState,
 }
 
 impl Default for UiState {
@@ -98,6 +100,7 @@ impl Default for UiState {
             page: Page::Projects,
             dialog: None,
             projects: ProjectsState::default(),
+            project: ProjectPageState::default(),
         }
     }
 }
@@ -107,7 +110,19 @@ impl UiState {
     ///
     /// * `page` - the page.
     pub fn navigate(&mut self, page: Page) {
+        if let Page::Project(id, _) = &page {
+            self.project.open(id, None);
+        }
         self.page = page;
+    }
+
+    /// Opens the Logs tab of a project with one process selected (View log).
+    ///
+    /// * `id` - the project.
+    /// * `process` - the process key.
+    pub fn view_log(&mut self, id: &ProjectId, process: &str) {
+        self.navigate(Page::Project(id.clone(), ProjectTab::Logs));
+        self.project.open(id, Some(process.to_owned()));
     }
 }
 

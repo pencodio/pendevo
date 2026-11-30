@@ -2,6 +2,7 @@
 
 //! The pages right of the sidebar.
 
+pub mod project;
 pub mod projects;
 
 use eframe::egui::{self, Margin, Ui};
@@ -22,7 +23,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             projects::list::show(ui, state, snapshot, core);
             return;
         }
-        Page::Project(name, _) => name.to_string(),
+        Page::Project(name, tab) => {
+            let (name, tab) = (name.clone(), *tab);
+            project::show(ui, state, snapshot, core, &name, tab);
+            return;
+        }
         Page::Databases => "Databases".to_owned(),
         Page::Services => "Services".to_owned(),
         Page::Components => "Components".to_owned(),

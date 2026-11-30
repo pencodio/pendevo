@@ -209,7 +209,7 @@ fn shell_name(snapshot: &Snapshot) -> String {
 }
 
 /// One 25-point menu item with a hint on the right. Returns whether it was clicked.
-fn menu_item(ui: &mut Ui, label: &str, hint: &str, danger: bool) -> bool {
+pub fn menu_item(ui: &mut Ui, label: &str, hint: &str, danger: bool) -> bool {
     let theme = theme();
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 25.0), Sense::click());

@@ -158,7 +158,6 @@ impl PenButton {
     /// Sets a minimum width.
     ///
     /// * `width` - the width in points.
-    #[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
     pub fn min_width(mut self, width: f32) -> PenButton {
         self.min_width = width;
         self
@@ -334,7 +333,6 @@ impl Widget for PenButton {
 /// * `text` - the label.
 ///
 /// Returns the chip's response.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn chip(ui: &mut Ui, text: &str) -> Response {
     chip_with_dot(ui, None, text)
 }
@@ -376,7 +374,6 @@ pub fn chip_with_dot(ui: &mut Ui, dot: Option<Color32>, text: &str) -> Response 
 /// * `color` - the text colour.
 ///
 /// Returns the tag's response.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn tag(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
     let theme = theme();
     let galley = ui
@@ -564,7 +561,6 @@ pub fn subtle_box(padding: Margin) -> Frame {
 /// Returns the frame of an amber hint box.
 ///
 /// * `padding` - the inner margin.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn warn_box(padding: Margin) -> Frame {
     let theme = theme();
     Frame::new()
@@ -851,7 +847,6 @@ pub fn paint_checkbox(painter: &egui::Painter, box_rect: Rect, checked: bool, en
 /// * `enabled` - whether it can be changed.
 ///
 /// Returns the response; `changed()` is set when it was toggled.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn checkbox(
     ui: &mut Ui,
     checked: &mut bool,
@@ -860,14 +855,16 @@ pub fn checkbox(
 ) -> Response {
     let theme = theme();
     let text: WidgetText = label.into();
-    let galley = text.into_galley(
-        ui,
-        Some(egui::TextWrapMode::Extend),
-        f32::INFINITY,
-        egui::TextStyle::Body,
-    );
     let box_size = 14.0;
     let gap = 8.0;
+    // Long labels wrap in the space that is left.
+    let wrap_width = (ui.available_width() - box_size - gap).max(40.0);
+    let galley = text.into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        wrap_width,
+        egui::TextStyle::Body,
+    );
     let height = galley.size().y.max(box_size);
     let size = Vec2::new(box_size + gap + galley.size().x, height);
     let sense = if enabled {
@@ -929,30 +926,6 @@ pub fn radio(ui: &mut Ui, selected: bool, label: impl Into<WidgetText>) -> Respo
         painter.galley(text_pos, galley, theme.ink);
     }
     response
-}
-
-/// Draws an amber "Hint" box with a bold label and text.
-///
-/// * `ui` - where to draw.
-/// * `label` - the bold word in front ("Hint").
-/// * `text` - the hint.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
-pub fn hint_box(ui: &mut Ui, label: &str, text: &str) -> Response {
-    let theme = theme();
-    warn_box(Margin::symmetric(12, 9))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
-                ui.label(
-                    egui::RichText::new(label)
-                        .font(theme.bold(12.0))
-                        .color(theme.warn_text),
-                );
-                wrapped(ui, text, theme.body(12.0), theme.warn_text);
-            });
-        })
-        .response
 }
 
 /// Paints a text at a position with an alignment, for custom-drawn rows.

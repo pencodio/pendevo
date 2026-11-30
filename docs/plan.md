@@ -348,7 +348,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 |---|---|---|
 | 7.1 | Crates; `core::api` (`Snapshot`, `Command`); app skeleton: fonts, icons, `Theme`, `pen` helpers, sidebar, `Page` routing; `dev/fixtures.rs` and `--preview` / `--screenshot`; `egui_kittest` harness | ✅ |
 | 7.2 | Projects: 1.1 to 1.1h, the ··· menu 1.2 and 1.2b, Services strip, filter, sort, list columns | ✅ |
-| 7.3 | Project page: 1.3 to 1.3g, the log view widget | |
+| 7.3 | Project page: 1.3 to 1.3g, the log view widget | ✅ |
 | 7.4 | Dialogs 1.4, 1.4b, 1.5, 1.6 | |
 | 7.5 | Databases: 2.1 to 2.7 | |
 | 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | |
@@ -358,6 +358,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
 **Notes so far**
 - `egui-phosphor` 0.14 (the newest) depends on egui 0.36, not the pinned 0.37. Only its font bytes and glyph constants are used, and the font is added to egui 0.37's `FontDefinitions` by PenDevo's own code; its `add_to_fonts` cannot be called. Cargo builds egui 0.36 once as an unused dependency (build time only; nothing of it is linked).
 - 7.2 differences from the designs, on purpose: the list is sorted by the saved sort (Name by default, as the spec says), so rows appear in another order than in the pictures; process names are mono regular (no mono bold is embedded); the 1.1b preview uses Sort: Last started so the starting row is on screen. The Filter chips are a little narrower than in the HTML, so 1.1e fits all ten on two lines instead of showing "+2 more".
+- 7.3 differences from the designs, on purpose: the PHP table shows all seven settings (the rendered picture squashes it to four); the Xdebug title has no version, as there is no Xdebug component yet (7.7); the composer.json PHP requirement note and the .htaccess rule count are not shown, as `FolderInfo` has neither; the Logs tab hint ("terminal") follows the saved project, not the unsaved draft; log symbols the mono fonts lack (such as Next.js's "✓") are drawn as a look-alike ("√").
+- The General, Node, Environment and Proxy tabs have no design screens; they use the Runtime tab's card and rows.
 - The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine (7.7) must create the instance only after the download has finished.
 - The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.
 - `design\render.ps1` fails under Windows PowerShell 5.1 because Edge writes to stderr and the script sets `$ErrorActionPreference = "Stop"`. It works with PowerShell 7: `pwsh -File design\render.ps1`.

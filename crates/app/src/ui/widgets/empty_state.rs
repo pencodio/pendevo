@@ -3,7 +3,7 @@
 //! The hatched area of an empty state with its content centred in it (spec: UI rules →
 //! Visual style: hatching only in empty states).
 
-use eframe::egui::{Align, CornerRadius, Layout, Rect, StrokeKind, Ui, UiBuilder};
+use eframe::egui::{Align, CornerRadius, Layout, Pos2, Rect, StrokeKind, Ui, UiBuilder};
 
 use crate::ui::pen;
 use crate::ui::theme::theme;
@@ -24,10 +24,24 @@ pub fn show(ui: &mut Ui, rect: Rect, content: impl FnOnce(&mut Ui)) {
         theme.line_stroke(),
         StrokeKind::Inside,
     );
+    // The content's height is known only after it is drawn: place it by the height measured
+    // on the previous frame, and ask for another frame when that height changed.
+    let area = rect.shrink(16.0);
+    let height_id = ui.scope_id().with("empty-state-height");
+    let remembered: Option<f32> = ui.data(|data| data.get_temp(height_id));
+    let top = match remembered {
+        Some(height) => (area.center().y - height / 2.0).max(area.top()),
+        None => area.top(),
+    };
     let mut inner = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect.shrink(16.0))
-            .layout(Layout::top_down(Align::Center).with_main_align(Align::Center)),
+            .max_rect(Rect::from_min_max(Pos2::new(area.left(), top), area.max))
+            .layout(Layout::top_down(Align::Center)),
     );
     content(&mut inner);
+    let height = inner.min_rect().height();
+    if remembered != Some(height) {
+        ui.data_mut(|data| data.insert_temp(height_id, height));
+        ui.ctx().request_repaint();
+    }
 }

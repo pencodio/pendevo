@@ -1,0 +1,649 @@
+// 1.3: the PHP tab of the project page.
+
+//! The PHP tab (spec: Project settings → PHP and Xdebug per project): the Xdebug switch, the
+//! table of PHP settings with the defaults from Settings, the "Kept in step for you" note and
+//! the php.override.ini button.
+
+use eframe::egui::{self, Align2, CornerRadius, Margin, Pos2, Rect, Sense, Ui, Vec2};
+use egui_phosphor::regular as icon;
+use pendevo_core::api::{Command, CoreHandle, OpenTarget, ProjectView, Snapshot};
+use pendevo_core::project::{PhpOverrides, Runtime};
+use pendevo_core::settings::{PhpSettings, WebServerKind};
+
+use crate::app::UiState;
+use crate::ui::format;
+use crate::ui::pages::project::form;
+use crate::ui::pen::{self, ButtonSize, PenButton};
+use crate::ui::theme::theme;
+
+/// Address of the PhpStorm guide that PhpStorm help opens.
+const PHPSTORM_HELP: &str = "https://www.jetbrains.com/help/phpstorm/configuring-xdebug.html";
+
+/// The `launch.json` that Copy VS Code launch.json copies.
+const VS_CODE_LAUNCH: &str = r#"{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Listen for Xdebug",
+      "type": "php",
+      "request": "launch",
+      "port": 9003
+    }
+  ]
+}
+"#;
+
+/// Column widths of the settings table: setting, value, default (the rest), status.
+const SETTING_WIDTH: f32 = 160.0;
+const VALUE_WIDTH: f32 = 170.0;
+const STATUS_WIDTH: f32 = 120.0;
+const GAP: f32 = 12.0;
+
+/// Returns how many PHP settings the project sets to something other than the default.
+///
+/// * `php` - the project's PHP settings.
+pub fn overrides_set(php: &PhpOverrides) -> usize {
+    [
+        php.memory_limit.is_some(),
+        php.upload_max_filesize.is_some(),
+        php.max_execution_time.is_some(),
+        php.max_input_vars.is_some(),
+        php.display_errors.is_some(),
+        php.date_timezone.is_some(),
+    ]
+    .iter()
+    .filter(|set| **set)
+    .count()
+}
+
+/// The PHP settings the table edits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    MemoryLimit,
+    UploadMaxFilesize,
+    MaxExecutionTime,
+    MaxInputVars,
+    DisplayErrors,
+    DateTimezone,
+}
+
+impl Setting {
+    /// Returns the ini name shown in the first column.
+    fn name(self) -> &'static str {
+        match self {
+            Setting::MemoryLimit => "memory_limit",
+            Setting::UploadMaxFilesize => "upload_max_filesize",
+            Setting::MaxExecutionTime => "max_execution_time",
+            Setting::MaxInputVars => "max_input_vars",
+            Setting::DisplayErrors => "display_errors",
+            Setting::DateTimezone => "date.timezone",
+        }
+    }
+
+    /// Returns the project's value, or `None` when it follows the default.
+    ///
+    /// * `php` - the project's PHP settings.
+    fn value(self, php: &PhpOverrides) -> Option<String> {
+        match self {
+            Setting::MemoryLimit => php.memory_limit.clone(),
+            Setting::UploadMaxFilesize => php.upload_max_filesize.clone(),
+            Setting::MaxExecutionTime => php.max_execution_time.map(|value| value.to_string()),
+            Setting::MaxInputVars => php.max_input_vars.map(|value| value.to_string()),
+            Setting::DisplayErrors => php.display_errors.map(|value| on_off(value).to_owned()),
+            Setting::DateTimezone => php.date_timezone.clone(),
+        }
+    }
+
+    /// Returns the default from Settings → PHP defaults, as it is typed in the field.
+    ///
+    /// * `defaults` - the app's PHP defaults.
+    fn default_value(self, defaults: &PhpSettings) -> String {
+        match self {
+            Setting::MemoryLimit => defaults.memory_limit.clone(),
+            Setting::UploadMaxFilesize => defaults.upload_max_filesize.clone(),
+            Setting::MaxExecutionTime => defaults.max_execution_time.to_string(),
+            Setting::MaxInputVars => defaults.max_input_vars.to_string(),
+            Setting::DisplayErrors => on_off(defaults.display_errors).to_owned(),
+            Setting::DateTimezone => defaults.date_timezone.clone(),
+        }
+    }
+
+    /// Returns the default as the Default column shows it ("300 s").
+    ///
+    /// * `defaults` - the app's PHP defaults.
+    fn default_label(self, defaults: &PhpSettings) -> String {
+        match self {
+            Setting::MaxExecutionTime => format!("{} s", defaults.max_execution_time),
+            _ => self.default_value(defaults),
+        }
+    }
+
+    /// Stores a typed value. An empty value or the default follows Settings again; a
+    /// number that does not parse leaves the project unchanged.
+    ///
+    /// * `php` - the project's PHP settings.
+    /// * `text` - what the user typed.
+    /// * `defaults` - the app's PHP defaults.
+    fn store(self, php: &mut PhpOverrides, text: &str, defaults: &PhpSettings) {
+        let text = text.trim();
+        let follows_default = text.is_empty() || text == self.default_value(defaults);
+        match self {
+            Setting::MemoryLimit => {
+                php.memory_limit = (!follows_default).then(|| text.to_owned());
+            }
+            Setting::UploadMaxFilesize => {
+                php.upload_max_filesize = (!follows_default).then(|| text.to_owned());
+            }
+            Setting::DateTimezone => {
+                php.date_timezone = (!follows_default).then(|| text.to_owned());
+            }
+            Setting::MaxExecutionTime => {
+                if follows_default {
+                    php.max_execution_time = None;
+                } else if let Ok(value) = text.parse() {
+                    php.max_execution_time = Some(value);
+                }
+            }
+            Setting::MaxInputVars => {
+                if follows_default {
+                    php.max_input_vars = None;
+                } else if let Ok(value) = text.parse() {
+                    php.max_input_vars = Some(value);
+                }
+            }
+            Setting::DisplayErrors => {
+                php.display_errors = if follows_default {
+                    None
+                } else {
+                    Some(text == "On")
+                };
+            }
+        }
+    }
+}
+
+/// Returns "On" or "Off".
+///
+/// * `on` - the switch.
+fn on_off(on: bool) -> &'static str {
+    if on { "On" } else { "Off" }
+}
+
+/// Draws the PHP tab.
+///
+/// * `ui` - the tab's scroll area.
+/// * `state` - the UI state with the draft.
+/// * `view` - the project.
+/// * `snapshot` - for the defaults and the data folder.
+/// * `core` - for Xdebug and the override file.
+pub fn show(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let Runtime::Php(runtime) = &view.project.runtime else {
+        form::title(ui, "PHP", "This project does not run PHP.");
+        return;
+    };
+    let defaults = &snapshot.settings.php;
+    form::title(
+        ui,
+        "PHP",
+        &format!(
+            "PHP {} (NTS) · empty or default values follow Settings → PHP defaults",
+            format::short_version(&runtime.php, 2)
+        ),
+    );
+    xdebug_box(ui, view, core);
+    settings_table(ui, state, defaults);
+    if let Some(draft) = &state.project.draft {
+        kept_in_step(ui, draft, defaults);
+    }
+    let override_file = snapshot
+        .folders
+        .data
+        .join("etc")
+        .join(view.name())
+        .join("php.override.ini");
+    let theme = theme();
+    pen::text_and_buttons(
+        ui,
+        |ui| {
+            if ui.add(PenButton::new("Open php.override.ini")).clicked() {
+                core.send(Command::Open(OpenTarget::InEditor(override_file.clone())));
+            }
+        },
+        |ui| {
+            pen::spans(
+                ui,
+                &[
+                    (
+                        "Anything else, such as extensions, goes in this project's ",
+                        theme.body(12.0),
+                        theme.muted,
+                    ),
+                    ("php.override.ini", theme.mono(12.0), theme.ink2),
+                    (
+                        ". PenDevo loads it last and never rewrites it.",
+                        theme.body(12.0),
+                        theme.muted,
+                    ),
+                ],
+            );
+        },
+    );
+}
+
+/// Draws the Xdebug switch with its two help buttons.
+///
+/// * `ui` - where to draw.
+/// * `view` - the project.
+/// * `core` - for switching Xdebug and opening the guide.
+fn xdebug_box(ui: &mut Ui, view: &ProjectView, core: &CoreHandle) {
+    let theme = theme();
+    let on = view.project.xdebug;
+    form::card(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                pen::text_and_buttons(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 12.0;
+                        if ui.add(PenButton::new("PhpStorm help").size(ButtonSize::Row)).clicked() {
+                            core.send(Command::Open(OpenTarget::Url(PHPSTORM_HELP.to_owned())));
+                        }
+                        let copy = PenButton::new("Copy VS Code launch.json").size(ButtonSize::Row);
+                        if ui.add(copy).clicked() {
+                            ui.ctx().copy_text(VS_CODE_LAUNCH.to_owned());
+                        }
+                    },
+                    |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 12.0;
+                            let switch = switch(ui, on);
+                            if switch.clicked() && !view.busy {
+                                core.send(Command::SetXdebug {
+                                    project: view.project.name.clone(),
+                                    on: !on,
+                                });
+                            }
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let title = if on {
+                                    "Xdebug · step debugging on"
+                                } else {
+                                    "Xdebug · off"
+                                };
+                                pen::text(ui, title, theme.bold(13.0), theme.ink);
+                                pen::spans(
+                                    ui,
+                                    &[
+                                        ("Port ", theme.body(12.0), theme.muted),
+                                        ("9003", theme.mono(12.0), theme.muted),
+                                        (
+                                            " · starts with every request · path mapping not needed (same folder)",
+                                            theme.body(12.0),
+                                            theme.muted,
+                                        ),
+                                    ],
+                                );
+                            });
+                        });
+                    },
+                );
+            });
+    });
+}
+
+/// Draws a 36 × 20 switch. Returns its response; a click means "toggle".
+///
+/// * `ui` - where to draw.
+/// * `on` - whether it is on.
+fn switch(ui: &mut Ui, on: bool) -> egui::Response {
+    let theme = theme();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    let rect = Rect::from_center_size(rect.center() + Vec2::new(0.0, 8.0), rect.size());
+    let painter = ui.painter();
+    let fill = if on { theme.primary } else { theme.control };
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    let knob_x = if on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    painter.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, theme.surface);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Draws the table of PHP settings.
+///
+/// * `ui` - where to draw.
+/// * `state` - the UI state with the draft and the field texts.
+/// * `defaults` - the app's PHP defaults.
+fn settings_table(ui: &mut Ui, state: &mut UiState, defaults: &PhpSettings) {
+    let theme = theme();
+    let page = &mut state.project;
+    let Some(draft) = page.draft.as_mut() else {
+        return;
+    };
+    let fields = &mut page.fields;
+    form::card(ui, |ui| {
+        let width = ui.available_width();
+        // The header row on a grey band.
+        let (header, _) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
+        ui.painter().rect_filled(
+            header,
+            CornerRadius {
+                nw: theme.radius_card,
+                ne: theme.radius_card,
+                sw: 0,
+                se: 0,
+            },
+            theme.subtle,
+        );
+        let columns = columns(header);
+        for (rect, text) in [
+            (columns[0], "Setting"),
+            (columns[1], "Value for this project"),
+            (columns[2], "Default"),
+        ] {
+            ui.painter().text(
+                Pos2::new(rect.left(), header.center().y),
+                Align2::LEFT_CENTER,
+                text,
+                theme.body(12.0),
+                theme.muted,
+            );
+        }
+        let settings = [
+            Setting::MemoryLimit,
+            Setting::UploadMaxFilesize,
+            Setting::MaxExecutionTime,
+            Setting::MaxInputVars,
+            Setting::DisplayErrors,
+            Setting::DateTimezone,
+        ];
+        for setting in settings {
+            setting_row(ui, setting, &mut draft.php, fields, defaults);
+            if setting == Setting::UploadMaxFilesize {
+                post_max_size_row(ui, &draft.php, defaults);
+            }
+        }
+    });
+}
+
+/// Returns the four column rectangles of a table row.
+///
+/// * `row` - the row.
+fn columns(row: Rect) -> [Rect; 4] {
+    let left = row.left() + 14.0;
+    let right = row.right() - 14.0;
+    let setting = Rect::from_min_max(
+        Pos2::new(left, row.top()),
+        Pos2::new(left + SETTING_WIDTH, row.bottom()),
+    );
+    let value_left = setting.right() + GAP;
+    let value = Rect::from_min_max(
+        Pos2::new(value_left, row.top()),
+        Pos2::new(value_left + VALUE_WIDTH, row.bottom()),
+    );
+    let status = Rect::from_min_max(
+        Pos2::new(right - STATUS_WIDTH, row.top()),
+        Pos2::new(right, row.bottom()),
+    );
+    let default = Rect::from_min_max(
+        Pos2::new(value.right() + GAP, row.top()),
+        Pos2::new(status.left() - GAP, row.bottom()),
+    );
+    [setting, value, default, status]
+}
+
+/// Paints the line above a row and its setting name, and returns the column rectangles.
+///
+/// * `ui` - the card.
+/// * `name` - the ini name.
+fn begin_row(ui: &mut Ui, name: &str) -> [Rect; 4] {
+    let theme = theme();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 44.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(row.left(), row.top() + 0.5),
+            Pos2::new(row.right(), row.top() + 0.5),
+        ],
+        theme.line_stroke_of(theme.divider),
+    );
+    let columns = columns(row);
+    ui.painter().text(
+        Pos2::new(columns[0].left(), row.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        theme.mono(12.0),
+        theme.ink,
+    );
+    columns
+}
+
+/// Draws one editable setting.
+///
+/// * `ui` - the card.
+/// * `setting` - the setting.
+/// * `php` - the draft's PHP settings.
+/// * `fields` - the texts being edited.
+/// * `defaults` - the app's PHP defaults.
+fn setting_row(
+    ui: &mut Ui,
+    setting: Setting,
+    php: &mut PhpOverrides,
+    fields: &mut std::collections::HashMap<&'static str, String>,
+    defaults: &PhpSettings,
+) {
+    let theme = theme();
+    let columns = begin_row(ui, setting.name());
+    let value_rect = Rect::from_center_size(columns[1].center(), Vec2::new(VALUE_WIDTH, 30.0));
+    let mut value_ui = ui.new_child(egui::UiBuilder::new().max_rect(value_rect));
+    let changed = setting.value(php).is_some();
+    if setting == Setting::DisplayErrors {
+        let choices = vec!["On".to_owned(), "Off".to_owned()];
+        let current = setting
+            .value(php)
+            .unwrap_or_else(|| setting.default_value(defaults));
+        let mut selected = if current == "On" { 0 } else { 1 };
+        if form::select(
+            &mut value_ui,
+            "display_errors",
+            &mut selected,
+            &choices,
+            VALUE_WIDTH - 18.0,
+        ) {
+            setting.store(php, &choices[selected], defaults);
+        }
+    } else {
+        let text = fields.entry(setting.name()).or_insert_with(|| {
+            setting
+                .value(php)
+                .unwrap_or_else(|| setting.default_value(defaults))
+        });
+        let response = form::text_field(
+            &mut value_ui,
+            setting.name(),
+            text,
+            VALUE_WIDTH,
+            true,
+            changed,
+        );
+        if response.changed() {
+            setting.store(php, text, defaults);
+        }
+    }
+    ui.painter().text(
+        Pos2::new(columns[2].left(), columns[2].center().y),
+        Align2::LEFT_CENTER,
+        setting.default_label(defaults),
+        theme.body(12.0),
+        theme.muted,
+    );
+    let status_rect = Rect::from_center_size(columns[3].center(), Vec2::new(STATUS_WIDTH, 22.0));
+    let mut status_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(status_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    status_ui.spacing_mut().item_spacing.x = 8.0;
+    if changed {
+        form::changed_chip(&mut status_ui);
+        if pen::link(&mut status_ui, "Reset", 12.0).clicked() {
+            setting.store(php, "", defaults);
+            fields.remove(setting.name());
+        }
+    } else {
+        pen::text(&mut status_ui, "default", theme.body(12.0), theme.disabled);
+    }
+}
+
+/// Draws post_max_size, which follows upload_max_filesize.
+///
+/// * `ui` - the card.
+/// * `php` - the draft's PHP settings.
+/// * `defaults` - the app's PHP defaults.
+fn post_max_size_row(ui: &mut Ui, php: &PhpOverrides, defaults: &PhpSettings) {
+    let theme = theme();
+    let columns = begin_row(ui, "post_max_size");
+    let upload = php
+        .upload_max_filesize
+        .clone()
+        .unwrap_or_else(|| defaults.upload_max_filesize.clone());
+    let value = larger_size(&upload, &defaults.post_max_size);
+    let value_rect = Rect::from_center_size(columns[1].center(), Vec2::new(VALUE_WIDTH, 30.0));
+    let mut value_ui = ui.new_child(egui::UiBuilder::new().max_rect(value_rect));
+    form::fixed_value(&mut value_ui, &value, VALUE_WIDTH);
+    ui.painter().text(
+        Pos2::new(columns[2].left(), columns[2].center().y),
+        Align2::LEFT_CENTER,
+        "≥ upload_max_filesize",
+        theme.body(12.0),
+        theme.muted,
+    );
+    let status_rect = Rect::from_center_size(columns[3].center(), Vec2::new(STATUS_WIDTH, 22.0));
+    let mut status_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(status_rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    pen::chip(&mut status_ui, "auto");
+}
+
+/// Returns the larger of two PHP sizes ("256M", "8M"), as written.
+///
+/// * `first` - a size.
+/// * `second` - another size.
+fn larger_size(first: &str, second: &str) -> String {
+    if size_in_bytes(first) >= size_in_bytes(second) {
+        first.to_owned()
+    } else {
+        second.to_owned()
+    }
+}
+
+/// Returns a PHP size ("256M", "1G", "512K", "1048576") in bytes; 0 when it does not parse.
+///
+/// * `size` - the size as written in php.ini.
+pub fn size_in_bytes(size: &str) -> u64 {
+    let size = size.trim();
+    let (number, unit) = match size.char_indices().last() {
+        Some((index, last)) if last.is_ascii_alphabetic() => (&size[..index], Some(last)),
+        _ => (size, None),
+    };
+    let Ok(number) = number.trim().parse::<u64>() else {
+        return 0;
+    };
+    let factor = match unit.map(|unit| unit.to_ascii_uppercase()) {
+        Some('K') => 1024,
+        Some('M') => 1024 * 1024,
+        Some('G') => 1024 * 1024 * 1024,
+        _ => 1,
+    };
+    number.saturating_mul(factor)
+}
+
+/// Draws the blue "Kept in step for you" note.
+///
+/// * `ui` - where to draw.
+/// * `draft` - the edited project.
+/// * `defaults` - the app's PHP defaults.
+fn kept_in_step(ui: &mut Ui, draft: &pendevo_core::project::Project, defaults: &PhpSettings) {
+    let theme = theme();
+    let Runtime::Php(runtime) = &draft.runtime else {
+        return;
+    };
+    let upload = draft
+        .php
+        .upload_max_filesize
+        .clone()
+        .unwrap_or_else(|| defaults.upload_max_filesize.clone());
+    let timeout = draft
+        .php
+        .max_execution_time
+        .unwrap_or(defaults.max_execution_time);
+    let (server, directive, timeout_directive) = match runtime.web_server.kind {
+        WebServerKind::Apache => ("Apache", "LimitRequestBody", "FastCGI timeout"),
+        WebServerKind::Nginx => ("Nginx", "client_max_body_size", "fastcgi_read_timeout"),
+    };
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(14, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                pen::text(ui, icon::ARROWS_CLOCKWISE, theme.body(16.0), theme.primary);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    pen::text(ui, "Kept in step for you", theme.bold(12.0), theme.ink);
+                    let upload_text = format!(" → {upload} · ");
+                    let timeout_text =
+                        format!(" → {timeout} s (follows max_execution_time) · Proxy upload limit is unlimited.");
+                    let server_text = format!("{server} upload limit ");
+                    pen::spans(
+                        ui,
+                        &[
+                            (server_text.as_str(), theme.body(12.0), theme.ink2),
+                            (directive, theme.mono(12.0), theme.ink2),
+                            (upload_text.as_str(), theme.body(12.0), theme.ink2),
+                            (timeout_directive, theme.body(12.0), theme.ink2),
+                            (timeout_text.as_str(), theme.body(12.0), theme.ink2),
+                        ],
+                    );
+                });
+            });
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_compared_in_bytes() {
+        assert_eq!(size_in_bytes("256M"), 256 * 1024 * 1024);
+        assert_eq!(size_in_bytes("1G"), 1024 * 1024 * 1024);
+        assert_eq!(larger_size("256M", "8M"), "256M");
+        assert_eq!(larger_size("2M", "8M"), "8M");
+    }
+
+    #[test]
+    fn the_default_value_clears_the_override() {
+        let defaults = PhpSettings::default();
+        let mut php = PhpOverrides::default();
+        Setting::MemoryLimit.store(&mut php, "1G", &defaults);
+        assert_eq!(php.memory_limit.as_deref(), Some("1G"));
+        Setting::MemoryLimit.store(&mut php, &defaults.memory_limit, &defaults);
+        assert_eq!(php.memory_limit, None);
+        Setting::MaxInputVars.store(&mut php, "many", &defaults);
+        assert_eq!(php.max_input_vars, None);
+        assert_eq!(overrides_set(&php), 0);
+    }
+}

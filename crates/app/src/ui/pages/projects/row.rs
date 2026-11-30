@@ -149,11 +149,7 @@ pub fn show(
         domain_left += 6.0;
     }
     if name_response.clicked() {
-        let tab = if project.status == ProjectStatus::Crashed {
-            ProjectTab::Logs
-        } else {
-            ProjectTab::General
-        };
+        let tab = crate::ui::pages::project::first_tab(project.status);
         state.navigate(Page::Project(id.clone(), tab));
     }
     name_response.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -673,17 +669,14 @@ fn process_chip(
                     process: process.key.clone(),
                 });
             } else {
-                state.navigate(Page::Project(
-                    project.project.name.clone(),
-                    ProjectTab::Logs,
-                ));
+                state.view_log(&project.project.name, &process.key);
             }
         }
     }
 }
 
 /// The dot colour of a process state.
-fn process_dot(process: &ProcessView) -> (Color32, DotStyle) {
+pub fn process_dot(process: &ProcessView) -> (Color32, DotStyle) {
     let theme = theme();
     let color = match &process.state {
         // An install step that is running is work in progress, not a running service.

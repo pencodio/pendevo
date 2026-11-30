@@ -1,0 +1,624 @@
+// 1.3 to 1.3g: the project page.
+
+//! The project page (spec: Project menu and Project settings): header, the tab list on the
+//! left, the open tab, and the Save footer shared by the settings tabs. Settings tabs edit a
+//! draft copy of the project; Save sends the whole project to the core.
+
+pub mod behaviour;
+pub mod form;
+pub mod header;
+pub mod logs;
+pub mod other;
+pub mod php;
+pub mod runtime;
+
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
+};
+use pendevo_core::api::{Command, CoreHandle, ProcessState, ProjectStatus, ProjectView, Snapshot};
+use pendevo_core::project::{Project, ProjectId, RunIn, Runtime};
+
+use crate::app::{Page, ProjectTab, UiState};
+use crate::ui::format;
+use crate::ui::pen::{self, ButtonKind, PenButton};
+use crate::ui::theme::theme;
+use crate::ui::widgets::log_view::LogViewState;
+
+/// The source shown in the Logs tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogSource {
+    /// Every process merged by time.
+    All,
+    /// One process, by its key.
+    Process(String),
+}
+
+/// What the project page remembers while it is open.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectPageState {
+    /// The project the rest belongs to; another project resets everything.
+    pub project: Option<ProjectId>,
+    /// The project as last saved, which the draft is compared with.
+    pub saved: Option<Project>,
+    /// The project with the user's unsaved edits.
+    pub draft: Option<Project>,
+    /// The text of form fields while they are edited, by field name.
+    pub fields: HashMap<&'static str, String>,
+    /// The source picked in the Logs tab; `None` picks one by the rules of the spec.
+    pub log_source: Option<LogSource>,
+    pub log_view: LogViewState,
+    /// The "+N ▾" list of the source picker is open.
+    pub more_sources_open: bool,
+    /// The Open file ▾ menu is open.
+    pub open_file_menu: bool,
+}
+
+impl ProjectPageState {
+    /// Keeps the draft in step with the core: a new project starts over, and a saved
+    /// project that changed replaces a draft without edits.
+    ///
+    /// * `view` - the project from the snapshot.
+    pub fn sync(&mut self, view: &ProjectView) {
+        let name = &view.project.name;
+        if self.project.as_ref() != Some(name) {
+            *self = ProjectPageState {
+                project: Some(name.clone()),
+                ..ProjectPageState::default()
+            };
+        }
+        if self.saved.as_ref() == Some(&view.project) {
+            return;
+        }
+        let unedited = self.draft.is_none() || self.draft == self.saved;
+        self.saved = Some(view.project.clone());
+        if unedited {
+            self.draft = Some(view.project.clone());
+            self.fields.clear();
+        } else if let Some(draft) = &mut self.draft {
+            // Xdebug is switched at once, never through Save.
+            draft.xdebug = view.project.xdebug;
+        }
+    }
+
+    /// Throws the edits away.
+    pub fn cancel(&mut self) {
+        self.draft = self.saved.clone();
+        self.fields.clear();
+    }
+
+    /// Opens the page of a project on a tab, with a log source picked.
+    ///
+    /// * `id` - the project.
+    /// * `source` - the process to show in the Logs tab, or `None` for the default.
+    pub fn open(&mut self, id: &ProjectId, source: Option<String>) {
+        if self.project.as_ref() != Some(id) {
+            *self = ProjectPageState {
+                project: Some(id.clone()),
+                ..ProjectPageState::default()
+            };
+        }
+        self.log_source = source.map(LogSource::Process);
+    }
+}
+
+/// Returns the tab the page opens on: Logs when the project crashed or is starting,
+/// otherwise General.
+///
+/// * `status` - the project's status.
+pub fn first_tab(status: ProjectStatus) -> ProjectTab {
+    match status {
+        ProjectStatus::Crashed | ProjectStatus::Starting => ProjectTab::Logs,
+        _ => ProjectTab::General,
+    }
+}
+
+/// One unsaved change: the tab it belongs to and the field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Change {
+    pub tab: ProjectTab,
+    pub field: &'static str,
+}
+
+/// Returns every field that differs between the saved project and the draft.
+///
+/// * `saved` - the project as saved.
+/// * `draft` - the edited copy.
+pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
+    let mut list = Vec::new();
+    let mut add = |differs: bool, tab: ProjectTab, field: &'static str| {
+        if differs {
+            list.push(Change { tab, field });
+        }
+    };
+    add(
+        saved.web_root != draft.web_root,
+        ProjectTab::General,
+        "web_root",
+    );
+    add(saved.domain != draft.domain, ProjectTab::General, "domain");
+    add(
+        saved.aliases != draft.aliases,
+        ProjectTab::General,
+        "aliases",
+    );
+    match (&saved.runtime, &draft.runtime) {
+        (Runtime::Php(old), Runtime::Php(new)) => {
+            add(old.php != new.php, ProjectTab::Runtime, "php");
+            add(
+                old.web_server != new.web_server,
+                ProjectTab::Runtime,
+                "web_server",
+            );
+            add(old.node != new.node, ProjectTab::Runtime, "node");
+            add(
+                old.backend_port != new.backend_port,
+                ProjectTab::Runtime,
+                "backend_port",
+            );
+            add(
+                old.fastcgi_port != new.fastcgi_port,
+                ProjectTab::Runtime,
+                "fastcgi_port",
+            );
+            add(old.workers != new.workers, ProjectTab::Runtime, "workers");
+        }
+        (Runtime::Js(old), Runtime::Js(new)) => {
+            add(
+                old.engine != new.engine || old.version != new.version,
+                ProjectTab::Runtime,
+                "js",
+            );
+            add(
+                old.app_port != new.app_port,
+                ProjectTab::Runtime,
+                "app_port",
+            );
+        }
+        _ => add(true, ProjectTab::Runtime, "runtime"),
+    }
+    add(
+        saved.commands != draft.commands,
+        ProjectTab::Runtime,
+        "commands",
+    );
+    let (old_php, new_php) = (&saved.php, &draft.php);
+    add(
+        old_php.memory_limit != new_php.memory_limit,
+        ProjectTab::Php,
+        "memory_limit",
+    );
+    add(
+        old_php.upload_max_filesize != new_php.upload_max_filesize,
+        ProjectTab::Php,
+        "upload_max_filesize",
+    );
+    add(
+        old_php.max_execution_time != new_php.max_execution_time,
+        ProjectTab::Php,
+        "max_execution_time",
+    );
+    add(
+        old_php.max_input_vars != new_php.max_input_vars,
+        ProjectTab::Php,
+        "max_input_vars",
+    );
+    add(
+        old_php.display_errors != new_php.display_errors,
+        ProjectTab::Php,
+        "display_errors",
+    );
+    add(
+        old_php.date_timezone != new_php.date_timezone,
+        ProjectTab::Php,
+        "date_timezone",
+    );
+    add(saved.node != draft.node, ProjectTab::Node, "node_options");
+    add(
+        saved.environment != draft.environment,
+        ProjectTab::Environment,
+        "environment",
+    );
+    add(
+        saved.proxy_read_timeout_secs != draft.proxy_read_timeout_secs,
+        ProjectTab::Proxy,
+        "proxy_read_timeout",
+    );
+    let (old_behaviour, new_behaviour) = (&saved.behaviour, &draft.behaviour);
+    add(
+        old_behaviour.run_in != new_behaviour.run_in,
+        ProjectTab::Behaviour,
+        "run_in",
+    );
+    add(
+        old_behaviour.keep_window_open != new_behaviour.keep_window_open,
+        ProjectTab::Behaviour,
+        "keep_window_open",
+    );
+    add(
+        old_behaviour.restart_on_crash != new_behaviour.restart_on_crash,
+        ProjectTab::Behaviour,
+        "restart_on_crash",
+    );
+    add(
+        old_behaviour.start_on_open != new_behaviour.start_on_open,
+        ProjectTab::Behaviour,
+        "start_on_open",
+    );
+    list
+}
+
+/// Returns whether a field has an unsaved change.
+///
+/// * `changes` - the changes of the draft.
+/// * `field` - the field name used in [`changes`].
+pub fn is_changed(changes: &[Change], field: &str) -> bool {
+    changes.iter().any(|change| change.field == field)
+}
+
+/// Returns whether the project's processes are up, so saving restarts something.
+///
+/// * `status` - the project's status.
+fn is_up(status: ProjectStatus) -> bool {
+    matches!(status, ProjectStatus::Running | ProjectStatus::Starting)
+}
+
+/// Returns the footer text that says what saving will restart.
+///
+/// * `view` - the project as the core shows it.
+/// * `saved` - the saved project.
+/// * `draft` - the edited copy.
+/// * `changes` - the changes of the draft.
+pub fn save_note(
+    view: &ProjectView,
+    saved: &Project,
+    draft: &Project,
+    changes: &[Change],
+) -> String {
+    let count = format::plural(changes.len() as u64, "unsaved change");
+    let reinstall = runtime::needs_reinstall(saved, draft);
+    if !is_up(view.status) {
+        let mut text = format!(
+            "{count} · {} is not running, so nothing restarts now",
+            view.name()
+        );
+        if reinstall {
+            text.push_str("; dependencies reinstall on the next Start");
+        }
+        return text;
+    }
+    let what = if let (Runtime::Php(old), Runtime::Php(new)) = (&saved.runtime, &draft.runtime)
+        && old.web_server.kind != new.web_server.kind
+    {
+        format!(
+            "saving stops {} and starts {} {} on :{} for this project only (about 2 seconds)",
+            format::web_server_name(old.web_server.kind),
+            format::web_server_name(new.web_server.kind),
+            new.web_server.version,
+            new.backend_port,
+        )
+    } else if is_changed(changes, "run_in") {
+        let app = view
+            .processes
+            .iter()
+            .find(|process| process.kind == pendevo_core::api::ProcessKind::App)
+            .map(|process| process.prefix.clone())
+            .unwrap_or_else(|| "the app".to_owned());
+        match draft.behaviour.run_in {
+            RunIn::TerminalWindow => {
+                format!("saving stops {app} here and starts it again in a terminal window")
+            }
+            RunIn::Logs => format!("saving closes the terminal window and runs {app} here"),
+        }
+    } else if changes.iter().any(|change| {
+        change.tab == ProjectTab::Php || matches!(change.field, "php" | "workers" | "fastcgi_port")
+    }) {
+        let server = match &draft.runtime {
+            Runtime::Php(php) => format::web_server_name(php.web_server.kind),
+            Runtime::Js(_) => "the web server",
+        };
+        format!("saving restarts php-cgi and {server} for this project only (about 1 second)")
+    } else if changes
+        .iter()
+        .all(|change| matches!(change.tab, ProjectTab::General | ProjectTab::Proxy))
+    {
+        "saving reloads the Web proxy; nothing else restarts".to_owned()
+    } else {
+        "saving restarts the processes of this project only".to_owned()
+    };
+    format!("{count} · {what}")
+}
+
+/// Draws the project page.
+///
+/// * `ui` - the central panel's ui.
+/// * `state` - the UI state.
+/// * `snapshot` - the core's snapshot.
+/// * `core` - for sending commands.
+/// * `id` - the project.
+/// * `tab` - the open tab.
+pub fn show(
+    ui: &mut Ui,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    id: &ProjectId,
+    tab: ProjectTab,
+) {
+    let Some(view) = snapshot
+        .projects
+        .iter()
+        .find(|project| &project.project.name == id)
+    else {
+        // The project was deleted while its page was open.
+        state.navigate(Page::Projects);
+        return;
+    };
+    state.project.sync(view);
+    let settings_tab = tab != ProjectTab::Logs;
+    if settings_tab {
+        footer(ui, state, view, core);
+    }
+    let full = ui.available_rect_before_wrap();
+    let mut page = ui.new_child(
+        UiBuilder::new()
+            .max_rect(full)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    egui::Frame::new()
+        .inner_margin(Margin {
+            left: 32,
+            right: 32,
+            top: 20,
+            bottom: 14,
+        })
+        .show(&mut page, |ui| {
+            header::show(ui, state, view, snapshot, core);
+        });
+    let body = Rect::from_min_max(
+        Pos2::new(full.left() + 32.0, page.cursor().top()),
+        Pos2::new(full.right() - 32.0, full.bottom() - 12.0),
+    );
+    let nav_rect = Rect::from_min_size(body.min, Vec2::new(150.0, body.height()));
+    let mut nav = page.new_child(UiBuilder::new().max_rect(nav_rect));
+    tab_list(&mut nav, state, view, tab);
+    let content_rect = Rect::from_min_max(Pos2::new(nav_rect.right() + 20.0, body.top()), body.max);
+    let mut content = page.new_child(
+        UiBuilder::new()
+            .max_rect(content_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    content.set_clip_rect(
+        content_rect
+            .expand2(Vec2::new(4.0, 0.0))
+            .intersect(ui.clip_rect()),
+    );
+    if tab == ProjectTab::Logs {
+        logs::show(&mut content, state, view, snapshot, core);
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(("project-tab", tab))
+        .auto_shrink([false, false])
+        .show(&mut content, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            ui.set_width(ui.available_width() - 4.0);
+            match tab {
+                ProjectTab::Logs => {}
+                ProjectTab::General => other::general(ui, state, view),
+                ProjectTab::Runtime => runtime::show(ui, state, view, snapshot),
+                ProjectTab::Php => php::show(ui, state, view, snapshot, core),
+                ProjectTab::Node => other::node(ui, state, view),
+                ProjectTab::Environment => other::environment(ui, state),
+                ProjectTab::Proxy => other::proxy(ui, state),
+                ProjectTab::Behaviour => behaviour::show(ui, state, view, snapshot),
+            }
+        });
+}
+
+/// Draws the tab list on the left.
+///
+/// * `ui` - the 150-point column.
+/// * `state` - the UI state; a click opens a tab.
+/// * `view` - the project.
+/// * `current` - the open tab.
+fn tab_list(ui: &mut Ui, state: &mut UiState, view: &ProjectView, current: ProjectTab) {
+    let theme = theme();
+    let tabs = [
+        (ProjectTab::Logs, "Logs"),
+        (ProjectTab::General, "General"),
+        (ProjectTab::Runtime, "Runtime"),
+        (ProjectTab::Php, "PHP"),
+        (ProjectTab::Node, "Node"),
+        (ProjectTab::Environment, "Environment"),
+        (ProjectTab::Proxy, "Proxy"),
+        (ProjectTab::Behaviour, "Behaviour"),
+    ];
+    let page = &state.project;
+    let changes = match (&page.saved, &page.draft) {
+        (Some(saved), Some(draft)) => changes(saved, draft),
+        _ => Vec::new(),
+    };
+    let is_php = matches!(view.project.runtime, Runtime::Php(_));
+    let mut clicked = None;
+    let mut top = ui.max_rect().top();
+    let left = ui.max_rect().left();
+    for (tab, label) in tabs {
+        if tab == ProjectTab::Php && !is_php {
+            continue;
+        }
+        let rect = Rect::from_min_size(Pos2::new(left, top), Vec2::new(150.0, 34.0));
+        top += 36.0;
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with(("project-tab", label)),
+            Sense::click(),
+        );
+        let selected = tab == current;
+        let painter = ui.painter();
+        if selected {
+            painter.rect(
+                rect,
+                CornerRadius::same(6),
+                theme.surface,
+                theme.line_stroke(),
+                egui::StrokeKind::Inside,
+            );
+        } else if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(6), theme.chip);
+        }
+        let font = if selected {
+            theme.bold(13.0)
+        } else {
+            theme.body(13.0)
+        };
+        let color = if selected { theme.ink } else { theme.ink2 };
+        painter.text(
+            Pos2::new(rect.left() + 12.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            font,
+            color,
+        );
+        let (hint, hint_color) = tab_hint(tab, view, &changes);
+        if !hint.is_empty() {
+            painter.text(
+                Pos2::new(rect.right() - 12.0, rect.center().y),
+                egui::Align2::RIGHT_CENTER,
+                hint,
+                if selected {
+                    theme.bold(11.0)
+                } else {
+                    theme.body(11.0)
+                },
+                hint_color,
+            );
+        }
+        if response.clicked() {
+            clicked = Some(tab);
+        }
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    if let Some(tab) = clicked {
+        state.navigate(Page::Project(view.project.name.clone(), tab));
+    }
+}
+
+/// Returns the small text at the right of a tab and its colour.
+///
+/// * `tab` - the tab.
+/// * `view` - the project.
+/// * `changes` - the unsaved changes.
+fn tab_hint(tab: ProjectTab, view: &ProjectView, changes: &[Change]) -> (String, egui::Color32) {
+    let theme = theme();
+    let unsaved = changes.iter().filter(|change| change.tab == tab).count();
+    let project = &view.project;
+    if tab == ProjectTab::Php {
+        let set = php::overrides_set(&project.php);
+        let count = unsaved.max(set);
+        if count > 0 {
+            return (format!("{count} changed"), theme.disabled);
+        }
+        return (String::new(), theme.disabled);
+    }
+    if unsaved > 0 {
+        return (format!("{unsaved} changed"), theme.disabled);
+    }
+    let text = match tab {
+        ProjectTab::Logs => {
+            if project.behaviour.run_in == RunIn::TerminalWindow {
+                "terminal".to_owned()
+            } else if let Some(code) =
+                view.processes
+                    .iter()
+                    .find_map(|process| match process.state {
+                        ProcessState::Crashed {
+                            exit_code: Some(code),
+                            ..
+                        } => Some(code),
+                        ProcessState::Failed { exit_code } => Some(exit_code),
+                        _ => None,
+                    })
+            {
+                return (format!("exit {code}"), theme.error_text);
+            } else {
+                String::new()
+            }
+        }
+        ProjectTab::Runtime => format::runtime_label(&project.runtime),
+        ProjectTab::Node => match &project.runtime {
+            Runtime::Js(_) => format!("{} s", project.node.start_timeout_secs),
+            Runtime::Php(_) => String::new(),
+        },
+        ProjectTab::Environment if !project.environment.is_empty() => {
+            project.environment.len().to_string()
+        }
+        _ => String::new(),
+    };
+    (text, theme.disabled)
+}
+
+/// Draws the Save footer of the settings tabs.
+///
+/// * `ui` - the central panel's ui.
+/// * `state` - the UI state with the draft.
+/// * `view` - the project.
+/// * `core` - for sending the save.
+fn footer(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandle) {
+    let theme = theme();
+    let page = &mut state.project;
+    let (Some(saved), Some(draft)) = (page.saved.clone(), page.draft.clone()) else {
+        return;
+    };
+    let changes = changes(&saved, &draft);
+    egui::Panel::bottom("project-footer")
+        .resizable(false)
+        .show_separator_line(false)
+        .exact_size(56.0)
+        .frame(
+            egui::Frame::new()
+                .fill(theme.surface)
+                .inner_margin(Margin::symmetric(32, 12)),
+        )
+        .show(ui, |ui| {
+            let rect = ui.max_rect().expand2(Vec2::new(32.0, 12.0));
+            ui.painter().line_segment(
+                [
+                    Pos2::new(rect.left(), rect.top() + 0.5),
+                    Pos2::new(rect.right(), rect.top() + 0.5),
+                ],
+                theme.line_stroke(),
+            );
+            let note = if changes.is_empty() {
+                "No unsaved changes".to_owned()
+            } else {
+                save_note(view, &saved, &draft, &changes)
+            };
+            let has_changes = !changes.is_empty();
+            let save_label = if is_up(view.status) {
+                "Save and restart"
+            } else {
+                "Save"
+            };
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let save = PenButton::primary(save_label).enabled(has_changes && !view.busy);
+                    if ui.add(save).clicked() {
+                        core.send(Command::SaveProject(Box::new(draft.clone())));
+                    }
+                    let cancel = PenButton::new("Cancel")
+                        .kind(ButtonKind::Secondary)
+                        .enabled(has_changes);
+                    if ui.add(cancel).clicked() {
+                        page.cancel();
+                    }
+                },
+                |ui| {
+                    pen::wrapped(ui, note, theme.body(12.0), theme.muted);
+                },
+            );
+        });
+}

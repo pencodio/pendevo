@@ -6,22 +6,26 @@
 //! This is the only place where the designs' example data may appear.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    Folders, InstanceView, Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView,
-    ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView,
-    TerminalProcess,
+    Folders, Hint, InstalledComponent, InstanceView, LogFile, Notice, NoticeLevel, ProcessKind,
+    ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
+    SuggestionView, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
 use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::logs::clean::{Color, Span, Style, StyledLine};
+use pendevo_core::logs::tail::{LogBuffer, LogLine};
 use pendevo_core::ports::Port;
 use pendevo_core::project::{
     Behaviour, Commands, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
-    ProcessCommand, Project, ProjectId, Runtime, Template, WebServer,
+    ProcessCommand, Project, ProjectId, RunIn, Runtime, Template, WebServer,
 };
 use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, WebServerKind};
+use pendevo_core::templates::detect::PackageManager;
 
-use crate::app::UiState;
+use crate::app::{Page, ProjectTab, UiState};
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -74,9 +78,308 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
+        _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
         _ => {}
     }
     snapshot
+}
+
+/// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
+/// terminal window of the projects whose pages are shown.
+fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let installed = [
+        (ComponentKind::Php, "8.4.15"),
+        (ComponentKind::Php, "8.3.28"),
+        (ComponentKind::Php, "8.2.29"),
+        (ComponentKind::Php, "7.4.33"),
+        (ComponentKind::Apache, "2.4.66"),
+        (ComponentKind::Nginx, "1.30.8"),
+        (ComponentKind::Node, "24.11.0"),
+        (ComponentKind::Node, "22.21.1"),
+        (ComponentKind::Bun, "1.3.2"),
+    ];
+    snapshot.components.installed = installed
+        .iter()
+        .map(|(kind, version)| InstalledComponent {
+            kind: *kind,
+            version: (*version).to_owned(),
+            size_bytes: 30_000_000,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+        })
+        .collect();
+    snapshot.components.catalog = vec![
+        release(ComponentKind::Nginx, "1.30.8", "stable", 2, false),
+        release(ComponentKind::Node, "24.11.0", "", 31, true),
+        release(ComponentKind::Node, "22.21.1", "", 30, true),
+    ];
+    let data = snapshot.folders.data.clone();
+    for view in &mut snapshot.projects {
+        let logs = data.join("logs").join(view.name());
+        match view.name() {
+            "joomla-demo" => {
+                view.has_htaccess = true;
+                if let Runtime::Php(php) = &mut view.project.runtime {
+                    php.node = Some("24.11.0".to_owned());
+                }
+            }
+            "shop-next" => shop_next_logs(view, &logs, now),
+            "shop-api" => shop_api_logs(view, &logs, now),
+            "docs-vite" if screen == "1.3g" => docs_vite_terminal(view, &logs, now),
+            _ => {}
+        }
+    }
+}
+
+/// A log file whose buffer holds the given lines, one second apart from `start_ms`.
+///
+/// * `path` - the file.
+/// * `size` - its size in bytes.
+/// * `start_ms` - the time of the first line.
+/// * `lines` - each line as spans of text and an ANSI colour.
+fn log_file(path: PathBuf, size: u64, start_ms: u64, lines: &[&[(&str, Option<u8>)]]) -> LogFile {
+    let mut buffer = LogBuffer::default();
+    for (index, spans) in lines.iter().enumerate() {
+        let spans = spans
+            .iter()
+            .map(|(text, color)| Span {
+                text: (*text).to_owned(),
+                style: Style {
+                    foreground: color.map(Color::Indexed),
+                    ..Style::default()
+                },
+            })
+            .collect();
+        buffer.push(LogLine {
+            time_ms: start_ms + index as u64 * 1000,
+            source: Arc::from("fixture"),
+            line: StyledLine { spans },
+        });
+    }
+    LogFile {
+        label: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        path,
+        size,
+        rotated: Vec::new(),
+        buffer: Arc::new(Mutex::new(buffer)),
+    }
+}
+
+/// A log file whose lines are each one span in one colour, at the given times.
+///
+/// * `path` - the file.
+/// * `lines` - (time, text, colour) of each line.
+fn timed_log(path: PathBuf, lines: &[(u64, &str, Option<u8>)]) -> LogFile {
+    let mut file = log_file(path, 40_000, 0, &[]);
+    let mut buffer = LogBuffer::default();
+    for (time, text, color) in lines {
+        buffer.push(LogLine {
+            time_ms: *time,
+            source: Arc::from("fixture"),
+            line: StyledLine::plain(
+                text,
+                Style {
+                    foreground: color.map(Color::Indexed),
+                    ..Style::default()
+                },
+            ),
+        });
+    }
+    file.buffer = Arc::new(Mutex::new(buffer));
+    file
+}
+
+/// 1.3c, 1.3d: shop-next crashed on a MySQL connection to ::1.
+fn shop_next_logs(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
+    const GREY: Option<u8> = Some(8);
+    const WHITE: Option<u8> = Some(15);
+    const CYAN: Option<u8> = Some(14);
+    const GREEN: Option<u8> = Some(10);
+    const RED: Option<u8> = Some(9);
+    const YELLOW: Option<u8> = Some(11);
+    view.folder_info.package_manager = Some(PackageManager::Npm);
+    view.folder_info.lockfile = Some("package-lock.json".to_owned());
+    view.folder_info.engines_node = Some(">=20".to_owned());
+    let start = now - 3 * 60_000;
+    for process in &mut view.processes {
+        match process.key.as_str() {
+            "install-npm" => {
+                process.logs = vec![log_file(
+                    logs.join("install.log"),
+                    48_000,
+                    start - 60_000,
+                    &[&[("up to date, audited 412 packages in 3s", None)]],
+                )];
+            }
+            "app" => {
+                process.hint = Some(Hint {
+                    text: "The app tried ::1:3307. MySQL listens on 127.0.0.1 only. Set DB_HOST to \
+                           127.0.0.1 in the project's .env (Databases › Copy .env gives the right lines)."
+                        .to_owned(),
+                    copy: None,
+                });
+                process.logs = vec![log_file(
+                    logs.join("app.log"),
+                    1_258_291,
+                    start,
+                    &[
+                        &[("[00:01:12] Starting app: npm run dev -- -p 3000", GREY)],
+                        &[("> shop-next@0.1.0 dev", WHITE)],
+                        &[("> next dev -p 3000", WHITE)],
+                        &[("", None)],
+                        &[("   ▲ Next.js", CYAN)],
+                        &[
+                            ("   - Local:        ", None),
+                            ("http://localhost:3000", CYAN),
+                        ],
+                        &[("   - Environments: .env.local", None)],
+                        &[("", None)],
+                        &[(" ✓ ", GREEN), ("Starting...", None)],
+                        &[(" ✓ ", GREEN), ("Ready in 2.1s", None)],
+                        &[(" ○ Compiling / ...", None)],
+                        &[(" ⨯ Error: connect ECONNREFUSED ::1:3307", RED)],
+                        &[(
+                            "     at TCPConnectWrap.afterConnect [as oncomplete] (node:net:1611:16)",
+                            None,
+                        )],
+                        &[("     at lib/db.ts:8:22", None)],
+                        &[(
+                            " ⨯ unhandledRejection: Error: connect ECONNREFUSED ::1:3307",
+                            RED,
+                        )],
+                        &[("[00:01:19] app exited with code 1", GREY)],
+                        &[(
+                            "[00:01:19] Not restarting automatically: app processes wait for you. Press Restart.",
+                            YELLOW,
+                        )],
+                    ],
+                )];
+            }
+            _ => {}
+        }
+    }
+}
+
+/// 1.3e: the six processes of shop-api, merged by time.
+fn shop_api_logs(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
+    const RED: Option<u8> = Some(9);
+    let at = |second: u64| now - 10 * 60_000 + second * 1000;
+    for process in &mut view.processes {
+        let lines: Vec<(u64, &str, Option<u8>)> = match process.key.as_str() {
+            "nginx" => vec![
+                (
+                    at(3),
+                    r#"127.0.0.1 "GET /dashboard HTTP/1.1" 200 18342 0.091s"#,
+                    None,
+                ),
+                (
+                    at(5),
+                    r#"127.0.0.1 "POST /api/orders HTTP/1.1" 201 88 0.118s"#,
+                    None,
+                ),
+                (
+                    at(12),
+                    r#"127.0.0.1 "GET /cart HTTP/1.1" 200 9120 0.064s"#,
+                    None,
+                ),
+            ],
+            "php-cgi" => vec![
+                (
+                    at(4),
+                    "[30-Nov-2026 08:20:01] NOTICE: request /dashboard 87 ms, 14 MB",
+                    None,
+                ),
+                (
+                    at(11),
+                    r#"[30-Nov-2026 08:21:12] WARNING: Undefined array key "coupon" in app/Http/Controllers/CartController.php on line 58"#,
+                    RED,
+                ),
+            ],
+            "vite" => vec![
+                (
+                    at(1),
+                    "  VITE v6.2.1  ready in 412 ms · ➜ Local: http://127.0.0.1:5174/",
+                    None,
+                ),
+                (
+                    at(9),
+                    "  08:20:05 [vite] hmr update /resources/js/Pages/Orders.vue",
+                    None,
+                ),
+            ],
+            "queue" => vec![
+                (
+                    at(6),
+                    r"2026-11-30 08:20:02 App\Jobs\SendOrderMail ......... RUNNING",
+                    None,
+                ),
+                (
+                    at(8),
+                    r"2026-11-30 08:20:02 App\Jobs\SendOrderMail ......... 41ms DONE",
+                    None,
+                ),
+                (
+                    at(13),
+                    r"2026-11-30 08:21:30 App\Jobs\SyncStock ................ RUNNING",
+                    None,
+                ),
+                (
+                    at(14),
+                    r"2026-11-30 08:21:31 App\Jobs\SyncStock ................ 512ms DONE",
+                    None,
+                ),
+            ],
+            "schedule" => vec![(
+                at(10),
+                "2026-11-30 08:21:00 Running [php artisan orders:prune] ... 23ms DONE",
+                None,
+            )],
+            "reverb" => vec![
+                (
+                    at(2),
+                    "  INFO  Starting server on 127.0.0.1:8090 (shop-api.localhost).",
+                    None,
+                ),
+                (at(7), "  Connection established · socket 7183.24", None),
+            ],
+            _ => continue,
+        };
+        let file_name = format!("{}.log", process.key);
+        process.logs = vec![timed_log(logs.join(file_name), &lines)];
+    }
+}
+
+/// 1.3g: docs-vite runs its dev server in a terminal window; only `npm ci` has a log.
+fn docs_vite_terminal(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
+    view.project.behaviour.run_in = RunIn::TerminalWindow;
+    let mut install = process(
+        "install-npm",
+        "npm ci",
+        ProcessKind::Install,
+        ProcessState::Done {
+            at_ms: now - 2 * 24 * 3_600_000,
+        },
+        None,
+    );
+    install.logs = vec![log_file(
+        logs.join("install.log"),
+        52_000,
+        now - 2 * 24 * 3_600_000,
+        &[&[("added 286 packages in 9s", None)]],
+    )];
+    for process in &mut view.processes {
+        if process.key == "app" {
+            process.terminal_window = Some(TerminalWindow {
+                title: "PenDevo · docs-vite".to_owned(),
+                shell: "pwsh 7".to_owned(),
+                shell_pid: 7712,
+            });
+        }
+    }
+    view.processes.insert(0, install);
 }
 
 /// 1.1b: shop-next reinstalls its dependencies after a Node 22 → 24 change.
@@ -297,10 +600,60 @@ pub fn set_up(screen: &str, state: &mut UiState) {
     if screen != "1.1" {
         state.projects.view_loaded = true;
     }
+    if screen.starts_with("1.3") {
+        set_up_project_page(screen, state);
+    }
     if screen == "1.1f" {
         for name in ["joomla-demo", "shop-api"] {
             state.projects.open_rows.insert(id(name), true);
         }
+    }
+}
+
+/// Opens the project page of a 1.3 screen and makes the unsaved edits it shows.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state to change.
+fn set_up_project_page(screen: &str, state: &mut UiState) {
+    let (name, tab) = match screen {
+        "1.3" => ("joomla-demo", ProjectTab::Php),
+        "1.3b" => ("joomla-demo", ProjectTab::Runtime),
+        "1.3c" => ("shop-next", ProjectTab::Runtime),
+        "1.3d" => ("shop-next", ProjectTab::Logs),
+        "1.3e" => ("shop-api", ProjectTab::Logs),
+        "1.3f" => ("docs-vite", ProjectTab::Behaviour),
+        _ => ("docs-vite", ProjectTab::Logs),
+    };
+    state.navigate(Page::Project(id(name), tab));
+    let snapshot = snapshot(screen);
+    let Some(view) = snapshot.projects.iter().find(|view| view.name() == name) else {
+        return;
+    };
+    state.project.sync(view);
+    let Some(draft) = state.project.draft.as_mut() else {
+        return;
+    };
+    match screen {
+        "1.3" => {
+            draft.php.upload_max_filesize = Some("256M".to_owned());
+            draft.php.max_input_vars = Some(5000);
+            draft.php.date_timezone = Some("Asia/Ho_Chi_Minh".to_owned());
+        }
+        "1.3b" => {
+            if let Runtime::Php(php) = &mut draft.runtime {
+                php.web_server = WebServer {
+                    kind: WebServerKind::Nginx,
+                    version: "1.30.8".to_owned(),
+                };
+            }
+        }
+        "1.3c" => {
+            if let Runtime::Js(js) = &mut draft.runtime {
+                js.version = "24.11.0".to_owned();
+            }
+        }
+        "1.3f" => draft.behaviour.run_in = RunIn::TerminalWindow,
+        _ => {}
     }
 }
 
@@ -369,6 +722,13 @@ fn js(engine: JsEngine, version: &str, port: u16) -> Runtime {
         version: version.to_owned(),
         app_port: Port(port),
     })
+}
+
+fn environment(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
 fn command(name: &str, command: &str) -> ProcessCommand {
@@ -440,6 +800,7 @@ fn php_processes(server: &str, php: &str, port: u16, fastcgi: u16) -> Vec<Proces
         Some(fastcgi),
     );
     fastcgi_view.workers = Some(4);
+    fastcgi_view.prefix = "php".to_owned();
     vec![
         running(server, server, ProcessKind::WebServer, Some(port)),
         fastcgi_view,
@@ -455,6 +816,7 @@ fn projects(now: u64) -> Vec<ProjectView> {
         php("8.3.28", WebServerKind::Apache, "2.4.66", 8080, 9100),
     );
     joomla.xdebug = true;
+    joomla.environment = environment(&[("APP_ENV", "local"), ("JOOMLA_DEBUG", "1")]);
     joomla.commands.processes = vec![command("watch", "npm run watch")];
     let mut joomla = view(joomla, ProjectStatus::Running);
     joomla.processes = php_processes("apache", "8.3", 8080, 9100);
@@ -469,7 +831,12 @@ fn projects(now: u64) -> Vec<ProjectView> {
         Template::NextJs,
         js(JsEngine::Node, "22.21.1", 3000),
     );
-    shop_next.commands.processes = vec![command("app", "next dev")];
+    shop_next.commands.processes = vec![command("app", "npm run dev -- -p {port}")];
+    shop_next.environment = environment(&[
+        ("DB_HOST", "localhost"),
+        ("DB_PORT", "3307"),
+        ("NEXT_TELEMETRY_DISABLED", "1"),
+    ]);
     let mut shop_next = view(shop_next, ProjectStatus::Crashed);
     shop_next.framework = Some("Next.js".to_owned());
     shop_next.error = Some(
@@ -521,9 +888,9 @@ fn projects(now: u64) -> Vec<ProjectView> {
     shop_api
         .processes
         .push(running("queue", "queue:work", ProcessKind::App, None));
-    shop_api
-        .processes
-        .push(running("schedule", "schedule:work", ProcessKind::App, None));
+    let mut schedule = running("schedule", "schedule:work", ProcessKind::App, None);
+    schedule.prefix = "sched".to_owned();
+    shop_api.processes.push(schedule);
     shop_api.processes.push(running(
         "reverb",
         "reverb:start",
@@ -539,9 +906,16 @@ fn projects(now: u64) -> Vec<ProjectView> {
         js(JsEngine::Node, "24.11.0", 3001),
     );
     docs_vite.commands.processes = vec![command("app", "npm run dev")];
+    docs_vite.environment = environment(&[
+        ("VITE_API", "http://shop-api.localhost"),
+        ("BROWSER", "none"),
+        ("DEBUG", "vite:*"),
+    ]);
     let mut docs_vite = view(docs_vite, ProjectStatus::Running);
     docs_vite.framework = Some("Vite".to_owned());
-    docs_vite.processes = vec![running("app", "npm run dev", ProcessKind::App, Some(3001))];
+    let mut docs_vite_app = running("app", "npm run dev", ProcessKind::App, Some(3001));
+    docs_vite_app.prefix = "vite".to_owned();
+    docs_vite.processes = vec![docs_vite_app];
     docs_vite.last_started_ms = Some(now - 20 * 60_000);
     list.push(docs_vite);
 

@@ -95,3 +95,38 @@ fn screen_1_2_project_menu() {
 fn screen_1_2b_project_menu_upward() {
     check("1.2b");
 }
+
+#[test]
+fn screen_1_3_project_php() {
+    check("1.3");
+}
+
+#[test]
+fn screen_1_3b_project_runtime() {
+    check("1.3b");
+}
+
+#[test]
+fn screen_1_3c_project_runtime_node() {
+    check("1.3c");
+}
+
+#[test]
+fn screen_1_3d_project_logs() {
+    check("1.3d");
+}
+
+#[test]
+fn screen_1_3e_project_logs_all() {
+    check("1.3e");
+}
+
+#[test]
+fn screen_1_3f_project_behaviour() {
+    check("1.3f");
+}
+
+#[test]
+fn screen_1_3g_project_logs_terminal() {
+    check("1.3g");
+}
