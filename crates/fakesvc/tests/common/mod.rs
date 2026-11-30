@@ -3,28 +3,18 @@
 #![allow(dead_code)]
 
 use std::ffi::OsString;
+
+use pendevo_core::platform::windows::{ChildProcess, open_process};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-/// Path of the `fakesvc` binary built in the same target profile folder as this test.
+/// Path of the `fakesvc` binary.
 ///
-/// `cargo test --workspace` builds it before any test runs. Running only this crate's tests
-/// needs `cargo build -p fakesvc` first. The test executable may sit a few folders below
-/// the profile folder (`target\debug\deps\` or `target\debug\build\...\`), so the
-/// folders above it are searched.
+/// These tests live in the `fakesvc` crate so that Cargo builds the current `fakesvc.exe`
+/// before running them; `cargo test --workspace` alone does not rebuild another crate's binary.
 pub fn fakesvc() -> PathBuf {
-    let test_exe = std::env::current_exe().expect("test executable path");
-    for folder in test_exe.ancestors().skip(1) {
-        let candidate = folder.join("fakesvc.exe");
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!(
-        "fakesvc.exe not found above {}: run cargo test --workspace, or cargo build -p fakesvc first",
-        test_exe.display()
-    );
+    PathBuf::from(env!("CARGO_BIN_EXE_fakesvc"))
 }
 
 /// A fresh, empty folder for one test under Cargo's target temp folder.
@@ -99,5 +89,30 @@ pub fn wait_for_text(path: &Path, needle: &str, timeout: Duration) -> String {
             path.display()
         );
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Opens a handle to each process, so a later check is not fooled by Windows giving a PID to
+/// a new process (tests running in parallel start many processes).
+pub fn open_processes(pids: &[u32]) -> Vec<ChildProcess> {
+    let mut processes = Vec::new();
+    for pid in pids {
+        let process = open_process(*pid)
+            .expect("open process")
+            .unwrap_or_else(|| panic!("PID {pid} is not running"));
+        processes.push(process);
+    }
+    processes
+}
+
+/// Asserts that every process exits within the timeout.
+pub fn assert_all_exit(processes: &[ChildProcess], timeout: Duration) {
+    for process in processes {
+        let exit = process.wait(Some(timeout)).expect("wait for process");
+        assert!(
+            exit.is_some(),
+            "PID {} still running after {timeout:?}",
+            process.pid()
+        );
     }
 }

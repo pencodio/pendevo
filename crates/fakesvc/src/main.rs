@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! --listen <port>        accept TCP connections on 127.0.0.1:<port>
+//! --listen-delay <ms>    wait <ms> before opening the --listen port, like a slow start
 //! --exit-after <ms>      exit after <ms> milliseconds (default: run until killed)
 //! --code <n>             exit code used by --exit-after (default 0)
 //! --crash-on-start       exit at once with code 3, like a service that fails to start
@@ -29,6 +30,7 @@ use std::time::Duration;
 #[derive(Debug, Default)]
 struct Options {
     listen: Option<u16>,
+    listen_delay: u64,
     exit_after: Option<u64>,
     code: u8,
     crash_on_start: bool,
@@ -95,6 +97,7 @@ fn parse(arguments: &[String]) -> Result<Options, String> {
                 };
                 match flag {
                     "--listen" => options.listen = Some(number(flag, value)?),
+                    "--listen-delay" => options.listen_delay = number(flag, value)?,
                     "--exit-after" => options.exit_after = Some(number(flag, value)?),
                     "--code" => options.code = number(flag, value)?,
                     "--children" => options.children = number(flag, value)?,
@@ -155,6 +158,7 @@ fn run(options: &Options) -> Result<u8, String> {
     // Keep the listener alive for the whole run; connections are accepted and dropped.
     let mut _listener: Option<TcpListener> = None;
     if let Some(port) = options.listen {
+        std::thread::sleep(Duration::from_millis(options.listen_delay));
         let listener = match TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => listener,
             Err(error) => return Err(format!("cannot listen on 127.0.0.1:{port}: {error}")),

@@ -427,6 +427,36 @@ pub fn process_is_running(pid: u32) -> io::Result<bool> {
     Err(io::Error::last_os_error())
 }
 
+/// Opens a handle to a running process so its exit can be waited for.
+///
+/// While the handle is open, Windows does not give the PID to a new process, so a later
+/// check cannot be fooled by PID reuse. Used to watch processes PenDevo did not spawn
+/// itself (grandchildren, and processes left over from an earlier session).
+///
+/// * `pid` - the process ID.
+///
+/// Returns the process, or `None` when no process has this ID.
+pub fn open_process(pid: u32) -> io::Result<Option<ChildProcess>> {
+    // SAFETY: OpenProcess has no pointer arguments; a failure returns null.
+    let raw = unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            0,
+            pid,
+        )
+    };
+    if raw.is_null() {
+        let error = io::Error::last_os_error();
+        // ERROR_INVALID_PARAMETER means no process has this ID.
+        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+            return Ok(None);
+        }
+        return Err(error);
+    }
+    let process = OwnedHandle::from_raw(raw)?;
+    Ok(Some(ChildProcess { process, pid }))
+}
+
 /// A `PROC_THREAD_ATTRIBUTE_LIST` with its backing memory. Deleted on drop.
 struct AttributeList {
     // usize elements keep the buffer pointer-aligned, as the API expects.

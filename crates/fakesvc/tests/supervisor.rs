@@ -1,0 +1,416 @@
+//! Supervisor tests with `fakesvc` (spec: "Testing strategy", milestone 2: double start, stop
+//! during start, crash loop stops after 3).
+
+#![cfg(windows)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::net::TcpListener;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{
+    args, assert_all_exit, base_environment, fakesvc, open_processes, temp_dir, wait_for_pids,
+};
+use pendevo_core::platform::windows::{CommandLine, process_is_running};
+use pendevo_core::ports::{self, Port};
+use pendevo_core::power::{Clock, SleepAwareClock};
+use pendevo_core::process::state::{CrashReason, Illegal, ServiceState, StateKind};
+use pendevo_core::process::supervisor::{Service, ServiceSpec, ServiceStatus};
+
+/// Returns a port that was free a moment ago.
+fn free_port() -> Port {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    Port(listener.local_addr().unwrap().port())
+}
+
+/// A fakesvc service that listens on `port` with the extra flags.
+fn spec(folder: &Path, port: Port, flags: &[&str], auto_restart: bool) -> ServiceSpec {
+    let port_text = port.0.to_string();
+    let mut all_flags = vec!["--listen", port_text.as_str()];
+    all_flags.extend_from_slice(flags);
+    ServiceSpec {
+        name: "fakesvc".to_owned(),
+        program: fakesvc(),
+        command_line: CommandLine::Arguments(args(&all_flags)),
+        working_dir: folder.to_path_buf(),
+        environment: base_environment(&[]),
+        log_file: folder.join("logs").join("fakesvc.log"),
+        ports: vec![port],
+        ready_port: Some(port),
+        start_timeout: Duration::from_secs(10),
+        auto_restart,
+    }
+}
+
+fn service(spec: ServiceSpec) -> Arc<Service> {
+    Service::new(spec, Arc::new(SleepAwareClock::new()))
+}
+
+/// Waits until the service's status matches.
+fn wait_for_status(
+    service: &Service,
+    timeout: Duration,
+    check: fn(&ServiceStatus) -> bool,
+) -> ServiceStatus {
+    let started = Instant::now();
+    loop {
+        let status = service.status();
+        if check(&status) {
+            return status;
+        }
+        assert!(
+            started.elapsed() < timeout,
+            "status not reached within {timeout:?}: {status:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn wait_until_gone(pid: u32) {
+    let started = Instant::now();
+    while process_is_running(pid).unwrap() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "PID {pid} still running"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn start_runs_and_stop_frees_the_port() {
+    let folder = temp_dir("start-stop");
+    let port = free_port();
+    let service = service(spec(&folder, port, &[], false));
+
+    let status = service.start().unwrap();
+    assert_eq!(status.state, ServiceState::Running);
+    assert_eq!(status.generation, 1);
+    let process = open_processes(&[status.pid.unwrap()]);
+    assert!(ports::accepts_connections(port, Duration::from_secs(1)));
+
+    let status = service.stop().unwrap();
+    assert_eq!(status.state, ServiceState::Stopped);
+    assert_all_exit(&process, Duration::ZERO);
+    assert!(ports::is_free(port));
+}
+
+#[test]
+fn double_start_spawns_one_process() {
+    let folder = temp_dir("double-start");
+    let port = free_port();
+    let service = service(spec(&folder, port, &["--listen-delay", "300"], false));
+
+    let first = Arc::clone(&service);
+    let second = Arc::clone(&service);
+    let first_thread = std::thread::spawn(move || first.start());
+    let second_thread = std::thread::spawn(move || second.start());
+    first_thread.join().unwrap().unwrap();
+    second_thread.join().unwrap().unwrap();
+
+    let status = wait_for_status(&service, Duration::from_secs(10), |status| {
+        status.state == ServiceState::Running
+    });
+    assert_eq!(
+        status.generation, 1,
+        "the second start must not spawn again"
+    );
+    service.stop().unwrap();
+}
+
+#[test]
+fn stop_during_start_stops_and_never_runs() {
+    let folder = temp_dir("stop-during-start");
+    let port = free_port();
+    let service = service(spec(&folder, port, &["--listen-delay", "3000"], false));
+
+    let starter = Arc::clone(&service);
+    let start_thread = std::thread::spawn(move || starter.start());
+    let status = wait_for_status(&service, Duration::from_secs(5), |status| {
+        status.pid.is_some()
+    });
+    let process = open_processes(&[status.pid.unwrap()]);
+    assert_eq!(status.state, ServiceState::Starting);
+
+    assert_eq!(
+        service.restart().unwrap_err(),
+        Illegal {
+            state: StateKind::Starting,
+            event: "restart"
+        }
+    );
+    let status = service.stop().unwrap();
+    assert_eq!(status.state, ServiceState::Stopped);
+    assert_all_exit(&process, Duration::ZERO);
+
+    let after_start = start_thread.join().unwrap().unwrap();
+    assert_eq!(after_start.state, ServiceState::Stopped);
+    assert_eq!(after_start.generation, 1);
+}
+
+#[test]
+fn crash_loop_stops_after_three_automatic_restarts() {
+    let folder = temp_dir("crash-loop");
+    let port = free_port();
+    let service = service(spec(&folder, port, &["--crash-on-start"], true));
+
+    service.start().unwrap();
+    let status = wait_for_status(&service, Duration::from_secs(20), |status| {
+        matches!(
+            status.state,
+            ServiceState::Crashed {
+                will_restart: false,
+                ..
+            }
+        )
+    });
+    // One start by the user plus three automatic restarts.
+    assert_eq!(status.generation, 4);
+    match &status.state {
+        ServiceState::Crashed {
+            reason,
+            exit_code,
+            log_tail,
+            ..
+        } => {
+            assert_eq!(reason, &CrashReason::ExitedDuringStart);
+            assert_eq!(*exit_code, Some(3));
+            assert!(
+                log_tail
+                    .iter()
+                    .any(|line| line.contains("crashing on start")),
+                "{log_tail:?}"
+            );
+            assert!(log_tail.len() <= 20);
+        }
+        other => panic!("expected Crashed, got {other:?}"),
+    }
+
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(service.status().generation, 4, "no fifth start");
+    assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
+}
+
+#[test]
+fn unexpected_exit_without_auto_restart_stays_crashed() {
+    let folder = temp_dir("unexpected-exit");
+    let port = free_port();
+    let service = service(spec(
+        &folder,
+        port,
+        &["--exit-after", "500", "--code", "7"],
+        false,
+    ));
+
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+    let status = wait_for_status(&service, Duration::from_secs(10), |status| {
+        status.state.kind() == StateKind::Crashed
+    });
+    match status.state {
+        ServiceState::Crashed {
+            reason,
+            exit_code,
+            will_restart,
+            ..
+        } => {
+            assert_eq!(reason, CrashReason::UnexpectedExit);
+            assert_eq!(exit_code, Some(7));
+            assert!(!will_restart);
+        }
+        other => panic!("expected Crashed, got {other:?}"),
+    }
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(service.status().generation, 1);
+}
+
+#[test]
+fn restart_replaces_the_process() {
+    let folder = temp_dir("restart");
+    let port = free_port();
+    let service = service(spec(&folder, port, &[], false));
+
+    let first = service.start().unwrap();
+    let first_pid = first.pid.unwrap();
+    let first_process = open_processes(&[first_pid]);
+    let second = service.restart().unwrap();
+    assert_eq!(second.state, ServiceState::Running);
+    assert_eq!(second.generation, 2);
+    assert_ne!(second.pid.unwrap(), first_pid);
+    assert_all_exit(&first_process, Duration::ZERO);
+
+    // The old process's exit report must not touch the new one.
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(service.status().state, ServiceState::Running);
+    service.stop().unwrap();
+}
+
+#[test]
+fn a_port_that_never_opens_is_a_timeout_and_the_process_is_killed() {
+    let folder = temp_dir("timeout");
+    let port = free_port();
+    let mut spec = spec(&folder, port, &["--listen-delay", "30000"], false);
+    spec.start_timeout = Duration::from_millis(700);
+    let service = service(spec);
+
+    let status = service.start().unwrap();
+    assert_eq!(
+        status.state,
+        ServiceState::Crashed {
+            reason: CrashReason::DidNotOpenPort { port },
+            exit_code: None,
+            log_tail: Vec::new(),
+            will_restart: false,
+        }
+    );
+    // The service still holds the crashed process's handle, so its PID cannot be reused yet.
+    wait_until_gone(status.pid.unwrap());
+}
+
+#[test]
+fn a_busy_port_fails_the_start_and_names_the_port() {
+    let folder = temp_dir("busy-port");
+    let holder = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = Port(holder.local_addr().unwrap().port());
+    let service = service(spec(&folder, port, &[], true));
+
+    let status = service.start().unwrap();
+    match status.state {
+        ServiceState::Crashed {
+            reason,
+            will_restart,
+            ..
+        } => {
+            assert_eq!(reason, CrashReason::PortBusy { port });
+            assert_eq!(reason.to_string(), format!("port {} is in use", port.0));
+            assert!(!will_restart);
+        }
+        other => panic!("expected Crashed, got {other:?}"),
+    }
+    assert_eq!(status.pid, None, "nothing was started");
+}
+
+#[test]
+fn a_port_still_held_after_the_kill_stops_the_restart() {
+    let folder = temp_dir("port-held");
+    let port = free_port();
+    let second_port = free_port();
+    let mut spec = spec(&folder, port, &[], false);
+    spec.ports.push(second_port);
+    let service = service(spec);
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+
+    // Another program takes one of the service's ports while it runs and keeps it after the
+    // kill. The stop waits for it (about 5 s), then the start refuses to run on a busy port.
+    let _holder = TcpListener::bind(("127.0.0.1", second_port.0)).unwrap();
+    let started = Instant::now();
+    let status = service.restart().unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_secs(4),
+        "the stop did not wait for the port"
+    );
+    match status.state {
+        ServiceState::Crashed { reason, .. } => {
+            assert_eq!(reason, CrashReason::PortBusy { port: second_port })
+        }
+        other => panic!("expected Crashed, got {other:?}"),
+    }
+}
+
+#[test]
+fn stop_kills_grandchildren() {
+    let folder = temp_dir("grandchildren");
+    let port = free_port();
+    let pid_file = folder.join("pids.txt");
+    let pid_text = pid_file.to_string_lossy().into_owned();
+    let service = service(spec(
+        &folder,
+        port,
+        &["--children", "2", "--pid-file", &pid_text],
+        false,
+    ));
+
+    service.start().unwrap();
+    let pids = wait_for_pids(&pid_file, 3, Duration::from_secs(10));
+    let processes = open_processes(&pids);
+    assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
+    // The job reports itself empty a moment before Windows marks the last process as exited,
+    // so a short wait is allowed here.
+    assert_all_exit(&processes, Duration::from_secs(5));
+}
+
+#[test]
+fn a_missing_program_is_a_spawn_failure_naming_the_file() {
+    let folder = temp_dir("missing-program");
+    let port = free_port();
+    let mut spec = spec(&folder, port, &[], true);
+    spec.program = folder.join("no-such-program.exe");
+    let service = service(spec);
+
+    let status = service.start().unwrap();
+    match status.state {
+        ServiceState::Crashed {
+            reason: CrashReason::SpawnFailed { message },
+            will_restart,
+            ..
+        } => {
+            assert!(message.contains("no-such-program.exe"), "{message}");
+            assert!(!will_restart);
+        }
+        other => panic!("expected a spawn failure, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_service_without_a_port_runs_once_started() {
+    let folder = temp_dir("no-port");
+    let mut spec = spec(&folder, free_port(), &[], false);
+    spec.command_line = CommandLine::Arguments(args(&["--print-forever", "--interval", "50"]));
+    spec.ports = Vec::new();
+    spec.ready_port = None;
+    let service = service(spec);
+
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+    assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
+}
+
+/// A clock whose resume count the test can raise.
+struct ResumableClock {
+    inner: SleepAwareClock,
+    resumes: AtomicU64,
+}
+
+impl Clock for ResumableClock {
+    fn now(&self) -> Duration {
+        self.inner.now()
+    }
+
+    fn resume_count(&self) -> u64 {
+        self.resumes.load(Ordering::SeqCst)
+    }
+}
+
+#[test]
+fn a_resume_gives_a_start_its_full_timeout_again() {
+    let folder = temp_dir("resume");
+    let port = free_port();
+    // The port opens after 1.6 s, but the timeout is 1 s: only the reset at 0.8 s lets it pass.
+    let mut spec = spec(&folder, port, &["--listen-delay", "1600"], false);
+    spec.start_timeout = Duration::from_secs(1);
+    let clock = Arc::new(ResumableClock {
+        inner: SleepAwareClock::new(),
+        resumes: AtomicU64::new(0),
+    });
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+
+    let starter = Arc::clone(&service);
+    let start_thread = std::thread::spawn(move || starter.start());
+    std::thread::sleep(Duration::from_millis(800));
+    clock.resumes.fetch_add(1, Ordering::SeqCst);
+    let status = start_thread.join().unwrap().unwrap();
+    assert_eq!(status.state, ServiceState::Running);
+    service.stop().unwrap();
+}

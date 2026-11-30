@@ -12,9 +12,12 @@ mod common;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{args, base_environment, fakesvc, temp_dir, wait_for_pids, wait_for_text};
+use common::{
+    args, assert_all_exit, base_environment, fakesvc, open_processes, temp_dir, wait_for_pids,
+    wait_for_text,
+};
 use pendevo_core::platform::windows::{
     ChildProcess, CommandLine, Job, SpawnRequest, Window, process_is_running, spawn,
 };
@@ -33,27 +36,6 @@ fn start_fakesvc(job: &Job, dir: &Path, flags: &[&str]) -> ChildProcess {
         window: Window::Hidden,
     };
     spawn(&request).expect("spawn fakesvc")
-}
-
-/// Asserts that every PID stops running within the timeout.
-fn assert_all_exit(pids: &[u32]) {
-    let started = Instant::now();
-    loop {
-        let mut alive = Vec::new();
-        for pid in pids {
-            if process_is_running(*pid).expect("query process") {
-                alive.push(*pid);
-            }
-        }
-        if alive.is_empty() {
-            return;
-        }
-        assert!(
-            started.elapsed() < TIMEOUT,
-            "still running after {TIMEOUT:?}: {alive:?}"
-        );
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 #[test]
@@ -193,6 +175,7 @@ fn grandchildren_die_when_the_job_is_terminated() {
     let job = Job::new().unwrap();
     let _child = start_fakesvc(&job, &dir, &["--children", "3", "--pid-file", "pids.txt"]);
     let pids = wait_for_pids(&dir.join("pids.txt"), 4, TIMEOUT);
+    let processes = open_processes(&pids);
     for pid in &pids {
         assert!(
             process_is_running(*pid).unwrap(),
@@ -205,7 +188,7 @@ fn grandchildren_die_when_the_job_is_terminated() {
 
     job.terminate(1).unwrap();
     assert!(job.wait_until_empty(TIMEOUT).unwrap());
-    assert_all_exit(&pids);
+    assert_all_exit(&processes, TIMEOUT);
 }
 
 #[test]
@@ -214,8 +197,9 @@ fn grandchildren_die_when_the_job_handle_closes() {
     let job = Job::new().unwrap();
     let _child = start_fakesvc(&job, &dir, &["--children", "2", "--pid-file", "pids.txt"]);
     let pids = wait_for_pids(&dir.join("pids.txt"), 3, TIMEOUT);
+    let processes = open_processes(&pids);
     drop(job);
-    assert_all_exit(&pids);
+    assert_all_exit(&processes, TIMEOUT);
 }
 
 /// Simulates PenDevo being killed: a `fakesvc --supervise` process creates a job and starts
@@ -236,6 +220,7 @@ fn killing_the_supervisor_leaves_no_child() {
         .spawn()
         .unwrap();
     let pids = wait_for_pids(&pid_file, 3, TIMEOUT);
+    let processes = open_processes(&pids);
     for pid in &pids {
         assert!(
             process_is_running(*pid).unwrap(),
@@ -245,7 +230,7 @@ fn killing_the_supervisor_leaves_no_child() {
 
     supervisor.kill().unwrap();
     supervisor.wait().unwrap();
-    assert_all_exit(&pids);
+    assert_all_exit(&processes, TIMEOUT);
 }
 
 #[test]

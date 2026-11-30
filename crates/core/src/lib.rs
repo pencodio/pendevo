@@ -5,3 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod platform;
+pub mod ports;
+pub mod power;
+pub mod process;
+pub mod sync;
