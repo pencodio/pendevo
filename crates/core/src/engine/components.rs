@@ -12,8 +12,8 @@ use crate::builds::manifest::Source;
 use crate::builds::resolve::{id_for_pin, is_build_id};
 use crate::builds::scan::{ScanReport, clean_temporary_folders, scan};
 use crate::catalog::install::{Step, install, is_installed, remove_folder};
-use crate::catalog::xdebug::installed_dll;
 use crate::catalog::refresh::{RefreshReport, refresh};
+use crate::catalog::xdebug::installed_dll;
 use crate::catalog::{Catalog, ComponentKind, save_cache};
 
 /// A task and what the engine needs to manage it.
@@ -79,7 +79,12 @@ impl Core {
     /// * `kind` - the component.
     /// * `version` - a version from the catalog.
     /// * `arch` - the processor of the build, when the catalog has more than one.
-    pub(super) fn install(&mut self, kind: ComponentKind, version: &str, arch: crate::builds::Arch) {
+    pub(super) fn install(
+        &mut self,
+        kind: ComponentKind,
+        version: &str,
+        arch: crate::builds::Arch,
+    ) {
         let already_running = self.tasks.iter().any(|entry| {
             entry.task.state == TaskState::Running
                 && entry.task.kind
@@ -270,7 +275,10 @@ impl Core {
         else {
             self.notify(
                 NoticeLevel::Error,
-                format!("{folder} is not in the {} folder any more.", kind.display_name()),
+                format!(
+                    "{folder} is not in the {} folder any more.",
+                    kind.display_name()
+                ),
             );
             return;
         };

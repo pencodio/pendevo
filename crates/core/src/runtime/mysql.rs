@@ -309,7 +309,11 @@ impl MysqlServer {
         Ok(ServiceSpec {
             name: format!(
                 "MySQL {} ({})",
-                crate::builds::version_of_pin(&self.paths.bin(), ComponentKind::Mysql, &instance.version),
+                crate::builds::version_of_pin(
+                    &self.paths.bin(),
+                    ComponentKind::Mysql,
+                    &instance.version
+                ),
                 instance.name
             ),
             program: bin.join("mysqld.exe"),

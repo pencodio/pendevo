@@ -152,6 +152,11 @@ fn screen_1_6_delete_project() {
 }
 
 #[test]
+fn screen_1_7_duplicate_project() {
+    check("1.7");
+}
+
+#[test]
 fn screen_2_1_databases() {
     check("2.1");
 }

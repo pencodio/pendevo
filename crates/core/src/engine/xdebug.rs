@@ -48,7 +48,12 @@ impl Core {
     }
 
     /// Downloads the Xdebug DLL for a PHP version on a worker thread, as a task.
-    fn download_xdebug(&mut self, name: &ProjectId, php_version: &str, php_dir: std::path::PathBuf) {
+    fn download_xdebug(
+        &mut self,
+        name: &ProjectId,
+        php_version: &str,
+        php_dir: std::path::PathBuf,
+    ) {
         let already = self.tasks.iter().any(|entry| {
             entry.task.state == TaskState::Running
                 && entry.task.kind

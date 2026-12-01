@@ -779,7 +779,7 @@ fn two_columns(
 /// * `width` - the field's width.
 ///
 /// Returns the text edit's response.
-fn domain_field(ui: &mut Ui, domain: &mut String, ending: &str, width: f32) -> egui::Response {
+pub fn domain_field(ui: &mut Ui, domain: &mut String, ending: &str, width: f32) -> egui::Response {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FIELD_HEIGHT), Sense::hover());
     let suffix = ui

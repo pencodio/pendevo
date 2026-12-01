@@ -42,7 +42,8 @@ pub fn redis_conf(paths: &Paths, instance: &Instance) -> String {
          save 3600 1 300 100 60 10000\n\
          appendonly no\n",
         name = instance.name,
-        version = crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
+        version =
+            crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
         port = instance.port,
         data = slashed(&data),
         log = slashed(&redis_log(paths, instance)),

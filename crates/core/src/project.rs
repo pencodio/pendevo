@@ -467,7 +467,10 @@ impl Project {
     ///   to keep it.
     ///
     /// Returns whether any pin changed.
-    pub fn repin(&mut self, new_pin: &mut dyn FnMut(ComponentKind, &str) -> Option<String>) -> bool {
+    pub fn repin(
+        &mut self,
+        new_pin: &mut dyn FnMut(ComponentKind, &str) -> Option<String>,
+    ) -> bool {
         let mut changed = false;
         let mut apply = |kind: ComponentKind, pin: &mut String| {
             if let Some(new) = new_pin(kind, pin)
@@ -741,6 +744,78 @@ pub fn reassign_ports(
     Ok(changes)
 }
 
+/// What Duplicate with another version changes in the copy (design updates A).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DuplicateChanges {
+    /// The new name.
+    pub name: String,
+    /// The full domain, with its suffix.
+    pub domain: String,
+    /// The PHP build id, or the Node.js or Bun version.
+    pub version: String,
+    /// The web server of a PHP project; ignored for Node.js and Bun.
+    pub web_server: Option<WebServer>,
+    /// The dependency installs that stay on.
+    pub keep_install: Vec<InstallStep>,
+    /// The names of the processes that stay on.
+    pub keep_processes: Vec<String>,
+}
+
+/// Builds the copy of a project that runs on another version: same code folder, settings
+/// and environment, a new name and domain, new ports, and only the On start commands the
+/// user kept. The caller checks it against the other projects and saves it.
+///
+/// * `source` - the project to copy.
+/// * `changes` - what the dialog changed.
+/// * `ranges` - the first ports from Settings.
+/// * `reserved` - every port saved anywhere, the source's included.
+/// * `is_free` - the bind check.
+///
+/// Returns the copy, or the reason it cannot be made.
+pub fn duplicate(
+    source: &Project,
+    changes: &DuplicateChanges,
+    ranges: &PortRanges,
+    reserved: &[Port],
+    is_free: &dyn Fn(Port) -> bool,
+) -> Result<Project, String> {
+    let mut copy = source.clone();
+    copy.name = ProjectId::new(changes.name.trim())?;
+    copy.domain = changes.domain.trim().to_owned();
+    // The aliases belong to the source; two projects cannot answer the same names.
+    copy.aliases = Vec::new();
+    match &mut copy.runtime {
+        Runtime::Php(php) => {
+            php.php = changes.version.clone();
+            if let Some(web_server) = &changes.web_server {
+                php.web_server = web_server.clone();
+            }
+        }
+        Runtime::Js(js) => js.version = changes.version.clone(),
+    }
+    copy.commands
+        .install
+        .retain(|step| changes.keep_install.contains(step));
+    copy.commands
+        .processes
+        .retain(|process| changes.keep_processes.contains(&process.name));
+    // The copy shares the folder, so it never reinstalls on its own and does not start with
+    // the app beside the source.
+    copy.needs_reinstall = false;
+    copy.behaviour.start_on_open = false;
+    let mut taken = reserved.to_vec();
+    taken.extend(source.ports());
+    reassign_ports(
+        &mut copy,
+        &[PortRole::Backend, PortRole::FastCgi, PortRole::App],
+        ranges,
+        &taken,
+        is_free,
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(copy)
+}
+
 /// Returns the projects that run a component version, for blocking Remove in Components.
 ///
 /// * `projects` - every project.
@@ -919,6 +994,59 @@ pub(crate) mod tests {
             app_port: Port(port),
         });
         project
+    }
+
+    #[test]
+    fn a_duplicate_shares_the_folder_and_gets_new_ports() {
+        let mut source = php_project("shop-api", 8081, 9104);
+        source.aliases = vec!["api.shop.localhost".to_owned()];
+        source.behaviour.start_on_open = true;
+        source.commands.install = vec![InstallStep::Composer, InstallStep::Node];
+        source.commands.processes = vec![
+            ProcessCommand {
+                name: "vite".to_owned(),
+                command: "npm run dev".to_owned(),
+                auto_restart: false,
+            },
+            ProcessCommand {
+                name: "queue".to_owned(),
+                command: "php artisan queue:work".to_owned(),
+                auto_restart: false,
+            },
+        ];
+        let changes = DuplicateChanges {
+            name: "shop-api-8416".to_owned(),
+            domain: "shop-api-8416.localhost".to_owned(),
+            version: "php-a1b2c3d4".to_owned(),
+            web_server: None,
+            keep_install: Vec::new(),
+            keep_processes: vec!["queue".to_owned()],
+        };
+        let reserved = [Port(8080), Port(9100), Port(9101), Port(9102), Port(9103)];
+        let copy = duplicate(
+            &source,
+            &changes,
+            &PortRanges::default(),
+            &reserved,
+            &|_| true,
+        )
+        .unwrap();
+        assert_eq!(copy.folder, source.folder);
+        assert_eq!(copy.name.as_str(), "shop-api-8416");
+        assert!(copy.aliases.is_empty());
+        assert!(!copy.behaviour.start_on_open);
+        assert!(copy.commands.install.is_empty());
+        assert_eq!(copy.commands.processes.len(), 1);
+        let Runtime::Php(php) = &copy.runtime else {
+            panic!("still a PHP project");
+        };
+        assert_eq!(php.php, "php-a1b2c3d4");
+        assert_eq!(php.web_server.kind, WebServerKind::Nginx);
+        assert_eq!(php.backend_port, Port(8082));
+        assert_eq!(php.fastcgi_port, Port(9108));
+        for port in copy.ports() {
+            assert!(!source.ports().contains(&port), "{port} is the source's");
+        }
     }
 
     #[test]

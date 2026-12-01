@@ -17,8 +17,8 @@ use crate::databases::tools::ADMINER_DOMAIN;
 use crate::paths::Paths;
 use crate::ports;
 use crate::project::{
-    self, InstallStep, JsEngine, ProcessCommand, Project, ProjectId, Reservation, Runtime,
-    Template, WebServer, check_conflicts, reassign_ports, reserved_ports,
+    self, DuplicateChanges, InstallStep, JsEngine, ProcessCommand, Project, ProjectId, Reservation,
+    Runtime, Template, WebServer, check_conflicts, reassign_ports, reserved_ports,
 };
 use crate::settings::Settings;
 use crate::templates::{CreateStep, Creator, NewProject, RuntimeChoice, build_project};
@@ -60,9 +60,8 @@ fn major(version: &str) -> &str {
 /// * `old` - the saved runtime.
 /// * `new` - the runtime being saved.
 pub(super) fn needs_reinstall(bin: &std::path::Path, old: &Runtime, new: &Runtime) -> bool {
-    let node_major = |pin: &str| -> String {
-        major(&version_of_pin(bin, ComponentKind::Node, pin)).to_owned()
-    };
+    let node_major =
+        |pin: &str| -> String { major(&version_of_pin(bin, ComponentKind::Node, pin)).to_owned() };
     match (old, new) {
         (Runtime::Js(old), Runtime::Js(new)) => {
             let kind = match new.engine {
@@ -524,6 +523,55 @@ impl Core {
         }
     }
 
+    /// Adds a copy of a project that runs on another version and shares its code folder
+    /// (Duplicate with another version, design updates A). Nothing is installed: the dialog
+    /// only offers installed builds.
+    ///
+    /// * `source` - the project to copy.
+    /// * `changes` - the name, domain, version, web server and commands kept.
+    pub(super) fn duplicate_project(&mut self, source: &ProjectId, changes: &DuplicateChanges) {
+        let Some(index) = self.project_index(source) else {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{source} is not a project any more."),
+            );
+            return;
+        };
+        let reservations = self.reservations(None);
+        let copy = match project::duplicate(
+            &self.projects[index].project,
+            changes,
+            &self.settings.ports,
+            &reserved_ports(&reservations),
+            &ports::is_free,
+        ) {
+            Ok(copy) => copy,
+            Err(message) => {
+                self.notify(NoticeLevel::Error, message);
+                return;
+            }
+        };
+        if let Err(error) = check_conflicts(&copy, &reservations) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        if let Err(error) = project::save(self.paths.data(), &copy) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        let name = copy.name.clone();
+        let mut entry = ProjectEntry::new(copy);
+        entry.read_folder();
+        self.projects.push(entry);
+        self.sync_folder_watch();
+        self.rescan_installed();
+        self.notify(
+            NoticeLevel::Success,
+            format!("{name} created. It uses the folder of {source}."),
+        );
+        self.reload_proxy(true);
+    }
+
     /// Deletes a project: stops it first when it runs, then removes its settings, generated
     /// config, logs and proxy route. The code folder and databases stay.
     ///
@@ -746,12 +794,36 @@ mod tests {
     #[test]
     fn a_major_or_engine_change_needs_a_reinstall() {
         let node_24 = js(JsEngine::Node, "24.11.0");
-        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Node, "24.12.1")));
-        assert!(needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Node, "22.20.0")));
-        assert!(needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Bun, "1.3.2")));
-        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &php(Some("24.1.0")), &php(Some("24.2.0"))));
-        assert!(needs_reinstall(std::path::Path::new("no-bin"), &php(Some("24.1.0")), &php(Some("22.2.0"))));
-        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &php(None), &php(Some("22.2.0"))));
+        assert!(!needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &node_24,
+            &js(JsEngine::Node, "24.12.1")
+        ));
+        assert!(needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &node_24,
+            &js(JsEngine::Node, "22.20.0")
+        ));
+        assert!(needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &node_24,
+            &js(JsEngine::Bun, "1.3.2")
+        ));
+        assert!(!needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &php(Some("24.1.0")),
+            &php(Some("24.2.0"))
+        ));
+        assert!(needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &php(Some("24.1.0")),
+            &php(Some("22.2.0"))
+        ));
+        assert!(!needs_reinstall(
+            std::path::Path::new("no-bin"),
+            &php(None),
+            &php(Some("22.2.0"))
+        ));
     }
 
     /// Makes a folder for one test, empty.
@@ -911,7 +983,11 @@ mod tests {
         let crate::project::Runtime::Php(php) = &saved.runtime else {
             panic!("a PHP project");
         };
-        assert!(php.php.starts_with("php-"), "pinned by build id: {}", php.php);
+        assert!(
+            php.php.starts_with("php-"),
+            "pinned by build id: {}",
+            php.php
+        );
         let row = core
             .installed
             .iter()

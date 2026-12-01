@@ -88,6 +88,8 @@ pub enum Dialog {
     NewProject,
     OnStart(ProjectId),
     DeleteProject(ProjectId),
+    /// Duplicate with another version.
+    DuplicateProject(ProjectId),
     StopExternal(ProjectId),
     AddInstance,
     /// Create database on an instance.

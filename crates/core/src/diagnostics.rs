@@ -163,7 +163,11 @@ fn project_lines(lines: &mut Vec<String>, view: &ProjectView, components: &crate
                 crate::project::JsEngine::Node => ComponentKind::Node,
                 crate::project::JsEngine::Bun => ComponentKind::Bun,
             };
-            format!("{:?} {}", js.engine, components.version_of(kind, &js.version))
+            format!(
+                "{:?} {}",
+                js.engine,
+                components.version_of(kind, &js.version)
+            )
         }
     };
     lines.push(format!(

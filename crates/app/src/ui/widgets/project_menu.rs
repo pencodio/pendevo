@@ -1,6 +1,7 @@
 // 1.2, 1.2b: the project ··· menu.
 
-//! The ··· menu of a project row: open and copy actions, settings, and Delete. It is an egui
+//! The ··· menu of a project row: open and copy actions, settings, Duplicate with another
+//! version, and Delete. It is an egui
 //! popup on the foreground layer, so the list never clips it; it opens below its button and
 //! flips above when there is no room (spec: UI rules 18).
 
@@ -28,6 +29,7 @@ enum Item {
     OnStart,
     Reinstall,
     Settings,
+    Duplicate,
     ReassignPorts,
     Delete,
 }
@@ -60,10 +62,11 @@ pub fn show(
         .align(RectAlign::BOTTOM_END)
         .align_alternatives(&[RectAlign::TOP_END])
         .gap(4.0)
-        .width(290.0)
+        // 290 points of items, the 6-point padding and the border, as in the design.
+        .width(304.0)
         .frame(pen::popup_frame(Margin::same(6)))
         .show(|ui| {
-            ui.set_width(276.0);
+            ui.set_width(290.0);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let groups: [&[(Item, &str, String)]; 4] = [
                 &[
@@ -94,6 +97,11 @@ pub fn show(
                     (Item::OnStart, "On start commands…", String::new()),
                     (Item::Reinstall, "Reinstall dependencies", String::new()),
                     (Item::Settings, "Project settings…", String::new()),
+                    (
+                        Item::Duplicate,
+                        "Duplicate with another version…",
+                        "same folder".to_owned(),
+                    ),
                     (Item::ReassignPorts, "Reassign ports", String::new()),
                 ],
                 &[(Item::Delete, "Delete project…", String::new())],
@@ -124,7 +132,8 @@ fn item_index(item: &Item) -> usize {
         Item::OpenFolder | Item::CopyUrl | Item::OnStart | Item::Delete => 0,
         Item::OpenInEditor | Item::CopyInternalUrl | Item::Reinstall => 1,
         Item::OpenTerminal | Item::OpenByPort | Item::Settings => 2,
-        Item::CopyActivate | Item::ViewLogs | Item::ReassignPorts => 3,
+        Item::CopyActivate | Item::ViewLogs | Item::Duplicate => 3,
+        Item::ReassignPorts => 4,
     }
 }
 
@@ -158,7 +167,8 @@ fn run(
         20 => state.dialog = Some(Dialog::OnStart(id)),
         21 => core.send(Command::ReinstallDependencies(id)),
         22 => state.navigate(Page::Project(id, ProjectTab::General)),
-        23 => core.send(Command::ReassignPorts(id)),
+        23 => state.dialog = Some(Dialog::DuplicateProject(id)),
+        24 => core.send(Command::ReassignPorts(id)),
         30 => state.dialog = Some(Dialog::DeleteProject(id)),
         _ => {}
     }

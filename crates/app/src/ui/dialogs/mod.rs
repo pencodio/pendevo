@@ -12,6 +12,7 @@ pub mod create_user;
 pub mod db_form;
 pub mod delete_project;
 pub mod drop_database;
+pub mod duplicate_project;
 pub mod edit_access;
 pub mod import_database;
 pub mod install_component;
@@ -58,6 +59,7 @@ pub struct DialogForms {
     pub import_database: Option<import_database::Form>,
     pub service_log: service_log::ServiceLogState,
     pub install_component: Option<install_component::Form>,
+    pub duplicate_project: Option<duplicate_project::Form>,
     /// "Open a terminal in the folder after creating", remembered for the session.
     pub open_terminal: bool,
 }
@@ -76,6 +78,7 @@ impl Default for DialogForms {
             import_database: None,
             service_log: service_log::ServiceLogState::default(),
             install_component: None,
+            duplicate_project: None,
             open_terminal: true,
         }
     }
@@ -95,6 +98,7 @@ impl DialogForms {
         self.import_database = None;
         self.service_log = service_log::ServiceLogState::default();
         self.install_component = None;
+        self.duplicate_project = None;
     }
 }
 
@@ -128,6 +132,9 @@ pub fn show(
         }
         Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
         Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
+        Dialog::DuplicateProject(id) => {
+            duplicate_project::show(ctx, page, state, snapshot, core, &id)
+        }
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),
         Dialog::AddInstance => add_instance::show(ctx, page, state, snapshot, core),
         Dialog::CreateDatabase(instance) => {

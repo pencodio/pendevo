@@ -36,13 +36,21 @@ pub fn my_ini(
         });
     }
     let bin = paths.bin();
-    let basedir = crate::catalog::install::component_dir(&bin, crate::catalog::ComponentKind::Mysql, &instance.version);
+    let basedir = crate::catalog::install::component_dir(
+        &bin,
+        crate::catalog::ComponentKind::Mysql,
+        &instance.version,
+    );
     let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("instance", instance.name.clone());
     values.insert(
         "mysql_version",
-        crate::builds::version_of_pin(&bin, crate::catalog::ComponentKind::Mysql, &instance.version),
+        crate::builds::version_of_pin(
+            &bin,
+            crate::catalog::ComponentKind::Mysql,
+            &instance.version,
+        ),
     );
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));

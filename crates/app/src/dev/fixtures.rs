@@ -122,6 +122,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1h" => first_run(&mut snapshot, now),
         _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
         "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
+        "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
         "3.2" | "3.3" | "3.3b" => {
@@ -1320,6 +1321,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
         }
         "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
+        "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
         _ => {}
     }
     if screen == "1.1f" {

@@ -612,6 +612,9 @@ impl Core {
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(false),
             Command::CreateProject(request) => self.create_project(request),
+            Command::DuplicateProject { source, changes } => {
+                self.duplicate_project(&source, &changes)
+            }
             Command::SaveProject(changed) => self.save_project(*changed),
             Command::DeleteProject(name) => self.delete_project(&name),
             Command::ReassignPorts(name) => self.reassign_project_ports(&name),

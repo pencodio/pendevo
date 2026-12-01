@@ -599,7 +599,9 @@ impl InstalledComponent {
 
     /// Returns whether anything uses the build, so Remove is greyed out.
     pub fn is_used(&self) -> bool {
-        !self.used_by_projects.is_empty() || !self.used_by_instances.is_empty() || self.used_by_proxy
+        !self.used_by_projects.is_empty()
+            || !self.used_by_instances.is_empty()
+            || self.used_by_proxy
     }
 }
 
@@ -777,6 +779,11 @@ pub enum Command {
         process: String,
     },
     CreateProject(CreateProject),
+    /// Duplicate with another version: a new project on the same code folder.
+    DuplicateProject {
+        source: ProjectId,
+        changes: crate::project::DuplicateChanges,
+    },
     /// Save changed project settings; a running project restarts only what changed.
     SaveProject(Box<Project>),
     DeleteProject(ProjectId),
