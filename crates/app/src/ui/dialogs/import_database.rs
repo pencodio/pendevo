@@ -436,7 +436,8 @@ fn progress(ui: &mut Ui, task: &Task) {
         status.push_str(&format!(" · collations mapped: {}", changes.join(", ")));
     }
     if let TaskState::Failed { message } = &task.state {
-        status = format!("{message} The backup made before the import can restore the database.");
+        // The core names the backup made before the import, when there is one.
+        status = message.clone();
     }
     egui::Frame::new()
         .fill(theme.subtle)

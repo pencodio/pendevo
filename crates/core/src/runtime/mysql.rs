@@ -462,6 +462,213 @@ pub fn dump_database(
     Ok(())
 }
 
+/// Returns every collation the server knows, in lower case, for Import's collation mapping.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+pub fn known_collations(
+    paths: &Paths,
+    instance: &Instance,
+) -> Result<std::collections::HashSet<String>, RunError> {
+    let output = run_sql(
+        paths,
+        instance,
+        "SELECT COLLATION_NAME FROM information_schema.COLLATIONS;",
+    )?;
+    let mut known = std::collections::HashSet::new();
+    for line in output.lines() {
+        let name = line.trim();
+        if !name.is_empty() {
+            known.insert(name.to_lowercase());
+        }
+    }
+    Ok(known)
+}
+
+/// Returns a database's default character set and collation.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+/// * `database` - a checked database name.
+pub fn database_defaults(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+) -> Result<(String, String), RunError> {
+    crate::databases::admin::validate_database_name(database)
+        .map_err(|error| RunError::Database { message: error.0 })?;
+    let output = run_sql(
+        paths,
+        instance,
+        &format!(
+            "SELECT DEFAULT_CHARACTER_SET_NAME, DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '{database}';"
+        ),
+    )?;
+    let mut columns = output.lines().next().unwrap_or_default().split('\t');
+    match (columns.next(), columns.next()) {
+        (Some(charset), Some(collation)) if !charset.is_empty() => {
+            Ok((charset.trim().to_owned(), collation.trim().to_owned()))
+        }
+        _ => Err(RunError::Database {
+            message: format!("{} has no database named {database}.", instance.name),
+        }),
+    }
+}
+
+/// Returns `<data>\logs\instances\<instance>\import.log`, where the `mysql` client's output
+/// of each import is kept.
+pub fn import_log(paths: &Paths, instance: &Instance) -> PathBuf {
+    paths.instance_logs(&instance.name).join("import.log")
+}
+
+/// What an import reads and how it reports.
+pub struct ImportInput {
+    /// A `.sql` file, or a `.sql.gz` when `gzip` is set.
+    pub file: PathBuf,
+    pub gzip: bool,
+    /// Every collation the server knows, in lower case.
+    pub known_collations: std::collections::HashSet<String>,
+    /// Bytes of `file` read so far.
+    pub read_bytes: Arc<AtomicU64>,
+    /// Called with the collation changes each time one is added.
+    pub on_changes: Box<dyn FnMut(Vec<String>) + Send>,
+    /// Called now and then while the file is read.
+    pub on_progress: Box<dyn FnMut(u64) + Send>,
+}
+
+/// Streams a dump into a database through the instance's `mysql` client as `pendevo_admin`
+/// (spec: "Import and restore"). The client's output goes to [`import_log`].
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+/// * `database` - the target database.
+/// * `input` - the file and the callbacks.
+/// * `cancel` - set to `true` to stop the client.
+///
+/// Returns the collation changes made.
+pub fn import_sql(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    input: ImportInput,
+    cancel: &Arc<AtomicBool>,
+) -> Result<Vec<String>, RunError> {
+    use crate::databases::import::{Counting, Rewriter, copy_rewritten};
+    use std::io::Write;
+
+    let log = import_log(paths, instance);
+    write_heading(
+        &log,
+        &format!("Import into {database} from {}", input.file.display()),
+    );
+    let log_start = std::fs::metadata(&log)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    let mut environment = environment(paths, instance);
+    environment.set("MYSQL_PWD", admin_password(instance)?);
+    let command = OneShot {
+        program: mysql_bin(paths, instance).join("mysql.exe"),
+        command_line: arguments(&client_arguments(
+            instance,
+            &[
+                "--batch",
+                "--binary-mode",
+                "--default-character-set=utf8mb4",
+                "--max-allowed-packet=1073741824",
+                database,
+            ],
+        )),
+        working_dir: paths.run(),
+        environment: environment.to_list(),
+        log_file: log.clone(),
+        timeout: DUMP_TIMEOUT,
+    };
+    let outcome: Arc<std::sync::Mutex<(Vec<String>, Option<String>)>> =
+        Arc::new(std::sync::Mutex::new((Vec::new(), None)));
+    let feeder_outcome = Arc::clone(&outcome);
+    let feeder_cancel = Arc::clone(cancel);
+    let feed = Box::new(move |pipe: std::fs::File| {
+        let ImportInput {
+            file,
+            gzip,
+            known_collations,
+            read_bytes,
+            mut on_changes,
+            mut on_progress,
+        } = input;
+        let opened = match std::fs::File::open(&file) {
+            Ok(opened) => opened,
+            Err(error) => {
+                crate::sync::lock(&feeder_outcome).1 =
+                    Some(format!("Cannot open {}: {error}", file.display()));
+                return;
+            }
+        };
+        let counted = Counting::new(opened, Arc::clone(&read_bytes));
+        let raw: Box<dyn std::io::Read> = if gzip {
+            Box::new(flate2::read::MultiGzDecoder::new(counted))
+        } else {
+            Box::new(counted)
+        };
+        let mut reader = std::io::BufReader::with_capacity(1024 * 1024, raw);
+        let mut writer = std::io::BufWriter::with_capacity(1024 * 1024, pipe);
+        let mut rewriter = Rewriter::new(known_collations);
+        let mut last_report = 0;
+        let mut after_line = || {
+            let done = read_bytes.load(Ordering::Relaxed);
+            if done >= last_report + 1024 * 1024 {
+                last_report = done;
+                on_progress(done);
+            }
+        };
+        let result = copy_rewritten(
+            &mut reader,
+            &mut writer,
+            &mut rewriter,
+            &feeder_cancel,
+            &mut on_changes,
+            &mut after_line,
+        );
+        let result = result.and_then(|()| writer.flush());
+        on_progress(read_bytes.load(Ordering::Relaxed));
+        let mut shared = crate::sync::lock(&feeder_outcome);
+        shared.0 = rewriter.changes();
+        if let Err(error) = result {
+            shared.1 = Some(format!("Cannot read {}: {error}", file.display()));
+        }
+    });
+    let result = oneshot::run_with_input(&command, Some(cancel), feed);
+    let (changes, feed_error) = crate::sync::lock(&outcome).clone();
+    let code = result?;
+    if code != 0 {
+        return Err(RunError::Database {
+            message: format!(
+                "MySQL stopped the import: {} See {}.",
+                log_tail_since(&log, log_start),
+                log.display()
+            ),
+        });
+    }
+    if let Some(message) = feed_error {
+        return Err(RunError::Database { message });
+    }
+    Ok(changes)
+}
+
+/// Returns the last lines a log got after `start`, joined into one line.
+fn log_tail_since(log: &Path, start: u64) -> String {
+    let text = std::fs::read(log).unwrap_or_default();
+    let start = usize::try_from(start).unwrap_or(0).min(text.len());
+    let added = String::from_utf8_lossy(&text[start..]).into_owned();
+    let lines: Vec<&str> = added
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let first = lines.len().saturating_sub(3);
+    lines[first..].join(" ")
+}
+
 /// Deletes the one-time init file, retrying for a few seconds while MySQL still closes it.
 ///
 /// * `path` - the init file.

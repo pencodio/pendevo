@@ -149,6 +149,26 @@ pub fn drop_database(name: &str) -> Result<String, InvalidInput> {
     Ok(format!("DROP DATABASE {};", identifier(name)))
 }
 
+/// Builds the statements that empty a database before an import ("drop all its tables"):
+/// the database is dropped and created again with the same defaults, which also removes its
+/// views, routines and events. Grants on it are kept, as MySQL stores them by name.
+///
+/// * `name` - the database name.
+/// * `charset` - its character set.
+/// * `collation` - its collation.
+///
+/// Returns the statements in order.
+pub fn recreate_database(
+    name: &str,
+    charset: &str,
+    collation: &str,
+) -> Result<Vec<String>, InvalidInput> {
+    Ok(vec![
+        drop_database(name)?,
+        create_database(name, charset, collation)?,
+    ])
+}
+
 /// Builds the statements that create a user and grant its access (screen 2.4).
 ///
 /// * `user` - the user name.

@@ -46,6 +46,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
@@ -296,6 +297,49 @@ impl ChildProcess {
 /// Returns the started process, or the OS error that stopped it (missing program, bad
 /// working directory, log file that cannot be opened).
 pub fn spawn(request: &SpawnRequest) -> io::Result<ChildProcess> {
+    spawn_with_stdin(request, None)
+}
+
+/// Starts a hidden process like [`spawn`], with its stdin connected to a pipe that PenDevo
+/// writes (an SQL import streamed into the `mysql` client).
+///
+/// * `request` - the program, its arguments, environment, working directory, log file and job.
+///
+/// Returns the started process and the pipe's write end. Dropping the write end ends the
+/// child's input; writing fails once the child has exited.
+pub fn spawn_with_input(request: &SpawnRequest) -> io::Result<(ChildProcess, std::fs::File)> {
+    if request.window != Window::Hidden {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only a hidden process can read its input from PenDevo",
+        ));
+    }
+    let mut read: HANDLE = null_mut();
+    let mut write: HANDLE = null_mut();
+    // SAFETY: both out pointers are valid; null security attributes give handles that are
+    // not inheritable. The read end is made inheritable in `spawn_with_stdin`.
+    let ok = unsafe { CreatePipe(&raw mut read, &raw mut write, null(), 1024 * 1024) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let read = OwnedHandle::from_raw(read)?;
+    // SAFETY: `write` is a valid pipe handle that nothing else owns; the File takes it over
+    // and closes it once.
+    let write = unsafe {
+        <std::fs::File as std::os::windows::io::FromRawHandle>::from_raw_handle(write.cast())
+    };
+    let child = spawn_with_stdin(request, Some(read))?;
+    Ok((child, write))
+}
+
+/// Starts a process; see [`spawn`].
+///
+/// * `request` - what to start.
+/// * `piped_stdin` - the read end of a pipe for stdin, or `None` for the null device.
+fn spawn_with_stdin(
+    request: &SpawnRequest,
+    piped_stdin: Option<OwnedHandle>,
+) -> io::Result<ChildProcess> {
     // Handles the child inherits. They are opened non-inheritable and switched to inheritable
     // only here; the handle list below makes sure no other child spawned at the same moment
     // picks them up. They close when this function returns.
@@ -311,7 +355,10 @@ pub fn spawn(request: &SpawnRequest) -> io::Result<ChildProcess> {
             }
         };
         let log = open_log_for_append(log_path)?;
-        let stdin = open_null_device()?;
+        let stdin = match piped_stdin {
+            Some(handle) => handle,
+            None => open_null_device()?,
+        };
         make_inheritable(&log)?;
         make_inheritable(&stdin)?;
         std_handles = Some((stdin, log));

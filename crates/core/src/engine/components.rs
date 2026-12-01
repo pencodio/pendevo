@@ -186,6 +186,7 @@ impl Core {
         if let TaskKind::Backup { instance, .. } | TaskKind::Import { instance, .. } = &kind {
             let instance = instance.clone();
             self.refresh_backups(&instance);
+            self.read_databases(&instance);
         }
         match state {
             TaskState::Done => {

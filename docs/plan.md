@@ -356,7 +356,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7a | `core::engine`: the command thread, worker threads and `Snapshot` publishing; projects, database instances, Web proxy and Mailpit start, stop and restart; component install, removal and catalog refresh; Save settings, Open, Clear log, power events, the close sequence; `main.rs` runs the engine | ✅ |
 | 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | ✅ |
 | 7.7b1 | Database admin: database list, create and drop, users, access, passwords, root recovery, backups | ✅ |
-| 7.7b2 | Import and restore (dialog 2.7): `.sql`, `.sql.gz`, `.zip`, PenDevo backups, collation mapping, progress and cancel | |
+| 7.7b2 | Import and restore (dialog 2.7): `.sql`, `.sql.gz`, `.zip`, PenDevo backups, collation mapping, progress and cancel | ✅ |
 | 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | |
 | 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
@@ -390,6 +390,14 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Unchanged, as the spec says: npm global packages in `bin\node\<version>\global` and the Xdebug DLL in `bin\php\<version>\ext`.
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
+- 7.7b2 notes:
+  - The `mysql` client reads the dump from a pipe (`spawn_with_input`, `oneshot::run_with_input`): a feeder thread reads the file in 1 MB buffers, line by line, and writes it to the client's stdin, so the file is never loaded whole. Progress is bytes of the source file read (compressed bytes for `.sql.gz`). Cancel stops the client's job; the feeder's next write then fails and it ends.
+  - `.sql.gz` (and PenDevo's backups) are decompressed on the fly; a `.zip` must hold exactly one `.sql`, which is unpacked to `run\` first (step "Unpacking") and deleted afterwards.
+  - Collations: names after `COLLATE` or `collation_connection` that the server does not list in `information_schema.COLLATIONS` are replaced: `_bin` → `<charset>_bin`; `_cs` → `<charset>_0900_as_cs` or `_bin`; otherwise `<charset>_0900_ai_ci`, `_unicode_520_ci`, `_unicode_ci`, `_general_ci`, the first the server knows. The changes show in the task's status line while it runs and in the success toast.
+  - Whole-line `USE …;` and `CREATE DATABASE …;` statements become comments, so a dump made with `--databases` (or by phpMyAdmin) still goes into the database the user picked.
+  - "Drop all tables" drops and re-creates the database with its own default character set and collation, which also removes views, routines and events; grants stay. Only databases with a valid PenDevo name can be emptied this way.
+  - The client's output is appended to `logs\instances\<instance>\import.log` with a heading per import. A failure names the last lines (`ERROR 1064 … at line N`), the log and the backup made before the import; the dialog shows that message as it is.
+  - Checked with the real server: the backup `.sql.gz` restored into another database, a dump with `utf8mb4_uca1400_ai_ci` and a `USE` line imported with the mapping listed, and a broken dump reported with `ERROR 1064`.
 - 7.7b1 notes:
   - The engine keeps each MySQL instance's database list (name and size from `information_schema`, with `information_schema_stats_expiry = 0` so sizes are current) and reads it again after a start and after every database or user command. A stopped instance shows no databases.
   - Backups: `mysqldump --single-transaction --routines --triggers --default-character-set=utf8mb4 --result-file=…` into `run\`, then gzip (flate2) into `backups\<instance>\<db>-<yyyy-mm-dd-hhmm>.sql.gz` through a `.part` file. The date is local time (`GetLocalTime`); a second backup in the same minute gets `-2`, `-3`. The dump has no `CREATE DATABASE` or `USE`, so it can be restored into a database of another name. A backup is a task (Dumping, then Compressing with bytes) and can be cancelled.

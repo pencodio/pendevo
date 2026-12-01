@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
+use crate::platform::windows::{
+    ChildProcess, CommandLine, Job, SpawnRequest, Window, spawn, spawn_with_input,
+};
 
 /// How often a running command is checked for cancel and timeout.
 const CHECK_INTERVAL: Duration = Duration::from_millis(200);
@@ -65,24 +67,69 @@ pub fn cmd_arguments(line: &str) -> CommandLine {
 ///
 /// Returns the exit code.
 pub fn run(command: &OneShot, cancel: Option<&AtomicBool>) -> Result<u32, OneShotError> {
+    let job = new_job(command)?;
+    let child = spawn(&request(command, &job)).map_err(|source| spawn_error(command, source))?;
+    wait_for(command, &job, &child, cancel)
+}
+
+/// Runs a command whose stdin is written by `feed` on a thread of its own, and waits for it.
+/// `feed` gets the pipe's write end; the command's input ends when `feed` returns (it drops
+/// the pipe). A write fails once the command has exited or was stopped, so `feed` should
+/// return on the first write error.
+///
+/// * `command` - what to run.
+/// * `cancel` - set to `true` to stop it early.
+/// * `feed` - writes the input.
+///
+/// Returns the exit code.
+pub fn run_with_input(
+    command: &OneShot,
+    cancel: Option<&AtomicBool>,
+    feed: Box<dyn FnOnce(std::fs::File) + Send>,
+) -> Result<u32, OneShotError> {
+    let job = new_job(command)?;
+    let (child, input) =
+        spawn_with_input(&request(command, &job)).map_err(|source| spawn_error(command, source))?;
+    let feeder = std::thread::spawn(move || feed(input));
+    let result = wait_for(command, &job, &child, cancel);
+    // The command has ended, so a write still in progress fails and the thread returns.
+    let _ = feeder.join();
+    result
+}
+
+fn spawn_error(command: &OneShot, source: std::io::Error) -> OneShotError {
+    OneShotError::Spawn {
+        program: command.program.clone(),
+        source,
+    }
+}
+
+fn new_job(command: &OneShot) -> Result<Job, OneShotError> {
     if let Some(folder) = command.log_file.parent() {
         let _ = std::fs::create_dir_all(folder);
     }
-    let spawn_error = |source: std::io::Error| OneShotError::Spawn {
-        program: command.program.clone(),
-        source,
-    };
-    let job = Job::new().map_err(spawn_error)?;
-    let request = SpawnRequest {
+    Job::new().map_err(|source| spawn_error(command, source))
+}
+
+fn request<'a>(command: &OneShot, job: &'a Job) -> SpawnRequest<'a> {
+    SpawnRequest {
         program: command.program.clone(),
         command_line: command.command_line.clone(),
         working_dir: command.working_dir.clone(),
         environment: command.environment.clone(),
         output_log: Some(command.log_file.clone()),
-        job: &job,
+        job,
         window: Window::Hidden,
-    };
-    let child = spawn(&request).map_err(spawn_error)?;
+    }
+}
+
+/// Waits until the command exits, is cancelled or runs out of time.
+fn wait_for(
+    command: &OneShot,
+    job: &Job,
+    child: &ChildProcess,
+    cancel: Option<&AtomicBool>,
+) -> Result<u32, OneShotError> {
     let started = Instant::now();
     loop {
         if let Ok(Some(code)) = child.wait(Some(CHECK_INTERVAL)) {
@@ -124,5 +171,61 @@ pub fn write_heading(log_file: &Path, text: &str) {
         .open(log_file)
     {
         let _ = writeln!(file, "── {text} ──");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_log(name: &str) -> PathBuf {
+        let log =
+            std::env::temp_dir().join(format!("pendevo-oneshot-{name}-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        log
+    }
+
+    fn findstr(log: &Path) -> OneShot {
+        let system_root =
+            std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from("C:\\Windows"));
+        OneShot {
+            program: PathBuf::from(system_root)
+                .join("System32")
+                .join("findstr.exe"),
+            command_line: CommandLine::Raw(OsString::from("/R \"^\"")),
+            working_dir: std::env::temp_dir(),
+            environment: std::env::vars_os().collect(),
+            log_file: log.to_path_buf(),
+            timeout: Duration::from_secs(30),
+        }
+    }
+
+    #[test]
+    fn a_command_reads_what_the_feeder_writes() {
+        use std::io::Write;
+        let log = temp_log("input");
+        let feed = Box::new(|mut pipe: std::fs::File| {
+            let _ = pipe.write_all(b"first line\r\nsecond line\r\n");
+        });
+        assert_eq!(run_with_input(&findstr(&log), None, feed).unwrap(), 0);
+        let output = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(output, "first line\r\nsecond line\r\n");
+        let _ = std::fs::remove_file(&log);
+    }
+
+    #[test]
+    fn a_cancelled_command_also_stops_its_feeder() {
+        let log = temp_log("cancel");
+        let cancel = AtomicBool::new(true);
+        // The feeder writes until a write fails, which happens once the command is stopped.
+        let feed = Box::new(|mut pipe: std::fs::File| {
+            use std::io::Write;
+            while pipe.write_all(b"more input\r\n").is_ok() {}
+        });
+        let started = Instant::now();
+        let result = run_with_input(&findstr(&log), Some(&cancel), feed);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(matches!(result, Err(OneShotError::Cancelled)));
+        let _ = std::fs::remove_file(&log);
     }
 }

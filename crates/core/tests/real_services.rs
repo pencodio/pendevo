@@ -34,7 +34,8 @@ use pendevo_core::project::{
 };
 use pendevo_core::runtime::env::Environment;
 use pendevo_core::runtime::mysql::{
-    MysqlServer, dump_database, error_log, list_databases, run_sql,
+    ImportInput, MysqlServer, dump_database, error_log, import_sql, known_collations,
+    list_databases, run_sql,
 };
 use pendevo_core::runtime::oneshot::{self, OneShot};
 use pendevo_core::runtime::project::{ProjectRunner, arguments};
@@ -364,6 +365,61 @@ fn mysql_keeps_its_data_across_a_restart() {
     );
     assert!(listed.iter().any(|item| item.database == "shop_test"));
     let _ = std::fs::remove_file(&dump);
+
+    // Import: the backup into another database, and a dump with MariaDB's collation.
+    run_sql(
+        &setup.paths,
+        &instance,
+        &admin::create_database(
+            "shop_copy",
+            admin::DEFAULT_CHARSET,
+            admin::DEFAULT_COLLATION,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let known = known_collations(&setup.paths, &instance).unwrap();
+    assert!(known.contains("utf8mb4_0900_ai_ci"));
+    let import = |file: &std::path::Path, gzip: bool| {
+        let input = ImportInput {
+            file: file.to_path_buf(),
+            gzip,
+            known_collations: known.clone(),
+            read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            on_changes: Box::new(|_| {}),
+            on_progress: Box::new(|_| {}),
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        import_sql(&setup.paths, &instance, "shop_copy", input, &cancel)
+    };
+    assert!(import(&backup, true).unwrap().is_empty());
+    let rows = run_sql(&setup.paths, &instance, "SELECT name FROM shop_copy.items;").unwrap();
+    assert_eq!(rows.trim(), "Xin chào");
+    let mariadb = setup.paths.run().join("mariadb-dump.sql");
+    std::fs::write(
+        &mariadb,
+        "USE `other`;\nCREATE TABLE notes (id INT, body TEXT) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;\nINSERT INTO notes VALUES (1, 'a');\n",
+    )
+    .unwrap();
+    let changes = import(&mariadb, false).unwrap();
+    assert_eq!(changes, ["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci"]);
+    let rows = run_sql(
+        &setup.paths,
+        &instance,
+        "SELECT COUNT(*) FROM shop_copy.notes;",
+    )
+    .unwrap();
+    assert_eq!(rows.trim(), "1");
+    std::fs::write(&mariadb, "CREATE TABLE broken (;\n").unwrap();
+    let error = import(&mariadb, false).unwrap_err().to_string();
+    assert!(error.contains("ERROR 1064"), "{error}");
+    let _ = std::fs::remove_file(&mariadb);
+    run_sql(
+        &setup.paths,
+        &instance,
+        &admin::drop_database("shop_copy").unwrap(),
+    )
+    .unwrap();
     run_sql(
         &setup.paths,
         &instance,

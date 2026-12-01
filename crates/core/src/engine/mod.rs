@@ -88,6 +88,15 @@ enum Event {
         level: NoticeLevel,
         text: String,
     },
+    /// An import mapped collations (\"from → to\").
+    ImportChanges {
+        id: u64,
+        changes: Vec<String>,
+    },
+    /// A backup file was written; the instance's backup list is read again.
+    BackupMade {
+        instance: String,
+    },
     ProxyDone {
         result: Result<(), String>,
     },
@@ -388,6 +397,13 @@ impl Core {
                 self.set_root_password(&instance, &password);
             }
             Command::RecoverRoot(instance) => self.recover_root(&instance),
+            Command::ImportDatabase {
+                instance,
+                database,
+                source,
+                backup_first,
+                drop_tables,
+            } => self.import_database(&instance, &database, source, backup_first, drop_tables),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(),
@@ -465,6 +481,8 @@ impl Core {
                 self.on_databases_read(&instance, result);
             }
             Event::Notice { level, text } => self.notify(level, text),
+            Event::ImportChanges { id, changes } => self.on_import_changes(id, changes),
+            Event::BackupMade { instance } => self.refresh_backups(&instance),
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result } => self.on_proxy_reloaded(result),
             Event::MailpitDone { result } => self.on_mailpit_done(result),

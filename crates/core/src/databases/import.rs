@@ -1,0 +1,463 @@
+//! Reading a dump for Import (spec: "Import and restore", dialog 2.7).
+//!
+//! The source is a `.sql`, a `.sql.gz` (also PenDevo's own backups) or a `.zip` holding one
+//! `.sql`. It is streamed line by line into the instance's `mysql` client and never loaded
+//! whole. On the way:
+//! - collations the server does not know (MariaDB's `utf8mb4_uca1400_ai_ci` on MySQL, say)
+//!   are replaced with the server's nearest one, and each change is listed;
+//! - `USE` and `CREATE DATABASE` lines are turned into comments, so everything goes into
+//!   the database the user picked.
+
+use std::collections::{BTreeSet, HashSet};
+use std::io::{BufRead, Read, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+/// The kinds of file Import reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Sql,
+    Gzip,
+    Zip,
+}
+
+impl SourceKind {
+    /// Returns the kind of a file from its name, or `None` for other files.
+    ///
+    /// * `path` - the file.
+    pub fn of(path: &Path) -> Option<SourceKind> {
+        let name = path.file_name()?.to_string_lossy().to_lowercase();
+        if name.ends_with(".sql") {
+            Some(SourceKind::Sql)
+        } else if name.ends_with(".sql.gz") || name.ends_with(".gz") {
+            Some(SourceKind::Gzip)
+        } else if name.ends_with(".zip") {
+            Some(SourceKind::Zip)
+        } else {
+            None
+        }
+    }
+}
+
+/// A reader that counts the bytes read through it, for "MB read of total".
+pub struct Counting<R> {
+    inner: R,
+    count: Arc<AtomicU64>,
+}
+
+impl<R: Read> Counting<R> {
+    /// Wraps a reader.
+    ///
+    /// * `inner` - the reader.
+    /// * `count` - incremented by every byte read.
+    pub fn new(inner: R, count: Arc<AtomicU64>) -> Counting<R> {
+        Counting { inner, count }
+    }
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.count.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+/// Returns the collation the server should use instead of one it does not know.
+///
+/// * `name` - the collation in the dump, such as `utf8mb4_uca1400_ai_ci`.
+/// * `known` - every collation the server knows, in lower case.
+///
+/// Returns `None` when the server knows it, or has nothing of the same character set.
+pub fn map_collation(name: &str, known: &HashSet<String>) -> Option<String> {
+    let lower = name.to_lowercase();
+    if known.contains(&lower) {
+        return None;
+    }
+    let charset = lower.split('_').next()?;
+    let endings: &[&str] = if lower.ends_with("_bin") {
+        &["bin"]
+    } else if lower.ends_with("_cs") {
+        &["0900_as_cs", "bin"]
+    } else {
+        &["0900_ai_ci", "unicode_520_ci", "unicode_ci", "general_ci"]
+    };
+    for ending in endings {
+        let candidate = format!("{charset}_{ending}");
+        if known.contains(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+/// Rewrites the lines of a dump on their way to the server.
+#[derive(Debug)]
+pub struct Rewriter {
+    known: HashSet<String>,
+    /// The changes made, as "from → to".
+    changes: BTreeSet<String>,
+}
+
+impl Rewriter {
+    /// Creates a rewriter for a server.
+    ///
+    /// * `known` - every collation the server knows, in lower case.
+    pub fn new(known: HashSet<String>) -> Rewriter {
+        Rewriter {
+            known,
+            changes: BTreeSet::new(),
+        }
+    }
+
+    /// Returns the collations changed so far, as "from → to".
+    pub fn changes(&self) -> Vec<String> {
+        self.changes.iter().cloned().collect()
+    }
+
+    /// Rewrites one line (with its line break, if any).
+    ///
+    /// * `line` - the line as read.
+    ///
+    /// Returns the line to send.
+    pub fn rewrite(&mut self, line: &[u8]) -> Vec<u8> {
+        if is_database_switch(line) {
+            let mut commented = b"-- Skipped by PenDevo: ".to_vec();
+            commented.extend_from_slice(line);
+            return commented;
+        }
+        let mut output = line.to_vec();
+        for keyword in [&b"collate"[..], &b"collation_connection"[..]] {
+            output = self.replace_after(&output, keyword);
+        }
+        output
+    }
+
+    /// Replaces unknown collation names that follow a keyword (`COLLATE x`, `COLLATE=x`,
+    /// `collation_connection = x`).
+    fn replace_after(&mut self, line: &[u8], keyword: &[u8]) -> Vec<u8> {
+        let mut output = Vec::with_capacity(line.len());
+        let mut position = 0;
+        while let Some(found) = find_ignoring_case(&line[position..], keyword) {
+            let keyword_end = position + found + keyword.len();
+            // A longer word (`collated`, `collation_connection` for `collate`) is not a match.
+            let next = line.get(keyword_end).copied().unwrap_or(b' ');
+            if is_name_byte(next) {
+                output.extend_from_slice(&line[position..keyword_end]);
+                position = keyword_end;
+                continue;
+            }
+            let mut start = keyword_end;
+            while start < line.len() && matches!(line[start], b' ' | b'\t' | b'=' | b'\'' | b'"') {
+                start += 1;
+            }
+            let mut end = start;
+            while end < line.len() && is_name_byte(line[end]) {
+                end += 1;
+            }
+            output.extend_from_slice(&line[position..start]);
+            let name = String::from_utf8_lossy(&line[start..end]).into_owned();
+            match self.replacement(&name) {
+                Some(replacement) => output.extend_from_slice(replacement.as_bytes()),
+                None => output.extend_from_slice(&line[start..end]),
+            }
+            position = end;
+        }
+        output.extend_from_slice(&line[position..]);
+        output
+    }
+
+    fn replacement(&mut self, name: &str) -> Option<String> {
+        if !name.contains('_') {
+            return None;
+        }
+        let replacement = map_collation(name, &self.known)?;
+        self.changes.insert(format!("{name} → {replacement}"));
+        Some(replacement)
+    }
+}
+
+/// Returns whether a line is a whole `USE …;` or `CREATE DATABASE …;` statement.
+fn is_database_switch(line: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(line);
+    let trimmed = text.trim();
+    if !trimmed.ends_with(';') {
+        return false;
+    }
+    let lower = trimmed.to_lowercase();
+    lower.starts_with("use ") || lower.starts_with("use`") || lower.starts_with("create database")
+}
+
+fn is_name_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+fn find_ignoring_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.len() > haystack.len() {
+        return None;
+    }
+    (0..=haystack.len() - needle.len())
+        .find(|&start| haystack[start..start + needle.len()].eq_ignore_ascii_case(needle))
+}
+
+/// Copies a dump to the server's input line by line, rewriting each line.
+///
+/// * `reader` - the dump.
+/// * `writer` - the client's input.
+/// * `rewriter` - the rewriter.
+/// * `cancel` - stops the copy when `true`.
+/// * `changed` - called with the full list each time a new collation change appears.
+/// * `after_line` - called after each line, for progress.
+///
+/// Returns an error when reading or writing failed (a write fails once the client exited).
+pub fn copy_rewritten(
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+    rewriter: &mut Rewriter,
+    cancel: &AtomicBool,
+    changed: &mut dyn FnMut(Vec<String>),
+    after_line: &mut dyn FnMut(),
+) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    let mut known_changes = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "cancelled",
+            ));
+        }
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line)?;
+        if count == 0 {
+            break;
+        }
+        writer.write_all(&rewriter.rewrite(&line))?;
+        if rewriter.changes.len() != known_changes {
+            known_changes = rewriter.changes.len();
+            changed(rewriter.changes());
+        }
+        after_line();
+    }
+    writer.flush()
+}
+
+/// Unpacks the one `.sql` file of a `.zip`.
+///
+/// * `zip_path` - the archive.
+/// * `target` - where the `.sql` goes.
+/// * `cancel` - stops the copy when `true`.
+/// * `progress` - called with the bytes written and the `.sql`'s size.
+///
+/// Returns why it could not, in words for the user.
+pub fn unzip_single_sql(
+    zip_path: &Path,
+    target: &Path,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(), String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|error| format!("Cannot open {}: {error}", zip_path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| format!("{} is not a readable zip: {error}", zip_path.display()))?;
+    let mut sql_files = Vec::new();
+    for index in 0..archive.len() {
+        if let Ok(entry) = archive.by_index(index)
+            && entry.is_file()
+            && let Ok(name) = entry.name()
+            && name.to_lowercase().ends_with(".sql")
+        {
+            sql_files.push(index);
+        }
+    }
+    if sql_files.len() != 1 {
+        return Err(format!(
+            "The zip holds {} .sql files; it must hold exactly one.",
+            sql_files.len()
+        ));
+    }
+    let mut entry = archive
+        .by_index(sql_files[0])
+        .map_err(|error| format!("Cannot read the zip: {error}"))?;
+    let total = entry.size();
+    let mut output = std::fs::File::create(target)
+        .map_err(|error| format!("Cannot write {}: {error}", target.display()))?;
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut done = 0;
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err("Cancelled.".to_owned());
+        }
+        let count = entry
+            .read(&mut buffer)
+            .map_err(|error| format!("Cannot read the zip: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|error| format!("Cannot write {}: {error}", target.display()))?;
+        done += count as u64;
+        progress(done, total);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mysql_collations() -> HashSet<String> {
+        [
+            "utf8mb4_0900_ai_ci",
+            "utf8mb4_0900_as_cs",
+            "utf8mb4_unicode_ci",
+            "utf8mb4_general_ci",
+            "utf8mb4_bin",
+            "latin1_swedish_ci",
+        ]
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect()
+    }
+
+    fn rewrite(text: &str) -> (String, Vec<String>) {
+        let mut rewriter = Rewriter::new(mysql_collations());
+        let output = String::from_utf8(rewriter.rewrite(text.as_bytes())).unwrap();
+        (output, rewriter.changes())
+    }
+
+    #[test]
+    fn the_kind_of_source_comes_from_the_file_name() {
+        assert_eq!(
+            SourceKind::of(Path::new("C:\\a\\Shop.SQL")),
+            Some(SourceKind::Sql)
+        );
+        assert_eq!(
+            SourceKind::of(Path::new("shop-2026-12-01-0905.sql.gz")),
+            Some(SourceKind::Gzip)
+        );
+        assert_eq!(SourceKind::of(Path::new("dump.zip")), Some(SourceKind::Zip));
+        assert_eq!(SourceKind::of(Path::new("notes.txt")), None);
+    }
+
+    #[test]
+    fn unknown_collations_map_to_the_nearest_known_one() {
+        let known = mysql_collations();
+        assert_eq!(map_collation("utf8mb4_0900_ai_ci", &known), None);
+        assert_eq!(
+            map_collation("utf8mb4_uca1400_ai_ci", &known).as_deref(),
+            Some("utf8mb4_0900_ai_ci")
+        );
+        assert_eq!(
+            map_collation("utf8mb4_uca1400_as_cs", &known).as_deref(),
+            Some("utf8mb4_0900_as_cs")
+        );
+        assert_eq!(
+            map_collation("utf8mb4_nopad_bin", &known).as_deref(),
+            Some("utf8mb4_bin")
+        );
+        assert_eq!(map_collation("koi8r_general_ci", &known), None);
+    }
+
+    #[test]
+    fn collations_after_collate_are_rewritten_and_listed() {
+        let (line, changes) =
+            rewrite(") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;\n");
+        assert_eq!(
+            line,
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;\n"
+        );
+        assert_eq!(changes, ["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci"]);
+        let (line, _) = rewrite("  `name` varchar(50) COLLATE utf8mb4_uca1400_ai_ci NOT NULL,\n");
+        assert_eq!(
+            line,
+            "  `name` varchar(50) COLLATE utf8mb4_0900_ai_ci NOT NULL,\n"
+        );
+        let (line, _) =
+            rewrite("/*!50003 SET collation_connection  = utf8mb4_uca1400_ai_ci */ ;\n");
+        assert_eq!(
+            line,
+            "/*!50003 SET collation_connection  = utf8mb4_0900_ai_ci */ ;\n"
+        );
+    }
+
+    #[test]
+    fn known_collations_and_other_words_are_left_alone() {
+        let text = "INSERT INTO t VALUES ('collated utf8mb4_uca1400_ai_ci'),('COLLATE x');\n";
+        let (line, changes) = rewrite(text);
+        assert_eq!(line, text);
+        assert!(changes.is_empty());
+        let text = "CREATE TABLE t (a TEXT COLLATE utf8mb4_unicode_ci);\n";
+        assert_eq!(rewrite(text).0, text);
+    }
+
+    #[test]
+    fn database_switches_become_comments() {
+        let (line, _) = rewrite("USE `shop`;\n");
+        assert_eq!(line, "-- Skipped by PenDevo: USE `shop`;\n");
+        let (line, _) = rewrite(
+            "CREATE DATABASE /*!32312 IF NOT EXISTS*/ `shop` /*!40100 DEFAULT CHARACTER SET utf8mb4 */;\n",
+        );
+        assert!(line.starts_with("-- Skipped by PenDevo: CREATE DATABASE"));
+        let text = "CREATE TABLE users (id INT);\n";
+        assert_eq!(rewrite(text).0, text);
+    }
+
+    #[test]
+    fn a_dump_is_copied_line_by_line() {
+        let dump = "SET NAMES utf8mb4;\nUSE shop;\nCREATE TABLE a (b TEXT) COLLATE utf8mb4_uca1400_ai_ci;\nINSERT INTO a VALUES ('x');";
+        let mut reader =
+            std::io::BufReader::new(Counting::new(dump.as_bytes(), Arc::new(AtomicU64::new(0))));
+        let mut output = Vec::new();
+        let mut rewriter = Rewriter::new(mysql_collations());
+        let mut reported = Vec::new();
+        copy_rewritten(
+            &mut reader,
+            &mut output,
+            &mut rewriter,
+            &AtomicBool::new(false),
+            &mut |list| reported = list,
+            &mut || {},
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(
+            output,
+            "SET NAMES utf8mb4;\n-- Skipped by PenDevo: USE shop;\nCREATE TABLE a (b TEXT) COLLATE utf8mb4_0900_ai_ci;\nINSERT INTO a VALUES ('x');"
+        );
+        assert_eq!(reported, ["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci"]);
+    }
+
+    #[test]
+    fn the_one_sql_file_of_a_zip_is_unpacked() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-import-zip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let zip_path = folder.join("dump.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        writer
+            .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"hello").unwrap();
+        writer
+            .start_file("db/shop.sql", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"SELECT 1;\n").unwrap();
+        writer.finish().unwrap();
+        let target = folder.join("shop.sql");
+        let mut last = (0, 0);
+        unzip_single_sql(
+            &zip_path,
+            &target,
+            &AtomicBool::new(false),
+            &mut |done, total| last = (done, total),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "SELECT 1;\n");
+        assert_eq!(last, (10, 10));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

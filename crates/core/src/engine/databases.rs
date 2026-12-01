@@ -4,18 +4,22 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use super::{Core, Event};
-use crate::api::{NoticeLevel, TaskKind, TaskState};
+use crate::api::{ImportSource, NoticeLevel, TaskKind, TaskState};
 use crate::databases::admin::{self, Access};
 use crate::databases::backup::{GzipError, gzip_file, list_backups, new_backup_path};
+use crate::databases::import::{SourceKind, unzip_single_sql};
 use crate::databases::instance::{DbUser, Engine, Instance};
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
 use crate::platform::windows::local_time_now;
-use crate::runtime::mysql::{DatabaseSize, dump_database, list_databases, run_sql};
+use crate::runtime::mysql::{
+    DatabaseSize, ImportInput, database_defaults, dump_database, import_sql, known_collations,
+    list_databases, run_sql,
+};
 
 /// A change to the saved instance, applied once its SQL succeeded.
 #[derive(Debug)]
@@ -533,7 +537,15 @@ impl Core {
         let paths = self.paths.clone();
         let database = database.to_owned();
         std::thread::spawn(move || {
-            let result = make_backup(&paths, &instance, &database, id, &cancel, &events);
+            let result = make_backup(
+                &paths,
+                &instance,
+                &database,
+                id,
+                &cancel,
+                &events,
+                "Compressing",
+            );
             let (state, made) = match result {
                 Ok(path) => (TaskState::Done, Some(path)),
                 Err(BackupFailure::Cancelled) => (TaskState::Cancelled, None),
@@ -585,6 +597,306 @@ impl Core {
     }
 }
 
+impl Core {
+    /// Imports a dump or one of PenDevo's backups into a database, as a task (dialog 2.7).
+    ///
+    /// * `name` - the instance.
+    /// * `database` - the target database.
+    /// * `source` - the file or backup.
+    /// * `backup_first` - back the database up before the import.
+    /// * `drop_tables` - empty the database before the import.
+    pub(super) fn import_database(
+        &mut self,
+        name: &str,
+        database: &str,
+        source: ImportSource,
+        backup_first: bool,
+        drop_tables: bool,
+    ) {
+        let Some(instance) = self.ready_mysql(name) else {
+            return;
+        };
+        if !self.has_database(name, database) {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{name} has no database named {database}."),
+            );
+            return;
+        }
+        if drop_tables && let Err(error) = admin::validate_database_name(database) {
+            self.notify(NoticeLevel::Error, error.0);
+            return;
+        }
+        let path = match source {
+            ImportSource::File(path) | ImportSource::Backup(path) => path,
+        };
+        let Some(kind) = SourceKind::of(&path) else {
+            self.notify(
+                NoticeLevel::Error,
+                "Pick a .sql, .sql.gz or .zip file.".to_owned(),
+            );
+            return;
+        };
+        if !path.is_file() {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{} does not exist.", path.display()),
+            );
+            return;
+        }
+        let busy = self.tasks.iter().any(|entry| {
+            entry.task.state == TaskState::Running
+                && matches!(&entry.task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
+                    if task_instance == name && task_database == database)
+        });
+        if busy {
+            self.notify(
+                NoticeLevel::Info,
+                format!("An import into {database} is running already."),
+            );
+            return;
+        }
+        let file = path
+            .file_name()
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let task_kind = TaskKind::Import {
+            instance: name.to_owned(),
+            database: database.to_owned(),
+            file,
+            collation_changes: Vec::new(),
+        };
+        let first_step = if backup_first {
+            "Backing up first"
+        } else {
+            "Starting"
+        };
+        let (id, cancel) = self.add_task(task_kind, first_step);
+        let job = ImportJob {
+            paths: self.paths.clone(),
+            instance,
+            database: database.to_owned(),
+            path,
+            kind,
+            backup_first,
+            drop_tables,
+            id,
+            cancel,
+            events: self.events.clone(),
+        };
+        std::thread::spawn(move || {
+            let events = job.events.clone();
+            let database = job.database.clone();
+            let (state, notice) = match job.run() {
+                Ok(changes) => {
+                    let mut text = format!("Imported into {database}.");
+                    if !changes.is_empty() {
+                        text.push_str(&format!(" Collations changed: {}.", changes.join(", ")));
+                    }
+                    (TaskState::Done, Some((NoticeLevel::Success, text)))
+                }
+                Err(ImportFailure::Cancelled { backup }) => {
+                    let text = match backup {
+                        Some(file) => format!(
+                            "Import into {database} cancelled. The database may be half imported; {file} can restore it."
+                        ),
+                        None => format!(
+                            "Import into {database} cancelled. The database may be half imported."
+                        ),
+                    };
+                    (TaskState::Cancelled, Some((NoticeLevel::Warning, text)))
+                }
+                Err(ImportFailure::Failed { message, backup }) => {
+                    let message = match backup {
+                        Some(file) => format!("{message} Backup made before the import: {file}."),
+                        None => message,
+                    };
+                    (TaskState::Failed { message }, None)
+                }
+            };
+            let _ = events.send(Event::TaskFinished { id, state });
+            if let Some((level, text)) = notice {
+                let _ = events.send(Event::Notice { level, text });
+            }
+        });
+    }
+
+    /// Keeps the collation changes an import reported so far.
+    ///
+    /// * `id` - the import task.
+    /// * `changes` - "from → to" for each mapped collation.
+    pub(super) fn on_import_changes(&mut self, id: u64, changes: Vec<String>) {
+        for entry in &mut self.tasks {
+            if entry.task.id == id
+                && let TaskKind::Import {
+                    collation_changes, ..
+                } = &mut entry.task.kind
+            {
+                *collation_changes = changes.clone();
+            }
+        }
+    }
+}
+
+/// Everything an import worker needs.
+struct ImportJob {
+    paths: Paths,
+    instance: Instance,
+    database: String,
+    path: PathBuf,
+    kind: SourceKind,
+    backup_first: bool,
+    drop_tables: bool,
+    id: u64,
+    cancel: Arc<AtomicBool>,
+    events: Sender<Event>,
+}
+
+/// Why an import did not finish, with the backup made before it, if any.
+enum ImportFailure {
+    Cancelled {
+        backup: Option<String>,
+    },
+    Failed {
+        message: String,
+        backup: Option<String>,
+    },
+}
+
+impl ImportJob {
+    /// Sends the task's step and byte counts.
+    fn progress(&self, step: &str, done: u64, total: Option<u64>) {
+        let _ = self.events.send(Event::TaskProgress {
+            id: self.id,
+            step: step.to_owned(),
+            done,
+            total,
+        });
+    }
+
+    /// Runs the import: backup, emptying, unzipping, then streaming into the client.
+    ///
+    /// Returns the collation changes.
+    fn run(self) -> Result<Vec<String>, ImportFailure> {
+        let mut backup = None;
+        if self.backup_first {
+            match make_backup(
+                &self.paths,
+                &self.instance,
+                &self.database,
+                self.id,
+                &self.cancel,
+                &self.events,
+                "Compressing the backup",
+            ) {
+                Ok(path) => {
+                    backup = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                    let _ = self.events.send(Event::BackupMade {
+                        instance: self.instance.name.clone(),
+                    });
+                }
+                Err(BackupFailure::Cancelled) => return Err(ImportFailure::Cancelled { backup }),
+                Err(BackupFailure::Failed(message)) => {
+                    return Err(ImportFailure::Failed {
+                        message: format!(
+                            "The backup before the import failed, so nothing was imported. {message}"
+                        ),
+                        backup,
+                    });
+                }
+            }
+        }
+        let fail = |message: String, backup: &Option<String>| ImportFailure::Failed {
+            message,
+            backup: backup.clone(),
+        };
+        let known = known_collations(&self.paths, &self.instance)
+            .map_err(|error| fail(error.to_string(), &backup))?;
+        if self.drop_tables {
+            self.progress("Dropping all tables", 0, None);
+            let (charset, collation) =
+                database_defaults(&self.paths, &self.instance, &self.database)
+                    .map_err(|error| fail(error.to_string(), &backup))?;
+            let statements = admin::recreate_database(&self.database, &charset, &collation)
+                .map_err(|error| fail(error.0, &backup))?;
+            run_sql(&self.paths, &self.instance, &statements.join("\n"))
+                .map_err(|error| fail(error.to_string(), &backup))?;
+        }
+        let mut unpacked = None;
+        let (file, gzip) = match self.kind {
+            SourceKind::Sql => (self.path.clone(), false),
+            SourceKind::Gzip => (self.path.clone(), true),
+            SourceKind::Zip => {
+                let target = self
+                    .paths
+                    .run()
+                    .join(format!("{}-import-{}.sql", self.instance.name, self.id));
+                let events = self.events.clone();
+                let id = self.id;
+                let result =
+                    unzip_single_sql(&self.path, &target, &self.cancel, &mut |done, total| {
+                        let _ = events.send(Event::TaskProgress {
+                            id,
+                            step: "Unpacking".to_owned(),
+                            done,
+                            total: Some(total),
+                        });
+                    });
+                if let Err(message) = result {
+                    let _ = std::fs::remove_file(&target);
+                    if self.cancel.load(Ordering::SeqCst) {
+                        return Err(ImportFailure::Cancelled { backup });
+                    }
+                    return Err(fail(message, &backup));
+                }
+                unpacked = Some(target.clone());
+                (target, false)
+            }
+        };
+        let total = std::fs::metadata(&file).map(|metadata| metadata.len()).ok();
+        self.progress("Importing", 0, total);
+        let changes_events = self.events.clone();
+        let progress_events = self.events.clone();
+        let id = self.id;
+        let input = ImportInput {
+            file,
+            gzip,
+            known_collations: known,
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            on_changes: Box::new(move |changes| {
+                let _ = changes_events.send(Event::ImportChanges { id, changes });
+            }),
+            on_progress: Box::new(move |done| {
+                let _ = progress_events.send(Event::TaskProgress {
+                    id,
+                    step: "Importing".to_owned(),
+                    done,
+                    total,
+                });
+            }),
+        };
+        let result = import_sql(
+            &self.paths,
+            &self.instance,
+            &self.database,
+            input,
+            &self.cancel,
+        );
+        if let Some(path) = unpacked {
+            let _ = std::fs::remove_file(path);
+        }
+        match result {
+            Ok(changes) => Ok(changes),
+            Err(_) if self.cancel.load(Ordering::SeqCst) => {
+                Err(ImportFailure::Cancelled { backup })
+            }
+            Err(error) => Err(fail(error.to_string(), &backup)),
+        }
+    }
+}
+
 /// Dumps a database and compresses the dump into a new backup file, reporting progress.
 ///
 /// * `paths` - the app folders.
@@ -593,6 +905,7 @@ impl Core {
 /// * `id` - the task.
 /// * `cancel` - the task's cancel flag.
 /// * `events` - where progress goes.
+/// * `compress_step` - the step text while the dump is compressed.
 ///
 /// Returns the backup file.
 fn make_backup(
@@ -602,6 +915,7 @@ fn make_backup(
     id: u64,
     cancel: &Arc<AtomicBool>,
     events: &Sender<Event>,
+    compress_step: &str,
 ) -> Result<PathBuf, BackupFailure> {
     let dump = paths
         .run()
@@ -620,7 +934,7 @@ fn make_backup(
     let mut report = |done: u64| {
         let _ = events.send(Event::TaskProgress {
             id,
-            step: "Compressing".to_owned(),
+            step: compress_step.to_owned(),
             done,
             total: Some(total),
         });
