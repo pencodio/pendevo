@@ -33,6 +33,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::Apache => "bin\\httpd.exe",
         ComponentKind::Nginx => "nginx.exe",
         ComponentKind::Mysql => "bin\\mysqld.exe",
+        ComponentKind::Mariadb => "bin\\mariadbd.exe",
         ComponentKind::Redis => "redis-server.exe",
         ComponentKind::Mailpit => "mailpit.exe",
         ComponentKind::Node => "node.exe",

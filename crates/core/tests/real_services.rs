@@ -909,6 +909,162 @@ fn mysql_keeps_its_data_across_a_restart() {
     assert!(ports::is_free(instance.port));
 }
 
+/// MariaDB through the same steps PenDevo uses for MySQL, on the oldest and the newest LTS.
+#[test]
+#[ignore = "downloads MariaDB 10.6 and 12.3 once; run with --ignored"]
+fn mariadb_runs_every_database_step() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for series in ["10.6.", "12.3."] {
+        mariadb_steps(series);
+    }
+}
+
+/// Initializes, starts, fills, backs up, imports, recovers root and stops one MariaDB build.
+///
+/// * `series` - the version prefix of the catalog release, e.g. "10.6.".
+fn mariadb_steps(series: &str) {
+    let setup = setup(&[(ComponentKind::Mariadb, series)]);
+    let catalog = Catalog::built_in().unwrap();
+    let mariadb = release(&catalog, ComponentKind::Mariadb, series);
+    let mut instance = Instance {
+        name: "mariadb-test".to_owned(),
+        engine: Engine::Mariadb,
+        version: mariadb.version.clone(),
+        port: Port(13309),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
+    let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
+    let options = DatabaseSettings::default();
+    let mut server = MysqlServer::new(&setup.paths, clock());
+
+    let status = server.start(&mut instance, &options).unwrap();
+    assert_eq!(status.state.kind(), StateKind::Running, "{}", mariadb.version);
+    assert!(instance.initialized);
+    assert!(!setup.paths.run().join("mariadb-test-init.sql").exists());
+    assert!(!instance.data_folder(setup.paths.data()).join("my.ini").exists());
+
+    // Only root@localhost is left, so root's password covers every way in.
+    let roots = run_sql(
+        &setup.paths,
+        &instance,
+        "SELECT host FROM mysql.user WHERE user = 'root' ORDER BY host;",
+    )
+    .unwrap();
+    assert_eq!(roots.trim(), "localhost");
+    let databases = list_databases(&setup.paths, &instance).unwrap();
+    assert!(databases.iter().all(|database| database.name != "test"), "{databases:?}");
+
+    let create = admin::create_database(
+        "shop_test",
+        admin::DEFAULT_CHARSET,
+        admin::DEFAULT_COLLATION,
+    )
+    .unwrap();
+    run_sql(&setup.paths, &instance, &create).unwrap();
+    run_sql(
+        &setup.paths,
+        &instance,
+        "CREATE TABLE shop_test.items (id INT PRIMARY KEY, name VARCHAR(50));\nINSERT INTO shop_test.items VALUES (1, 'Xin chào');",
+    )
+    .unwrap();
+
+    assert_eq!(server.stop().unwrap().state.kind(), StateKind::Stopped);
+    let log = std::fs::read_to_string(error_log(&setup.paths, &instance)).unwrap();
+    assert!(log.contains("Shutdown complete"), "not stopped gracefully:\n{log}");
+    let status = server.start(&mut instance, &options).unwrap();
+    assert_eq!(status.state.kind(), StateKind::Running);
+    let rows = run_sql(&setup.paths, &instance, "SELECT id, name FROM shop_test.items;").unwrap();
+    assert_eq!(rows.trim(), "1\tXin chào");
+
+    let databases = list_databases(&setup.paths, &instance).unwrap();
+    assert!(databases.iter().any(|database| database.name == "shop_test"));
+    let access = admin::Access::Databases(vec!["shop_test".to_owned()]);
+    let mut statements = admin::create_user("shop_user", "Pass-123", &access).unwrap();
+    statements.extend(admin::change_access("shop_user", &access, &admin::Access::All).unwrap());
+    statements.extend(admin::reset_password("shop_user", "Pass-456").unwrap());
+    run_sql(&setup.paths, &instance, &statements.join("\n")).unwrap();
+
+    let dump = setup.paths.run().join("mariadb-shop-dump.sql");
+    dump_database(
+        &setup.paths,
+        &instance,
+        "shop_test",
+        &dump,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&dump).unwrap();
+    assert!(text.contains("CREATE TABLE `items`"), "{text}");
+    assert!(text.contains("Xin chào"));
+
+    // Import the dump into another database, and a MySQL 8 dump with its 0900 collation.
+    run_sql(
+        &setup.paths,
+        &instance,
+        &admin::create_database("shop_copy", admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION)
+            .unwrap(),
+    )
+    .unwrap();
+    let known = known_collations(&setup.paths, &instance).unwrap();
+    let import = |file: &std::path::Path| {
+        let input = ImportInput {
+            file: file.to_path_buf(),
+            gzip: false,
+            known_collations: known.clone(),
+            read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            on_changes: Box::new(|_| {}),
+            on_progress: Box::new(|_| {}),
+        };
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        import_sql(&setup.paths, &instance, "shop_copy", input, &cancel)
+    };
+    import(&dump).unwrap();
+    let rows = run_sql(&setup.paths, &instance, "SELECT name FROM shop_copy.items;").unwrap();
+    assert_eq!(rows.trim(), "Xin chào");
+    std::fs::write(
+        &dump,
+        "CREATE TABLE notes (id INT, body TEXT) DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;\nINSERT INTO notes VALUES (1, 'a');\n",
+    )
+    .unwrap();
+    let changes = import(&dump).unwrap();
+    println!("MariaDB {}: import changes {changes:?}", mariadb.version);
+    let rows = run_sql(&setup.paths, &instance, "SELECT COUNT(*) FROM shop_copy.notes;").unwrap();
+    assert_eq!(rows.trim(), "1");
+    let _ = std::fs::remove_file(&dump);
+    run_sql(
+        &setup.paths,
+        &instance,
+        &format!(
+            "{}\n{}\n{}",
+            admin::drop_database("shop_copy").unwrap(),
+            admin::drop_database("shop_test").unwrap(),
+            admin::delete_user("shop_user").unwrap()
+        ),
+    )
+    .unwrap();
+
+    run_sql(&setup.paths, &instance, &admin::set_root_password("Secret123").unwrap()).unwrap();
+    server.recover_root(&mut instance, &options).unwrap();
+    let rows = run_sql(
+        &setup.paths,
+        &instance,
+        "SELECT authentication_string = '' FROM mysql.user WHERE user = 'root' AND host = 'localhost';",
+    )
+    .unwrap();
+    assert_eq!(rows.trim(), "1");
+
+    server.stop();
+    assert!(ports::is_free(instance.port));
+    println!("MariaDB {} passed", mariadb.version);
+}
+
 #[test]
 #[ignore = "downloads Node.js once; run with --ignored"]
 fn node_processes_resolve_localhost_names_to_ipv4() {

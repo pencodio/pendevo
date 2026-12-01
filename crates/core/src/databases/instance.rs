@@ -19,11 +19,12 @@ use crate::settings::{PortRanges, SettingsError, read_json, write_json};
 /// Name of the instance list in `<data>`.
 pub const INSTANCES_FILE: &str = "instances.json";
 
-/// A database engine. MariaDB, PostgreSQL and MongoDB come after the MVP.
+/// A database engine. PostgreSQL and MongoDB come later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Mysql,
+    Mariadb,
     Redis,
 }
 
@@ -32,7 +33,26 @@ impl Engine {
     pub fn component(self) -> ComponentKind {
         match self {
             Engine::Mysql => ComponentKind::Mysql,
+            Engine::Mariadb => ComponentKind::Mariadb,
             Engine::Redis => ComponentKind::Redis,
+        }
+    }
+
+    /// Returns whether the engine is a SQL server that PenDevo manages through
+    /// `pendevo_admin` (databases, users, backups, import): MySQL and MariaDB.
+    pub fn is_sql(self) -> bool {
+        match self {
+            Engine::Mysql | Engine::Mariadb => true,
+            Engine::Redis => false,
+        }
+    }
+
+    /// Returns the name shown to the user.
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Engine::Mysql => "MySQL",
+            Engine::Mariadb => "MariaDB",
+            Engine::Redis => "Redis",
         }
     }
 }
@@ -87,19 +107,20 @@ impl Instance {
         }
     }
 
-    /// Checks whether the instance may switch to another version of its engine. MySQL keeps
-    /// its data only within one release series.
+    /// Checks whether the instance may switch to another version of its engine. MySQL and
+    /// MariaDB keep their data only within one release series.
     ///
     /// * `new_version` - the version to switch to.
     ///
     /// Returns a message for the user when the switch is not allowed.
     pub fn can_switch_to(&self, new_version: &str) -> Result<(), String> {
         match self.engine {
-            Engine::Mysql => {
+            Engine::Mysql | Engine::Mariadb => {
                 if self.initialized && series(&self.version) != series(new_version) {
                     return Err(format!(
-                        "{} holds MySQL {} data. A different series ({}) cannot open it; add a new instance instead.",
+                        "{} holds {} {} data. A different series ({}) cannot open it; add a new instance instead.",
                         self.name,
+                        self.engine.display_name(),
                         series(&self.version),
                         series(new_version)
                     ));
@@ -131,6 +152,7 @@ pub fn series(version: &str) -> String {
 pub fn suggest_name(engine: Engine, version: &str, taken: &[String]) -> String {
     let base = match engine {
         Engine::Mysql => format!("mysql-{}", series(version)),
+        Engine::Mariadb => format!("mariadb-{}", series(version)),
         Engine::Redis => format!("redis-{}", version.split('.').next().unwrap_or("0")),
     };
     if !taken.contains(&base) {
@@ -171,7 +193,7 @@ pub fn new_instance_port(
     is_free: &dyn Fn(Port) -> bool,
 ) -> Result<Port, NoFreePort> {
     let start = match engine {
-        Engine::Mysql => ranges.mysql,
+        Engine::Mysql | Engine::Mariadb => ranges.mysql,
         Engine::Redis => ranges.redis,
     };
     allocate(start, 1, reserved, is_free)

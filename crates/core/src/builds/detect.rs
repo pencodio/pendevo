@@ -106,6 +106,7 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Node => &["node.exe"],
         ComponentKind::Nginx => &["nginx.exe"],
         ComponentKind::Mysql => &["bin\\mysqld.exe"],
+        ComponentKind::Mariadb => &["bin\\mariadbd.exe"],
         ComponentKind::Redis => &["redis-server.exe"],
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
@@ -197,7 +198,9 @@ fn version_command(
         }
         ComponentKind::Apache => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Nginx => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
-        ComponentKind::Mysql => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
+        ComponentKind::Mysql | ComponentKind::Mariadb => {
+            Some((folder.join(main_file(kind)), arguments(&["--version"])))
+        }
         ComponentKind::Redis => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Bun => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
@@ -599,7 +602,7 @@ mod tests {
     }
 
     #[test]
-    fn mariadb_is_not_recognised() {
+    fn mariadb_in_the_mysql_folder_is_not_recognised() {
         let mariadb = folder("mariadb-10.11.6-winx64");
         std::fs::create_dir_all(mariadb.join("bin")).unwrap();
         std::fs::write(mariadb.join("bin").join("mysqld.exe"), "fake").unwrap();
@@ -613,7 +616,7 @@ mod tests {
         assert_eq!(
             found.health,
             Health::NotRecognised {
-                reason: "MariaDB isn't supported yet".to_owned()
+                reason: "This is MariaDB: put it in the mariadb folder".to_owned()
             }
         );
     }

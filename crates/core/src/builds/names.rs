@@ -31,6 +31,8 @@ static NODE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^node-v(\d+\.\d+\.\d+)-win-(x64|x86)"));
 static MYSQL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^mysql-(\d+\.\d+\.\d+)-win(x64|32)"));
+static MARIADB: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^mariadb-(\d+\.\d+\.\d+)-win(x64|32)"));
 static NGINX: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"(?i)^nginx-(\d+\.\d+\.\d+)"));
 static APACHE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^httpd-(\d+\.\d+\.\d+)(?:.*-(win64|win32))?"));
@@ -44,7 +46,7 @@ static CA_BUNDLE: LazyLock<Option<Regex>> =
 /// "apache-2.4.62". The first word must be the component's own name.
 static SHORT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(php|node|mysql|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
+        r"(?i)^(php|node|mysql|mariadb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
     )
 });
 /// A folder named after the bare version, as PenDevo installed before folder names were kept.
@@ -85,6 +87,7 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         ComponentKind::Php => PHP.as_ref()?,
         ComponentKind::Node => NODE.as_ref()?,
         ComponentKind::Mysql => MYSQL.as_ref()?,
+        ComponentKind::Mariadb => MARIADB.as_ref()?,
         ComponentKind::Nginx => NGINX.as_ref()?,
         ComponentKind::Apache => APACHE.as_ref()?,
         ComponentKind::Redis => REDIS.as_ref()?,
@@ -112,7 +115,7 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         });
     }
     let arch = match kind {
-        ComponentKind::Mysql => match captures.get(2).map(|word| word.as_str()) {
+        ComponentKind::Mysql | ComponentKind::Mariadb => match captures.get(2).map(|word| word.as_str()) {
             Some("x64") => Some(Arch::X64),
             Some("32") => Some(Arch::X86),
             _ => None,
@@ -142,6 +145,7 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Php => word == "php",
         ComponentKind::Node => word == "node",
         ComponentKind::Mysql => word == "mysql",
+        ComponentKind::Mariadb => word == "mariadb",
         ComponentKind::Apache => word == "apache" || word == "httpd",
         ComponentKind::Nginx => word == "nginx",
         ComponentKind::Redis => word == "redis",

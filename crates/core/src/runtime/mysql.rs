@@ -1,9 +1,9 @@
-//! Running a MySQL instance (spec: "Instances", "MySQL" in Service-specific rules, "Root
-//! password", "`pendevo_admin`").
+//! Running a MySQL or MariaDB instance (spec: "Instances", "MySQL" in Service-specific
+//! rules, "Root password", "`pendevo_admin`"; design updates J for MariaDB).
 //!
-//! - First start: `mysqld --initialize-insecure` creates the data folder, then the server
-//!   starts once with an `--init-file` that creates `pendevo_admin`; the file is deleted as
-//!   soon as the server is up.
+//! - First start: `mysqld --initialize-insecure` (MariaDB: `mariadb-install-db`) creates
+//!   the data folder, then the server starts once with an `--init-file` that creates
+//!   `pendevo_admin`; the file is deleted as soon as the server is up.
 //! - Stop: `mysqladmin shutdown` as `pendevo_admin`, up to 20 s, then the job is
 //!   terminated. A crashed instance is never restarted automatically.
 //! - SQL runs through the instance's own `mysql` client as `pendevo_admin`.
@@ -13,10 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use crate::catalog::ComponentKind;
 use crate::catalog::install::component_dir;
 use crate::databases::admin::{ADMIN_USER, first_start_init_file, root_recovery_init_file};
-use crate::databases::instance::Instance;
+use crate::databases::instance::{Engine, Instance};
 use crate::databases::secret::{Secret, generate_password};
 use crate::paths::Paths;
 use crate::power::Clock;
@@ -54,7 +53,41 @@ enum InitFile {
     RootRecovery,
 }
 
-/// One MySQL instance's server process.
+/// The programs of one SQL engine, in its `bin` folder.
+struct Programs {
+    /// The server.
+    server: &'static str,
+    /// The command-line client, for SQL and imports.
+    client: &'static str,
+    /// The dump tool, for backups.
+    dump: &'static str,
+    /// The admin tool, for shutting the server down.
+    admin: &'static str,
+}
+
+/// Returns the programs of an engine. MariaDB still ships the old mysql names, but newer
+/// releases print a warning when they are used, so its own names are used.
+///
+/// * `engine` - MySQL or MariaDB.
+fn programs(engine: Engine) -> Programs {
+    match engine {
+        Engine::Mariadb => Programs {
+            server: "mariadbd.exe",
+            client: "mariadb.exe",
+            dump: "mariadb-dump.exe",
+            admin: "mariadb-admin.exe",
+        },
+        // Redis never reaches this file; it is listed only to keep the match complete.
+        Engine::Mysql | Engine::Redis => Programs {
+            server: "mysqld.exe",
+            client: "mysql.exe",
+            dump: "mysqldump.exe",
+            admin: "mysqladmin.exe",
+        },
+    }
+}
+
+/// One MySQL or MariaDB instance's server process.
 pub struct MysqlServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
@@ -201,7 +234,7 @@ impl MysqlServer {
             InitFile::FirstStart | InitFile::RootRecovery => {
                 let password = admin_password(instance)?;
                 let text = if init == InitFile::FirstStart {
-                    first_start_init_file(&password)
+                    first_start_init_file(&password, instance.engine)
                 } else {
                     root_recovery_init_file(&password)
                 }
@@ -256,20 +289,37 @@ impl MysqlServer {
         Ok(status)
     }
 
-    /// Runs `mysqld --initialize-insecure` into an empty data folder.
+    /// Creates the system tables in an empty data folder: `mysqld --initialize-insecure` for
+    /// MySQL, `mariadb-install-db` for MariaDB. Both leave root with an empty password.
     fn initialize(&self, instance: &Instance, my_ini: &Path) -> Result<(), RunError> {
         let log = self
             .paths
             .instance_logs(&instance.name)
             .join("mysql-initialize.log");
-        write_heading(&log, "mysqld --initialize-insecure");
+        let data_folder = instance.data_folder(self.paths.data());
+        let (program, command_line) = match instance.engine {
+            Engine::Mariadb => {
+                write_heading(&log, "mariadb-install-db");
+                (
+                    "mariadb-install-db.exe",
+                    arguments(&[format!("--datadir={}", slashed(&data_folder))]),
+                )
+            }
+            Engine::Mysql | Engine::Redis => {
+                write_heading(&log, "mysqld --initialize-insecure");
+                (
+                    "mysqld.exe",
+                    arguments(&[
+                        format!("--defaults-file={}", slashed(my_ini)),
+                        "--initialize-insecure".to_owned(),
+                        "--console".to_owned(),
+                    ]),
+                )
+            }
+        };
         let command = OneShot {
-            program: mysql_bin(&self.paths, instance).join("mysqld.exe"),
-            command_line: arguments(&[
-                format!("--defaults-file={}", slashed(my_ini)),
-                "--initialize-insecure".to_owned(),
-                "--console".to_owned(),
-            ]),
+            program: mysql_bin(&self.paths, instance).join(program),
+            command_line,
             working_dir: mysql_bin(&self.paths, instance),
             environment: environment(&self.paths, instance).to_list(),
             log_file: log.clone(),
@@ -283,6 +333,11 @@ impl MysqlServer {
                 log,
             });
         }
+        if instance.engine == Engine::Mariadb {
+            // mariadb-install-db also writes a my.ini into the data folder. The server always
+            // starts with PenDevo's own my.ini, so this one would only mislead.
+            let _ = std::fs::remove_file(data_folder.join("my.ini"));
+        }
         Ok(())
     }
 
@@ -293,6 +348,7 @@ impl MysqlServer {
         init_file: Option<&Path>,
     ) -> Result<ServiceSpec, RunError> {
         let bin = mysql_bin(&self.paths, instance);
+        let names = programs(instance.engine);
         let mut list = vec![format!("--defaults-file={}", slashed(my_ini))];
         if let Some(init_file) = init_file {
             list.push(format!("--init-file={}", slashed(init_file)));
@@ -301,22 +357,23 @@ impl MysqlServer {
         let password = admin_password(instance)?;
         stop_environment.set("MYSQL_PWD", password);
         let graceful = GracefulStop {
-            program: bin.join("mysqladmin.exe"),
+            program: bin.join(names.admin),
             command_line: arguments(&client_arguments(instance, &["shutdown"])),
             environment: stop_environment.to_list(),
             wait: SHUTDOWN_WAIT,
         };
         Ok(ServiceSpec {
             name: format!(
-                "MySQL {} ({})",
+                "{} {} ({})",
+                instance.engine.display_name(),
                 crate::builds::version_of_pin(
                     &self.paths.bin(),
-                    ComponentKind::Mysql,
+                    instance.engine.component(),
                     &instance.version
                 ),
                 instance.name
             ),
-            program: bin.join("mysqld.exe"),
+            program: bin.join(names.server),
             command_line: arguments(&list),
             working_dir: bin.clone(),
             environment: environment(&self.paths, instance).to_list(),
@@ -335,7 +392,7 @@ impl MysqlServer {
     }
 }
 
-/// Runs SQL on a running instance through its `mysql` client as `pendevo_admin`. The SQL
+/// Runs SQL on a running instance through its `mysql` (or `mariadb`) client as `pendevo_admin`. The SQL
 /// goes through a temporary file, so passwords never show on a command line.
 ///
 /// * `paths` - the app folders.
@@ -354,7 +411,7 @@ pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, 
     environment.set("MYSQL_PWD", admin_password(instance)?);
     let source = format!("source {}", slashed(&sql_file));
     let command = OneShot {
-        program: mysql_bin(paths, instance).join("mysql.exe"),
+        program: mysql_bin(paths, instance).join(programs(instance.engine).client),
         command_line: arguments(&client_arguments(
             instance,
             &[
@@ -378,7 +435,8 @@ pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, 
     if code != 0 {
         return Err(RunError::Database {
             message: format!(
-                "MySQL {} refused the statement: {}",
+                "{} {} refused the statement: {}",
+                instance.engine.display_name(),
                 instance.name,
                 output.trim()
             ),
@@ -402,15 +460,20 @@ pub struct DatabaseSize {
 /// Returns the databases by name, with the size of their data and indexes.
 pub fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<DatabaseSize>, RunError> {
     // MySQL caches table sizes for a day unless the expiry is turned off for the session.
-    let sql = "SET SESSION information_schema_stats_expiry = 0;
-SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0)
+    // MariaDB has no such cache and no such variable.
+    let expiry = match instance.engine {
+        Engine::Mysql => "SET SESSION information_schema_stats_expiry = 0;\n",
+        Engine::Mariadb | Engine::Redis => "",
+    };
+    let list = "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0)
 FROM information_schema.SCHEMATA s
 LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
 WHERE s.SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')
 GROUP BY s.SCHEMA_NAME
 ORDER BY s.SCHEMA_NAME;
 ";
-    let output = run_sql(paths, instance, sql)?;
+    let sql = format!("{expiry}{list}");
+    let output = run_sql(paths, instance, &sql)?;
     Ok(parse_database_sizes(&output))
 }
 
@@ -461,7 +524,7 @@ pub fn dump_database(
     environment.set("MYSQL_PWD", admin_password(instance)?);
     let result_file = format!("--result-file={}", target.display());
     let command = OneShot {
-        program: mysql_bin(paths, instance).join("mysqldump.exe"),
+        program: mysql_bin(paths, instance).join(programs(instance.engine).dump),
         command_line: arguments(&client_arguments(
             instance,
             &[
@@ -492,7 +555,8 @@ pub fn dump_database(
         let _ = std::fs::remove_file(target);
         return Err(RunError::Database {
             message: format!(
-                "mysqldump could not back up {database} on {}: {}",
+                "{} could not back up {database} on {}: {}",
+                programs(instance.engine).dump.trim_end_matches(".exe"),
                 instance.name,
                 output.trim()
             ),
@@ -606,7 +670,7 @@ pub fn import_sql(
     let mut environment = environment(paths, instance);
     environment.set("MYSQL_PWD", admin_password(instance)?);
     let command = OneShot {
-        program: mysql_bin(paths, instance).join("mysql.exe"),
+        program: mysql_bin(paths, instance).join(programs(instance.engine).client),
         command_line: arguments(&client_arguments(
             instance,
             &[
@@ -682,7 +746,8 @@ pub fn import_sql(
     if code != 0 {
         return Err(RunError::Database {
             message: format!(
-                "MySQL stopped the import: {} See {}.",
+                "{} stopped the import: {} See {}.",
+                instance.engine.display_name(),
                 log_tail_since(&log, log_start),
                 log.display()
             ),
@@ -771,6 +836,12 @@ fn client_arguments(instance: &Instance, extra: &[&str]) -> Vec<String> {
         format!("--port={}", instance.port),
         format!("--user={ADMIN_USER}"),
     ];
+    if instance.engine == Engine::Mariadb {
+        // MariaDB 11.4 and later clients print a warning line about the server certificate
+        // when the password comes from MYSQL_PWD; it would be read as a result row. The
+        // connection stays on this machine.
+        list.push("--skip-ssl-verify-server-cert".to_owned());
+    }
     for argument in extra {
         list.push((*argument).to_owned());
     }
@@ -778,7 +849,7 @@ fn client_arguments(instance: &Instance, extra: &[&str]) -> Vec<String> {
 }
 
 fn mysql_bin(paths: &Paths, instance: &Instance) -> PathBuf {
-    component_dir(&paths.bin(), ComponentKind::Mysql, &instance.version).join("bin")
+    component_dir(&paths.bin(), instance.engine.component(), &instance.version).join("bin")
 }
 
 fn environment(paths: &Paths, instance: &Instance) -> Environment {

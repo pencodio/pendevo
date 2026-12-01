@@ -1,7 +1,8 @@
 // 2.2: Add database instance.
 
 //! Add database instance (spec: 2.2): engine, name, installed version, port and Start when
-//! PenDevo opens. MariaDB, PostgreSQL and MongoDB come after the MVP and are shown disabled.
+//! PenDevo opens. PostgreSQL and MongoDB come after the MVP and are shown disabled; MariaDB was
+//! added later (design updates J.2).
 
 use eframe::egui::{self, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
@@ -184,17 +185,21 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     dialogs::label(ui, "Engine");
     let segments = [
         Segment::new("MySQL"),
-        Segment::new("MariaDB · later").enabled(false),
+        Segment::new("MariaDB"),
         Segment::new("PostgreSQL · later").enabled(false),
         Segment::new("MongoDB · later").enabled(false),
         Segment::new("Redis"),
     ];
-    let mut selected = if form.engine == Engine::Mysql { 0 } else { 4 };
+    let mut selected = match form.engine {
+        Engine::Mysql => 0,
+        Engine::Mariadb => 1,
+        Engine::Redis => 4,
+    };
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
-        form.engine = if selected == 4 {
-            Engine::Redis
-        } else {
-            Engine::Mysql
+        form.engine = match selected {
+            1 => Engine::Mariadb,
+            4 => Engine::Redis,
+            _ => Engine::Mysql,
         };
         form.version.clear();
         form.fill(snapshot);
@@ -260,7 +265,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
 
     let folder = format!("data\\{}", form.name.trim());
     let parts: Vec<(&str, Part)> = match form.engine {
-        Engine::Mysql => vec![
+        Engine::Mysql | Engine::Mariadb => vec![
             (
                 "The first start creates an empty data folder in ",
                 Part::Plain,

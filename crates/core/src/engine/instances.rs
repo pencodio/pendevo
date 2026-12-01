@@ -47,7 +47,9 @@ impl InstanceEntry {
     /// * `clock` - the clock for start timeouts.
     pub fn new(instance: Instance, paths: &Paths, clock: Arc<dyn Clock>) -> InstanceEntry {
         let mysql = match instance.engine {
-            Engine::Mysql => Some(Arc::new(Mutex::new(MysqlServer::new(paths, clock)))),
+            Engine::Mysql | Engine::Mariadb => {
+                Some(Arc::new(Mutex::new(MysqlServer::new(paths, clock))))
+            }
             Engine::Redis => None,
         };
         let disk_bytes = Some(folder_size(&instance.data_folder(paths.data())));
@@ -532,7 +534,7 @@ impl Core {
         };
         let disk_bytes = entry.disk_bytes;
         let log = match instance.engine {
-            Engine::Mysql => error_log(&self.paths, &instance),
+            Engine::Mysql | Engine::Mariadb => error_log(&self.paths, &instance),
             Engine::Redis => redis_log(&self.paths, &instance),
         };
         let label = log

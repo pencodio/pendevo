@@ -146,16 +146,37 @@ pub fn parse_nginx(text: &str) -> Option<RunInfo> {
 }
 
 /// Reads `mysqld --version`: "mysqld  Ver 8.4.7 for Win64 on x86_64 (MySQL Community Server - GPL)".
-/// MariaDB prints a look-alike line and is marked unsupported.
+/// MariaDB prints a look-alike line; in the mysql folder it is marked as the wrong component.
 ///
 /// * `text` - stdout and stderr.
 pub fn parse_mysql(text: &str) -> Option<RunInfo> {
-    let captures = MYSQL.as_ref()?.captures(text)?;
     let unsupported = if text.contains("MariaDB") {
-        Some("MariaDB isn't supported yet".to_owned())
+        Some("This is MariaDB: put it in the mariadb folder".to_owned())
     } else {
         None
     };
+    parse_server_version(text, unsupported)
+}
+
+/// Reads `mariadbd --version`: "mariadbd  Ver 11.4.14-MariaDB for Win64 on AMD64 (MariaDB Server)".
+/// A MySQL build in the mariadb folder is marked as the wrong component.
+///
+/// * `text` - stdout and stderr.
+pub fn parse_mariadb(text: &str) -> Option<RunInfo> {
+    let unsupported = if text.contains("MariaDB") {
+        None
+    } else {
+        Some("This is not MariaDB: MySQL goes in the mysql folder".to_owned())
+    };
+    parse_server_version(text, unsupported)
+}
+
+/// Reads the version and architecture that MySQL and MariaDB servers print.
+///
+/// * `text` - stdout and stderr.
+/// * `unsupported` - why the build cannot be used, if it cannot.
+fn parse_server_version(text: &str, unsupported: Option<String>) -> Option<RunInfo> {
+    let captures = MYSQL.as_ref()?.captures(text)?;
     Some(RunInfo {
         version: captures.get(1)?.as_str().to_owned(),
         arch: match captures.get(2).map(|arch| arch.as_str()) {
@@ -250,6 +271,7 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         ComponentKind::Apache => parse_apache(text),
         ComponentKind::Nginx => parse_nginx(text),
         ComponentKind::Mysql => parse_mysql(text),
+        ComponentKind::Mariadb => parse_mariadb(text),
         ComponentKind::Redis => parse_redis(text),
         ComponentKind::Node | ComponentKind::Bun | ComponentKind::Mailpit => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
@@ -331,7 +353,16 @@ mod tests {
         assert_eq!(mariadb.version, "10.11.6");
         assert_eq!(
             mariadb.unsupported.as_deref(),
-            Some("MariaDB isn't supported yet")
+            Some("This is MariaDB: put it in the mariadb folder")
+        );
+
+        let mariadb = parse_mariadb(
+            "mariadbd  Ver 11.4.14-MariaDB for Win64 on AMD64 (MariaDB Server)",
+        )
+        .unwrap();
+        assert_eq!(
+            (mariadb.version.as_str(), mariadb.arch, mariadb.unsupported),
+            ("11.4.14", Some(Arch::X64), None)
         );
 
         let redis = parse_redis(

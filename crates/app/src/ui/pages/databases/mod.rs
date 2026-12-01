@@ -93,7 +93,7 @@ fn selected_instance(state: &mut UiState, snapshot: &Snapshot) -> Option<String>
         state.databases.selected = snapshot
             .instances
             .iter()
-            .find(|view| view.instance.engine == Engine::Mysql)
+            .find(|view| view.instance.engine.is_sql())
             .or(snapshot.instances.first())
             .map(|view| view.instance.name.clone());
     }
@@ -132,7 +132,11 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (group, engine) in [("MYSQL", Engine::Mysql), ("CACHE", Engine::Redis)] {
+            for (group, engine) in [
+                ("MYSQL", Engine::Mysql),
+                ("MARIADB", Engine::Mariadb),
+                ("CACHE", Engine::Redis),
+            ] {
                 let views: Vec<&InstanceView> = snapshot
                     .instances
                     .iter()
@@ -235,7 +239,7 @@ fn state_line(view: &InstanceView) -> String {
         return busy.to_lowercase();
     }
     match &view.state {
-        ProcessState::Running if view.instance.engine == Engine::Mysql => {
+        ProcessState::Running if view.instance.engine.is_sql() => {
             format::plural(view.databases.len() as u64, "database")
         }
         ProcessState::Running => "running".to_owned(),
@@ -298,7 +302,7 @@ fn instance_detail(
     let ui = &mut content;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let name = view.instance.name.clone();
-    let is_mysql = view.instance.engine == Engine::Mysql;
+    let is_mysql = view.instance.engine.is_sql();
     let busy = view.busy.is_some();
     let running = view.state == ProcessState::Running;
 

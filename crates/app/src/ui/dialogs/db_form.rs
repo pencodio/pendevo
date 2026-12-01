@@ -6,7 +6,6 @@
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pendevo_core::api::{Components, DatabaseInfo, InstanceView, ProcessState, Snapshot};
 use pendevo_core::databases::admin::Access;
-use pendevo_core::databases::instance::Engine;
 use pendevo_core::databases::secret::generate_password;
 
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part};
@@ -59,7 +58,7 @@ pub fn instance_select(
     let views: Vec<&InstanceView> = snapshot
         .instances
         .iter()
-        .filter(|view| view.instance.engine == Engine::Mysql && view.state == ProcessState::Running)
+        .filter(|view| view.instance.engine.is_sql() && view.state == ProcessState::Running)
         .collect();
     let mut names: Vec<String> = views
         .iter()

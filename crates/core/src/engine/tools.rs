@@ -8,7 +8,6 @@ use super::{Core, Event, service_result};
 use crate::api::{NoticeLevel, OpenTarget};
 use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
-use crate::databases::instance::Engine;
 use crate::databases::tools::{
     adminer_direct_url, adminer_proxy_url, adminer_query, find_heidisql, heidisql_arguments,
     login_of,
@@ -246,7 +245,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index].instance;
-        if entry.engine != Engine::Mysql {
+        if !entry.engine.is_sql() {
             return;
         }
         self.heidisql = find_heidisql();

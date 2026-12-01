@@ -388,6 +388,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             | ComponentKind::Apache
             | ComponentKind::Nginx
             | ComponentKind::Mysql
+            | ComponentKind::Mariadb
             | ComponentKind::Node
             | ComponentKind::Composer
             | ComponentKind::CaBundle => {

@@ -161,3 +161,10 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
 ## J. Database versions
 
 1. **MySQL 5.7 is in the catalog** next to 8.4 and 8.0, for old projects. It is 5.7.44, the last 5.7 release, marked end of life. It works like the other versions, with one difference in the generated `my.ini`: 5.7 has no X Plugin and stops at an unknown `mysqlx` option, so `mysqlx=OFF` is written only for MySQL 8 and later. A 5.7 data folder stays on 5.7: moving to 8.0 means a new instance and an import, as for any series change.
+
+2. **MariaDB is a database engine** next to MySQL and Redis (the spec listed it as out of scope; screen 2.2 showed it as "MariaDB · later"). The catalog has the LTS releases from 10.6 on: 12.3.4, 11.8.10, 11.4.14, 10.11.20 and 10.6.28 (10.6 marked end of life), downloaded from mariadb.org and checked against the SHA-256 that mariadb.org publishes. Builds live in `bin\mariadb` and get their own Components tab; a MariaDB build found in `bin\mysql` is shown as not recognised, with a hint to move it. In 2.2 the MariaDB segment is enabled and shares the MySQL note; on the Databases screen MariaDB instances get their own MARIADB group. An instance runs like a MySQL one (same `my.ini` template, `pendevo_admin`, root password, backups, imports, HeidiSQL, connection strings with `mysql://`), with these differences:
+   - The data folder is created with `mariadb-install-db`, and the `my.ini` it writes into the data folder is deleted.
+   - The first-start init file also drops the extra passwordless root accounts (127.0.0.1, ::1 and the computer name) and the `test` database, so only `root@localhost` is left.
+   - No `mysqlx` line in `my.ini`, and the database list skips `information_schema_stats_expiry`.
+   - The tools are `mariadbd`, `mariadb`, `mariadb-dump` and `mariadb-admin`; the client is run with `--skip-ssl-verify-server-cert` so 11.4 and later print no certificate warning.
+   - An instance cannot switch between MySQL and MariaDB versions; moving means a new instance and an import.

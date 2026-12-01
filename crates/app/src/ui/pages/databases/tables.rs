@@ -304,7 +304,7 @@ pub fn connection_box(
 ) {
     let theme = theme();
     let instance = &view.instance;
-    let is_mysql = instance.engine == pendevo_core::databases::instance::Engine::Mysql;
+    let is_mysql = instance.engine.is_sql();
     let database = instance.users.first().and_then(|user| match &user.access {
         Access::Databases(names) => names.first().cloned(),
         Access::All => None,

@@ -1068,7 +1068,7 @@ impl Core {
             mysql_ports: self
                 .instances
                 .iter()
-                .filter(|entry| entry.instance.engine == crate::databases::instance::Engine::Mysql)
+                .filter(|entry| entry.instance.engine.is_sql())
                 .map(|entry| entry.instance.port.0)
                 .collect(),
             domains,

@@ -3,6 +3,7 @@
 //! reaches the server unquoted. The statements are also shown to the user before they run
 //! (the "On save" box in 2.5).
 
+use crate::databases::instance::Engine;
 use crate::ports::Port;
 
 /// The internal account PenDevo uses for its own work. Created when an instance is
@@ -330,17 +331,33 @@ fn admin_statements(admin_password: &str) -> Result<Vec<String>, InvalidInput> {
     Ok(statements)
 }
 
-/// The `--init-file` for the first start after `--initialize-insecure`: creates
-/// `pendevo_admin`.
+/// Statements that bring a new MariaDB data folder to the state of a new MySQL one.
+/// `mariadb-install-db` also creates passwordless root accounts for 127.0.0.1, ::1 and the
+/// computer's name, and a `test` database; only `root@localhost` is kept, so that root's
+/// password in PenDevo covers every way root can sign in.
+const MARIADB_FIRST_START: &str = "DROP USER IF EXISTS 'root'@'127.0.0.1', 'root'@'::1';
+SET @pendevo_drop_root = CONCAT('DROP USER IF EXISTS ''root''@''', REPLACE(@@hostname, '''', ''), '''');
+PREPARE pendevo_drop_root FROM @pendevo_drop_root;
+EXECUTE pendevo_drop_root;
+DEALLOCATE PREPARE pendevo_drop_root;
+DROP DATABASE IF EXISTS test;
+";
+
+/// The `--init-file` for the first start after the data folder was created: creates
+/// `pendevo_admin`, and on MariaDB removes the extra root accounts and the `test` database.
 ///
 /// * `admin_password` - the generated password of `pendevo_admin`.
+/// * `engine` - MySQL or MariaDB.
 ///
 /// Returns the file content.
-pub fn first_start_init_file(admin_password: &str) -> Result<String, InvalidInput> {
+pub fn first_start_init_file(admin_password: &str, engine: Engine) -> Result<String, InvalidInput> {
     let mut text = String::from("-- Written by PenDevo for one start, then deleted.\n");
     for statement in admin_statements(admin_password)? {
         text.push_str(&statement);
         text.push('\n');
+    }
+    if engine == Engine::Mariadb {
+        text.push_str(MARIADB_FIRST_START);
     }
     Ok(text)
 }
@@ -352,7 +369,11 @@ pub fn first_start_init_file(admin_password: &str) -> Result<String, InvalidInpu
 ///
 /// Returns the file content.
 pub fn root_recovery_init_file(admin_password: &str) -> Result<String, InvalidInput> {
-    let mut text = first_start_init_file(admin_password)?;
+    let mut text = String::from("-- Written by PenDevo for one start, then deleted.\n");
+    for statement in admin_statements(admin_password)? {
+        text.push_str(&statement);
+        text.push('\n');
+    }
     text.push_str(&set_root_password("")?);
     text.push('\n');
     Ok(text)
@@ -509,7 +530,7 @@ mod tests {
 
     #[test]
     fn init_files_create_the_admin_and_recover_root() {
-        let first = first_start_init_file("Abc123").unwrap();
+        let first = first_start_init_file("Abc123", Engine::Mysql).unwrap();
         assert!(first.contains(
             "CREATE USER IF NOT EXISTS 'pendevo_admin'@'127.0.0.1' IDENTIFIED BY 'Abc123';"
         ));
@@ -519,7 +540,18 @@ mod tests {
         assert!(!first.contains("root"));
         let recovery = root_recovery_init_file("Abc123").unwrap();
         assert!(recovery.ends_with("ALTER USER 'root'@'localhost' IDENTIFIED BY '';\n"));
-        assert!(first_start_init_file("").is_err());
+        assert!(!recovery.contains("DROP DATABASE"));
+        assert!(first_start_init_file("", Engine::Mysql).is_err());
+    }
+
+    #[test]
+    fn mariadb_keeps_only_root_at_localhost_on_its_first_start() {
+        let first = first_start_init_file("Abc123", Engine::Mariadb).unwrap();
+        assert!(first.contains("'pendevo_admin'@'localhost'"));
+        assert!(first.contains("DROP USER IF EXISTS 'root'@'127.0.0.1', 'root'@'::1';"));
+        assert!(first.contains("@@hostname"));
+        assert!(first.ends_with("DROP DATABASE IF EXISTS test;\n"));
+        assert!(!first.contains("'root'@'localhost'"));
     }
 
     #[test]

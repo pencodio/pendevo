@@ -75,7 +75,8 @@ pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String
     let port = instance.port.0;
     match instance.engine {
         Engine::Redis => format!("redis://127.0.0.1:{port}"),
-        Engine::Mysql => {
+        // MariaDB speaks the MySQL protocol, and its drivers read mysql:// URLs too.
+        Engine::Mysql | Engine::Mariadb => {
             let credentials = if login.password.is_empty() {
                 encode(&login.user)
             } else {

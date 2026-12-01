@@ -266,10 +266,7 @@ fn civil_date(days: u64) -> (u64, u64, u64) {
 ///
 /// * `engine` - the engine.
 pub fn engine_name(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Mysql => "MySQL",
-        Engine::Redis => "Redis",
-    }
+    engine.display_name()
 }
 
 /// Returns how long ago something happened: "just now", "2 minutes ago", "3 hours ago".

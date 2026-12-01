@@ -12,7 +12,7 @@ use crate::api::{ImportSource, NoticeLevel, TaskKind, TaskState};
 use crate::databases::admin::{self, Access};
 use crate::databases::backup::{GzipError, gzip_file, list_backups, new_backup_path};
 use crate::databases::import::{SourceKind, unzip_single_sql};
-use crate::databases::instance::{DbUser, Engine, Instance};
+use crate::databases::instance::{DbUser, Instance};
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
 use crate::platform::windows::local_time_now;
@@ -70,10 +70,10 @@ impl Core {
     fn ready_mysql(&mut self, name: &str) -> Option<Instance> {
         let index = self.instance_index(name)?;
         let entry = &self.instances[index];
-        if entry.instance.engine != Engine::Mysql {
+        if !entry.instance.engine.is_sql() {
             self.notify(
                 NoticeLevel::Error,
-                format!("{name} is not a MySQL instance."),
+                format!("{name} is not a MySQL or MariaDB instance."),
             );
             return None;
         }
@@ -145,7 +145,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index];
-        if entry.instance.engine != Engine::Mysql || !entry.is_running() {
+        if !entry.instance.engine.is_sql() || !entry.is_running() {
             return;
         }
         let instance = entry.instance.clone();
@@ -987,6 +987,7 @@ fn apply_change(instance: &mut Instance, change: UserChange) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::databases::instance::Engine;
     use crate::ports::Port;
 
     fn user(name: &str, access: Access) -> DbUser {

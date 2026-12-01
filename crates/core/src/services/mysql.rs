@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::databases::instance::Instance;
+use crate::databases::instance::{Engine, Instance};
 use crate::paths::Paths;
 use crate::services::{ConfigError, parse_size, render, slashed, write_file};
 use crate::settings::DatabaseSettings;
@@ -36,20 +36,14 @@ pub fn my_ini(
         });
     }
     let bin = paths.bin();
-    let basedir = crate::catalog::install::component_dir(
-        &bin,
-        crate::catalog::ComponentKind::Mysql,
-        &instance.version,
-    );
+    let basedir =
+        crate::catalog::install::component_dir(&bin, instance.engine.component(), &instance.version);
     let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
-    let version = crate::builds::version_of_pin(
-        &bin,
-        crate::catalog::ComponentKind::Mysql,
-        &instance.version,
-    );
+    let version = crate::builds::version_of_pin(&bin, instance.engine.component(), &instance.version);
     values.insert("instance", instance.name.clone());
-    values.insert("mysqlx", mysqlx_line(&version));
+    values.insert("engine", instance.engine.display_name().to_owned());
+    values.insert("mysqlx", mysqlx_line(instance.engine, &version));
     values.insert("mysql_version", version);
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));
@@ -90,13 +84,17 @@ pub fn write_my_ini(
     Ok(path)
 }
 
-/// Turns the X Plugin off on MySQL 8. MySQL 5.7 has no X Plugin loaded and stops at an
-/// unknown `mysqlx` option, so its line is only a comment.
+/// Turns the X Plugin off on MySQL 8. MySQL 5.7 and MariaDB have no X Plugin and stop at an
+/// unknown `mysqlx` option, so their line is only a comment.
 ///
-/// * `version` - the exact MySQL version.
+/// * `engine` - MySQL or MariaDB.
+/// * `version` - the exact version.
 ///
 /// Returns the line for `my.ini`.
-fn mysqlx_line(version: &str) -> String {
+fn mysqlx_line(engine: Engine, version: &str) -> String {
+    if engine == Engine::Mariadb {
+        return "# mysqlx: MariaDB has no X Plugin to turn off".to_owned();
+    }
     let is_mysql_8_or_later =
         crate::catalog::compare_versions(version, "8.0") != std::cmp::Ordering::Less;
     if is_mysql_8_or_later {
@@ -125,14 +123,18 @@ fn sql_mode_line(sql_mode: &str) -> String {
 mod tests {
     use super::*;
     use crate::catalog::{Catalog, ComponentKind};
-    use crate::databases::instance::{Engine, series};
+    use crate::databases::instance::suggest_name;
     use crate::ports::Port;
     use crate::services::tests_support::fixture_paths;
 
     fn instance(version: &str, port: u16) -> Instance {
+        engine_instance(Engine::Mysql, version, port)
+    }
+
+    fn engine_instance(engine: Engine, version: &str, port: u16) -> Instance {
         Instance {
-            name: format!("mysql-{}", series(version)),
-            engine: Engine::Mysql,
+            name: suggest_name(engine, version, &[]),
+            engine,
             version: version.to_owned(),
             port: Port(port),
             start_on_open: false,
@@ -146,20 +148,24 @@ mod tests {
     #[test]
     fn my_ini_for_every_catalog_version() {
         let paths = fixture_paths();
-        for (index, release) in Catalog::built_in()
-            .unwrap()
-            .releases(ComponentKind::Mysql)
-            .into_iter()
-            .enumerate()
-        {
+        let catalog = Catalog::built_in().unwrap();
+        let mut releases = catalog.releases(ComponentKind::Mysql);
+        releases.extend(catalog.releases(ComponentKind::Mariadb));
+        for (index, release) in releases.into_iter().enumerate() {
+            let engine = if release.kind == ComponentKind::Mariadb {
+                Engine::Mariadb
+            } else {
+                Engine::Mysql
+            };
             let port = 3307 + index as u16;
             let text = my_ini(
                 &paths,
-                &instance(&release.version, port),
+                &engine_instance(engine, &release.version, port),
                 &DatabaseSettings::default(),
             )
             .unwrap();
-            insta::assert_snapshot!(format!("my_ini_{}", release.version), text);
+            let name = format!("my_ini_{}_{}", release.kind.folder_name(), release.version);
+            insta::assert_snapshot!(name, text);
         }
     }
 
@@ -171,6 +177,15 @@ mod tests {
         assert!(mysql_8.contains("\nmysqlx=OFF\n"));
         let mysql_5 = my_ini(&paths, &instance("5.7.44", 3307), &options).unwrap();
         assert!(!mysql_5.contains("\nmysqlx="));
+        let mariadb = my_ini(
+            &paths,
+            &engine_instance(Engine::Mariadb, "11.4.14", 3307),
+            &options,
+        )
+        .unwrap();
+        assert!(!mariadb.contains("\nmysqlx="));
+        assert!(mariadb.contains("on MariaDB 11.4.14."));
+        assert!(mariadb.contains("basedir=\"D:/PenDevo/data/bin/mariadb/11.4.14\""));
     }
 
     #[test]

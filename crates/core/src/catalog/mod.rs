@@ -38,6 +38,7 @@ pub enum ComponentKind {
     Apache,
     Nginx,
     Mysql,
+    Mariadb,
     Redis,
     Mailpit,
     Node,
@@ -49,11 +50,12 @@ pub enum ComponentKind {
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 11] = [
+    pub const ALL: [ComponentKind; 12] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
         ComponentKind::Mysql,
+        ComponentKind::Mariadb,
         ComponentKind::Redis,
         ComponentKind::Mailpit,
         ComponentKind::Node,
@@ -70,6 +72,7 @@ impl ComponentKind {
             ComponentKind::Apache => "apache",
             ComponentKind::Nginx => "nginx",
             ComponentKind::Mysql => "mysql",
+            ComponentKind::Mariadb => "mariadb",
             ComponentKind::Redis => "redis",
             ComponentKind::Mailpit => "mailpit",
             ComponentKind::Node => "node",
@@ -87,6 +90,7 @@ impl ComponentKind {
             ComponentKind::Apache => "Apache",
             ComponentKind::Nginx => "Nginx",
             ComponentKind::Mysql => "MySQL",
+            ComponentKind::Mariadb => "MariaDB",
             ComponentKind::Redis => "Redis",
             ComponentKind::Mailpit => "Mailpit",
             ComponentKind::Node => "Node.js",
