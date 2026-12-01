@@ -35,6 +35,8 @@ const PORT_RELEASE_WAIT: Duration = Duration::from_secs(5);
 const READY_POLL_INTERVAL: Duration = Duration::from_millis(100);
 /// How long one connection attempt to the ready port may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(250);
+/// How often the exit file of a terminal window is read.
+const EXIT_FILE_POLL: Duration = Duration::from_millis(500);
 /// Exit code given to processes killed through their job.
 const KILLED_EXIT_CODE: u32 = 1;
 /// How long a graceful stop command itself may run.
@@ -65,6 +67,22 @@ pub struct ServiceSpec {
     /// How to ask the service to stop before its job is terminated (MySQL: `mysqladmin
     /// shutdown`). `None` terminates the job straight away.
     pub graceful_stop: Option<GracefulStop>,
+    /// Set when the process runs in its own console window (Behaviour → Terminal window).
+    pub terminal: Option<TerminalRun>,
+}
+
+/// How a process runs in its own console window (spec: "Run in a terminal window"). The
+/// program is the shell; the log file is not written, the output goes to the window.
+#[derive(Debug, Clone)]
+pub struct TerminalRun {
+    /// The file the shell writes the command's exit code to when the command ends.
+    pub exit_file: PathBuf,
+    /// The shell stays open after the command ends ("Keep the window open").
+    pub keep_open: bool,
+    /// The window title, "PenDevo · <project> · <process>".
+    pub title: String,
+    /// The shell's name, "pwsh 7", "PowerShell 5.1" or "cmd".
+    pub shell: String,
 }
 
 /// A command that asks a service to shut down cleanly (spec: "Graceful first, then kill").
@@ -236,7 +254,18 @@ impl Service {
     fn carry_out(self: &Arc<Self>, inner: &mut Inner, transition: &Transition) -> Option<Work> {
         let crashed_now =
             transition.to == StateKind::Crashed && transition.from != StateKind::Crashed;
-        if crashed_now {
+        let keeps_window = matches!(&self.spec.terminal, Some(terminal) if terminal.keep_open);
+        // A window kept open on its error is closed by Stop, like a running one.
+        let stopped_after_crash =
+            transition.from == StateKind::Crashed && transition.to == StateKind::Stopped;
+        if keeps_window
+            && stopped_after_crash
+            && let Some(process) = inner.process.take()
+        {
+            process.kill();
+        }
+        // A window kept open shows the error, so it is not closed on a crash.
+        if crashed_now && !keeps_window {
             // The main process may be gone while its children still hold ports or files.
             if let Some(process) = &inner.process {
                 process.kill();
@@ -374,6 +403,9 @@ impl Service {
         };
         inner.process = Some(Arc::clone(&process));
         self.watch(process);
+        if matches!(&self.spec.terminal, Some(terminal) if terminal.keep_open) {
+            self.watch_exit_file(generation);
+        }
         match self.spec.ready_port {
             Some(_) => Some(Work::WaitUntilReady { generation }),
             None => self.report(inner, Event::Ready { generation }),
@@ -386,14 +418,26 @@ impl Service {
             std::fs::create_dir_all(folder)?;
         }
         let job = Job::new()?;
+        let (output_log, window) = match &self.spec.terminal {
+            Some(terminal) => {
+                // An exit file of an earlier run must not be read as this run's.
+                match std::fs::remove_file(&terminal.exit_file) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+                (None, Window::NewConsole)
+            }
+            None => (Some(self.spec.log_file.clone()), Window::Hidden),
+        };
         let request = SpawnRequest {
             program: self.spec.program.clone(),
             command_line: self.spec.command_line.clone(),
             working_dir: self.spec.working_dir.clone(),
             environment: self.spec.environment.clone(),
-            output_log: Some(self.spec.log_file.clone()),
+            output_log,
             job: &job,
-            window: Window::Hidden,
+            window,
         };
         let child = windows::spawn(&request)?;
         drop(request);
@@ -415,6 +459,10 @@ impl Service {
     fn on_exit(self: &Arc<Self>, process: &LiveProcess) {
         // A failed wait leaves the exit code unknown; the exit itself is still reported.
         let exit_code = process.child.wait(None).unwrap_or_default();
+        if let Some(terminal) = &self.spec.terminal {
+            self.on_window_closed(process, &terminal.exit_file);
+            return;
+        }
         let log_tail = read_log_tail(&self.spec.log_file, CRASH_LOG_LINES);
         let work = {
             let mut inner = lock(&self.inner);
@@ -427,6 +475,92 @@ impl Service {
         };
         // An automatic restart runs on this thread; the new process gets its own watcher.
         self.run(work);
+    }
+
+    /// Runs on the watcher thread when the shell of a terminal window has exited: the user
+    /// closed the window, or the command ended and the window closed with it. A command that
+    /// failed is a crash; anything else is a stop.
+    ///
+    /// * `process` - the shell's process.
+    /// * `exit_file` - where the shell wrote the command's exit code.
+    fn on_window_closed(self: &Arc<Self>, process: &LiveProcess, exit_file: &Path) {
+        let failed_code = read_exit_file(exit_file).filter(|code| *code != 0);
+        let work = {
+            let mut inner = lock(&self.inner);
+            if inner.machine.generation() != process.generation {
+                return;
+            }
+            let kind = inner.machine.state().kind();
+            match (kind, failed_code) {
+                (StateKind::Starting | StateKind::Running, Some(code)) => {
+                    let event = Event::Exited {
+                        generation: process.generation,
+                        exit_code: Some(code),
+                        log_tail: Vec::new(),
+                    };
+                    self.report(&mut inner, event)
+                }
+                // Starting or Running without a failed command, or a window that stayed
+                // open on its error and was closed now.
+                (StateKind::Starting | StateKind::Running | StateKind::Crashed, _) => {
+                    self.report(&mut inner, Event::Stop)
+                }
+                (StateKind::Stopped | StateKind::Stopping, _) => None,
+            }
+        };
+        self.run(work);
+    }
+
+    /// Starts the thread that reads the exit file of a window that stays open, so a failed
+    /// command shows as Crashed while its window still shows the error.
+    ///
+    /// * `generation` - the process the file belongs to.
+    fn watch_exit_file(self: &Arc<Self>, generation: u64) {
+        let service = Arc::clone(self);
+        std::thread::spawn(move || service.poll_exit_file(generation));
+    }
+
+    /// Reads the exit file until the command ended or the service left Starting and Running.
+    fn poll_exit_file(self: &Arc<Self>, generation: u64) {
+        let Some(terminal) = &self.spec.terminal else {
+            return;
+        };
+        loop {
+            std::thread::sleep(EXIT_FILE_POLL);
+            if !self.is_up(generation) {
+                return;
+            }
+            let Some(code) = read_exit_file(&terminal.exit_file) else {
+                continue;
+            };
+            // A command that ended cleanly leaves the window open at its prompt; the service
+            // stops when the user closes it.
+            if code == 0 {
+                return;
+            }
+            let work = {
+                let mut inner = lock(&self.inner);
+                if inner.machine.generation() != generation {
+                    return;
+                }
+                let event = Event::Exited {
+                    generation,
+                    exit_code: Some(code),
+                    log_tail: Vec::new(),
+                };
+                self.report(&mut inner, event)
+            };
+            self.run(work);
+            return;
+        }
+    }
+
+    /// Returns whether the service is Starting or Running the given generation.
+    fn is_up(&self, generation: u64) -> bool {
+        let inner = lock(&self.inner);
+        let kind = inner.machine.state().kind();
+        inner.machine.generation() == generation
+            && (kind == StateKind::Starting || kind == StateKind::Running)
     }
 
     /// Waits until the ready port answers, the start times out, or the service leaves
@@ -464,6 +598,19 @@ impl Service {
         let inner = lock(&self.inner);
         inner.machine.state() == &ServiceState::Starting && inner.machine.generation() == generation
     }
+}
+
+/// Reads the exit code a terminal window's shell wrote. PowerShell may write a byte order
+/// mark, and a negative code (an NTSTATUS) is read as its unsigned value.
+///
+/// * `path` - the exit file.
+///
+/// Returns the code, or `None` when the file is missing or holds no number.
+fn read_exit_file(path: &Path) -> Option<u32> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim_start_matches('\u{feff}').trim();
+    let code: i64 = text.parse().ok()?;
+    Some(code as u32)
 }
 
 /// Reads the last lines of a log file. A missing or unreadable file gives no lines.

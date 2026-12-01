@@ -1,6 +1,8 @@
 //! Projects in the engine (spec: "Project commands"): start, stop and restart on worker
 //! threads, and the views the Projects screens draw.
 
+use crate::platform::windows::{bring_window_to_front, process_list};
+use crate::runtime::external::tree_to_stop;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,7 +12,7 @@ use serde_json::Value;
 use super::{Core, Event, now_ms};
 use crate::api::{
     FolderInfo, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
-    SuggestionView, TerminalProcess,
+    SuggestionView, TerminalProcess, TerminalWindow,
 };
 use crate::catalog::compare_versions;
 use crate::catalog::install::installed_versions;
@@ -541,6 +543,41 @@ impl Core {
         });
     }
 
+    /// Brings the console window of a process that runs in its own window to the front.
+    ///
+    /// * `name` - the project.
+    /// * `key` - the process key.
+    pub(super) fn bring_window_to_front(&mut self, name: &ProjectId, key: &str) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = &self.projects[index];
+        let Some(runner) = entry.runner.clone() else {
+            return;
+        };
+        let logs = self.paths.project_logs(name.as_str());
+        let Some(position) = definitions(&entry.project, &logs)
+            .iter()
+            .position(|definition| definition.key == key)
+        else {
+            return;
+        };
+        let Some(part) = runner.services().get(position) else {
+            return;
+        };
+        let Some(shell_pid) = part.service.status().pid else {
+            return;
+        };
+        let processes = process_list().unwrap_or_default();
+        let pids = tree_to_stop(shell_pid, &processes);
+        if !bring_window_to_front(&pids) {
+            let text = format!(
+                "Cannot find the window of {key}. It may be a tab in Windows Terminal; switch to it there."
+            );
+            self.notify(NoticeLevel::Warning, text);
+        }
+    }
+
     /// Applies a progress report of a start.
     ///
     /// * `name` - the project.
@@ -649,6 +686,7 @@ impl Core {
             .paths
             .project_logs(self.projects[index].project.name.as_str());
         let entry = &self.projects[index];
+        let runner = entry.runner.clone();
         let statuses = entry.statuses();
         let status = entry.status(&statuses);
         let definitions = definitions(&entry.project, &log_folder);
@@ -738,6 +776,23 @@ impl Core {
             for (path, label) in &definition.logs {
                 logs.push(self.log_file(path, label));
             }
+            let window_open = state.is_up() || matches!(state, ProcessState::Crashed { .. });
+            let terminal_window = match (&runner, service_status) {
+                (Some(runner), Some(found)) if window_open => runner
+                    .services()
+                    .get(position)
+                    .and_then(|part| part.service.spec().terminal.clone())
+                    .zip(found.pid)
+                    .map(|(terminal, shell_pid)| TerminalWindow {
+                        title: terminal.title,
+                        shell: terminal.shell,
+                        shell_pid,
+                    }),
+                _ => None,
+            };
+            if terminal_window.is_some() {
+                logs.clear();
+            }
             processes.push(ProcessView {
                 key: definition.key.clone(),
                 label: definition.label.clone(),
@@ -751,7 +806,7 @@ impl Core {
                 started_ms: if state.is_up() { started_ms } else { None },
                 ram_bytes: None,
                 children: Vec::new(),
-                terminal_window: None,
+                terminal_window,
                 logs,
                 hint: None,
             });

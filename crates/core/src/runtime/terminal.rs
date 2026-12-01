@@ -287,6 +287,130 @@ pub fn shell_arguments(shell: &Shell, banner: &str) -> CommandLine {
     ])
 }
 
+/// What a shell needs to run one app process in its own window.
+#[derive(Debug, Clone)]
+pub struct WindowRun<'a> {
+    /// The window title.
+    pub title: &'a str,
+    /// The command, as it would be typed in cmd.
+    pub line: &'a str,
+    /// The project folder.
+    pub folder: &'a Path,
+    /// Where the shell writes the command's exit code.
+    pub exit_file: &'a Path,
+    /// The shell stays open after the command ends.
+    pub keep_open: bool,
+}
+
+/// Builds the shell's arguments for running an app process in its own window (spec: "Run in
+/// a terminal window"). PowerShell gets the script as `-EncodedCommand`, so no quoting can
+/// break it and the execution policy does not apply; the command itself runs through cmd,
+/// as in the Logs mode. cmd gets a small batch file, written to `script_file`.
+///
+/// * `shell` - the shell.
+/// * `run` - what to run.
+/// * `script_file` - where the batch file for cmd goes (not used for PowerShell).
+///
+/// Returns the arguments, or the error of writing the batch file.
+pub fn window_arguments(
+    shell: &Shell,
+    run: &WindowRun,
+    script_file: &Path,
+) -> std::io::Result<CommandLine> {
+    if shell.uses_cmd() {
+        std::fs::write(script_file, window_batch(run))?;
+        let switch = if run.keep_open { "/K" } else { "/C" };
+        return Ok(CommandLine::Raw(OsString::from(format!(
+            "/D {switch} \"\"{}\"\"",
+            script_file.display()
+        ))));
+    }
+    let mut arguments = vec![OsString::from("-NoLogo")];
+    if run.keep_open {
+        arguments.push(OsString::from("-NoExit"));
+    }
+    arguments.push(OsString::from("-EncodedCommand"));
+    arguments.push(OsString::from(encode_command(&window_script(run))));
+    Ok(CommandLine::Arguments(arguments))
+}
+
+/// Returns the PowerShell script that runs an app process in its window.
+///
+/// * `run` - what to run.
+pub fn window_script(run: &WindowRun) -> String {
+    let quote = |text: &str| text.replace('\'', "''");
+    let mut script = String::new();
+    script.push_str(&format!(
+        "$Host.UI.RawUI.WindowTitle = '{}'\n",
+        quote(run.title)
+    ));
+    script.push_str(&format!(
+        "Set-Location -LiteralPath '{}'\n",
+        quote(&run.folder.to_string_lossy())
+    ));
+    // --% passes the rest of the line to cmd as written.
+    script.push_str(&format!("cmd.exe --% /D /S /C \"{}\"\n", run.line));
+    script.push_str("$pendevoExit = $LASTEXITCODE\n");
+    script.push_str(&format!(
+        "Set-Content -LiteralPath '{}' -Value $pendevoExit\n",
+        quote(&run.exit_file.to_string_lossy())
+    ));
+    if !run.keep_open {
+        script.push_str("exit $pendevoExit\n");
+    }
+    script
+}
+
+/// Returns the batch file that runs an app process in a cmd window. It is written as UTF-8
+/// and switches the console to UTF-8 first, so the title keeps its "·".
+///
+/// * `run` - what to run.
+pub fn window_batch(run: &WindowRun) -> String {
+    let mut text = String::from("@chcp 65001 >nul\r\n");
+    text.push_str(&format!("@title {}\r\n", cmd_safe(run.title)));
+    text.push_str(&format!("@cd /d \"{}\"\r\n", run.folder.display()));
+    // call: a command that is itself a batch file (npm.cmd) returns here when it ends.
+    text.push_str(&format!("@call {}\r\n", run.line));
+    text.push_str(&format!(
+        "@>\"{}\" echo %errorlevel%\r\n",
+        run.exit_file.display()
+    ));
+    text
+}
+
+/// Encodes a script for PowerShell's `-EncodedCommand`: Base64 of its UTF-16LE bytes.
+///
+/// * `script` - the script.
+pub fn encode_command(script: &str) -> String {
+    let mut bytes = Vec::new();
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64(&bytes)
+}
+
+/// Encodes bytes as standard Base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in bytes.chunks(3) {
+        let first = u32::from(chunk[0]);
+        let second = u32::from(*chunk.get(1).unwrap_or(&0));
+        let third = u32::from(*chunk.get(2).unwrap_or(&0));
+        let group = (first << 16) | (second << 8) | third;
+        let symbols = chunk.len() + 1;
+        for index in 0..4 {
+            if index < symbols {
+                let value = (group >> (18 - 6 * index)) & 63;
+                text.push(char::from(ALPHABET[value as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
 /// Opens a console window with the shell in the project folder and the project's
 /// environment. The shell is started directly, never through `wt.exe`, and keeps running
 /// when PenDevo closes.
@@ -324,6 +448,36 @@ pub fn open_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_matches_known_answers() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        // PowerShell's own example: "dir" as UTF-16LE.
+        assert_eq!(encode_command("dir"), "ZABpAHIA");
+    }
+
+    #[test]
+    fn the_window_script_runs_the_command_and_writes_its_exit_code() {
+        let run = WindowRun {
+            title: "PenDevo · it's · dev",
+            line: "npm run dev -- --port 3004",
+            folder: Path::new("D:\\www\\shop"),
+            exit_file: Path::new("D:\\data\\run\\shop\\dev.exit"),
+            keep_open: false,
+        };
+        let script = window_script(&run);
+        assert!(script.contains("WindowTitle = 'PenDevo · it''s · dev'"));
+        assert!(script.contains("cmd.exe --% /D /S /C \"npm run dev -- --port 3004\""));
+        assert!(script.contains("Set-Content -LiteralPath 'D:\\data\\run\\shop\\dev.exit'"));
+        assert!(script.ends_with("exit $pendevoExit\n"));
+        let batch = window_batch(&run);
+        assert!(batch.contains("@call npm run dev -- --port 3004\r\n"));
+        assert!(batch.contains("@>\"D:\\data\\run\\shop\\dev.exit\" echo %errorlevel%"));
+    }
 
     #[test]
     fn scripts_quote_values_for_their_shell() {

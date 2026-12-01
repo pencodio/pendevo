@@ -465,6 +465,9 @@ impl Core {
             Command::UseSuggestion(name) => self.use_suggestion(&name),
             Command::OpenTerminal(name) => self.open_project_terminal(&name),
             Command::WriteActivateScripts(name) => self.write_activate(&name),
+            Command::BringWindowToFront { project, process } => {
+                self.bring_window_to_front(&project, &process);
+            }
             Command::StopTerminalProcess { project, pid } => {
                 self.stop_terminal_process(&project, pid);
             }

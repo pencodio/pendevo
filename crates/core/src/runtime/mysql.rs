@@ -292,6 +292,7 @@ impl MysqlServer {
             start_timeout: START_TIMEOUT,
             auto_restart: false,
             graceful_stop: Some(graceful),
+            terminal: None,
         })
     }
 }

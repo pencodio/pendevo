@@ -110,6 +110,7 @@ impl ProxyServer {
             // Spec: "It restarts automatically on crash (3 times per 60 s, like php-cgi)".
             auto_restart: true,
             graceful_stop: None,
+            terminal: None,
         };
         let shared = Arc::new(Shared {
             folders,

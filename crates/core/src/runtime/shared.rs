@@ -103,6 +103,7 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
             environment: environment.to_list(),
             wait: REDIS_SHUTDOWN_WAIT,
         }),
+        terminal: None,
     })
 }
 
@@ -163,6 +164,7 @@ pub fn mailpit_spec(
         start_timeout: START_TIMEOUT,
         auto_restart: false,
         graceful_stop: None,
+        terminal: None,
     })
 }
 
@@ -223,6 +225,7 @@ pub fn adminer_spec(
         start_timeout: START_TIMEOUT,
         auto_restart: false,
         graceful_stop: None,
+        terminal: None,
     })
 }
 

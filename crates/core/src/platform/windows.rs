@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, SYSTEMTIME,
+    HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, NO_ERROR, SYSTEMTIME,
     SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -61,7 +61,11 @@ use windows_sys::Win32::System::Threading::{
     UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+};
+use windows_sys::core::BOOL;
 
 /// A kernel handle that PenDevo owns. It is closed exactly once, when the value is dropped,
 /// so no error path can leak it.
@@ -1151,6 +1155,60 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     }
     buffer.truncate(size as usize);
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+/// What the window search collects.
+struct WindowSearch<'a> {
+    pids: &'a [u32],
+    found: HWND,
+}
+
+/// Called by `EnumWindows` for each top-level window; stops at the first visible window of
+/// one of the processes.
+unsafe extern "system" fn match_window(window: HWND, data: LPARAM) -> BOOL {
+    // SAFETY: `data` is the address of the WindowSearch that `bring_window_to_front` passed,
+    // which outlives the EnumWindows call.
+    let search = unsafe { &mut *(data as *mut WindowSearch) };
+    let mut pid = 0u32;
+    // SAFETY: `window` comes from EnumWindows and `pid` is a writable u32.
+    unsafe { GetWindowThreadProcessId(window, &raw mut pid) };
+    // SAFETY: plain query on a window handle from EnumWindows.
+    let visible = unsafe { IsWindowVisible(window) } != 0;
+    if visible && search.pids.contains(&pid) {
+        search.found = window;
+        return 0;
+    }
+    1
+}
+
+/// Brings the first visible top-level window of one of the processes to the front (spec:
+/// Bring window to front). A console window belongs to its shell or to its `conhost.exe`;
+/// a tab in Windows Terminal belongs to neither and is not found.
+///
+/// * `pids` - the shell and the processes below it.
+///
+/// Returns whether a window was found.
+pub fn bring_window_to_front(pids: &[u32]) -> bool {
+    let mut search = WindowSearch {
+        pids,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: the callback only reads and writes `search`, which lives until the call returns.
+    unsafe { EnumWindows(Some(match_window), &raw mut search as LPARAM) };
+    if search.found.is_null() {
+        return false;
+    }
+    let window = search.found;
+    // SAFETY: plain calls on a window handle found above; a window that closed in between
+    // makes them fail, which is harmless.
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+        if IsIconic(window) != 0 {
+            ShowWindow(window, SW_RESTORE);
+        }
+        SetForegroundWindow(window);
+    }
+    true
 }
 
 /// Ends a process that is not in one of PenDevo's jobs (Stop… for a dev server started from

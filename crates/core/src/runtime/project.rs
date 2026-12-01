@@ -19,10 +19,11 @@ use crate::platform::windows::CommandLine;
 use crate::ports::Port;
 use crate::power::Clock;
 use crate::process::state::{ServiceState, StateKind};
-use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
-use crate::project::{InstallStep, JsEngine, JsRuntime, PhpRuntime, Project, Runtime};
+use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus, TerminalRun};
+use crate::project::{InstallStep, JsEngine, JsRuntime, PhpRuntime, Project, RunIn, Runtime};
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, cmd_arguments, cmd_exe, write_heading};
+use crate::runtime::terminal::{WindowRun, pick_shell, window_arguments};
 use crate::runtime::{RunError, write_dns_preload};
 use crate::services::{Installed, ProjectFolders, slashed, write_php_project};
 use crate::settings::{Settings, WebServerKind};
@@ -138,7 +139,7 @@ impl ProjectRunner {
         };
         match &project.runtime {
             Runtime::Php(php) => runner.prepare_php(settings, php, &clock)?,
-            Runtime::Js(js) => runner.prepare_js(js, &clock)?,
+            Runtime::Js(js) => runner.prepare_js(settings, js, &clock)?,
         }
         runner.plan_installs()?;
         // Spec: "On every start a file over the limit is also rotated."
@@ -193,6 +194,7 @@ impl ProjectRunner {
             start_timeout: SERVER_START_TIMEOUT,
             auto_restart: true,
             graceful_stop: None,
+            terminal: None,
         };
         self.watched
             .push((cgi.log_file.clone(), WatchKind::CopyTruncate));
@@ -217,6 +219,7 @@ impl ProjectRunner {
                     start_timeout: SERVER_START_TIMEOUT,
                     auto_restart: false,
                     graceful_stop: None,
+                    terminal: None,
                 }
             }
             WebServerKind::Nginx => {
@@ -242,6 +245,7 @@ impl ProjectRunner {
                     start_timeout: SERVER_START_TIMEOUT,
                     auto_restart: false,
                     graceful_stop: None,
+                    terminal: None,
                 }
             }
         };
@@ -250,12 +254,17 @@ impl ProjectRunner {
             WebServerKind::Nginx => format!("nginx {}", php.web_server.version),
         };
         self.push_service(server_name, server, clock);
-        self.prepare_processes(php.backend_port, None, clock);
+        self.prepare_processes(settings, php.backend_port, None, clock)?;
         Ok(())
     }
 
     /// Builds the processes of a Node or Bun project.
-    fn prepare_js(&mut self, js: &JsRuntime, clock: &Arc<dyn Clock>) -> Result<(), RunError> {
+    fn prepare_js(
+        &mut self,
+        settings: &Settings,
+        js: &JsRuntime,
+        clock: &Arc<dyn Clock>,
+    ) -> Result<(), RunError> {
         if self.project.commands.processes.is_empty() {
             return Err(RunError::NotSetUp {
                 project: self.project.name.to_string(),
@@ -264,7 +273,7 @@ impl ProjectRunner {
         let project = self.project.clone();
         self.js_environment(js)?;
         let timeout = Duration::from_secs(u64::from(project.node.start_timeout_secs.max(1)));
-        self.prepare_processes(js.app_port, Some((js.app_port, timeout)), clock);
+        self.prepare_processes(settings, js.app_port, Some((js.app_port, timeout)), clock)?;
         Ok(())
     }
 
@@ -395,18 +404,28 @@ impl ProjectRunner {
         Ok(())
     }
 
-    /// Builds one service per long-running command.
+    /// Builds one service per long-running command. In the Terminal window mode each runs in
+    /// its own console window, without a log file and without automatic restarts.
     ///
+    /// * `settings` - the app settings, for the terminal shell.
     /// * `port` - the value of `{port}`.
     /// * `dev_server` - for Node and Bun: the port the first command must open, and how long
     ///   it may take.
     fn prepare_processes(
         &mut self,
+        settings: &Settings,
         port: Port,
         dev_server: Option<(Port, Duration)>,
         clock: &Arc<dyn Clock>,
-    ) {
+    ) -> Result<(), RunError> {
         let project = self.project.clone();
+        let in_window = project.behaviour.run_in == RunIn::TerminalWindow;
+        let shell = if in_window {
+            create_folder(&self.folders.run)?;
+            Some(pick_shell(settings.terminal).0)
+        } else {
+            None
+        };
         for (index, command) in project.commands.processes.iter().enumerate() {
             let is_dev_server = index == 0 && dev_server.is_some();
             let log_name = if is_dev_server {
@@ -421,7 +440,7 @@ impl ProjectRunner {
                 }
                 _ => (Vec::new(), None, SERVER_START_TIMEOUT),
             };
-            let spec = ServiceSpec {
+            let mut spec = ServiceSpec {
                 name: format!("{} ({})", command.name, project.name),
                 program: cmd_exe(),
                 command_line: cmd_arguments(&line),
@@ -433,11 +452,45 @@ impl ProjectRunner {
                 start_timeout,
                 auto_restart: command.auto_restart || project.behaviour.restart_on_crash,
                 graceful_stop: None,
+                terminal: None,
             };
-            self.watched
-                .push((spec.log_file.clone(), WatchKind::CopyTruncate));
+            match &shell {
+                Some(shell) => {
+                    let title = format!("PenDevo · {} · {}", project.name, command.name);
+                    let exit_file = self.folders.run.join(format!("{log_name}.exit"));
+                    let script_file = self.folders.run.join(format!("{log_name}-window.cmd"));
+                    let run = WindowRun {
+                        title: &title,
+                        line: &line,
+                        folder: &project.folder,
+                        exit_file: &exit_file,
+                        keep_open: project.behaviour.keep_window_open,
+                    };
+                    spec.command_line =
+                        window_arguments(shell, &run, &script_file).map_err(|source| {
+                            RunError::Io {
+                                action: "write",
+                                path: script_file.clone(),
+                                source,
+                            }
+                        })?;
+                    spec.program = shell.program.clone();
+                    spec.auto_restart = false;
+                    spec.terminal = Some(TerminalRun {
+                        exit_file,
+                        keep_open: project.behaviour.keep_window_open,
+                        title,
+                        shell: shell.label().to_owned(),
+                    });
+                }
+                None => {
+                    self.watched
+                        .push((spec.log_file.clone(), WatchKind::CopyTruncate));
+                }
+            }
             self.push_service(command.name.clone(), spec, clock);
         }
+        Ok(())
     }
 
     fn push_service(&mut self, name: String, spec: ServiceSpec, clock: &Arc<dyn Clock>) {

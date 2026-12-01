@@ -857,11 +857,13 @@ mod tests {
 
         core.write_activate(&name);
         let scripts = project::project_dir(core.paths.data(), &name);
+        // The app port is the first free one from 3000, so it depends on this machine.
+        let port = core.projects[index].project.backend_port();
         let ps1 = std::fs::read_to_string(scripts.join("activate.ps1")).unwrap();
-        assert!(ps1.contains("$env:PORT = '3000'"));
+        assert!(ps1.contains(&format!("$env:PORT = '{port}'")));
         assert!(ps1.contains("NPM_CONFIG_PREFIX"));
         let cmd = std::fs::read_to_string(scripts.join("activate.cmd")).unwrap();
-        assert!(cmd.contains("set \"PORT=3000\""));
+        assert!(cmd.contains(&format!("set \"PORT={port}\"")));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

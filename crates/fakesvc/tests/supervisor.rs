@@ -44,6 +44,7 @@ fn spec(folder: &Path, port: Port, flags: &[&str], auto_restart: bool) -> Servic
         start_timeout: Duration::from_secs(10),
         auto_restart,
         graceful_stop: None,
+        terminal: None,
     }
 }
 
