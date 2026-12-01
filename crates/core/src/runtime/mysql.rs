@@ -288,6 +288,7 @@ impl MysqlServer {
                 .instance_logs(&instance.name)
                 .join("mysqld-console.log"),
             ports: vec![instance.port],
+            ipv6_optional: false,
             ready_port: Some(instance.port),
             start_timeout: START_TIMEOUT,
             auto_restart: false,

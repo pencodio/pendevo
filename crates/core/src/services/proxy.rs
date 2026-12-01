@@ -1,4 +1,4 @@
-//! The Web proxy: one shared Nginx on 127.0.0.1:80 that sends each `<name>.localhost` to the
+//! The Web proxy: one shared Nginx on 127.0.0.1:80 (and [::1]:80 when free) that sends each `<name>.localhost` to the
 //! project's backend port (spec: "Web proxy and domains"). The config lives in `<data>\proxy`
 //! (`nginx.conf`, `sites\<project>.conf`, `html`), the logs in `<data>\logs\proxy` and the
 //! PID file and temporary files in `<data>\run\proxy`.
@@ -68,12 +68,14 @@ impl ProxyFolders {
 /// * `folders` - the proxy folders.
 /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
 /// * `port` - the proxy port (80 by default).
+/// * `ipv6` - also listen on [::1], for programs that try it before 127.0.0.1 (Node 18).
 ///
 /// Returns the file content.
 pub fn proxy_conf(
     folders: &ProxyFolders,
     nginx_dir: &Path,
     port: Port,
+    ipv6: bool,
 ) -> Result<String, ConfigError> {
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("sites_dir", slashed(&folders.sites()));
@@ -86,6 +88,7 @@ pub fn proxy_conf(
     );
     values.insert("temp_dir", slashed(&folders.temp()));
     values.insert("port", port.to_string());
+    values.insert("ipv6_listen", ipv6_listen(port, ipv6, " default_server"));
     values.insert("html_dir", slashed(&folders.html()));
     render("nginx-proxy.conf", MAIN_TEMPLATE, &values)
 }
@@ -95,18 +98,21 @@ pub fn proxy_conf(
 /// * `folders` - the proxy folders.
 /// * `project` - the project.
 /// * `port` - the proxy port.
+/// * `ipv6` - also listen on [::1].
 ///
 /// Returns the file content.
 pub fn site_conf(
     folders: &ProxyFolders,
     project: &Project,
     port: Port,
+    ipv6: bool,
 ) -> Result<String, ConfigError> {
     let mut names = vec![project.domain.clone()];
     names.extend(project.aliases.iter().cloned());
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", project.name.to_string());
     values.insert("port", port.to_string());
+    values.insert("ipv6_listen", ipv6_listen(port, ipv6, ""));
     values.insert("server_names", names.join(" "));
     values.insert("backend_port", project.backend_port().to_string());
     values.insert("read_timeout", project.proxy_read_timeout_secs.to_string());
@@ -131,21 +137,38 @@ pub struct ExtraRoute {
 /// * `folders` - the proxy folders.
 /// * `route` - the route.
 /// * `port` - the proxy port.
+/// * `ipv6` - also listen on [::1].
 ///
 /// Returns the file content.
 pub fn extra_route_conf(
     folders: &ProxyFolders,
     route: &ExtraRoute,
     port: Port,
+    ipv6: bool,
 ) -> Result<String, ConfigError> {
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", route.name.clone());
     values.insert("port", port.to_string());
+    values.insert("ipv6_listen", ipv6_listen(port, ipv6, ""));
     values.insert("server_names", route.domain.clone());
     values.insert("backend_port", route.backend_port.to_string());
     values.insert("read_timeout", "600".to_owned());
     values.insert("html_dir", slashed(&folders.html()));
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the `listen [::1]` line of a server block, or a comment when the proxy listens on
+/// 127.0.0.1 only.
+///
+/// * `port` - the proxy port.
+/// * `ipv6` - whether [::1] is used.
+/// * `flags` - added after the address, such as " default_server".
+fn ipv6_listen(port: Port, ipv6: bool, flags: &str) -> String {
+    if ipv6 {
+        format!("listen [::1]:{port}{flags};")
+    } else {
+        "# [::1] is not used: taken by another program or no IPv6.".to_owned()
+    }
 }
 
 /// The page the proxy shows for a stopped project (`error_page 502`).
@@ -158,6 +181,7 @@ const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta chars
 /// * `folders` - the proxy folders.
 /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
 /// * `port` - the proxy port.
+/// * `ipv6` - also listen on [::1].
 /// * `projects` - every project.
 /// * `extra` - PenDevo's own routes (Adminer while it runs).
 ///
@@ -166,6 +190,7 @@ pub fn write_proxy_files(
     folders: &ProxyFolders,
     nginx_dir: &Path,
     port: Port,
+    ipv6: bool,
     projects: &[Project],
     extra: &[ExtraRoute],
 ) -> Result<(), ConfigError> {
@@ -183,16 +208,19 @@ pub fn write_proxy_files(
             });
         }
     }
-    write_file(&folders.main_conf(), &proxy_conf(folders, nginx_dir, port)?)?;
+    write_file(
+        &folders.main_conf(),
+        &proxy_conf(folders, nginx_dir, port, ipv6)?,
+    )?;
     let mut wanted = Vec::new();
     for project in projects {
         let file = folders.site_file(project.name.as_str());
-        write_file(&file, &site_conf(folders, project, port)?)?;
+        write_file(&file, &site_conf(folders, project, port, ipv6)?)?;
         wanted.push(file);
     }
     for route in extra {
         let file = folders.site_file(&route.name);
-        write_file(&file, &extra_route_conf(folders, route, port)?)?;
+        write_file(&file, &extra_route_conf(folders, route, port, ipv6)?)?;
         wanted.push(file);
     }
     if let Ok(entries) = std::fs::read_dir(folders.sites()) {
@@ -267,7 +295,7 @@ mod tests {
         let nginx_dir = paths.bin().join("nginx").join("1.30.8");
         insta::assert_snapshot!(
             "proxy_nginx_conf",
-            proxy_conf(&folders, &nginx_dir, Port(80)).unwrap()
+            proxy_conf(&folders, &nginx_dir, Port(80), true).unwrap()
         );
     }
 
@@ -279,7 +307,7 @@ mod tests {
         php.aliases.push("www.joomla-demo.localhost".to_owned());
         insta::assert_snapshot!(
             "proxy_site_php",
-            site_conf(&folders, &php, Port(80)).unwrap()
+            site_conf(&folders, &php, Port(80), true).unwrap()
         );
 
         let mut node = php_project("shop-next", 1, 2);
@@ -291,7 +319,7 @@ mod tests {
         node.proxy_read_timeout_secs = 600;
         insta::assert_snapshot!(
             "proxy_site_node",
-            site_conf(&folders, &node, Port(8000)).unwrap()
+            site_conf(&folders, &node, Port(8000), false).unwrap()
         );
         assert_eq!(
             folders.site_file("shop-next"),
@@ -320,14 +348,22 @@ mod tests {
             domain: "adminer.localhost".to_owned(),
             backend_port: Port(49152),
         };
-        write_proxy_files(&folders, &paths.bin(), Port(80), &projects, &[adminer]).unwrap();
+        write_proxy_files(
+            &folders,
+            &paths.bin(),
+            Port(80),
+            true,
+            &projects,
+            &[adminer],
+        )
+        .unwrap();
         let route = std::fs::read_to_string(folders.site_file("adminer")).unwrap();
         assert!(route.contains("server_name adminer.localhost;"), "{route}");
         assert!(
             route.contains("proxy_pass http://127.0.0.1:49152;"),
             "{route}"
         );
-        write_proxy_files(&folders, &paths.bin(), Port(80), &projects, &[]).unwrap();
+        write_proxy_files(&folders, &paths.bin(), Port(80), true, &projects, &[]).unwrap();
         assert!(!folders.site_file("adminer").exists());
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());

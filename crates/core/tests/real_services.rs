@@ -215,6 +215,13 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
     assert!(page.text.contains("hello from real-nginx"), "{}", page.text);
     let page = http_get(proxy_port, "unknown.localhost", "/").unwrap();
     assert!(page.text.contains("PenDevo projects"), "{}", page.text);
+    // [::1] answers too, for programs that try it first (Node 18). Skipped without IPv6.
+    if std::net::TcpListener::bind("[::1]:0").is_ok() {
+        assert_eq!(proxy.take_ipv6_warning(), None);
+        let address = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, proxy_port.0));
+        let answer = ipv6_get(address, "real-nginx.localhost");
+        assert!(answer.contains("hello from real-nginx"), "{answer}");
+    }
 
     // A route change goes through the queue: test, then reload.
     let mut with_alias = apache_project.clone();
@@ -251,6 +258,21 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
     proxy.stop();
     for port in [18080, 18081, 19100, 19110, 18000] {
         assert!(ports::is_free(Port(port)), "port {port} is still in use");
+    }
+
+    // Another program on [::1] only: the proxy still starts, on 127.0.0.1, with a warning.
+    if let Ok(holder) = std::net::TcpListener::bind(("::1", proxy_port.0)) {
+        assert_eq!(
+            proxy.start(&projects).unwrap().state.kind(),
+            StateKind::Running
+        );
+        let warning = proxy.take_ipv6_warning().unwrap_or_default();
+        assert!(warning.contains("[::1]"), "{warning}");
+        let page = http_get(proxy_port, "unknown.localhost", "/").unwrap();
+        assert!(page.text.contains("PenDevo projects"), "{}", page.text);
+        proxy.stop();
+        drop(holder);
+        assert!(ports::is_free(proxy_port));
     }
 }
 
@@ -807,4 +829,22 @@ fn adminer_runs_on_php_and_through_the_proxy() {
     proxy.stop();
     service.stop().unwrap();
     assert!(ports::is_free(port) && ports::is_free(proxy_port));
+}
+
+/// Sends a plain GET for `/` to an address and returns the whole answer.
+///
+/// * `address` - where to connect, such as [::1]:18000.
+/// * `host` - the Host header.
+fn ipv6_get(address: std::net::SocketAddr, host: &str) -> String {
+    use std::io::{Read, Write};
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&address, Duration::from_secs(5)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let request = format!("GET / HTTP/1.0\r\nHost: {host}\r\n\r\n");
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    answer
 }

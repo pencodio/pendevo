@@ -41,6 +41,7 @@ fn service(shell: &Shell, folder: &Path, line: &str, keep_open: bool) -> Arc<Ser
         environment: Environment::from_system().to_list(),
         log_file: folder.join("app.log"),
         ports: Vec::new(),
+        ipv6_optional: false,
         ready_port: None,
         start_timeout: Duration::from_secs(10),
         auto_restart: false,

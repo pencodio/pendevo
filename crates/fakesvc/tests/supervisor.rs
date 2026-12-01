@@ -40,6 +40,7 @@ fn spec(folder: &Path, port: Port, flags: &[&str], auto_restart: bool) -> Servic
         environment: base_environment(&[]),
         log_file: folder.join("logs").join("fakesvc.log"),
         ports: vec![port],
+        ipv6_optional: false,
         ready_port: Some(port),
         start_timeout: Duration::from_secs(10),
         auto_restart,

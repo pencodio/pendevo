@@ -15,6 +15,7 @@
 use std::ffi::{OsStr, OsString, c_void};
 use std::io;
 use std::mem::size_of;
+use std::net::Ipv6Addr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
@@ -1052,6 +1053,35 @@ pub struct Listener {
 /// Returns the sockets, or the error of the IP Helper call.
 pub fn tcp_listeners() -> io::Result<Vec<Listener>> {
     let mut listeners = Vec::new();
+    for found in addressed_tcp_listeners()? {
+        listeners.push(found.listener);
+    }
+    Ok(listeners)
+}
+
+/// Which addresses a listening socket accepts connections on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListenAddress {
+    /// Any IPv4 address (127.0.0.1, 0.0.0.0 or a network card).
+    Ipv4,
+    /// [::1] only.
+    Ipv6Loopback,
+    /// Another IPv6 address, such as [::], which may also take IPv4 connections.
+    Ipv6Other,
+}
+
+/// A listening TCP socket with the kind of address it listens on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddressedListener {
+    pub listener: Listener,
+    pub address: ListenAddress,
+}
+
+/// Lists the listening TCP sockets like [`tcp_listeners`], with the kind of address of each.
+///
+/// Returns the sockets, or the error of the IP Helper call.
+pub fn addressed_tcp_listeners() -> io::Result<Vec<AddressedListener>> {
+    let mut listeners = Vec::new();
 
     let ipv4 = listener_table(AF_INET)?;
     let header = size_of::<u32>();
@@ -1067,9 +1097,12 @@ pub fn tcp_listeners() -> io::Result<Vec<Listener>> {
         )
     };
     for row in rows {
-        listeners.push(Listener {
-            port: port_from_network_order(row.dwLocalPort),
-            pid: row.dwOwningPid,
+        listeners.push(AddressedListener {
+            listener: Listener {
+                port: port_from_network_order(row.dwLocalPort),
+                pid: row.dwOwningPid,
+            },
+            address: ListenAddress::Ipv4,
         });
     }
 
@@ -1086,9 +1119,17 @@ pub fn tcp_listeners() -> io::Result<Vec<Listener>> {
             )
         };
         for row in rows {
-            listeners.push(Listener {
-                port: port_from_network_order(row.dwLocalPort),
-                pid: row.dwOwningPid,
+            let address = if row.ucLocalAddr == Ipv6Addr::LOCALHOST.octets() {
+                ListenAddress::Ipv6Loopback
+            } else {
+                ListenAddress::Ipv6Other
+            };
+            listeners.push(AddressedListener {
+                listener: Listener {
+                    port: port_from_network_order(row.dwLocalPort),
+                    pid: row.dwOwningPid,
+                },
+                address,
             });
         }
     }
@@ -1543,6 +1584,22 @@ mod tests {
         }
         drop(ipv4);
         assert!(!listening_tcp_ports().unwrap().contains(&ipv4_port));
+    }
+
+    #[test]
+    fn an_ipv6_loopback_listener_is_told_apart() {
+        // Machines without IPv6 cannot bind [::1]; nothing to check there.
+        let Ok(ipv6) = std::net::TcpListener::bind("[::1]:0") else {
+            return;
+        };
+        let port = ipv6.local_addr().unwrap().port();
+        let found = addressed_tcp_listeners().unwrap();
+        assert!(
+            found
+                .iter()
+                .any(|item| item.listener.port == port
+                    && item.address == ListenAddress::Ipv6Loopback)
+        );
     }
 
     #[test]

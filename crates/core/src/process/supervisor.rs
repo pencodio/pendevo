@@ -57,6 +57,9 @@ pub struct ServiceSpec {
     /// Every port the service listens on. Each must be free before a start, and a stop waits
     /// until all of them are free again.
     pub ports: Vec<Port>,
+    /// When set, a port that another program holds on [::1] only does not block a start or a
+    /// stop: the service listens on 127.0.0.1 alone then (the Web proxy).
+    pub ipv6_optional: bool,
     /// The port that must accept a connection before the service counts as Running. `None`
     /// for services without a port (a queue worker): they are Running once started.
     pub ready_port: Option<Port>,
@@ -402,7 +405,11 @@ impl Service {
             let _ = process.job.wait_until_empty(EXIT_WAIT);
         }
         // A port that stays busy is reported by the next start ("port N is in use").
-        let _ = ports::wait_until_free(&self.spec.ports, PORT_RELEASE_WAIT);
+        if self.spec.ipv6_optional {
+            let _ = ports::wait_until_free_on_ipv4(&self.spec.ports, PORT_RELEASE_WAIT);
+        } else {
+            let _ = ports::wait_until_free(&self.spec.ports, PORT_RELEASE_WAIT);
+        }
     }
 
     /// Checks the ports and spawns the process. The caller holds the lock.
@@ -412,7 +419,12 @@ impl Service {
     /// Returns the work that follows (waiting for the ready port), if any.
     fn spawn_locked(self: &Arc<Self>, inner: &mut Inner, generation: u64) -> Option<Work> {
         for port in &self.spec.ports {
-            if !ports::is_free(*port) {
+            let free = if self.spec.ipv6_optional {
+                ports::is_free_on_ipv4(*port)
+            } else {
+                ports::is_free(*port)
+            };
+            if !free {
                 let reason = CrashReason::PortBusy { port: *port };
                 return self.report(inner, Event::SpawnFailed { generation, reason });
             }

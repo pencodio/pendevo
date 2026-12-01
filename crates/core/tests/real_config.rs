@@ -259,6 +259,7 @@ fn the_servers_accept_the_generated_config() {
         &proxy,
         &installed.web_server_dir,
         Port(18000),
+        true,
         &[apache_project, nginx_project],
         &[],
     )

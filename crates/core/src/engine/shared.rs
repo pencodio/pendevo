@@ -332,6 +332,14 @@ impl Core {
                 NoticeLevel::Error,
                 format!("The Web proxy did not start. {message}"),
             );
+            return;
+        }
+        let warning = match &self.proxy.server {
+            Some(server) => server.take_ipv6_warning(),
+            None => None,
+        };
+        if let Some(text) = warning {
+            self.notify(NoticeLevel::Warning, text);
         }
     }
 

@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
 
-use crate::platform::windows::listening_tcp_ports;
+use crate::platform::windows::{ListenAddress, addressed_tcp_listeners, process_image_path};
 
 /// A TCP port on 127.0.0.1. A newtype, so a port can never be passed where a PID is expected.
 #[derive(
@@ -40,46 +40,102 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
 ///
 /// * `port` - the port to check.
 ///
-/// Returns `true` when both binds succeeded (the listeners are closed again at once) and
-/// nothing listens on the port on any address.
+/// Returns `true` when the port is free on 127.0.0.1 and not taken on [::1] (a machine
+/// without IPv6 counts as free there).
 pub fn is_free(port: Port) -> bool {
-    if !binds_on_loopback(port) {
-        return false;
-    }
-    match listening_tcp_ports() {
-        Ok(listening) => !listening.contains(&port.0),
-        // The table could not be read: ask whether anyone answers instead.
-        Err(_) => !answers_on_loopback(port),
-    }
+    is_free_on_ipv4(port) && ipv6_loopback(port) != Ipv6Loopback::Busy
 }
 
-/// Returns whether the port can be bound on 127.0.0.1, and on [::1] when the machine has IPv6.
-fn binds_on_loopback(port: Port) -> bool {
+/// Checks whether a port can be used on 127.0.0.1, whatever happens on [::1].
+///
+/// * `port` - the port to check.
+///
+/// Returns `true` when 127.0.0.1 can be bound and no other program listens on the port on
+/// an IPv4 address or on an IPv6 address other than [::1].
+pub fn is_free_on_ipv4(port: Port) -> bool {
     if TcpListener::bind(loopback(port)).is_err() {
         return false;
     }
-    // Without an IPv6 stack this bind fails for another reason; only "in use" and "access
-    // denied" (a reserved range) mean busy.
-    if let Err(error) = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port.0)))
-        && matches!(
-            error.kind(),
-            ErrorKind::AddrInUse | ErrorKind::PermissionDenied
-        )
-    {
-        return false;
+    match addressed_tcp_listeners() {
+        Ok(listeners) => {
+            for found in listeners {
+                if found.listener.port == port.0 && found.address != ListenAddress::Ipv6Loopback {
+                    return false;
+                }
+            }
+            true
+        }
+        // The table could not be read: ask whether anyone answers instead.
+        Err(_) => !answers_on(loopback(port)),
     }
-    true
 }
 
-/// Returns whether something accepts connections on the port on 127.0.0.1 or [::1].
-fn answers_on_loopback(port: Port) -> bool {
-    let answers_v4 = TcpStream::connect_timeout(&loopback(port), PROBE_TIMEOUT).is_ok();
-    let answers_v6 = TcpStream::connect_timeout(
-        &SocketAddr::from((Ipv6Addr::LOCALHOST, port.0)),
-        PROBE_TIMEOUT,
-    )
-    .is_ok();
-    answers_v4 || answers_v6
+/// The state of a port on [::1].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ipv6Loopback {
+    /// Nobody uses it: a server may listen there too.
+    Free,
+    /// Another program listens there, or Windows reserved the port.
+    Busy,
+    /// The machine has no IPv6.
+    Missing,
+}
+
+/// Checks a port on [::1].
+///
+/// * `port` - the port to check.
+///
+/// Returns whether [::1] is free, taken, or not there at all.
+pub fn ipv6_loopback(port: Port) -> Ipv6Loopback {
+    let address = SocketAddr::from((Ipv6Addr::LOCALHOST, port.0));
+    if let Err(error) = TcpListener::bind(address) {
+        // Without an IPv6 stack the bind fails for another reason; only "in use" and
+        // "access denied" (a reserved range) mean busy.
+        return match error.kind() {
+            ErrorKind::AddrInUse | ErrorKind::PermissionDenied => Ipv6Loopback::Busy,
+            _ => Ipv6Loopback::Missing,
+        };
+    }
+    match addressed_tcp_listeners() {
+        Ok(listeners) => {
+            for found in listeners {
+                if found.listener.port == port.0 && found.address == ListenAddress::Ipv6Loopback {
+                    return Ipv6Loopback::Busy;
+                }
+            }
+            Ipv6Loopback::Free
+        }
+        Err(_) if answers_on(address) => Ipv6Loopback::Busy,
+        Err(_) => Ipv6Loopback::Free,
+    }
+}
+
+/// Names the program that listens on a port on [::1], for messages.
+///
+/// * `port` - the port.
+///
+/// Returns the program's file name ("httpd.exe"), "Windows (HTTP.sys)" for the System
+/// process, or `None` when nobody listens there or the owner cannot be read.
+pub fn ipv6_loopback_owner(port: Port) -> Option<String> {
+    let listeners = addressed_tcp_listeners().ok()?;
+    let mut owner = None;
+    for found in listeners {
+        if found.listener.port == port.0 && found.address == ListenAddress::Ipv6Loopback {
+            owner = Some(found.listener.pid);
+        }
+    }
+    let pid = owner?;
+    // PID 4 is the System process: IIS and other HTTP.sys users show up as it.
+    if pid == 4 {
+        return Some("Windows (HTTP.sys)".to_owned());
+    }
+    let path = process_image_path(pid).ok()?;
+    Some(path.file_name()?.to_string_lossy().into_owned())
+}
+
+/// Returns whether something accepts connections on an address.
+fn answers_on(address: SocketAddr) -> bool {
+    TcpStream::connect_timeout(&address, PROBE_TIMEOUT).is_ok()
 }
 
 /// Checks whether something accepts TCP connections on a port.
@@ -100,10 +156,25 @@ pub fn accepts_connections(port: Port, timeout: Duration) -> bool {
 /// Returns `Ok(())` when all ports are free, or `Err(port)` with the first port that was
 /// still busy when the timeout passed.
 pub fn wait_until_free(ports: &[Port], timeout: Duration) -> Result<(), Port> {
+    wait_until(ports, timeout, is_free)
+}
+
+/// Waits until every port is free on 127.0.0.1, like [`wait_until_free`] but ignoring [::1].
+///
+/// * `ports` - the ports to wait for.
+/// * `timeout` - how long to wait in total.
+///
+/// Returns `Ok(())` when all ports are free, or `Err(port)` with the first busy port.
+pub fn wait_until_free_on_ipv4(ports: &[Port], timeout: Duration) -> Result<(), Port> {
+    wait_until(ports, timeout, is_free_on_ipv4)
+}
+
+/// Waits until `check` says every port is free.
+fn wait_until(ports: &[Port], timeout: Duration, check: fn(Port) -> bool) -> Result<(), Port> {
     let started = Instant::now();
     for port in ports {
         loop {
-            if is_free(*port) {
+            if check(*port) {
                 break;
             }
             if started.elapsed() >= timeout {
@@ -209,7 +280,11 @@ mod tests {
         };
         let port = Port(listener.local_addr().unwrap().port());
         assert!(!is_free(port));
-        assert!(answers_on_loopback(port));
+        assert!(is_free_on_ipv4(port));
+        assert_eq!(ipv6_loopback(port), Ipv6Loopback::Busy);
+        assert!(ipv6_loopback_owner(port).is_some());
+        drop(listener);
+        assert_eq!(ipv6_loopback(port), Ipv6Loopback::Free);
     }
 
     #[test]

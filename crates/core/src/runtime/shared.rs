@@ -85,6 +85,7 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
             .instance_logs(&instance.name)
             .join("redis-console.log"),
         ports: vec![instance.port],
+        ipv6_optional: false,
         ready_port: Some(instance.port),
         start_timeout: START_TIMEOUT,
         auto_restart: false,
@@ -160,6 +161,7 @@ pub fn mailpit_spec(
         environment: Environment::from_system().to_list(),
         log_file: logs.join("mailpit.log"),
         ports: vec![smtp, web],
+        ipv6_optional: false,
         ready_port: Some(web),
         start_timeout: START_TIMEOUT,
         auto_restart: false,
@@ -221,6 +223,7 @@ pub fn adminer_spec(
         environment: environment.to_list(),
         log_file: logs.join("server.log"),
         ports: vec![port],
+        ipv6_optional: false,
         ready_port: Some(port),
         start_timeout: START_TIMEOUT,
         auto_restart: false,

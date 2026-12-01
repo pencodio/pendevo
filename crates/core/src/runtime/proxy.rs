@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::paths::Paths;
-use crate::ports::Port;
+use crate::ports::{self, Ipv6Loopback, Port};
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
@@ -63,6 +63,10 @@ struct Shared {
     service: Arc<Service>,
     /// PenDevo's own routes (Adminer), written with every change.
     extra: Mutex<Vec<ExtraRoute>>,
+    /// Whether the proxy also listens on [::1]; decided at each start.
+    ipv6: Mutex<bool>,
+    /// Why the last start left out [::1], until the engine shows it.
+    ipv6_warning: Mutex<Option<String>>,
 }
 
 /// The Web proxy: one shared Nginx with a route per project.
@@ -105,6 +109,7 @@ impl ProxyServer {
             environment: environment.to_list(),
             log_file: folders.logs.join("console.log"),
             ports: vec![port],
+            ipv6_optional: true,
             ready_port: Some(port),
             start_timeout: START_TIMEOUT,
             // Spec: "It restarts automatically on crash (3 times per 60 s, like php-cgi)".
@@ -118,6 +123,8 @@ impl ProxyServer {
             port,
             service: Service::new(spec, clock),
             extra: Mutex::new(Vec::new()),
+            ipv6: Mutex::new(false),
+            ipv6_warning: Mutex::new(None),
         });
         let (sender, receiver) = mpsc::channel::<Change>();
         let worker = Arc::clone(&shared);
@@ -134,6 +141,7 @@ impl ProxyServer {
     ///
     /// Returns the status once Running, or why it did not start.
     pub fn start(&self, projects: &[Project]) -> Result<ServiceStatus, RunError> {
+        self.choose_ipv6();
         if let Err(message) = self.shared.apply(projects, false) {
             return Err(RunError::ServiceFailed {
                 service: "Web proxy".to_owned(),
@@ -143,6 +151,34 @@ impl ProxyServer {
             });
         }
         Ok(self.shared.service.start()?)
+    }
+
+    /// Decides whether the proxy listens on [::1] too, unless it already runs (then [::1]
+    /// is taken by the proxy itself and the last choice stays).
+    fn choose_ipv6(&self) {
+        let kind = self.shared.service.status().state.kind();
+        if kind != StateKind::Stopped && kind != StateKind::Crashed {
+            return;
+        }
+        let port = self.shared.port;
+        let state = ports::ipv6_loopback(port);
+        *lock(&self.shared.ipv6) = state == Ipv6Loopback::Free;
+        *lock(&self.shared.ipv6_warning) = if state == Ipv6Loopback::Busy {
+            let owner =
+                ports::ipv6_loopback_owner(port).unwrap_or_else(|| "another program".to_owned());
+            Some(format!(
+                "Port {port} on [::1] is used by {owner}, so the Web proxy listens on 127.0.0.1 \
+                 only. Programs that try [::1] first, such as Node 18, cannot open .localhost \
+                 domains until it is free and the proxy restarts."
+            ))
+        } else {
+            None
+        };
+    }
+
+    /// Returns why the last start left out [::1], once; `None` when it did not.
+    pub fn take_ipv6_warning(&self) -> Option<String> {
+        lock(&self.shared.ipv6_warning).take()
     }
 
     /// Stops the proxy. Projects stay reachable on their own ports.
@@ -217,8 +253,15 @@ impl Shared {
     fn apply(&self, projects: &[Project], reload: bool) -> Result<(), String> {
         let backup = read_config_files(&self.folders);
         let extra = lock(&self.extra).clone();
-        let written =
-            write_proxy_files(&self.folders, &self.nginx_dir, self.port, projects, &extra);
+        let ipv6 = *lock(&self.ipv6);
+        let written = write_proxy_files(
+            &self.folders,
+            &self.nginx_dir,
+            self.port,
+            ipv6,
+            projects,
+            &extra,
+        );
         if let Err(error) = written {
             restore_config_files(&self.folders, &backup);
             return Err(error.to_string());
