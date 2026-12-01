@@ -190,6 +190,7 @@ fn size(name: &str, text: &str) -> Result<String, String> {
 /// * `core` - for Save and the links.
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
+    let save_shortcut = state.save_shortcut;
     let mut form = state
         .settings
         .form
@@ -220,10 +221,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let can_save = changed && built.is_ok();
-            if ui
+            let clicked = ui
                 .add(PenButton::primary("Save").enabled(can_save))
-                .clicked()
-            {
+                .clicked();
+            if clicked || (save_shortcut && can_save) {
                 save = true;
             }
             if ui.add(PenButton::new("Reset").enabled(changed)).clicked() {

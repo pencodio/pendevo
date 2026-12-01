@@ -367,7 +367,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7d2 | Copy diagnostics and Check for updates | ✅ |
 | 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | ✅ |
 | 7.8a | Toasts, taskbar flash on errors, the "Stopping services" view, window persistence | ✅ |
-| 7.8b | Keyboard shortcuts (Ctrl+N, Ctrl+F, Ctrl+L, Esc, Ctrl+S) | |
+| 7.8b | Keyboard shortcuts (Ctrl+N, Ctrl+F, Ctrl+L, Esc, Ctrl+S) | ✅ |
 | 7.8c | Sleep and resume: pause start timeouts and health checks across sleep | |
 | 7.8d | The app log `pendevo.log` | |
 | 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | |
@@ -402,6 +402,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8b notes:
+  - `app.rs` reads the shortcuts once per frame before drawing. Ctrl+N (only when the Web proxy is installed, like the button), Ctrl+F (opens Projects and focuses the search) and Ctrl+L (Logs tab of the open project page) are ignored while a text field has focus or a dialog is open. Ctrl+S sets `UiState::save_shortcut` for the frame; the project page footer and the Settings page treat it as a click on Save when Save is enabled. Esc closes the Filter popup or the ··· menu, leaves egui popups and dialogs to close themselves, and otherwise goes back from a project page to Projects.
 - 7.8a notes:
   - Toasts have no design screen; they use the Sketchbook tokens (popup frame, a dot in the level colour, a Dismiss button) and sit in the lower right corner of the page, newest lowest, at most four at once. Info and success fade after 5 s, warnings after 8 s (hovering restarts the timer), errors stay until dismissed. Each notice id is shown once. A new error while the window is not in front flashes the taskbar button (`FlashWindowEx` with `FLASHW_TIMERNOFG`, in `platform`). The toasts have no action buttons (the spec's **View log** and **Restart** on a MySQL crash): `Notice` carries text only.
   - Closing the window cancels the close, sends `StopAllForExit` and replaces every page with the "Stopping services" card (spinner and what is still stopping); the window closes when `closing.done`. `main.rs` still waits after `run_native` returns, as a fallback.

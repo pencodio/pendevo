@@ -567,6 +567,7 @@ fn tab_hint(tab: ProjectTab, view: &ProjectView, changes: &[Change]) -> (String,
 /// * `core` - for sending the save.
 fn footer(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandle) {
     let theme = theme();
+    let save_shortcut = state.save_shortcut;
     let page = &mut state.project;
     let (Some(saved), Some(draft)) = (page.saved.clone(), page.draft.clone()) else {
         return;
@@ -605,8 +606,9 @@ fn footer(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandl
                 ui,
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let save = PenButton::primary(save_label).enabled(has_changes && !view.busy);
-                    if ui.add(save).clicked() {
+                    let can_save = has_changes && !view.busy;
+                    let save = PenButton::primary(save_label).enabled(can_save);
+                    if ui.add(save).clicked() || (save_shortcut && can_save) {
                         core.send(Command::SaveProject(Box::new(draft.clone())));
                     }
                     let cancel = PenButton::new("Cancel")

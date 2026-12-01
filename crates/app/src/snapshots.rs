@@ -220,3 +220,34 @@ fn toasts_of_every_level() {
 fn closing_stopping_services() {
     check("closing");
 }
+
+#[test]
+fn ctrl_l_opens_the_logs_tab_and_esc_goes_back() {
+    let mut harness = harness("1.3");
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::L);
+    harness.run_steps(2);
+    assert!(matches!(
+        harness.state().state.page,
+        crate::app::Page::Project(_, crate::app::ProjectTab::Logs)
+    ));
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.page, crate::app::Page::Projects);
+}
+
+#[test]
+fn ctrl_n_opens_new_project_and_esc_closes_it() {
+    let mut harness = harness("1.1");
+    harness.run_steps(2);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.run_steps(2);
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(crate::app::Dialog::NewProject)
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.dialog, None);
+    assert_eq!(harness.state().state.page, crate::app::Page::Projects);
+}

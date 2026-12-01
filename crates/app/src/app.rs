@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, CentralPanel, Frame, Margin, Panel};
+use eframe::egui::{self, CentralPanel, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::ProjectId;
@@ -18,6 +18,7 @@ use crate::ui::notifications::ToastState;
 use crate::ui::pages::databases::DatabasesState;
 use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
+use crate::ui::pages::projects::list::search_id;
 use crate::ui::pages::settings::SettingsState;
 use crate::ui::theme::theme;
 
@@ -129,6 +130,8 @@ pub struct UiState {
     pub toasts: ToastState,
     /// The window is closing: the "Stopping services" view replaces every page.
     pub closing: bool,
+    /// Ctrl+S was pressed this frame: the open settings tab saves, if it can.
+    pub save_shortcut: bool,
 }
 
 impl Default for UiState {
@@ -143,6 +146,7 @@ impl Default for UiState {
             settings: SettingsState::default(),
             toasts: ToastState::default(),
             closing: false,
+            save_shortcut: false,
         }
     }
 }
@@ -174,6 +178,59 @@ impl UiState {
 pub fn set_up_context(context: &egui::Context) {
     ui::fonts::install(context);
     theme().apply(context);
+}
+
+/// Reads the keyboard shortcuts once per frame (spec: UI rules 19). Ctrl+N, Ctrl+F and
+/// Ctrl+L are ignored while a text field has focus; Esc and Ctrl+S always work. Esc closes
+/// the open popup, leaves an open dialog to close itself, or goes back from a project page.
+///
+/// * `context` - the egui context.
+/// * `state` - the UI state to change.
+/// * `snapshot` - the core's latest snapshot.
+fn read_shortcuts(context: &egui::Context, state: &mut UiState, snapshot: &Snapshot) {
+    let typing = context.egui_wants_keyboard_input();
+    let save = KeyboardShortcut::new(Modifiers::COMMAND, Key::S);
+    state.save_shortcut = context.input_mut(|input| input.consume_shortcut(&save));
+    if !typing && state.dialog.is_none() {
+        let new_project = KeyboardShortcut::new(Modifiers::COMMAND, Key::N);
+        let search = KeyboardShortcut::new(Modifiers::COMMAND, Key::F);
+        let logs = KeyboardShortcut::new(Modifiers::COMMAND, Key::L);
+        if context.input_mut(|input| input.consume_shortcut(&new_project))
+            && snapshot.proxy.version.is_some()
+        {
+            close_popups(state);
+            state.dialog = Some(Dialog::NewProject);
+        }
+        if context.input_mut(|input| input.consume_shortcut(&search)) {
+            close_popups(state);
+            state.navigate(Page::Projects);
+            context.memory_mut(|memory| memory.request_focus(search_id()));
+        }
+        if context.input_mut(|input| input.consume_shortcut(&logs))
+            && let Page::Project(id, _) = &state.page
+        {
+            state.page = Page::Project(id.clone(), ProjectTab::Logs);
+        }
+    }
+    if state.dialog.is_some() || egui::Popup::is_any_open(context) {
+        return;
+    }
+    if !context.input(|input| input.key_pressed(Key::Escape)) {
+        return;
+    }
+    if state.projects.filter_open || state.projects.menu.is_some() {
+        close_popups(state);
+    } else if matches!(state.page, Page::Project(_, _)) {
+        state.navigate(Page::Projects);
+    }
+}
+
+/// Closes the popups the Projects page keeps open in its state.
+///
+/// * `state` - the UI state.
+fn close_popups(state: &mut UiState) {
+    state.projects.filter_open = false;
+    state.projects.menu = None;
 }
 
 /// The eframe app.
@@ -219,6 +276,7 @@ impl PenDevoApp {
             ui::closing::show(ui, snapshot);
             return;
         }
+        read_shortcuts(ui.ctx(), &mut self.state, snapshot);
         let theme = theme();
         let sidebar = Panel::left("nav")
             .exact_size(theme.sidebar_width)
