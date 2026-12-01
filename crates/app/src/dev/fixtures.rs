@@ -467,6 +467,13 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 "shop".to_owned(),
             ))
         }
+        "2.6r" => {
+            // Not a design screen: Root password, with Recover root.
+            let mut form = reset_password::Form::new(instance, None);
+            form.password = PASSWORD.to_owned();
+            state.dialogs.reset_password = Some(form);
+            Some(Dialog::RootPassword(instance.to_owned()))
+        }
         "2.7" => {
             let mut form = import_database::Form::new(instance, Some("shop"));
             form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();

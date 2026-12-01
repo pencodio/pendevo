@@ -21,11 +21,8 @@ pub struct Form {
     pub instance: String,
     /// The user, or `None` for root.
     pub user: Option<String>,
-    /// "Set my own password" instead of a generated one.
-    pub own: bool,
+    /// Starts as a generated password; New makes another, and the user can type over it.
     pub password: String,
-    /// The generated password, kept while the user tries "Set my own password".
-    generated: String,
 }
 
 impl Form {
@@ -34,13 +31,10 @@ impl Form {
     /// * `instance` - the instance.
     /// * `user` - the user, or `None` for root.
     pub fn new(instance: &str, user: Option<&str>) -> Form {
-        let generated = db_form::new_password();
         Form {
             instance: instance.to_owned(),
             user: user.map(str::to_owned),
-            own: false,
-            password: generated.clone(),
-            generated,
+            password: db_form::new_password(),
         }
     }
 
@@ -144,7 +138,7 @@ pub fn show(
     state.dialogs.reset_password = Some(form);
 }
 
-/// Draws the user line, the two choices, the password, the warning and the root box.
+/// Draws the user line, the password, the warning and, for root, the Recover root box.
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
@@ -167,43 +161,16 @@ fn body(ui: &mut Ui, form: &mut Form, instance_label: &str) -> bool {
         theme.ink,
     );
     ui.add_space(12.0);
-    let generate = db_form::choice_card(
-        ui,
-        !form.own,
-        true,
-        "Generate a new password",
-        &[(
-            "PenDevo makes a strong password and stores it encrypted.",
-            Part::Plain,
-        )],
-    );
-    if generate && form.own {
-        form.own = false;
-        form.password = form.generated.clone();
-    }
-    ui.add_space(10.0);
-    let own_text = if form.user.is_some() {
-        "Type it below."
-    } else {
-        "Type it below. Leave it empty for no password."
-    };
-    let own = db_form::choice_card(
-        ui,
-        form.own,
-        true,
-        "Set my own password",
-        &[(own_text, Part::Plain)],
-    );
-    if own && !form.own {
-        form.own = true;
-        form.password.clear();
-    }
-    ui.add_space(14.0);
     dialogs::label(ui, "New password");
     let width = ui.available_width();
-    if db_form::password_field(ui, "New password", &mut form.password, width) && !form.own {
-        form.generated = form.password.clone();
-    }
+    db_form::password_field(ui, "New password", &mut form.password, width);
+    ui.add_space(6.0);
+    let hint = if form.user.is_some() {
+        "PenDevo made a strong one and stores it encrypted. Type over it to use your own."
+    } else {
+        "PenDevo made a strong one and stores it encrypted. Type over it to use your own, or leave it empty for no password."
+    };
+    dialogs::paragraph(ui, &[(hint, Part::Plain)], 12.0, theme.muted, theme.muted);
     ui.add_space(14.0);
     pen::warn_box(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -222,6 +189,9 @@ fn body(ui: &mut Ui, form: &mut Form, instance_label: &str) -> bool {
             theme.warn_text,
         );
     });
+    if form.user.is_some() {
+        return false;
+    }
     ui.add_space(12.0);
     db_form::recover_root_box(ui)
 }
