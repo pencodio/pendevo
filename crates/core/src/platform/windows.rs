@@ -48,7 +48,7 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
@@ -613,6 +613,26 @@ pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
     }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     Ok(ProcessIdentity { created, program })
+}
+
+/// Returns whether a running process belongs to any Job Object (`IsProcessInJob`). Only
+/// reads. Used by Clean up orphans: PenDevo's services and terminals all run in a job.
+///
+/// * `pid` - the process.
+///
+/// Returns the answer, or the OS error (no such process, or access is denied).
+pub fn is_in_a_job(pid: u32) -> io::Result<bool> {
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    let mut result = 0;
+    // SAFETY: the handle is valid with QUERY_LIMITED_INFORMATION access, a null job means
+    // "any job", and the result pointer lives until the call returns.
+    let ok = unsafe { IsProcessInJob(process.raw(), std::ptr::null_mut(), &raw mut result) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(result != 0)
 }
 
 /// Opens a handle to a running process so its exit can be waited for.

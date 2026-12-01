@@ -326,6 +326,8 @@ struct Core {
     leftovers: Vec<crate::leftovers::Record>,
     /// `run\processes.json` must be written again even when no service changed.
     records_stale: bool,
+    /// What the last Clean up orphans search found.
+    orphans: Option<Vec<crate::api::Leftover>>,
 }
 
 impl Core {
@@ -411,6 +413,7 @@ impl Core {
             recorded: Vec::new(),
             leftovers: Vec::new(),
             records_stale: true,
+            orphans: None,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -537,6 +540,8 @@ impl Core {
             Command::ReattachLeftovers => self.reattach_leftovers(),
             Command::StopLeftovers => self.stop_leftovers(),
             Command::StopLeftoverProcess(pid) => self.stop_stray(pid),
+            Command::FindOrphans => self.find_orphans(),
+            Command::StopOrphans => self.stop_orphans(),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(false),
@@ -888,6 +893,7 @@ impl Core {
             closing: self.closing.clone(),
             clipboard: self.clipboard.clone(),
             leftovers: self.leftover_views(),
+            orphans: self.orphans.clone(),
         };
         match self.slot.write() {
             Ok(mut guard) => *guard = Arc::new(snapshot),

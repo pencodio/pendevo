@@ -17,6 +17,7 @@ pub mod install_component;
 pub mod leftovers;
 pub mod new_project;
 pub mod on_start;
+pub mod orphans;
 pub mod reset_password;
 pub mod service_log;
 pub mod stop_external;
@@ -120,6 +121,7 @@ pub fn show(
     match dialog {
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
         Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
+        Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
         Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
         Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),

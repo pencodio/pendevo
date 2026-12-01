@@ -10,7 +10,7 @@ use super::Core;
 use crate::api::{Leftover, NoticeAction, NoticeLevel};
 use crate::leftovers::{self, Owner, Record};
 use crate::platform::windows::{
-    ProcessEntry, process_identity, process_list, tcp_listeners, terminate_process,
+    ProcessEntry, is_in_a_job, process_identity, process_list, tcp_listeners, terminate_process,
 };
 use crate::project::ProjectId;
 use crate::runtime::external::tree_to_stop;
@@ -268,6 +268,58 @@ impl Core {
                 stray.pid
             ),
         );
+    }
+}
+
+impl Core {
+    /// Clean up orphans: lists every process running from `<data>\bin` that no job owns
+    /// and PenDevo does not supervise, for the dialog.
+    pub(super) fn find_orphans(&mut self) {
+        let processes = process_list().unwrap_or_default();
+        let supervised = self.supervised_pids(&processes);
+        let own = std::process::id();
+        let mut orphans = Vec::new();
+        for entry in &processes {
+            if entry.pid == own || entry.pid == 0 {
+                continue;
+            }
+            let Some(stray) = self.stray(entry.pid, &supervised) else {
+                continue;
+            };
+            // Terminals and their dev servers run in a job of their own.
+            if is_in_a_job(stray.pid).unwrap_or(true) {
+                continue;
+            }
+            orphans.push(Leftover {
+                label: entry.image.clone(),
+                pid: stray.pid,
+                program: stray.program,
+            });
+        }
+        orphans.sort_by(|first, second| first.label.cmp(&second.label));
+        self.orphans = Some(orphans);
+    }
+
+    /// Ends the orphans the dialog listed, with the processes below them, and looks again.
+    pub(super) fn stop_orphans(&mut self) {
+        let listed = self.orphans.take().unwrap_or_default();
+        let processes = process_list().unwrap_or_default();
+        let supervised = self.supervised_pids(&processes);
+        let mut stopped = 0;
+        for orphan in &listed {
+            // Only a process that is still the same stray is ended.
+            if let Some(stray) = self.stray(orphan.pid, &supervised)
+                && stray.program == orphan.program
+            {
+                end_tree(stray.pid);
+                stopped += 1;
+            }
+        }
+        self.notify(
+            NoticeLevel::Success,
+            format!("Stopped {stopped} orphan process(es)."),
+        );
+        self.find_orphans();
     }
 }
 

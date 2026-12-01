@@ -222,6 +222,11 @@ fn services_left_from_the_last_session() {
 }
 
 #[test]
+fn clean_up_orphans() {
+    check("orphans");
+}
+
+#[test]
 fn closing_stopping_services() {
     check("closing");
 }

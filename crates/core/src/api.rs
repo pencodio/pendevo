@@ -54,6 +54,8 @@ pub struct Snapshot {
     /// Services left running by the last session, waiting for Re-attach or Stop. Empty once
     /// the user chose.
     pub leftovers: Vec<Leftover>,
+    /// What the last Clean up orphans search found; `None` before the first search.
+    pub orphans: Option<Vec<Leftover>>,
 }
 
 /// A service process left running by the last PenDevo session.
@@ -765,6 +767,10 @@ pub enum Command {
     StopLeftovers,
     /// Stop a process from `<data>\bin` that PenDevo does not supervise (PID).
     StopLeftoverProcess(u32),
+    /// Clean up orphans: list every process from `<data>\bin` that no job owns.
+    FindOrphans,
+    /// End the orphans the last search listed.
+    StopOrphans,
 
     StartProxy,
     StopProxy,

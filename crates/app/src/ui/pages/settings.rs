@@ -12,7 +12,7 @@ use pendevo_core::catalog::{ComponentKind, compare_versions};
 use pendevo_core::ports::Port;
 use pendevo_core::settings::{Settings, TerminalChoice, Theme, WebServerKind};
 
-use crate::app::UiState;
+use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, PenButton};
@@ -248,6 +248,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         },
     );
     ui.add_space(14.0);
+    let mut orphans_clicked = false;
     ScrollArea::vertical()
         .id_salt("settings")
         .auto_shrink([false, false])
@@ -279,10 +280,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 padding,
                 &mut form,
                 database_instances,
-                |ui, form| network_and_logs(ui, form, snapshot, core),
+                |ui, form| network_and_logs(ui, form, snapshot, core, &mut orphans_clicked),
             );
             ui.add_space(24.0);
         });
+    if orphans_clicked {
+        state.dialog = Some(Dialog::Orphans);
+    }
     if save && let Ok(settings) = built {
         core.send(Command::SaveSettings(Box::new(settings)));
         state.settings.form = None;
@@ -808,13 +812,21 @@ fn database_instances(ui: &mut Ui, form: &mut Form) {
     );
 }
 
-/// Draws Network and logs, with the links to PenDevo's log, diagnostics and updates.
+/// Draws Network and logs, with the links to PenDevo's log, diagnostics, updates and Clean
+/// up orphans.
 ///
 /// * `ui` - the card.
 /// * `form` - the draft.
 /// * `snapshot` - the data folder.
 /// * `core` - for the links.
-fn network_and_logs(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
+/// * `orphans` - set when Clean up orphans was clicked; the caller opens the dialog.
+fn network_and_logs(
+    ui: &mut Ui,
+    form: &mut Form,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    orphans: &mut bool,
+) {
     let theme = theme();
     card_title(ui, "Network and logs");
     let (proxy, size) = (&mut form.download_proxy, &mut form.max_log_size);
@@ -876,6 +888,11 @@ fn network_and_logs(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Co
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Check for updates", 12.0).clicked() {
             core.send(Command::CheckForUpdates);
+        }
+        pen::text(ui, " · ", theme.body(12.0), theme.muted);
+        if pen::link(ui, "Clean up orphans", 12.0).clicked() {
+            core.send(Command::FindOrphans);
+            *orphans = true;
         }
     });
 }

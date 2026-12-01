@@ -126,6 +126,23 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
         }
+        "orphans" => {
+            components(&mut snapshot, now);
+            settings_page(&mut snapshot);
+            let bin = PathBuf::from(r"D:\PenDevo\data\bin");
+            snapshot.orphans = Some(vec![
+                Leftover {
+                    label: "node.exe".to_owned(),
+                    pid: 9012,
+                    program: bin.join(r"node\22.21.1\node.exe"),
+                },
+                Leftover {
+                    label: "php-cgi.exe".to_owned(),
+                    pid: 7344,
+                    program: bin.join(r"php\8.4.15\php-cgi.exe"),
+                },
+            ]);
+        }
         _ => {}
     }
     snapshot
@@ -1085,6 +1102,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "3.1" => state.navigate(Page::Services),
         "3.2" => state.navigate(Page::Components),
         "4.1" => state.navigate(Page::Settings),
+        "orphans" => {
+            state.navigate(Page::Settings);
+            state.dialog = Some(Dialog::Orphans);
+        }
         "3.3" => {
             state.navigate(Page::Components);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
@@ -1093,8 +1114,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Services);
             state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
         }
-        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
-        _ => {}
+        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),        _ => {}
     }
     if screen == "1.1f" {
         for name in ["joomla-demo", "shop-api"] {

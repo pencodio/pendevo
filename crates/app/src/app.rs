@@ -112,6 +112,8 @@ pub enum Dialog {
     InstallComponent(Option<ComponentKind>),
     /// Re-attach or Stop the services left running by the last session.
     Leftovers,
+    /// Settings → Clean up orphans.
+    Orphans,
 }
 
 /// What the user is looking at, kept for the session.
