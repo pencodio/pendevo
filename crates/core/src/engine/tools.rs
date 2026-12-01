@@ -108,7 +108,7 @@ impl Core {
                 return;
             };
             self.adminer.pending = Some(instance.to_owned());
-            self.install(ComponentKind::Adminer, &version);
+            self.install(ComponentKind::Adminer, &version, crate::builds::Arch::X64);
             return;
         };
         let Some(php_version) = newest(installed_versions(&bin, ComponentKind::Php)) else {

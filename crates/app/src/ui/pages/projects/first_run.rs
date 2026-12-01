@@ -359,6 +359,7 @@ fn send_install(core: &CoreHandle, release: &Release) {
     core.send(Command::Install {
         kind: release.kind,
         version: release.version.clone(),
+        arch: release.arch,
     });
     if release.kind == ComponentKind::Mysql {
         core.send(Command::AddInstance {
@@ -395,6 +396,7 @@ mod tests {
             sha256: None,
             sha256_source: None,
             sha1: None,
+            archived: false,
             arch: Default::default(),
             size: Some(1_000_000),
             archive: pendevo_core::catalog::ArchiveKind::Zip,

@@ -56,6 +56,7 @@ fn release(kind: ComponentKind, version: &str, archive: &Path) -> Release {
         sha256: Some(sha256_file(archive).unwrap()),
         sha256_source: None,
         sha1: None,
+        archived: false,
         arch: Default::default(),
         size: None,
         archive: ArchiveKind::Zip,

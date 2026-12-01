@@ -24,6 +24,26 @@ pub enum VcRuntime {
 }
 
 impl VcRuntime {
+    /// Every runtime, oldest first.
+    pub const ALL: [VcRuntime; 5] = [
+        VcRuntime::Vc2008,
+        VcRuntime::Vc2010,
+        VcRuntime::Vc2012,
+        VcRuntime::Vc2013,
+        VcRuntime::Vc2015To2022,
+    ];
+
+    /// Returns the name of the Microsoft download: "Visual C++ 2012 Redistributable".
+    pub fn redistributable(self) -> &'static str {
+        match self {
+            VcRuntime::Vc2008 => "Visual C++ 2008 Redistributable",
+            VcRuntime::Vc2010 => "Visual C++ 2010 Redistributable",
+            VcRuntime::Vc2012 => "Visual C++ 2012 Redistributable",
+            VcRuntime::Vc2013 => "Visual C++ 2013 Redistributable",
+            VcRuntime::Vc2015To2022 => "Visual C++ 2015–2022 Redistributable",
+        }
+    }
+
     /// Returns the name shown to the user: "VC++ 2012" or "VC++ 2015–2022".
     pub fn label(self) -> &'static str {
         match self {

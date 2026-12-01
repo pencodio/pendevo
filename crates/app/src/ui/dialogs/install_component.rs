@@ -1,26 +1,40 @@
-// 3.3: Install component.
+// 3.3, 3.3b: Install component.
 
-//! Install component (spec: 3.3): a tab per component, the versions from its official source
-//! with Installed, the build or End of life, "Install the CA bundle too" for PHP, and the
-//! progress of the download (verify, unzip, check).
+//! Install component (design updates C and D): a tab per component, a search box and "Show
+//! older versions" for the archives, the releases grouped by series with Installed, and the
+//! notes an old build needs before it is installed: a missing Visual C++ runtime, a SHA-1 or
+//! no published checksum, x86 limits and end of life. The footer names the folder it goes to.
 
-use eframe::egui::{self, CornerRadius, Margin, Rect, Sense, Ui, Vec2};
-use pendevo_core::api::{Command, CoreHandle, Snapshot, Task};
-use pendevo_core::catalog::{ComponentKind, Release};
+use eframe::egui::{
+    self, Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Pos2, Rect, ScrollArea,
+    Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+};
+use egui_phosphor::regular as icon;
+use pendevo_core::api::{Command, CoreHandle, OpenTarget, Snapshot, Task, TaskKind, TaskState};
+use pendevo_core::builds::names::guess_from_folder_name;
+use pendevo_core::builds::vcruntime::{DOWNLOAD_PAGE, VcRuntime, runtime_of_toolset};
+use pendevo_core::builds::{Arch, main_file_name, series};
+use pendevo_core::catalog::install::install_folder_name;
+use pendevo_core::catalog::{ComponentKind, Release, compare_versions, php_end_of_life_year};
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
-use crate::ui::pages::components::{self, VersionRow};
-use crate::ui::pen::{self, PenButton};
+use crate::ui::pages::components;
+use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 
 /// Width of the dialog and of its component list.
-const WIDTH: f32 = 760.0;
-const LIST_WIDTH: f32 = 170.0;
+const WIDTH: f32 = 780.0;
+const LIST_WIDTH: f32 = 140.0;
 
-/// Height of a version row and of a component tab.
-const ROW_HEIGHT: f32 = 38.0;
-const TAB_HEIGHT: f32 = 34.0;
+/// Height of a release row, a section title, a component tab and the list's top line.
+const ROW_HEIGHT: f32 = 32.0;
+const SECTION_HEIGHT: f32 = 25.0;
+const TAB_HEIGHT: f32 = 32.0;
+const HEAD_HEIGHT: f32 = 30.0;
+
+/// The tallest the release list grows before it scrolls.
+const LIST_MAX_HEIGHT: f32 = 230.0;
 
 /// The components offered, in the order of the tabs.
 const KINDS: [ComponentKind; 9] = [
@@ -39,10 +53,15 @@ const KINDS: [ComponentKind; 9] = [
 #[derive(Debug, Clone)]
 pub struct Form {
     pub kind: ComponentKind,
-    /// The picked version; the newest one not installed when none is.
-    pub version: Option<String>,
+    /// The picked release: its version and processor. The newest one not installed when none
+    /// is picked.
+    pub picked: Option<(String, Arch)>,
     /// Install the CA bundle with PHP.
     pub ca_bundle: bool,
+    /// The text of the search box.
+    pub search: String,
+    /// Also list the builds from the source's archives.
+    pub show_older: bool,
 }
 
 impl Form {
@@ -52,8 +71,10 @@ impl Form {
     pub fn new(kind: ComponentKind) -> Form {
         Form {
             kind,
-            version: None,
+            picked: None,
             ca_bundle: true,
+            search: String::new(),
+            show_older: false,
         }
     }
 }
@@ -77,25 +98,6 @@ fn source(kind: ComponentKind) -> &'static str {
     }
 }
 
-/// Returns the program checked after unpacking.
-///
-/// * `kind` - the component.
-fn checked_program(kind: ComponentKind) -> &'static str {
-    match kind {
-        ComponentKind::Php => "php-cgi.exe",
-        ComponentKind::Apache => "httpd.exe",
-        ComponentKind::Nginx => "nginx.exe",
-        ComponentKind::Mysql => "mysqld.exe",
-        ComponentKind::Redis => "redis-server.exe",
-        ComponentKind::Node => "node.exe",
-        ComponentKind::Bun => "bun.exe",
-        ComponentKind::Mailpit => "mailpit.exe",
-        ComponentKind::Composer => "composer.phar",
-        ComponentKind::CaBundle => "cacert.pem",
-        ComponentKind::Adminer => "adminer.php",
-    }
-}
-
 /// Returns the file a release downloads.
 ///
 /// * `release` - the release.
@@ -111,21 +113,108 @@ fn file_name(release: &Release) -> String {
         .to_owned()
 }
 
-/// Returns the version picked: the user's pick, else the newest one that is not installed and
-/// not end of life.
+/// Returns the Visual C++ runtime a release needs, read from the toolset in its file name
+/// ("VC11" needs VC++ 2012).
+///
+/// * `release` - the release.
+fn needed_runtime(release: &Release) -> Option<VcRuntime> {
+    let name = file_name(release);
+    let stem = name.strip_suffix(".zip").unwrap_or(&name);
+    let guess = guess_from_folder_name(release.kind, stem)?;
+    runtime_of_toolset(&guess.toolset?)
+}
+
+/// Returns the group a release is listed under: "PHP 8.5", "Node.js 24", "Bun".
+///
+/// * `release` - the release.
+fn group_title(release: &Release) -> String {
+    let name = release.kind.display_name();
+    match release.kind {
+        ComponentKind::Php
+        | ComponentKind::Apache
+        | ComponentKind::Nginx
+        | ComponentKind::Mysql
+        | ComponentKind::Redis => format!("{name} {}", series(&release.version)),
+        ComponentKind::Node => {
+            let major = release.version.split('.').next().unwrap_or_default();
+            format!("{name} {major}")
+        }
+        _ => name.to_owned(),
+    }
+}
+
+/// One release in the list.
+struct Row<'a> {
+    release: &'a Release,
+    /// A usable build of this version is in `bin`.
+    installed: bool,
+    /// The download running for it.
+    task: Option<&'a Task>,
+}
+
+/// Returns the releases of the form's component that the switch and the search let through,
+/// newest first, and how many releases the component has in all.
+///
+/// * `snapshot` - the catalog, the builds and the tasks.
+/// * `form` - the tab, the search and the switch.
+fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
+    let components = &snapshot.components;
+    let all: Vec<&Release> = components
+        .catalog
+        .iter()
+        .filter(|release| release.kind == form.kind)
+        .collect();
+    let words: Vec<String> = form
+        .search
+        .to_lowercase()
+        .split_whitespace()
+        .map(|word| word.to_owned())
+        .collect();
+    let usable = components.usable_builds(form.kind);
+    let mut list: Vec<Row<'a>> = Vec::new();
+    for release in &all {
+        if release.archived && !form.show_older {
+            continue;
+        }
+        let haystack = format!(
+            "{} {} {}",
+            release.version,
+            release.build,
+            release.arch.label()
+        )
+        .to_lowercase();
+        if !words.iter().all(|word| haystack.contains(word.as_str())) {
+            continue;
+        }
+        list.push(Row {
+            release,
+            installed: usable.iter().any(|build| build.version == release.version),
+            task: components::install_task(snapshot, release.kind, &release.version),
+        });
+    }
+    list.sort_by(|first, second| {
+        compare_versions(&second.release.version, &first.release.version)
+            .then_with(|| first.release.archived.cmp(&second.release.archived))
+    });
+    (list, all.len())
+}
+
+/// Returns the row picked: the user's pick, else the newest release that is not installed
+/// and not end of life.
 ///
 /// * `form` - the form.
-/// * `rows` - the component's versions.
-fn picked(form: &Form, rows: &[VersionRow<'_>]) -> Option<String> {
-    if let Some(version) = &form.version
-        && rows.iter().any(|row| &row.version == version)
+/// * `rows` - the listed releases.
+fn picked<'a, 'b>(form: &Form, rows: &'b [Row<'a>]) -> Option<&'b Row<'a>> {
+    if let Some((version, arch)) = &form.picked
+        && let Some(row) = rows
+            .iter()
+            .find(|row| &row.release.version == version && row.release.arch == *arch)
     {
-        return Some(version.clone());
+        return Some(row);
     }
     rows.iter()
-        .find(|row| !row.installed && !row.release.is_some_and(|release| release.end_of_life))
+        .find(|row| !row.installed && !row.release.end_of_life && !row.release.archived)
         .or_else(|| rows.iter().find(|row| !row.installed))
-        .map(|row| row.version.clone())
 }
 
 /// Returns the newest CA bundle in the catalog, when none is installed.
@@ -140,9 +229,11 @@ fn missing_ca_bundle(snapshot: &Snapshot) -> Option<String> {
     if installed {
         return None;
     }
-    components::versions(snapshot, ComponentKind::CaBundle)
+    snapshot
+        .components
+        .releases(ComponentKind::CaBundle)
         .first()
-        .map(|row| row.version.clone())
+        .map(|release| release.version.clone())
 }
 
 /// Draws Install component.
@@ -166,20 +257,18 @@ pub fn show(
         .install_component
         .take()
         .unwrap_or_else(|| Form::new(kind.unwrap_or(ComponentKind::Php)));
-    let rows = components::versions(snapshot, form.kind);
-    let version = picked(&form, &rows);
-    let row = version
-        .as_ref()
-        .and_then(|version| rows.iter().find(|row| &row.version == version));
-    let task = row.and_then(|row| row.task);
-    let can_install = row.is_some_and(|row| !row.installed && row.task.is_none());
+    let (list, total) = rows(snapshot, &form);
+    let chosen = picked(&form, &list).map(|row| (row.release, row.installed, row.task));
+    let can_install = chosen.is_some_and(|(_, installed, task)| !installed && task.is_none());
     let ca_bundle = if form.kind == ComponentKind::Php {
         missing_ca_bundle(snapshot)
     } else {
         None
     };
-    let button = match &version {
-        Some(version) => format!("Install {} {}", form.kind.display_name(), version),
+    let button = match chosen {
+        Some((release, _, _)) => {
+            format!("Install {} {}", form.kind.display_name(), release.version)
+        }
         None => "Install".to_owned(),
     };
     let mut install = false;
@@ -202,23 +291,28 @@ pub fn show(
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let width = ui.available_width();
                     ui.set_width(width);
-                    version_list(ui, snapshot, form, &rows, version.as_deref());
+                    search_line(ui, form);
+                    ui.add_space(10.0);
+                    release_list(ui, snapshot, form, &list, total, chosen.map(|row| row.0));
+                    if let Some((release, _, task)) = chosen {
+                        notes(ui, snapshot, core, release);
+                        if let Some(task) = task {
+                            ui.add_space(10.0);
+                            progress(ui, task, release);
+                        }
+                    }
                     if ca_bundle.is_some() {
-                        ui.add_space(12.0);
+                        ui.add_space(10.0);
                         pen::checkbox(
                             ui,
                             &mut form.ca_bundle,
                             egui::RichText::new(
                                 "Install the CA bundle too, so cURL and HTTPS work",
                             )
-                            .font(theme().body(13.0))
+                            .font(theme().body(12.0))
                             .color(theme().ink),
                             true,
                         );
-                    }
-                    if let (Some(task), Some(row)) = (task, row) {
-                        ui.add_space(12.0);
-                        progress(ui, task, row);
                     }
                 });
             });
@@ -233,12 +327,18 @@ pub fn show(
             if ui.add(PenButton::new("Cancel")).clicked() {
                 cancel = true;
             }
+            if let Some((release, _, _)) = chosen {
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    goes_to(ui, release);
+                });
+            }
         },
     );
-    if install && let Some(version) = &version {
+    if install && let Some((release, _, _)) = chosen {
         core.send(Command::Install {
-            kind: form.kind,
-            version: version.clone(),
+            kind: release.kind,
+            version: release.version.clone(),
+            arch: release.arch,
         });
         if form.ca_bundle
             && let Some(ca_version) = &ca_bundle
@@ -246,9 +346,10 @@ pub fn show(
             core.send(Command::Install {
                 kind: ComponentKind::CaBundle,
                 version: ca_version.clone(),
+                arch: Arch::X64,
             });
         }
-        form.version = Some(version.clone());
+        form.picked = Some((release.version.clone(), release.arch));
     }
     // Closing the dialog does not stop a download: it goes on, with its progress and Cancel
     // on the Components page.
@@ -257,6 +358,27 @@ pub fn show(
         return;
     }
     state.dialogs.install_component = Some(form);
+}
+
+/// Draws "Goes to bin\php\<folder>; no project changes." in the footer.
+///
+/// * `ui` - the footer, left of the buttons.
+/// * `release` - the picked release.
+fn goes_to(ui: &mut Ui, release: &Release) {
+    let theme = theme();
+    let folder = format!(
+        "bin\\{}\\{}",
+        release.kind.folder_name(),
+        install_folder_name(release)
+    );
+    pen::spans(
+        ui,
+        &[
+            ("Goes to ", theme.body(12.0), theme.muted),
+            (&folder, theme.mono(12.0), theme.muted),
+            ("; no project changes.", theme.body(12.0), theme.muted),
+        ],
+    );
 }
 
 /// Draws the component tabs on the left.
@@ -273,10 +395,10 @@ fn tab_list(ui: &mut Ui, form: &mut Form) {
         let response = response.accessible_name(kind.display_name());
         if selected {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme.radius_control), theme.chip);
+                .rect_filled(rect, CornerRadius::same(6), theme.chip);
         } else if response.hovered() {
             ui.painter()
-                .rect_filled(rect, CornerRadius::same(theme.radius_control), theme.subtle);
+                .rect_filled(rect, CornerRadius::same(6), theme.subtle);
         }
         let font = if selected {
             theme.bold(13.0)
@@ -284,186 +406,591 @@ fn tab_list(ui: &mut Ui, form: &mut Form) {
             theme.body(13.0)
         };
         ui.painter().text(
-            egui::pos2(rect.left() + 10.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+            Pos2::new(rect.left() + 10.0, rect.center().y),
+            Align2::LEFT_CENTER,
             kind.display_name(),
             font,
             theme.ink,
         );
         if response.clicked() && !selected {
             form.kind = kind;
-            form.version = None;
+            form.picked = None;
         }
     }
 }
 
-/// Draws the box with the source line and a row per version.
+/// Draws the search box and the "Show older versions" switch.
+///
+/// * `ui` - the right column.
+/// * `form` - the search text and the switch.
+fn search_line(ui: &mut Ui, form: &mut Form) {
+    let theme = theme();
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    let label = "Show older versions";
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme.body(12.0), theme.ink);
+    let switch_width = 30.0 + 8.0 + label_galley.size().x;
+    let switch_rect =
+        Rect::from_min_max(Pos2::new(rect.right() - switch_width, rect.top()), rect.max);
+    let response = ui
+        .interact(
+            switch_rect,
+            egui::Id::unique("install-show-older"),
+            Sense::click(),
+        )
+        .accessible_name(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        form.show_older = !form.show_older;
+        form.picked = None;
+    }
+    let track = Rect::from_min_size(
+        Pos2::new(switch_rect.left(), rect.center().y - 8.5),
+        Vec2::new(30.0, 17.0),
+    );
+    let track_color = if form.show_older {
+        theme.primary
+    } else {
+        theme.control
+    };
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(9), track_color);
+    let knob_x = if form.show_older {
+        track.right() - 8.5
+    } else {
+        track.left() + 8.5
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, track.center().y), 6.5, theme.surface);
+    ui.painter().galley(
+        Pos2::new(
+            track.right() + 8.0,
+            rect.center().y - label_galley.size().y / 2.0,
+        ),
+        label_galley,
+        theme.ink,
+    );
+    let box_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new(switch_rect.left() - 10.0, rect.bottom()),
+    );
+    ui.painter().rect(
+        box_rect,
+        CornerRadius::same(theme.radius_control),
+        theme.surface,
+        Stroke::new(theme.stroke_control, theme.control),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        Pos2::new(box_rect.left() + 17.0, box_rect.center().y),
+        Align2::CENTER_CENTER,
+        icon::MAGNIFYING_GLASS,
+        theme.body(14.0),
+        theme.muted,
+    );
+    let field_rect = Rect::from_min_max(
+        Pos2::new(box_rect.left() + 30.0, box_rect.top() + 1.0),
+        Pos2::new(box_rect.right() - 8.0, box_rect.bottom() - 1.0),
+    );
+    let mut field = ui.new_child(
+        UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let before = form.search.clone();
+    field
+        .add(
+            egui::TextEdit::singleline(&mut form.search)
+                .frame(egui::Frame::NONE)
+                .hint_text(egui::RichText::new("Find a version").color(theme.muted))
+                .font(theme.mono(12.0))
+                .text_color(theme.ink)
+                .margin(Margin::ZERO)
+                .align(Align2::LEFT_CENTER)
+                .min_size(field_rect.size())
+                .desired_width(field_rect.width()),
+        )
+        .accessible_name("Find a version");
+    if form.search != before {
+        form.picked = None;
+    }
+}
+
+/// Draws the box with the source line, a title per series and a row per release.
 ///
 /// * `ui` - the right column.
 /// * `snapshot` - for when the lists were checked.
-/// * `form` - the form; a click picks a version.
-/// * `rows` - the versions.
-/// * `picked` - the picked version.
-fn version_list(
+/// * `form` - the form; a click picks a release.
+/// * `list` - the listed releases.
+/// * `total` - how many releases the component has in all.
+/// * `chosen` - the picked release.
+fn release_list(
     ui: &mut Ui,
     snapshot: &Snapshot,
     form: &mut Form,
-    rows: &[VersionRow<'_>],
-    picked: Option<&str>,
+    list: &[Row<'_>],
+    total: usize,
+    chosen: Option<&Release>,
 ) {
     let theme = theme();
     let width = ui.available_width();
-    egui::Frame::new()
-        .stroke(theme.line_stroke())
-        .corner_radius(CornerRadius::same(theme.radius_card))
-        .show(ui, |ui| {
+    let only_archives = !list.is_empty() && list.iter().all(|row| row.release.archived);
+    let mut head_text = if only_archives {
+        format!("{} archives", source(form.kind))
+    } else if form.show_older {
+        format!(
+            "{}, releases and archives · checked {}",
+            source(form.kind),
+            components::checked_text(snapshot.components.checked_at)
+        )
+    } else {
+        format!(
+            "{} · checked {}",
+            source(form.kind),
+            components::checked_text(snapshot.components.checked_at)
+        )
+    };
+    if !form.search.trim().is_empty() {
+        head_text.push_str(&format!(
+            " · {} of {total} builds match “{}”",
+            list.len(),
+            form.search.trim()
+        ));
+    }
+    let list_height = list_height(list).min(LIST_MAX_HEIGHT);
+    let (outer, _) =
+        ui.allocate_exact_size(Vec2::new(width, HEAD_HEIGHT + list_height), Sense::hover());
+    let corner = 8;
+    let head = Rect::from_min_size(outer.min, Vec2::new(width, HEAD_HEIGHT));
+    ui.painter().rect_filled(
+        head,
+        CornerRadius {
+            nw: corner,
+            ne: corner,
+            sw: 0,
+            se: 0,
+        },
+        theme.subtle,
+    );
+    let head_galley = one_line(ui, &head_text, theme.body(12.0), theme.muted, width - 24.0);
+    ui.painter().galley(
+        Pos2::new(
+            head.left() + 12.0,
+            head.center().y - head_galley.size().y / 2.0,
+        ),
+        head_galley,
+        theme.muted,
+    );
+    let list_rect = Rect::from_min_max(Pos2::new(outer.left(), head.bottom()), outer.max);
+    let mut inner = ui.new_child(
+        UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    ScrollArea::vertical()
+        .id_salt("install-releases")
+        .max_height(list_height)
+        .auto_shrink([false, false])
+        .show(&mut inner, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            ui.set_width(width - 2.0);
-            let (head, _) = ui.allocate_exact_size(Vec2::new(width - 2.0, 33.0), Sense::hover());
-            let corner = theme.radius_card;
-            ui.painter().rect_filled(
-                head,
-                CornerRadius {
-                    nw: corner,
-                    ne: corner,
-                    sw: 0,
-                    se: 0,
-                },
-                theme.subtle,
-            );
-            ui.painter().text(
-                egui::pos2(head.left() + 12.0, head.center().y),
-                egui::Align2::LEFT_CENTER,
-                format!(
-                    "Versions from {} · checked {}",
-                    source(form.kind),
-                    components::checked_text(snapshot.components.checked_at)
-                ),
-                theme.body(12.0),
-                theme.muted,
-            );
-            if rows.is_empty() {
+            if list.is_empty() {
                 let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(width - 2.0, ROW_HEIGHT), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+                top_line(ui, rect);
+                let text = if form.search.trim().is_empty() {
+                    "No versions listed. Press Check for new versions on the Components page."
+                } else {
+                    "No build matches. Turn on Show older versions to search the archives."
+                };
                 ui.painter().text(
-                    egui::pos2(rect.left() + 12.0, rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    "No versions listed. Check for new versions on the Components page.",
-                    theme.body(13.0),
+                    Pos2::new(rect.left() + 12.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    theme.body(12.0),
                     theme.muted,
                 );
             }
-            for row in rows {
-                if version_row(ui, form.kind, row, picked == Some(row.version.as_str())) {
-                    form.version = Some(row.version.clone());
+            let mut last_group = String::new();
+            for row in list {
+                let group = group_title(row.release);
+                if group != last_group {
+                    section(ui, row.release, &group);
+                    last_group = group;
                 }
+                let selected = chosen.is_some_and(|release| std::ptr::eq(release, row.release));
+                if release_row(ui, row, list, selected) {
+                    form.picked = Some((row.release.version.clone(), row.release.arch));
+                }
+            }
+        });
+    ui.painter().rect_stroke(
+        outer,
+        CornerRadius::same(corner),
+        theme.line_stroke(),
+        StrokeKind::Inside,
+    );
+}
+
+/// Returns the height of the listed rows and their section titles.
+///
+/// * `list` - the listed releases.
+fn list_height(list: &[Row<'_>]) -> f32 {
+    if list.is_empty() {
+        return ROW_HEIGHT;
+    }
+    let mut height = 0.0;
+    let mut last_group = String::new();
+    for row in list {
+        let group = group_title(row.release);
+        if group != last_group {
+            height += SECTION_HEIGHT;
+            last_group = group;
+        }
+        height += ROW_HEIGHT;
+    }
+    height
+}
+
+/// Lays out one line of text, cut with "…" when it does not fit.
+///
+/// * `ui` - for the fonts.
+/// * `text` - the text.
+/// * `font` - its font.
+/// * `color` - its colour.
+/// * `max_width` - the space.
+fn one_line(
+    ui: &Ui,
+    text: &str,
+    font: FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
+/// Draws the divider above a row.
+///
+/// * `ui` - the list.
+/// * `rect` - the row.
+fn top_line(ui: &Ui, rect: Rect) {
+    let theme = theme();
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(theme.stroke_line, theme.divider),
+    );
+}
+
+/// Draws a series title: "PHP 8.5", "PHP 5.6 · end of life since 2018".
+///
+/// * `ui` - the list.
+/// * `release` - the first release of the series.
+/// * `title` - the group title.
+fn section(ui: &mut Ui, release: &Release, title: &str) {
+    let theme = theme();
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, SECTION_HEIGHT), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::ZERO, theme.paper);
+    top_line(ui, rect);
+    let mut text = title.to_owned();
+    if release.kind == ComponentKind::Php
+        && let Some(year) = php_end_of_life_year(&series(&release.version))
+    {
+        text.push_str(&format!(" · end of life since {year}"));
+    }
+    let mut job = egui::text::LayoutJob::default();
+    let mut format = egui::TextFormat::simple(theme.bold(11.0), theme.muted);
+    format.extra_letter_spacing = 0.44;
+    job.append(&text, 0.0, format);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        theme.muted,
+    );
+}
+
+/// Returns the grey note at the right of a release: its own note, "current release" for the
+/// newest one of a series, or "archives".
+///
+/// * `row` - the release.
+/// * `list` - every listed release, to find the newest of the series.
+fn note(row: &Row<'_>, list: &[Row<'_>]) -> String {
+    if let Some(note) = &row.release.note {
+        return note.clone();
+    }
+    if row.release.archived {
+        // "archives" only tells archived builds apart when releases are listed with them.
+        let mixed = list.iter().any(|other| !other.release.archived);
+        return if mixed {
+            "archives".to_owned()
+        } else {
+            String::new()
+        };
+    }
+    let group = group_title(row.release);
+    let newest = list
+        .iter()
+        .find(|other| !other.release.archived && group_title(other.release) == group);
+    if newest.is_some_and(|newest| std::ptr::eq(newest.release, row.release)) {
+        "current release".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Draws one release: a radio button, the version, the build, the note and Installed.
+///
+/// * `ui` - the list.
+/// * `row` - the release.
+/// * `list` - every listed release, for the note.
+/// * `selected` - whether it is picked.
+///
+/// Returns whether it was clicked.
+fn release_row(ui: &mut Ui, row: &Row<'_>, list: &[Row<'_>], selected: bool) -> bool {
+    let theme = theme();
+    let release = row.release;
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
+    let name = format!(
+        "{} {} {}",
+        release.kind.display_name(),
+        release.version,
+        release.build
+    );
+    let response = response.accessible_name(name.trim());
+    if selected {
+        ui.painter()
+            .rect_filled(rect, CornerRadius::ZERO, theme.primary_tint);
+    }
+    top_line(ui, rect);
+    let painter = ui.painter();
+    let center = Pos2::new(rect.left() + 19.0, rect.center().y);
+    if row.installed {
+        painter.circle(center, 6.0, theme.chip, Stroke::new(1.0, theme.line));
+    } else if selected {
+        painter.circle(center, 6.0, theme.surface, Stroke::new(1.0, theme.primary));
+        painter.circle_filled(center, 3.5, theme.primary);
+    } else {
+        painter.circle(center, 6.0, theme.surface, Stroke::new(1.0, theme.ink2));
+    }
+    let version_left = rect.left() + 35.0;
+    painter.text(
+        Pos2::new(version_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        &release.version,
+        theme.mono(12.0),
+        if row.installed { theme.ink2 } else { theme.ink },
+    );
+    let mut right = rect.right() - 12.0;
+    if row.installed {
+        let galley = painter.layout_no_wrap("Installed".to_owned(), theme.body(12.0), theme.ok);
+        let chip = Rect::from_min_max(
+            Pos2::new(right - galley.size().x - 16.0, rect.center().y - 11.0),
+            Pos2::new(right, rect.center().y + 11.0),
+        );
+        painter.rect_filled(chip, CornerRadius::same(theme.radius_chip), theme.ok_tint);
+        painter.galley(
+            Pos2::new(chip.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+            galley,
+            theme.ok,
+        );
+        right = chip.left() - 10.0;
+    }
+    let note = note(row, list);
+    if !note.is_empty() {
+        let note_rect = painter.text(
+            Pos2::new(right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            note,
+            theme.body(12.0),
+            theme.muted,
+        );
+        right = note_rect.left() - 10.0;
+    }
+    let build_left = version_left + 70.0;
+    let build = one_line(
+        ui,
+        &release.build,
+        theme.body(12.0),
+        theme.ink,
+        right - build_left,
+    );
+    ui.painter().galley(
+        Pos2::new(build_left, rect.center().y - build.size().y / 2.0),
+        build,
+        theme.ink,
+    );
+    !row.installed && response.clicked()
+}
+
+/// Draws what to check before installing the picked release: the old build box (missing
+/// Visual C++ runtime, SHA-1, x86, end of life) or the checksum note.
+///
+/// * `ui` - the right column.
+/// * `snapshot` - the runtimes found in Windows.
+/// * `core` - for Open Microsoft download page.
+/// * `release` - the picked release.
+fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release) {
+    let theme = theme();
+    let runtime = needed_runtime(release);
+    let missing = runtime.filter(|runtime| {
+        !snapshot
+            .components
+            .vc_runtimes
+            .contains(&(*runtime, release.arch))
+    });
+    let end_of_life = if release.kind == ComponentKind::Php {
+        php_end_of_life_year(&series(&release.version))
+    } else {
+        None
+    };
+    let x86 = release.arch == Arch::X86;
+    let program = if release.kind == ComponentKind::Php {
+        "php -n -v".to_owned()
+    } else {
+        main_file_name(release.kind).to_owned()
+    };
+    let checksum: Option<Vec<(String, Part)>> = if release.sha256.is_some() {
+        None
+    } else if release.sha1.is_some() {
+        Some(vec![
+            ("Only SHA-1 is published (".to_owned(), Part::Plain),
+            ("sha1sum.txt".to_owned(), Part::Code),
+            ("). PenDevo checks it, then runs ".to_owned(), Part::Plain),
+            (program.clone(), Part::Code),
+            (".".to_owned(), Part::Plain),
+        ])
+    } else {
+        Some(vec![
+            (
+                "No SHA-256 is published for this build. PenDevo checks the zip opens and that "
+                    .to_owned(),
+                Part::Plain,
+            ),
+            (program.clone(), Part::Code),
+            (format!(" reports {}.", release.version), Part::Plain),
+        ])
+    };
+    let old = missing.is_some() || x86 || end_of_life.is_some();
+    if !old && checksum.is_none() {
+        return;
+    }
+    ui.add_space(10.0);
+    let text_color = Color32::from_rgb(0x5C, 0x3D, 0x00);
+    egui::Frame::new()
+        .fill(theme.warn_box)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 6.0);
+            if !old {
+                let mut parts: Vec<(&str, Part)> = vec![("Checksum  ", Part::Bold)];
+                if let Some(checksum) = &checksum {
+                    for (text, part) in checksum {
+                        parts.push((text.as_str(), *part));
+                    }
+                }
+                dialogs::paragraph(ui, &parts, 12.0, text_color, text_color);
+                return;
+            }
+            pen::text(
+                ui,
+                "Old build: check before you install",
+                theme.bold(13.0),
+                text_color,
+            );
+            if let Some(runtime) = missing {
+                let needs = format!("{} ({})", runtime.redistributable(), release.arch.label());
+                let not_found = format!(
+                    ". Not found on this PC; {} will not start without it.",
+                    release.kind.display_name()
+                );
+                pen::text_and_buttons(
+                    ui,
+                    |ui| {
+                        let open = ui.add(
+                            PenButton::new("Open Microsoft download page")
+                                .size(ButtonSize::RowSmall),
+                        );
+                        if open.clicked() {
+                            core.send(Command::Open(OpenTarget::Url(DOWNLOAD_PAGE.to_owned())));
+                        }
+                    },
+                    |ui| {
+                        dialogs::paragraph(
+                            ui,
+                            &[
+                                ("• Needs ", Part::Plain),
+                                (needs.as_str(), Part::Bold),
+                                (not_found.as_str(), Part::Plain),
+                            ],
+                            12.0,
+                            text_color,
+                            text_color,
+                        );
+                    },
+                );
+            }
+            if let Some(checksum) = &checksum {
+                let mut parts: Vec<(&str, Part)> = vec![("• ", Part::Plain)];
+                for (text, part) in checksum {
+                    parts.push((text.as_str(), *part));
+                }
+                dialogs::paragraph(ui, &parts, 12.0, text_color, text_color);
+            }
+            let mut limits: Vec<String> = Vec::new();
+            if x86 {
+                limits.push("x86 build: 32-bit integers, files over 2 GB unsupported.".to_owned());
+            }
+            if let Some(year) = end_of_life {
+                limits.push(format!("No security fixes since {year}."));
+            }
+            if !limits.is_empty() {
+                let line = format!("• {}", limits.join(" "));
+                dialogs::paragraph(
+                    ui,
+                    &[(line.as_str(), Part::Plain)],
+                    12.0,
+                    text_color,
+                    text_color,
+                );
             }
         });
 }
 
-/// Draws one version: a radio button, the name, and Installed, End of life or the build.
-///
-/// * `ui` - the version box.
-/// * `kind` - the component.
-/// * `row` - the version.
-/// * `selected` - whether it is picked.
-///
-/// Returns whether it was clicked.
-fn version_row(ui: &mut Ui, kind: ComponentKind, row: &VersionRow<'_>, selected: bool) -> bool {
-    let theme = theme();
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
-    let name = format!("{} {}", kind.display_name(), row.version);
-    let response = response.accessible_name(name.as_str());
-    let painter = ui.painter();
-    painter.line_segment([rect.left_top(), rect.right_top()], theme.line_stroke());
-    if selected {
-        painter.rect_filled(
-            rect.shrink2(Vec2::new(0.0, 0.5)),
-            CornerRadius::ZERO,
-            theme.primary_tint,
-        );
-    }
-    let center = egui::pos2(rect.left() + 23.0, rect.center().y);
-    if row.installed {
-        painter.circle(center, 6.0, theme.surface, theme.line_stroke_of(theme.line));
-    } else if selected {
-        painter.circle(
-            center,
-            6.0,
-            theme.surface,
-            egui::Stroke::new(1.0, theme.primary),
-        );
-        painter.circle_filled(center, 3.5, theme.primary);
-    } else {
-        painter.circle(
-            center,
-            6.0,
-            theme.surface,
-            egui::Stroke::new(1.0, theme.ink2),
-        );
-    }
-    painter.text(
-        egui::pos2(rect.left() + 43.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &name,
-        theme.body(13.0),
-        if row.installed { theme.ink2 } else { theme.ink },
-    );
-    let end_of_life = row.release.is_some_and(|release| release.end_of_life);
-    let tag = if row.installed {
-        Some(("Installed", theme.ok_tint, theme.ok))
-    } else if end_of_life {
-        Some(("End of life", theme.chip, theme.ink2))
-    } else {
-        None
-    };
-    let right = Rect::from_min_max(rect.min, egui::pos2(rect.right() - 12.0, rect.max.y));
-    let mut right_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(right)
-            .layout(egui::Layout::right_to_left(egui::Align::Center)),
-    );
-    match tag {
-        Some((word, fill, color)) => {
-            pen::tag(&mut right_ui, word, fill, color);
-        }
-        None => {
-            let build = row
-                .release
-                .map(|release| release.build.clone())
-                .unwrap_or_default();
-            pen::text(&mut right_ui, build, theme.body(12.0), theme.muted);
-        }
-    }
-    !row.installed && response.clicked()
-}
-
-/// Draws the download's progress: file, percentage, bar and the steps after it.
+/// Draws the download's progress: file, percentage and bar.
 ///
 /// * `ui` - the right column.
 /// * `task` - the download.
-/// * `row` - the version being installed.
-fn progress(ui: &mut Ui, task: &Task, row: &VersionRow<'_>) {
+/// * `release` - the release being installed.
+fn progress(ui: &mut Ui, task: &Task, release: &Release) {
     let theme = theme();
+    if task.state != TaskState::Running || !matches!(task.kind, TaskKind::Install { .. }) {
+        return;
+    }
     let fraction = match task.total_bytes {
         Some(total) if total > 0 => (task.done_bytes as f32 / total as f32).clamp(0.0, 1.0),
         _ => 0.0,
     };
-    let name = format!("{} {}", row.kind.display_name(), row.version);
-    let file = row.release.map(file_name).unwrap_or_default();
+    let name = format!("{} {}", release.kind.display_name(), release.version);
+    let file = file_name(release);
     let step = if task.step.is_empty() {
         "Downloading".to_owned()
     } else {
         task.step.clone()
     };
     let heading = format!("{step} {name} · ");
-    let folder = format!(
-        "Then: verify, unzip into bin\\{}\\{}, check {}",
-        row.kind.folder_name(),
-        row.version,
-        checked_program(row.kind)
-    );
     pen::subtle_box(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         pen::text_and_buttons(
@@ -494,7 +1021,5 @@ fn progress(ui: &mut Ui, task: &Task, row: &VersionRow<'_>) {
         filled.set_width(bar.width() * fraction);
         ui.painter()
             .rect_filled(filled, CornerRadius::same(3), theme.primary);
-        ui.add_space(6.0);
-        pen::text(ui, folder, theme.body(12.0), theme.muted);
     });
 }

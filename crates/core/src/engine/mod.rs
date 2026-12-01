@@ -333,6 +333,8 @@ struct Core {
     catalog: Catalog,
     installed: Vec<crate::api::InstalledComponent>,
     refreshing: bool,
+    /// The Visual C++ runtimes found in Windows at the last scan.
+    vc_runtimes: Vec<(crate::builds::vcruntime::VcRuntime, crate::builds::Arch)>,
     /// Instances added before their version was installed; started once the install ends.
     waiting_for_install: Vec<String>,
     tasks: Vec<TaskEntry>,
@@ -440,6 +442,7 @@ impl Core {
             catalog,
             installed: Vec::new(),
             refreshing: false,
+            vc_runtimes: Vec::new(),
             waiting_for_install: Vec::new(),
             tasks: Vec::new(),
             next_id: 1,
@@ -634,7 +637,11 @@ impl Core {
                 }
                 self.save_settings(settings);
             }
-            Command::Install { kind, version } => self.install(kind, &version),
+            Command::Install {
+                kind,
+                version,
+                arch,
+            } => self.install(kind, &version, arch),
             Command::CancelTask(id) => self.cancel_task(id),
             Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
             Command::RescanComponents => self.rescan_builds(true),

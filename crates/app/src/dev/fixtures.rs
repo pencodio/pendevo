@@ -36,8 +36,8 @@ use crate::app::{Dialog, Page, ProjectTab, UiState};
 use crate::ui::dialogs::db_form::Ticks;
 use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::dialogs::{
-    add_instance, create_database, create_user, edit_access, import_database, new_project,
-    reset_password,
+    add_instance, create_database, create_user, edit_access, import_database, install_component,
+    new_project, reset_password,
 };
 
 /// Returns the snapshot a screen is drawn from.
@@ -124,7 +124,10 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
-        "3.2" | "3.3" => components(&mut snapshot, now),
+        "3.2" | "3.3" | "3.3b" => {
+            components(&mut snapshot, now);
+            install_releases(&mut snapshot, screen);
+        }
         "4.1" => {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
@@ -1131,6 +1134,7 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
         sha256: None,
         sha256_source: None,
         sha1: None,
+        archived: false,
         arch: Default::default(),
         size: Some(megabytes * 1_000_000),
         archive: ArchiveKind::Zip,
@@ -1139,6 +1143,58 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
         lts,
         end_of_life: false,
         note: None,
+    }
+}
+
+/// Adds the archived PHP builds of Install component: 8.5.8 to 8.5.12 for 3.3, and the PHP 5.6
+/// builds with only a SHA-1 for 3.3b. The PC has every Visual C++ runtime but 2012 x86.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - "3.3" or "3.3b"; other screens get nothing.
+fn install_releases(snapshot: &mut Snapshot, screen: &str) {
+    if screen != "3.3" && screen != "3.3b" {
+        return;
+    }
+    let mut runtimes = Vec::new();
+    for runtime in VcRuntime::ALL {
+        runtimes.push((runtime, Arch::X64));
+        if runtime != VcRuntime::Vc2012 {
+            runtimes.push((runtime, Arch::X86));
+        }
+    }
+    snapshot.components.vc_runtimes = runtimes;
+    let base = "https://windows.php.net/downloads/releases/archives";
+    for patch in (8..=12).rev() {
+        let version = format!("8.5.{patch}");
+        let mut entry = release(ComponentKind::Php, &version, "NTS x64", 36, false);
+        entry.archived = true;
+        entry.urls = vec![format!("{base}/php-{version}-nts-Win32-vs17-x64.zip")];
+        snapshot.components.catalog.push(entry);
+    }
+    let old: [(&str, Arch, Option<&str>); 4] = [
+        ("5.6.40", Arch::X86, Some("recommended for 5.x")),
+        ("5.6.40", Arch::X64, Some("experimental x64 build")),
+        ("5.6.39", Arch::X86, None),
+        ("5.6.38", Arch::X86, None),
+    ];
+    for (version, arch, note) in old {
+        let mut entry = release(
+            ComponentKind::Php,
+            version,
+            &format!("NTS {} · VC11", arch.label()),
+            19,
+            false,
+        );
+        entry.archived = true;
+        entry.end_of_life = true;
+        entry.arch = arch;
+        entry.sha1 = Some("0".repeat(40));
+        entry.note = note.map(|text| text.to_owned());
+        entry.urls = vec![format!(
+            "{base}/php-{version}-nts-Win32-VC11-{}.zip",
+            arch.label()
+        )];
+        snapshot.components.catalog.push(entry);
     }
 }
 
@@ -1244,9 +1300,20 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             settings.proxy.domain_suffix = "test".to_owned();
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
-        "3.3" => {
+        "3.3" | "3.3b" => {
             state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
+            let mut form = install_component::Form::new(ComponentKind::Php);
+            form.show_older = true;
+            if screen == "3.3" {
+                form.search = "8.5".to_owned();
+                form.picked = Some(("8.5.12".to_owned(), Arch::X64));
+            } else {
+                form.search = "5.6".to_owned();
+                form.picked = Some(("5.6.40".to_owned(), Arch::X86));
+            }
+            state.dialogs.install_component = Some(form);
         }
         "3.4" => {
             state.navigate(Page::Services);

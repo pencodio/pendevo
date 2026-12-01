@@ -461,6 +461,9 @@ pub struct Components {
     /// When the version lists were last checked, Unix seconds.
     pub checked_at: Option<u64>,
     pub refreshing: bool,
+    /// The Visual C++ runtimes installed in Windows, per processor, read at each scan of
+    /// `bin` (Install component warns when an old build needs one that is missing).
+    pub vc_runtimes: Vec<(crate::builds::vcruntime::VcRuntime, crate::builds::Arch)>,
     /// `<data>\bin`, shown in the header and opened by Open folder.
     pub bin: PathBuf,
     /// A scan of `bin` runs (Rescan).
@@ -885,9 +888,12 @@ pub enum Command {
         on: bool,
     },
 
+    /// Download and install a release; `arch` picks between the x64 and x86 builds of one
+    /// version, when the catalog has both.
     Install {
         kind: ComponentKind,
         version: String,
+        arch: crate::builds::Arch,
     },
     CancelTask(u64),
     /// Delete a build folder, unless a project, an instance or the Web proxy uses it.

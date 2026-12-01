@@ -162,6 +162,9 @@ pub struct Release {
     /// A short note such as the Node.js LTS code name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// Comes from the source's archive of older builds; shown only with "Show older versions".
+    #[serde(default)]
+    pub archived: bool,
 }
 
 /// A catalog file on disk or compiled in.
@@ -243,14 +246,17 @@ impl Catalog {
         Ok(catalog)
     }
 
-    /// Adds releases, replacing any with the same component and version.
+    /// Adds releases, replacing any with the same component, version and processor.
     ///
     /// * `releases` - the releases to add.
     pub fn merge(&mut self, releases: Vec<Release>) {
         for release in releases {
             let mut replaced = false;
             for existing in self.releases.iter_mut() {
-                if existing.kind == release.kind && existing.version == release.version {
+                if existing.kind == release.kind
+                    && existing.version == release.version
+                    && existing.arch == release.arch
+                {
                     *existing = release.clone();
                     replaced = true;
                     break;
@@ -284,6 +290,25 @@ impl Catalog {
         self.releases
             .iter()
             .find(|release| release.kind == kind && release.version == version)
+    }
+
+    /// Finds one release for a processor, or any release of the version when none is for it.
+    ///
+    /// * `kind` - the component.
+    /// * `version` - the exact version.
+    /// * `arch` - the processor the user picked.
+    pub fn find_build(
+        &self,
+        kind: ComponentKind,
+        version: &str,
+        arch: crate::builds::Arch,
+    ) -> Option<&Release> {
+        self.releases
+            .iter()
+            .find(|release| {
+                release.kind == kind && release.version == version && release.arch == arch
+            })
+            .or_else(|| self.find(kind, version))
     }
 
     /// Returns every release in the catalog.
@@ -372,6 +397,27 @@ fn parse_file(text: &str, source_name: &str) -> Result<CatalogFile, CatalogError
         }
     }
     Ok(file)
+}
+
+/// Returns the year a PHP series stopped getting security fixes, for "end of life since 2018".
+///
+/// * `series` - such as "5.6" or "7.4".
+///
+/// Returns the year, or `None` for a series that is still supported or unknown.
+pub fn php_end_of_life_year(series: &str) -> Option<u32> {
+    match series {
+        "5.3" => Some(2014),
+        "5.4" => Some(2015),
+        "5.5" => Some(2016),
+        "5.6" | "7.0" => Some(2018),
+        "7.1" => Some(2019),
+        "7.2" => Some(2020),
+        "7.3" => Some(2021),
+        "7.4" => Some(2022),
+        "8.0" => Some(2023),
+        "8.1" => Some(2025),
+        _ => None,
+    }
 }
 
 /// Checks the rules every release must follow before anything is downloaded.
@@ -472,6 +518,7 @@ mod tests {
             sha256: Some("a".repeat(64)),
             sha256_source: None,
             sha1: None,
+            archived: false,
             arch: Default::default(),
             size: None,
             archive: ArchiveKind::Zip,
@@ -522,6 +569,27 @@ mod tests {
             catalog.releases(ComponentKind::Apache)[0].root.as_deref(),
             Some("Apache24")
         );
+    }
+
+    #[test]
+    fn the_x86_and_x64_builds_of_one_version_are_both_kept() {
+        let mut catalog = Catalog::default();
+        let mut x86 = release(ComponentKind::Php, "5.6.40");
+        x86.arch = crate::builds::Arch::X86;
+        let x64 = release(ComponentKind::Php, "5.6.40");
+        catalog.merge(vec![x86, x64]);
+        assert_eq!(catalog.releases(ComponentKind::Php).len(), 2);
+        let found = catalog
+            .find_build(ComponentKind::Php, "5.6.40", crate::builds::Arch::X86)
+            .unwrap();
+        assert_eq!(found.arch, crate::builds::Arch::X86);
+        assert!(
+            catalog
+                .find_build(ComponentKind::Node, "5.6.40", crate::builds::Arch::X86)
+                .is_none()
+        );
+        assert_eq!(php_end_of_life_year("5.6"), Some(2018));
+        assert_eq!(php_end_of_life_year("8.4"), None);
     }
 
     #[test]

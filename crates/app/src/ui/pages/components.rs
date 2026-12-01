@@ -73,16 +73,6 @@ pub struct ComponentsState {
     pub search: String,
 }
 
-/// One version in the Install component dialog: installed, in the catalog, or both.
-pub struct VersionRow<'a> {
-    pub kind: ComponentKind,
-    pub version: String,
-    pub installed: bool,
-    pub release: Option<&'a Release>,
-    /// The download running for it.
-    pub task: Option<&'a Task>,
-}
-
 /// Returns the running install task of a version.
 ///
 /// * `snapshot` - the tasks.
@@ -98,51 +88,6 @@ pub fn install_task<'a>(
             && matches!(&task.kind, TaskKind::Install { kind: task_kind, version: task_version }
                 if *task_kind == kind && task_version == version)
     })
-}
-
-/// Returns every version of a component, installed or in the catalog, newest first (the
-/// Install component dialog).
-///
-/// * `snapshot` - installed versions, the catalog and tasks.
-/// * `kind` - the component.
-pub fn versions(snapshot: &Snapshot, kind: ComponentKind) -> Vec<VersionRow<'_>> {
-    let mut rows: Vec<VersionRow<'_>> = Vec::new();
-    for installed in snapshot
-        .components
-        .installed
-        .iter()
-        .filter(|installed| installed.kind == kind)
-    {
-        rows.push(VersionRow {
-            kind,
-            version: installed.version.clone(),
-            installed: true,
-            release: None,
-            task: None,
-        });
-    }
-    for release in snapshot
-        .components
-        .catalog
-        .iter()
-        .filter(|release| release.kind == kind)
-    {
-        match rows.iter_mut().find(|row| row.version == release.version) {
-            Some(row) => row.release = Some(release),
-            None => rows.push(VersionRow {
-                kind,
-                version: release.version.clone(),
-                installed: false,
-                release: Some(release),
-                task: None,
-            }),
-        }
-    }
-    for row in &mut rows {
-        row.task = install_task(snapshot, kind, &row.version);
-    }
-    rows.sort_by(|first, second| newest_first(&first.version, &second.version));
-    rows
 }
 
 /// Orders versions newest first.

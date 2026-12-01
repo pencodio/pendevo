@@ -78,7 +78,8 @@ impl Core {
     ///
     /// * `kind` - the component.
     /// * `version` - a version from the catalog.
-    pub(super) fn install(&mut self, kind: ComponentKind, version: &str) {
+    /// * `arch` - the processor of the build, when the catalog has more than one.
+    pub(super) fn install(&mut self, kind: ComponentKind, version: &str, arch: crate::builds::Arch) {
         let already_running = self.tasks.iter().any(|entry| {
             entry.task.state == TaskState::Running
                 && entry.task.kind
@@ -90,7 +91,7 @@ impl Core {
         if already_running {
             return;
         }
-        let Some(release) = self.catalog.find(kind, version).cloned() else {
+        let Some(release) = self.catalog.find_build(kind, version, arch).cloned() else {
             self.notify(
                 NoticeLevel::Error,
                 format!("{kind} {version} is not in the catalog. Check for new versions first."),
@@ -423,6 +424,15 @@ impl Core {
         }
         self.repin_builds();
         self.installed = self.build_rows(&report);
+        let mut runtimes = Vec::new();
+        for runtime in crate::builds::vcruntime::VcRuntime::ALL {
+            for arch in [crate::builds::Arch::X64, crate::builds::Arch::X86] {
+                if crate::builds::vcruntime::is_installed(runtime, arch) {
+                    runtimes.push((runtime, arch));
+                }
+            }
+        }
+        self.vc_runtimes = runtimes;
         self.dirty = true;
     }
 
@@ -548,6 +558,7 @@ impl Core {
             catalog: self.catalog.all().to_vec(),
             checked_at: self.catalog.checked_at(),
             refreshing: self.refreshing,
+            vc_runtimes: self.vc_runtimes.clone(),
             bin: self.paths.bin(),
             scanning: false,
         }

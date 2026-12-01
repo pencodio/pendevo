@@ -202,6 +202,11 @@ fn screen_3_3_install_component() {
 }
 
 #[test]
+fn screen_3_3b_install_component_old_build() {
+    check("3.3b");
+}
+
+#[test]
 fn screen_3_4_service_log() {
     check("3.4");
 }
