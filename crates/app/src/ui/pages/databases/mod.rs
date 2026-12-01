@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui,
     UiBuilder, Vec2,
 };
-use pendevo_core::api::{Command, CoreHandle, InstanceView, ProcessState, Snapshot};
+use pendevo_core::api::{Command, Components, CoreHandle, InstanceView, ProcessState, Snapshot};
 use pendevo_core::databases::instance::Engine;
 
 use crate::app::{Dialog, UiState};
@@ -149,7 +149,7 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
                 ui.add_space(8.0);
                 for view in views {
                     let is_selected = selected == Some(view.instance.name.as_str());
-                    if instance_item(ui, view, is_selected).clicked() {
+                    if instance_item(ui, view, is_selected, &snapshot.components).clicked() {
                         state.databases.selected = Some(view.instance.name.clone());
                     }
                     ui.add_space(4.0);
@@ -175,10 +175,15 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
 /// * `selected` - whether it is the selected one.
 ///
 /// Returns the item's response.
-fn instance_item(ui: &mut Ui, view: &InstanceView, selected: bool) -> egui::Response {
+fn instance_item(
+    ui: &mut Ui,
+    view: &InstanceView,
+    selected: bool,
+    components: &Components,
+) -> egui::Response {
     let theme = theme();
     let width = ui.available_width();
-    let name = format::instance_label(&view.instance);
+    let name = format::instance_label(&view.instance, components);
     let detail = format!("127.0.0.1:{} · {}", view.instance.port.0, state_line(view));
     let text_width = width - 28.0 - 12.0;
     let galley = ui
@@ -341,7 +346,7 @@ fn instance_detail(
                 ui.spacing_mut().item_spacing.x = 10.0;
                 pen::text(
                     ui,
-                    format::instance_label(&view.instance),
+                    format::instance_label(&view.instance, &snapshot.components),
                     theme.bold(20.0),
                     theme.ink,
                 );
@@ -364,7 +369,10 @@ fn instance_detail(
         .unwrap_or(shown_folder.clone());
     let mut line = format!(
         "Server {} · 127.0.0.1:{}",
-        view.instance.version, view.instance.port.0
+        snapshot
+            .components
+            .version_of(view.instance.engine.component(), &view.instance.version),
+        view.instance.port.0
     );
     if let Some(bytes) = view.disk_bytes {
         line.push_str(&format!(" · {}", format::megabytes(bytes)));

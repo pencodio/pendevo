@@ -97,7 +97,7 @@ pub fn show(
     let mut save = false;
     let mut cancel = false;
     let mut recover = false;
-    let instance_label = crate::ui::format::instance_label(&view.instance);
+    let instance_label = crate::ui::format::instance_label(&view.instance, &snapshot.components);
     let (title, button) = match user {
         Some(_) => ("Reset password", "Reset password"),
         None => ("Root password", "Set password"),

@@ -63,57 +63,56 @@ struct Versions {
     labels: Vec<String>,
 }
 
-/// Returns the installed versions of a component, newest first, with the current one added
-/// when it is missing.
+/// Returns the installed builds of a component, newest first, with the current pin added
+/// when its build is missing. Each value is a build id; a build that an older project pins by
+/// version keeps that pin, so opening the page changes nothing.
 ///
 /// * `snapshot` - the snapshot with the installed components and the catalog.
 /// * `kind` - the component.
-/// * `current` - the version the project uses.
+/// * `current` - the pin the project uses: a build id or a version.
 fn versions(snapshot: &Snapshot, kind: ComponentKind, current: &str) -> Versions {
-    let mut values: Vec<String> = snapshot
-        .components
-        .installed
-        .iter()
-        .filter(|component| component.kind == kind)
-        .map(|component| component.version.clone())
-        .collect();
-    let missing = !current.is_empty() && !values.iter().any(|value| value == current);
-    if missing {
-        values.push(current.to_owned());
-    }
-    values.sort_by_key(|value| std::cmp::Reverse(version_key(value)));
-    let labels = values
-        .iter()
-        .map(|value| {
-            let release = snapshot
-                .components
-                .catalog
-                .iter()
-                .find(|release| release.kind == kind && &release.version == value);
-            let installed = snapshot
-                .components
-                .installed
-                .iter()
-                .any(|component| component.kind == kind && &component.version == value);
-            let state = if installed {
-                "(installed)"
-            } else {
-                "(missing)"
-            };
-            match kind {
-                ComponentKind::Node if release.is_some_and(|release| release.lts) => {
-                    format!("{value} · LTS {state}")
-                }
-                ComponentKind::Nginx | ComponentKind::Apache => match release {
-                    Some(release) if !release.build.is_empty() => {
-                        format!("{value} · {}", release.build)
-                    }
-                    _ => value.clone(),
-                },
-                _ => format!("{value} {state}"),
+    let components = &snapshot.components;
+    let current_build = if current.is_empty() {
+        None
+    } else {
+        components.build(kind, current)
+    };
+    let mut values = Vec::new();
+    let mut labels = Vec::new();
+    for build in components.usable_builds(kind) {
+        let is_current = current_build.is_some_and(|found| std::ptr::eq(found, build));
+        let value = if is_current {
+            current.to_owned()
+        } else {
+            format::build_pin(build)
+        };
+        let release = components
+            .catalog
+            .iter()
+            .find(|release| release.kind == kind && release.version == build.version);
+        let name = format::build_label(components, build);
+        let label = match kind {
+            ComponentKind::Node if release.is_some_and(|release| release.lts) => {
+                format!("{name} · LTS (installed)")
             }
-        })
-        .collect();
+            ComponentKind::Nginx | ComponentKind::Apache => match release {
+                Some(release) if !release.build.is_empty() => {
+                    format!("{name} · {}", release.build)
+                }
+                _ => name,
+            },
+            _ => format!("{name} (installed)"),
+        };
+        values.push(value);
+        labels.push(label);
+    }
+    if !current.is_empty() && !values.iter().any(|value| value == current) {
+        values.push(current.to_owned());
+        labels.push(format!(
+            "{} (missing)",
+            components.version_of(kind, current)
+        ));
+    }
     Versions { values, labels }
 }
 
@@ -271,7 +270,10 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                         &format!(
                             "Was {} {}. Same backend port; the proxy route does not change.",
                             format::web_server_name(old.web_server.kind),
-                            old.web_server.version
+                            snapshot.components.version_of(
+                                format::server_component(old.web_server.kind),
+                                &old.web_server.version
+                            )
                         ),
                     );
                 } else {

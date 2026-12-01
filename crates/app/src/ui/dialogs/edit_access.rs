@@ -91,7 +91,10 @@ pub fn show(
                         },
                         |ui| {
                             ui.vertical(|ui| {
-                                let on = format!(" on {}", db_form::instance_choice(view));
+                                let on = format!(
+                                    " on {}",
+                                    db_form::instance_choice(view, &snapshot.components)
+                                );
                                 dialogs::paragraph(
                                     ui,
                                     &[(user, Part::Bold), (on.as_str(), Part::Plain)],

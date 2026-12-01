@@ -927,7 +927,7 @@ fn users(snapshot: &Snapshot, build: &InstalledComponent) -> Vec<String> {
             .instances
             .iter()
             .find(|view| &view.instance.name == name)
-            .map(|view| format::instance_label(&view.instance))
+            .map(|view| format::instance_label(&view.instance, &snapshot.components))
             .unwrap_or_else(|| name.clone());
         names.push(label);
     }

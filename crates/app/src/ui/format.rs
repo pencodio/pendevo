@@ -2,9 +2,10 @@
 
 //! Formatting helpers shared by the pages.
 
-use pendevo_core::api::{ProcessState, ProjectStatus, ProjectView};
+use pendevo_core::api::{Components, InstalledComponent, ProcessState, ProjectStatus, ProjectView};
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::{Engine, Instance};
-use pendevo_core::project::{JsEngine, Runtime, Template};
+use pendevo_core::project::{JsEngine, Runtime, Template, WebServer};
 use pendevo_core::settings::WebServerKind;
 
 /// Returns the first `parts` dot-separated parts of a version ("8.3.28", 2 → "8.3").
@@ -22,14 +23,73 @@ pub fn short_version(version: &str, parts: usize) -> String {
 /// Returns the runtime chip of a project: "PHP 8.3", "Node 22" or "Bun 1.3".
 ///
 /// * `runtime` - the project's runtime.
-pub fn runtime_label(runtime: &Runtime) -> String {
+/// * `components` - the installed builds, to read the version a build id pins.
+pub fn runtime_label(runtime: &Runtime, components: &Components) -> String {
     match runtime {
-        Runtime::Php(php) => format!("PHP {}", short_version(&php.php, 2)),
+        Runtime::Php(php) => format!(
+            "PHP {}",
+            short_version(&components.version_of(ComponentKind::Php, &php.php), 2)
+        ),
         Runtime::Js(js) => match js.engine {
-            JsEngine::Node => format!("Node {}", short_version(&js.version, 1)),
-            JsEngine::Bun => format!("Bun {}", short_version(&js.version, 2)),
+            JsEngine::Node => format!(
+                "Node {}",
+                short_version(&components.version_of(ComponentKind::Node, &js.version), 1)
+            ),
+            JsEngine::Bun => format!(
+                "Bun {}",
+                short_version(&components.version_of(ComponentKind::Bun, &js.version), 2)
+            ),
         },
     }
+}
+
+/// Returns a web server with its short version: "Nginx 1.30".
+///
+/// * `web_server` - the web server of a PHP project.
+/// * `components` - the installed builds, to read the version a build id pins.
+pub fn web_server_label(web_server: &WebServer, components: &Components) -> String {
+    let kind = server_component(web_server.kind);
+    format!(
+        "{} {}",
+        web_server_name(web_server.kind),
+        short_version(&components.version_of(kind, &web_server.version), 2)
+    )
+}
+
+/// Returns the component of a web server.
+///
+/// * `kind` - Apache or Nginx.
+pub fn server_component(kind: WebServerKind) -> ComponentKind {
+    match kind {
+        WebServerKind::Apache => ComponentKind::Apache,
+        WebServerKind::Nginx => ComponentKind::Nginx,
+    }
+}
+
+/// Returns how a version dropdown names a build: its version, and its folder name too when
+/// another usable build has the same version ("8.4.15 · php84-custom-pecl").
+///
+/// * `components` - the installed builds.
+/// * `build` - the build.
+pub fn build_label(components: &Components, build: &InstalledComponent) -> String {
+    let twins = components
+        .usable_builds(build.kind)
+        .iter()
+        .filter(|other| other.version == build.version)
+        .count();
+    if twins > 1 {
+        format!("{} · {}", build.version, build.folder_name)
+    } else {
+        build.version.clone()
+    }
+}
+
+/// Returns the value a version dropdown saves for a build: its id, or its version when it
+/// has none.
+///
+/// * `build` - the build.
+pub fn build_pin(build: &InstalledComponent) -> String {
+    build.id.clone().unwrap_or_else(|| build.version.clone())
 }
 
 /// Returns the name of a web server.
@@ -126,11 +186,15 @@ pub fn file_size(bytes: u64) -> String {
 /// Returns an instance's short name, as the Databases list shows it: "MySQL 8.4".
 ///
 /// * `instance` - the instance.
-pub fn instance_label(instance: &Instance) -> String {
+/// * `components` - the installed builds, to read the version a build id pins.
+pub fn instance_label(instance: &Instance, components: &Components) -> String {
     format!(
         "{} {}",
         engine_name(instance.engine),
-        short_version(&instance.version, 2)
+        short_version(
+            &components.version_of(instance.engine.component(), &instance.version),
+            2
+        )
     )
 }
 
@@ -305,5 +369,26 @@ mod tests {
         assert_eq!(ago(0, 125_000), "2 minutes ago");
         assert_eq!(ago(0, 7_200_000), "2 hours ago");
         assert_eq!(duration(38_000), "38 s");
+    }
+}
+
+#[cfg(all(test, feature = "design-preview"))]
+mod build_label_tests {
+    use super::*;
+
+    #[test]
+    fn two_builds_of_one_version_show_their_folder_names() {
+        let snapshot = crate::dev::fixtures::snapshot("3.2");
+        let components = &snapshot.components;
+        let labels: Vec<String> = components
+            .usable_builds(ComponentKind::Php)
+            .into_iter()
+            .map(|build| build_label(components, build))
+            .collect();
+        assert!(
+            labels.contains(&"8.4.15 · php84-custom-pecl".to_owned()),
+            "{labels:?}"
+        );
+        assert!(labels.contains(&"8.4.16".to_owned()), "{labels:?}");
     }
 }

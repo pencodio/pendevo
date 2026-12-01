@@ -17,7 +17,9 @@ use std::collections::HashMap;
 use eframe::egui::{
     self, Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
-use pendevo_core::api::{Command, CoreHandle, ProcessState, ProjectStatus, ProjectView, Snapshot};
+use pendevo_core::api::{
+    Command, Components, CoreHandle, ProcessState, ProjectStatus, ProjectView, Snapshot,
+};
 use pendevo_core::project::{Project, ProjectId, RunIn, Runtime};
 
 use crate::app::{Page, ProjectTab, UiState};
@@ -270,11 +272,13 @@ fn is_up(status: ProjectStatus) -> bool {
 /// * `saved` - the saved project.
 /// * `draft` - the edited copy.
 /// * `changes` - the changes of the draft.
+/// * `components` - the installed builds, for the version a build id pins.
 pub fn save_note(
     view: &ProjectView,
     saved: &Project,
     draft: &Project,
     changes: &[Change],
+    components: &Components,
 ) -> String {
     let count = format::plural(changes.len() as u64, "unsaved change");
     let reinstall = runtime::needs_reinstall(saved, draft);
@@ -295,7 +299,10 @@ pub fn save_note(
             "saving stops {} and starts {} {} on :{} for this project only (about 2 seconds)",
             format::web_server_name(old.web_server.kind),
             format::web_server_name(new.web_server.kind),
-            new.web_server.version,
+            components.version_of(
+                format::server_component(new.web_server.kind),
+                &new.web_server.version
+            ),
             new.backend_port,
         )
     } else if is_changed(changes, "run_in") {
@@ -358,7 +365,7 @@ pub fn show(
     state.project.sync(view);
     let settings_tab = tab != ProjectTab::Logs;
     if settings_tab {
-        footer(ui, state, view, core);
+        footer(ui, state, view, snapshot, core);
     }
     let full = ui.available_rect_before_wrap();
     let mut page = ui.new_child(
@@ -382,7 +389,7 @@ pub fn show(
     );
     let nav_rect = Rect::from_min_size(body.min, Vec2::new(150.0, body.height()));
     let mut nav = page.new_child(UiBuilder::new().max_rect(nav_rect));
-    tab_list(&mut nav, state, view, tab);
+    tab_list(&mut nav, state, view, tab, &snapshot.components);
     let content_rect = Rect::from_min_max(Pos2::new(nav_rect.right() + 20.0, body.top()), body.max);
     let mut content = page.new_child(
         UiBuilder::new()
@@ -423,7 +430,14 @@ pub fn show(
 /// * `state` - the UI state; a click opens a tab.
 /// * `view` - the project.
 /// * `current` - the open tab.
-fn tab_list(ui: &mut Ui, state: &mut UiState, view: &ProjectView, current: ProjectTab) {
+/// * `components` - the installed builds, for the Runtime hint.
+fn tab_list(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &ProjectView,
+    current: ProjectTab,
+    components: &Components,
+) {
     let theme = theme();
     let tabs = [
         (ProjectTab::Logs, "Logs"),
@@ -481,7 +495,7 @@ fn tab_list(ui: &mut Ui, state: &mut UiState, view: &ProjectView, current: Proje
             font,
             color,
         );
-        let (hint, hint_color) = tab_hint(tab, view, &changes);
+        let (hint, hint_color) = tab_hint(tab, view, &changes, components);
         if !hint.is_empty() {
             painter.text(
                 Pos2::new(rect.right() - 12.0, rect.center().y),
@@ -510,7 +524,13 @@ fn tab_list(ui: &mut Ui, state: &mut UiState, view: &ProjectView, current: Proje
 /// * `tab` - the tab.
 /// * `view` - the project.
 /// * `changes` - the unsaved changes.
-fn tab_hint(tab: ProjectTab, view: &ProjectView, changes: &[Change]) -> (String, egui::Color32) {
+/// * `components` - the installed builds, for the Runtime hint.
+fn tab_hint(
+    tab: ProjectTab,
+    view: &ProjectView,
+    changes: &[Change],
+    components: &Components,
+) -> (String, egui::Color32) {
     let theme = theme();
     let unsaved = changes.iter().filter(|change| change.tab == tab).count();
     let project = &view.project;
@@ -546,7 +566,7 @@ fn tab_hint(tab: ProjectTab, view: &ProjectView, changes: &[Change]) -> (String,
                 String::new()
             }
         }
-        ProjectTab::Runtime => format::runtime_label(&project.runtime),
+        ProjectTab::Runtime => format::runtime_label(&project.runtime, components),
         ProjectTab::Node => match &project.runtime {
             Runtime::Js(_) => format!("{} s", project.node.start_timeout_secs),
             Runtime::Php(_) => String::new(),
@@ -564,8 +584,15 @@ fn tab_hint(tab: ProjectTab, view: &ProjectView, changes: &[Change]) -> (String,
 /// * `ui` - the central panel's ui.
 /// * `state` - the UI state with the draft.
 /// * `view` - the project.
+/// * `snapshot` - the installed builds, for the save note.
 /// * `core` - for sending the save.
-fn footer(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandle) {
+fn footer(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
     let theme = theme();
     let save_shortcut = state.save_shortcut;
     let page = &mut state.project;
@@ -594,7 +621,7 @@ fn footer(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandl
             let note = if changes.is_empty() {
                 "No unsaved changes".to_owned()
             } else {
-                save_note(view, &saved, &draft, &changes)
+                save_note(view, &saved, &draft, &changes, &snapshot.components)
             };
             let has_changes = !changes.is_empty();
             let save_label = if is_up(view.status) {

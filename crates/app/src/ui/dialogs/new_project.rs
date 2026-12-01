@@ -1033,9 +1033,15 @@ fn version_select(
         );
         return;
     }
+    // A version (from Settings → Defaults) picks the build it resolves to.
+    let pin = snapshot
+        .components
+        .build(kind, current)
+        .map(format::build_pin)
+        .unwrap_or_else(|| current.clone());
     let mut selected = values
         .iter()
-        .position(|value| value == current)
+        .position(|value| value == current || *value == pin)
         .unwrap_or(0);
     if form::select_sized(ui, name, &mut selected, &labels, width, FIELD_HEIGHT)
         && let Some(value) = values.get(selected)
@@ -1044,23 +1050,32 @@ fn version_select(
     }
 }
 
-/// Returns the versions a dropdown offers and their labels: installed ones newest first as
-/// "8.3 (installed)", then the catalog's other releases as "8.2.29 (download)".
+/// Returns the versions a dropdown offers and their labels: installed builds newest first as
+/// "8.3 (installed)", then the catalog's other releases as "8.2.29 (download)". An installed
+/// build is saved as its id; two builds of one version also show their folder name.
 ///
 /// * `snapshot` - the components.
 /// * `kind` - the component.
 fn version_choices(snapshot: &Snapshot, kind: ComponentKind) -> (Vec<String>, Vec<String>) {
-    let installed = snapshot.components.installed_versions(kind);
+    let components = &snapshot.components;
+    let builds = components.usable_builds(kind);
     let server = matches!(kind, ComponentKind::Apache | ComponentKind::Nginx);
     let mut values = Vec::new();
     let mut labels = Vec::new();
-    for version in &installed {
+    for build in &builds {
+        let version = &build.version;
         let short = format::short_version(version, 2);
-        let same_short = installed
+        let same_short = builds
             .iter()
-            .filter(|other| format::short_version(other, 2) == short)
+            .filter(|other| format::short_version(&other.version, 2) == short)
             .count();
-        let shown = if same_short > 1 || server {
+        let same_version = builds
+            .iter()
+            .filter(|other| &other.version == version)
+            .count();
+        let shown = if same_version > 1 {
+            format::build_label(components, build)
+        } else if same_short > 1 || server {
             version.clone()
         } else {
             short
@@ -1070,10 +1085,10 @@ fn version_choices(snapshot: &Snapshot, kind: ComponentKind) -> (Vec<String>, Ve
         } else {
             format!("{shown} (installed)")
         });
-        values.push(version.clone());
+        values.push(format::build_pin(build));
     }
-    for release in snapshot.components.releases(kind) {
-        if installed.contains(&release.version) {
+    for release in components.releases(kind) {
+        if builds.iter().any(|build| build.version == release.version) {
             continue;
         }
         labels.push(format!("{} (download)", release.version));

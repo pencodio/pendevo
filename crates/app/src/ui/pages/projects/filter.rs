@@ -10,7 +10,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Margin, Popup, PopupCloseBehavior, Pos2, Rect, RectAlign,
     Response, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
 };
-use pendevo_core::api::{ProjectStatus, ProjectView, Snapshot, StatusGroup};
+use pendevo_core::api::{Components, ProjectStatus, ProjectView, Snapshot, StatusGroup};
 use pendevo_core::catalog::{ComponentKind, compare_versions};
 use pendevo_core::project::{JsEngine, Runtime, Template};
 use pendevo_core::settings::{ProjectSort, ProjectsView, RuntimeFilter, StatusTab, WebServerKind};
@@ -52,9 +52,15 @@ pub fn counts(projects: &[ProjectView]) -> Counts {
 /// * `view` - status tab and filters.
 /// * `search` - the search box text.
 /// * `project` - the project.
-pub fn matches(view: &ProjectsView, search: &str, project: &ProjectView) -> bool {
+/// * `components` - the installed builds, for the PHP version a build id pins.
+pub fn matches(
+    view: &ProjectsView,
+    search: &str,
+    project: &ProjectView,
+    components: &Components,
+) -> bool {
     matches_status(view.status, project)
-        && matches_filters(view, project)
+        && matches_filters(view, project, components)
         && matches_search(search, project)
 }
 
@@ -62,12 +68,17 @@ pub fn matches(view: &ProjectsView, search: &str, project: &ProjectView) -> bool
 ///
 /// * `view` - the filters.
 /// * `project` - the project.
-pub fn matches_filters(view: &ProjectsView, project: &ProjectView) -> bool {
+/// * `components` - the installed builds, for the PHP version a build id pins.
+pub fn matches_filters(
+    view: &ProjectsView,
+    project: &ProjectView,
+    components: &Components,
+) -> bool {
     let runtime_ok = view.runtime.is_empty()
         || view
             .runtime
             .iter()
-            .any(|choice| matches_runtime(choice, &project.project.runtime));
+            .any(|choice| matches_runtime(choice, &project.project.runtime, components));
     let server_ok = view.web_server.is_empty()
         || match &project.project.runtime {
             Runtime::Php(php) => view.web_server.contains(&php.web_server.kind),
@@ -81,11 +92,12 @@ pub fn matches_filters(view: &ProjectsView, project: &ProjectView) -> bool {
 ///
 /// * `choice` - the choice.
 /// * `runtime` - the project's runtime.
-pub fn matches_runtime(choice: &RuntimeFilter, runtime: &Runtime) -> bool {
+/// * `components` - the installed builds, for the PHP version a build id pins.
+pub fn matches_runtime(choice: &RuntimeFilter, runtime: &Runtime, components: &Components) -> bool {
     match (choice, runtime) {
         (RuntimeFilter::Php, Runtime::Php(_)) => true,
         (RuntimeFilter::PhpVersion(version), Runtime::Php(php)) => {
-            short_version(&php.php, 2) == *version
+            short_version(&components.version_of(ComponentKind::Php, &php.php), 2) == *version
         }
         (RuntimeFilter::Node, Runtime::Js(js)) => js.engine == JsEngine::Node,
         (RuntimeFilter::Bun, Runtime::Js(js)) => js.engine == JsEngine::Bun,
@@ -117,14 +129,16 @@ fn matches_search(search: &str, project: &ProjectView) -> bool {
 /// * `projects` - every project.
 /// * `view` - status tab, filters and sort.
 /// * `search` - the search box text.
+/// * `components` - the installed builds, for the PHP version a build id pins.
 pub fn visible<'a>(
     projects: &'a [ProjectView],
     view: &ProjectsView,
     search: &str,
+    components: &Components,
 ) -> Vec<&'a ProjectView> {
     let mut list: Vec<&ProjectView> = projects
         .iter()
-        .filter(|project| matches(view, search, project))
+        .filter(|project| matches(view, search, project, components))
         .collect();
     list.sort_by(|first, second| compare(view.sort, first, second));
     list
@@ -230,7 +244,10 @@ impl FilterOptions {
         }
         for project in projects {
             if let Runtime::Php(php) = &project.project.runtime {
-                let short = short_version(&php.php, 2);
+                let short = short_version(
+                    &snapshot.components.version_of(ComponentKind::Php, &php.php),
+                    2,
+                );
                 if !php_versions.contains(&short) {
                     php_versions.push(short);
                 }
@@ -241,7 +258,9 @@ impl FilterOptions {
         let count_runtime = |choice: &RuntimeFilter| {
             projects
                 .iter()
-                .filter(|project| matches_runtime(choice, &project.project.runtime))
+                .filter(|project| {
+                    matches_runtime(choice, &project.project.runtime, &snapshot.components)
+                })
                 .count()
         };
         let mut runtime = vec![Choice {

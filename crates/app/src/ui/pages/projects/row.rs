@@ -170,7 +170,7 @@ pub fn show(
         &painter,
         columns.runtime,
         center_y,
-        &format::runtime_label(&project.project.runtime),
+        &format::runtime_label(&project.project.runtime, &snapshot.components),
     );
     paint_chip(
         &painter,

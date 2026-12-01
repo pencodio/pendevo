@@ -10,8 +10,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, OpenTarget, ProcessKind, ProcessState, ProcessView, ProjectView,
-    SharedService, Snapshot,
+    Command, Components, CoreHandle, OpenTarget, ProcessKind, ProcessState, ProcessView,
+    ProjectView, SharedService, Snapshot,
 };
 use pendevo_core::project::Runtime;
 
@@ -353,15 +353,12 @@ fn listed(view: &ProjectView) -> Vec<&ProcessView> {
 ///
 /// * `process` - the process.
 /// * `view` - its project.
-fn process_label(process: &ProcessView, view: &ProjectView) -> String {
+/// * `components` - the installed builds, for the version a build id pins.
+fn process_label(process: &ProcessView, view: &ProjectView, components: &Components) -> String {
     if process.kind == ProcessKind::WebServer
         && let Runtime::Php(php) = &view.project.runtime
     {
-        return format!(
-            "{} {}",
-            format::web_server_name(php.web_server.kind),
-            format::short_version(&php.web_server.version, 2)
-        );
+        return format::web_server_label(&php.web_server, components);
     }
     match process.workers {
         Some(workers) => format!(
@@ -383,11 +380,9 @@ fn table_rows(snapshot: &Snapshot) -> Vec<TableRow> {
         let processes = listed(view);
         if processes.is_empty() {
             let process = match &view.project.runtime {
-                Runtime::Php(php) => format!(
-                    "{} {}",
-                    format::web_server_name(php.web_server.kind),
-                    format::short_version(&php.web_server.version, 2)
-                ),
+                Runtime::Php(php) => {
+                    format::web_server_label(&php.web_server, &snapshot.components)
+                }
                 Runtime::Js(_) => format::server_label(view),
             };
             rows.push(TableRow {
@@ -405,7 +400,7 @@ fn table_rows(snapshot: &Snapshot) -> Vec<TableRow> {
         }
         for (index, process) in processes.iter().enumerate() {
             let first = index == 0;
-            let label = process_label(process, view);
+            let label = process_label(process, view, &snapshot.components);
             rows.push(TableRow {
                 first,
                 domain: view.project.domain.clone(),

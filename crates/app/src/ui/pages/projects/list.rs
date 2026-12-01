@@ -59,6 +59,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                     &snapshot.projects,
                     &state.projects.view,
                     &state.projects.search,
+                    &snapshot.components,
                 )
                 .len();
                 changed |= filter::chip_row(ui, &mut state.projects, &options, shown, counts.all);
@@ -310,6 +311,7 @@ fn project_list(
         &snapshot.projects,
         &state.projects.view,
         &state.projects.search,
+        &snapshot.components,
     );
     if projects.is_empty() {
         let changed = empty_list(ui, state, snapshot, body);
