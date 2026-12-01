@@ -14,6 +14,7 @@ mod memory;
 mod open;
 mod project_edits;
 mod projects;
+mod records;
 mod shared;
 mod support;
 mod terminals;
@@ -318,6 +319,10 @@ struct Core {
     checking_updates: bool,
     /// Which services were running, for crash toasts.
     crash_watch: crashes::CrashWatch,
+    /// The service processes last written to `run\processes.json`, sorted.
+    recorded: Vec<(crate::leftovers::Owner, u32)>,
+    /// Processes left from the last session that wait for Re-attach or Stop.
+    leftovers: Vec<crate::leftovers::Record>,
 }
 
 impl Core {
@@ -400,6 +405,8 @@ impl Core {
             clipboard_id: 0,
             checking_updates: false,
             crash_watch: crashes::CrashWatch::default(),
+            recorded: Vec::new(),
+            leftovers: Vec::new(),
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -826,6 +833,7 @@ impl Core {
         let proxy = self.proxy_view();
         let mailpit = self.mailpit_view();
         self.notice_crashes(&projects, &instances, &proxy, &mailpit);
+        self.record_processes(&projects, &instances, &proxy, &mailpit);
         let components = self.components_view();
         let mut tasks = Vec::new();
         for entry in &self.tasks {
