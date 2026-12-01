@@ -81,10 +81,7 @@ impl Core {
     ) {
         let already = self.tasks.iter().any(|entry| {
             entry.task.state == TaskState::Running
-                && entry.task.kind
-                    == TaskKind::Xdebug {
-                        php: php_version.to_owned(),
-                    }
+                && matches!(&entry.task.kind, TaskKind::Xdebug { php, .. } if php == php_version)
         });
         if already {
             return;
@@ -92,6 +89,7 @@ impl Core {
         let (id, cancel) = self.add_task(
             TaskKind::Xdebug {
                 php: php_version.to_owned(),
+                project: name.clone(),
             },
             "Downloading Xdebug",
         );

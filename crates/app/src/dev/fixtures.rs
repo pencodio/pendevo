@@ -210,6 +210,20 @@ fn custom_suffix(snapshot: &mut Snapshot) {
 /// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
 /// terminal window of the projects whose pages are shown.
 fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    if screen == "1.3x" {
+        // Not a design screen: the PHP tab while the Xdebug DLL downloads.
+        snapshot.tasks.push(Task {
+            id: 9,
+            kind: TaskKind::Xdebug {
+                php: "8.4.15".to_owned(),
+                project: id("joomla-demo"),
+            },
+            step: "Downloading Xdebug".to_owned(),
+            done_bytes: 140_000,
+            total_bytes: Some(331_776),
+            state: TaskState::Running,
+        });
+    }
     let installed = [
         (ComponentKind::Php, "8.4.15"),
         (ComponentKind::Php, "8.3.28"),
@@ -350,6 +364,20 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "redis" => view.instance.port = Port(6380),
             _ => {}
         }
+    }
+    if screen == "2.1x" {
+        // Not a design screen: the Adminer button while Adminer downloads.
+        snapshot.tasks.push(Task {
+            id: 8,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Adminer,
+                version: "5.4.1".to_owned(),
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 300_000,
+            total_bytes: Some(500_000),
+            state: TaskState::Running,
+        });
     }
     if screen == "2.7" {
         snapshot.tasks.push(Task {
@@ -1361,7 +1389,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
 /// * `state` - the UI state to change.
 fn set_up_project_page(screen: &str, state: &mut UiState) {
     let (name, tab) = match screen {
-        "1.3" => ("joomla-demo", ProjectTab::Php),
+        "1.3" | "1.3x" => ("joomla-demo", ProjectTab::Php),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
         "1.3d" => ("shop-next", ProjectTab::Logs),

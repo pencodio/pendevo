@@ -424,7 +424,13 @@ fn instance_detail(
                 tables::redis_card(ui);
                 ui.add_space(12.0);
             }
-            tables::connection_box(ui, core, view, snapshot.heidisql.is_some());
+            tables::connection_box(
+                ui,
+                core,
+                view,
+                snapshot.heidisql.is_some(),
+                tables::adminer_download(snapshot),
+            );
             ui.add_space(24.0);
         });
 }

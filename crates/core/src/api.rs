@@ -654,6 +654,9 @@ pub enum TaskKind {
     /// The Xdebug DLL for a PHP version.
     Xdebug {
         php: String,
+        /// The project whose switch, save or start asked for it, so its PHP tab can show
+        /// the download.
+        project: ProjectId,
     },
 }
 

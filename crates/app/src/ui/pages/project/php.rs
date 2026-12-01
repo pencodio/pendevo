@@ -6,7 +6,9 @@
 
 use eframe::egui::{self, Align2, CornerRadius, Margin, Pos2, Rect, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
-use pendevo_core::api::{Command, CoreHandle, OpenTarget, ProjectView, Snapshot};
+use pendevo_core::api::{
+    Command, CoreHandle, OpenTarget, ProjectView, Snapshot, Task, TaskKind, TaskState,
+};
 use pendevo_core::project::{PhpOverrides, Runtime};
 use pendevo_core::settings::{PhpSettings, WebServerKind};
 
@@ -196,7 +198,7 @@ pub fn show(
             format::short_version(&runtime.php, 2)
         ),
     );
-    xdebug_box(ui, view, core);
+    xdebug_box(ui, view, snapshot, core);
     settings_table(ui, state, defaults);
     if let Some(draft) = &state.project.draft {
         kept_in_step(ui, draft, defaults);
@@ -235,14 +237,20 @@ pub fn show(
     );
 }
 
-/// Draws the Xdebug switch with its two help buttons.
+/// Draws the Xdebug switch with its two help buttons. While the Xdebug DLL downloads, the
+/// switch is locked and a spinner shows the progress.
 ///
 /// * `ui` - where to draw.
 /// * `view` - the project.
+/// * `snapshot` - for the running Xdebug download.
 /// * `core` - for switching Xdebug and opening the guide.
-fn xdebug_box(ui: &mut Ui, view: &ProjectView, core: &CoreHandle) {
+fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
     let on = view.project.xdebug;
+    let download = snapshot.tasks.iter().find(|task| {
+        task.state == TaskState::Running
+            && matches!(&task.kind, TaskKind::Xdebug { project, .. } if project == &view.project.name)
+    });
     form::card(ui, |ui| {
         egui::Frame::new()
             .inner_margin(Margin::symmetric(14, 10))
@@ -262,6 +270,10 @@ fn xdebug_box(ui: &mut Ui, view: &ProjectView, core: &CoreHandle) {
                     |ui| {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
+                            if let Some(task) = download {
+                                downloading(ui, task);
+                                return;
+                            }
                             let switch = switch(ui, on);
                             if switch.clicked() && !view.busy {
                                 core.send(Command::SetXdebug {
@@ -294,6 +306,36 @@ fn xdebug_box(ui: &mut Ui, view: &ProjectView, core: &CoreHandle) {
                     },
                 );
             });
+    });
+}
+
+/// Draws the Xdebug row while its DLL downloads: a spinner where the switch is, and the
+/// step with the progress.
+///
+/// * `ui` - where to draw.
+/// * `task` - the running download.
+fn downloading(ui: &mut Ui, task: &Task) {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::hover());
+    let spinner_rect = Rect::from_center_size(rect.center() + Vec2::new(0.0, 8.0), Vec2::splat(18.0));
+    ui.put(spinner_rect, egui::Spinner::new().size(18.0).color(theme.primary));
+    let php = match &task.kind {
+        TaskKind::Xdebug { php, .. } => php.clone(),
+        _ => String::new(),
+    };
+    let progress = match task.fraction() {
+        Some(part) => format!(" · {}%", (part * 100.0).round() as u32),
+        None => String::new(),
+    };
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        pen::text(ui, "Xdebug · downloading…", theme.bold(13.0), theme.ink);
+        pen::text(
+            ui,
+            &format!("PHP {php}{progress} · turns on when done"),
+            theme.body(12.0),
+            theme.muted,
+        );
     });
 }
 

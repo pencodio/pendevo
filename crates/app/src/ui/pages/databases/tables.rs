@@ -8,8 +8,10 @@ use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
 use pendevo_core::api::{
-    Command, CoreHandle, InstanceView, OpenTarget, ProcessState, Snapshot, TaskKind, TaskState,
+    Command, CoreHandle, InstanceView, OpenTarget, ProcessState, Snapshot, Task, TaskKind,
+    TaskState,
 };
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::{ADMIN_USER, Access};
 use pendevo_core::databases::tools::HEIDISQL_DOWNLOAD;
 
@@ -289,6 +291,17 @@ pub fn redis_card(ui: &mut Ui) {
 }
 
 /// Draws the connection box: who connects, the masked connection string, Copy, and for
+/// Returns the running Adminer download, if any. Adminer has no Components tab, so the
+/// Adminer button is the only place that shows it.
+///
+/// * `snapshot` - the tasks.
+pub fn adminer_download(snapshot: &Snapshot) -> Option<&Task> {
+    snapshot.tasks.iter().find(|task| {
+        task.state == TaskState::Running
+            && matches!(&task.kind, TaskKind::Install { kind: ComponentKind::Adminer, .. })
+    })
+}
+
 /// MySQL the Adminer and HeidiSQL buttons (Install HeidiSQL when it is missing), with the
 /// 127.0.0.1 hint.
 ///
@@ -296,11 +309,13 @@ pub fn redis_card(ui: &mut Ui) {
 /// * `core` - for Adminer and HeidiSQL.
 /// * `view` - the instance.
 /// * `heidisql_installed` - whether the core found HeidiSQL.
+/// * `adminer_download` - the running Adminer download, started by the first Adminer click.
 pub fn connection_box(
     ui: &mut Ui,
     core: &CoreHandle,
     view: &InstanceView,
     heidisql_installed: bool,
+    adminer_download: Option<&Task>,
 ) {
     let theme = theme();
     let instance = &view.instance;
@@ -326,9 +341,18 @@ pub fn connection_box(
                 } else if ui.add(PenButton::new("Install HeidiSQL")).clicked() {
                     core.send(Command::Open(OpenTarget::Url(HEIDISQL_DOWNLOAD.to_owned())));
                 }
-                let adminer = PenButton::new("Adminer").enabled(running);
-                if ui.add(adminer).clicked() {
-                    core.send(Command::OpenAdminer(instance.name.clone()));
+                if let Some(task) = adminer_download {
+                    let label = match task.fraction() {
+                        Some(part) => format!("Downloading Adminer · {}%", (part * 100.0).round() as u32),
+                        None => "Downloading Adminer…".to_owned(),
+                    };
+                    ui.add(PenButton::new(&label).enabled(false));
+                    ui.add(egui::Spinner::new().size(16.0).color(theme.primary));
+                } else {
+                    let adminer = PenButton::new("Adminer").enabled(running);
+                    if ui.add(adminer).clicked() {
+                        core.send(Command::OpenAdminer(instance.name.clone()));
+                    }
                 }
             }
             if ui.add(PenButton::new("Copy")).clicked() {
