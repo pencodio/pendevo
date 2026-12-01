@@ -31,11 +31,12 @@ cargo test --workspace
 
 ## Size and build time
 
-Measured at milestone 1 (empty window, no fonts yet), on a 20-thread machine:
+Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):
 
-| What | Measured |
-| --- | --- |
-| `pendevo.exe` (release, stripped) | 10.7 MB |
-| Debug build, first time | 1 min 30 s |
-| Debug build after changing one app file | about 2 s |
-| Release build, first time | 1 min 10 s |
+| What | Milestone 1 | Milestone 7 |
+| --- | --- | --- |
+| `pendevo.exe` (release, stripped) | 10.7 MB | 17.4 MB |
+| Debug build, first time | 1 min 30 s | 1 min 48 s |
+| Debug build after changing one app file | about 2 s | about 3 s |
+| Release build, first time | 1 min 10 s | 1 min 27 s |
+| Release build after changing one app file | | 27 s |

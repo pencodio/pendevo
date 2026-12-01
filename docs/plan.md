@@ -371,7 +371,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8c | Sleep and resume: pause start timeouts and health checks across sleep | ✅ |
 | 7.8c2 | Log hints in the Logs tab (node-gyp, `.localhost` resolve, MySQL connection lost after resume) | ✅ |
 | 7.8d | The app log `pendevo.log` | ✅ |
-| 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | |
+| 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | ✅ |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
@@ -493,3 +493,35 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - The first-run box sends `Install` for each ticked component and, for MySQL, `AddInstance` on :3307; the engine starts the instance once the download has finished (7.7a).
 - The design preview and the snapshot tests freeze the UI clock at the fixtures' time (`fixtures::NOW_MS`), so relative times never change a picture.
 - `design\render.ps1` fails under Windows PowerShell 5.1 because Edge writes to stderr and the script sets `$ErrorActionPreference = "Stop"`. It works with PowerShell 7: `pwsh -File design\render.ps1`.
+
+### Milestone 7 summary
+
+**Built**
+- Every screen and dialog of the designs (1.1 to 4.1) in egui, drawn only from the core's `Snapshot`, with the Sketchbook theme, Noto Sans and Phosphor icons, the design preview (`--preview`, `--screenshot`) and the comparison with the rendered designs.
+- The engine behind them: projects (create, start, stop, restart, edit, delete, reassign ports), the install steps, the Web proxy, Mailpit, Redis, MySQL instances with databases, users, access, backups and imports, components (install, remove, refresh the catalog), settings, terminals and the activate scripts, the terminal-window run mode, processes started from a terminal, folder watching, single instance, diagnostics, the update check and Xdebug.
+- App plumbing: toasts and the taskbar flash, the "Stopping services" view, keyboard shortcuts, sleep and resume, log hints, `pendevo.log`, and the window size and position kept in the data folder.
+
+**Done when**
+- `egui_kittest` snapshot tests for each screen: done. All 33 design screens and the two screens without a design (toasts, Stopping services) have a test.
+- Manual run on Windows of every item in MVP features: not done yet (7.8f, with the user).
+
+**Measured** (this machine, 20 threads; also in the README)
+- `pendevo.exe` release, stripped: 17.4 MB (10.7 MB at milestone 1). Fonts are about 1.2 MB of the growth; eframe with wgpu, accesskit and the PNG writer of the preview make up most of the rest.
+- First build: release 1 min 27 s, debug 1 min 48 s. After changing one app file: debug about 3 s, release 27 s.
+
+**Tests:** 297 pass and 15 are ignored (network, real services, real templates, terminal windows, the firewall-prompting port test). That is 196 unit tests in `pendevo-core`, 56 app tests (35 snapshots, 2 shortcut tests and unit tests), 15 supervisor, 12 process, 11 installer and 5 engine tests, plus the app log test and the forbidden-API check.
+
+**Not done yet**
+- The manual run (7.8f), including a real sleep of 10 minutes (spec: "Milestone test" under Sleep and resume).
+- Fields the snapshot still leaves empty: RAM and child processes of a process, the detected framework in the Server column of Node and Bun projects, and Mailpit's message count.
+- Toasts have no action buttons (View log, Restart on a MySQL crash): `Notice` carries text only.
+- Saving a project restarts the whole project; the spec restarts only what changed.
+
+**Wrong or unclear in the spec**
+- `egui-notify` (Stack table) is not used. Its releases follow egui with a delay, and the toasts are a few lines of egui; they are drawn in `ui/notifications.rs` with the theme.
+- `tracing-appender` rotates by time. PenDevo rotates by size, so `pendevo.log` is written through `tracing-subscriber` and moved aside at start when it is over 10 MB.
+- `WM_POWERBROADCAST` needs the window's message loop, which winit owns. `PowerRegisterSuspendResumeNotification` with a callback gives the same events to the core without a window.
+- `egui-phosphor` 0.14 is built for egui 0.36; only its font and glyph names are used, which works with egui 0.37.
+- The exit file of a terminal window lives in `run\projects\<project>\` (with the other runtime files of the project), not in `run\`.
+- With Windows Terminal as the default terminal app, a console window is a tab that belongs to neither the shell nor `conhost.exe`, so **Bring window to front** cannot find it and says so.
+
