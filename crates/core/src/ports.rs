@@ -1,9 +1,11 @@
-//! TCP ports: checked by binding at the moment they are needed (spec: "Ports").
+//! TCP ports: checked at the moment they are needed (spec: "Ports").
 
 use std::fmt;
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream};
 use std::time::{Duration, Instant};
+
+use crate::platform::windows::listening_tcp_ports;
 
 /// A TCP port on 127.0.0.1. A newtype, so a port can never be passed where a PID is expected.
 #[derive(
@@ -23,66 +25,61 @@ fn loopback(port: Port) -> SocketAddr {
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.0))
 }
 
-/// Checks whether a port can be used right now by binding it.
+/// How long the fallback probe waits for one connection. A listener on loopback answers at
+/// once; this only bounds the wait for a refused connection, which Windows retries.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
+
+/// Checks whether a port can be used right now.
 ///
-/// Binding also catches ranges reserved by Hyper-V, WSL or Docker, which a plain
-/// "is anyone listening" check would miss. Windows lets a program bind 127.0.0.1 while another
-/// one listens on the same port on all addresses (0.0.0.0 or [::], as most dev servers do),
-/// and connections to 127.0.0.1 then reach the other program; so the wildcard addresses and
-/// IPv6 loopback are bound too.
+/// The port is bound on 127.0.0.1 and [::1], which also catches ranges reserved by Hyper-V,
+/// WSL or Docker. Windows lets a program bind 127.0.0.1 while another one listens on the same
+/// port on all addresses (0.0.0.0 or [::], as most dev servers do), and connections to
+/// 127.0.0.1 then reach the other program; those listeners are found in Windows' table of
+/// listening sockets. Nothing is ever bound on all addresses, because that makes Windows
+/// Firewall ask the user about PenDevo.
 ///
 /// * `port` - the port to check.
 ///
-/// A listener that answers on loopback answers at once; this only bounds the wait for a
-/// refused connection, which Windows retries.
-const PROBE_TIMEOUT: Duration = Duration::from_millis(50);
-
-/// Returns `true` when every bind succeeded (the listeners are closed again at once) and
-/// nothing accepts connections on 127.0.0.1 or [::1].
+/// Returns `true` when both binds succeeded (the listeners are closed again at once) and
+/// nothing listens on the port on any address.
 pub fn is_free(port: Port) -> bool {
-    if !binds(port) {
+    if !binds_on_loopback(port) {
         return false;
     }
-    // Some programs (seen with Node.js 18 listening on 0.0.0.0 and [::]) leave the port
-    // bindable on Windows anyway, so also ask whether anyone answers.
+    match listening_tcp_ports() {
+        Ok(listening) => !listening.contains(&port.0),
+        // The table could not be read: ask whether anyone answers instead.
+        Err(_) => !answers_on_loopback(port),
+    }
+}
+
+/// Returns whether the port can be bound on 127.0.0.1, and on [::1] when the machine has IPv6.
+fn binds_on_loopback(port: Port) -> bool {
+    if TcpListener::bind(loopback(port)).is_err() {
+        return false;
+    }
+    // Without an IPv6 stack this bind fails for another reason; only "in use" and "access
+    // denied" (a reserved range) mean busy.
+    if let Err(error) = TcpListener::bind(SocketAddr::from((Ipv6Addr::LOCALHOST, port.0)))
+        && matches!(
+            error.kind(),
+            ErrorKind::AddrInUse | ErrorKind::PermissionDenied
+        )
+    {
+        return false;
+    }
+    true
+}
+
+/// Returns whether something accepts connections on the port on 127.0.0.1 or [::1].
+fn answers_on_loopback(port: Port) -> bool {
     let answers_v4 = TcpStream::connect_timeout(&loopback(port), PROBE_TIMEOUT).is_ok();
     let answers_v6 = TcpStream::connect_timeout(
         &SocketAddr::from((Ipv6Addr::LOCALHOST, port.0)),
         PROBE_TIMEOUT,
     )
     .is_ok();
-    !answers_v4 && !answers_v6
-}
-
-/// Returns whether the port can be bound on IPv4 loopback and all addresses, and on IPv6 when
-/// the machine has it.
-fn binds(port: Port) -> bool {
-    let ipv4 = [
-        SocketAddr::from((Ipv4Addr::LOCALHOST, port.0)),
-        SocketAddr::from((Ipv4Addr::UNSPECIFIED, port.0)),
-    ];
-    for address in ipv4 {
-        if TcpListener::bind(address).is_err() {
-            return false;
-        }
-    }
-    // Without an IPv6 stack these binds fail for another reason; only "in use" and "access
-    // denied" (a reserved range) mean busy.
-    let ipv6 = [
-        SocketAddr::from((Ipv6Addr::LOCALHOST, port.0)),
-        SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.0)),
-    ];
-    for address in ipv6 {
-        if let Err(error) = TcpListener::bind(address)
-            && matches!(
-                error.kind(),
-                ErrorKind::AddrInUse | ErrorKind::PermissionDenied
-            )
-        {
-            return false;
-        }
-    }
-    true
+    answers_v4 || answers_v6
 }
 
 /// Checks whether something accepts TCP connections on a port.
@@ -192,6 +189,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "listens on all addresses, which makes Windows Firewall ask about the test program; run with --ignored"]
     fn a_port_another_program_holds_on_all_addresses_is_busy() {
         // A dev server listening on 0.0.0.0 still lets 127.0.0.1 be bound on Windows.
         let listener = TcpListener::bind("0.0.0.0:0").unwrap();
@@ -202,6 +200,16 @@ mod tests {
         let listener = TcpListener::bind("[::]:0").unwrap();
         let port = Port(listener.local_addr().unwrap().port());
         assert!(!is_free(port));
+    }
+
+    #[test]
+    fn a_port_held_on_ipv6_loopback_only_is_busy() {
+        let Ok(listener) = TcpListener::bind("[::1]:0") else {
+            return; // no IPv6 on this machine
+        };
+        let port = Port(listener.local_addr().unwrap().port());
+        assert!(!is_free(port));
+        assert!(answers_on_loopback(port));
     }
 
     #[test]
