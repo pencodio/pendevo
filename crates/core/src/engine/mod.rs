@@ -7,6 +7,7 @@
 
 mod components;
 mod databases;
+mod folder_watch;
 mod instances;
 mod open;
 mod project_edits;
@@ -111,6 +112,10 @@ enum Event {
         result: Result<(), String>,
         /// A reload after a project change: only a failure is shown.
         quiet: bool,
+    },
+    /// A watched file changed in a project folder.
+    FolderChanged {
+        folder: PathBuf,
     },
     /// A project creation ended: the saved project, or how its task ended.
     ProjectCreated {
@@ -252,6 +257,8 @@ struct Core {
     last_full: Instant,
     /// When dev servers started from a terminal were last looked for.
     last_terminal_scan: Instant,
+    /// Watches project folders for package.json.
+    folder_watch: folder_watch::FolderWatch,
 }
 
 impl Core {
@@ -294,6 +301,7 @@ impl Core {
         };
         let clock = Arc::new(SleepAwareClock::new());
         let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
+        let folder_watch = folder_watch::FolderWatch::new(events.clone());
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
@@ -326,6 +334,7 @@ impl Core {
             last_signature: String::new(),
             last_full: Instant::now(),
             last_terminal_scan: Instant::now(),
+            folder_watch,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -337,6 +346,7 @@ impl Core {
         for index in 0..core.projects.len() {
             core.projects[index].read_folder();
         }
+        core.sync_folder_watch();
         core.rescan_installed();
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
@@ -484,6 +494,7 @@ impl Core {
                 self.rescan_heidisql();
                 self.rescan_shell();
                 self.scan_terminals();
+                self.sync_folder_watch();
             }
             Command::PowerSuspend => self.clock.suspend(),
             Command::PowerResume => {
@@ -541,6 +552,7 @@ impl Core {
             Event::BackupMade { instance } => self.refresh_backups(&instance),
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
+            Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::ProjectCreated {
                 id,
                 result,

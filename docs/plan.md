@@ -361,7 +361,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7c1 | Projects: create (with missing versions installed first), save, delete, reassign ports, reinstall, Use this | ✅ |
 | 7.7c2 | Terminals: Open terminal here, activate scripts, the shell from Settings (`Snapshot.auto_terminal`) | ✅ |
 | 7.7c3 | Running in terminal detection, Stop… for a terminal process, the wrong-port warning | ✅ |
-| 7.7c4 | The `package.json` watch (`notify`), Run in a terminal window and Bring window to front | |
+| 7.7c4a | The `package.json` folder watch (`notify`) | ✅ |
+| 7.7c4b | Run in a terminal window and Bring window to front | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
@@ -394,6 +395,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7c4a notes:
+  - The engine watches every project's code folder (`notify`, not recursive). A change to `package.json`, a lockfile, `composer.json` or `.htaccess` reads that folder again, so the suggestion bar follows without a restart. The watched folders follow project create, save and delete; a folder that does not exist yet is tried again when the window gets focus, which also reads every folder.
 - 7.7c3 notes:
   - Every 2 seconds (and when the window gets focus) the engine reads the listening sockets (`GetExtendedTcpTable`, IPv4 and IPv6, with owner PIDs) and the process list (`CreateToolhelp32Snapshot`) for Node and Bun projects PenDevo is not running. A listener on the app port belongs to the project when its program (`QueryFullProcessImageNameW`) is inside the project's runtime or code folder, or when its parent chain reaches a shell PenDevo opened for the project. The scan is skipped when no project needs it. It runs whether or not the window is visible: the engine does not know about the window, and the scan only reads two tables.
   - Such a project shows Running in terminal (`ProjectView.terminal_process`). A process from the project's terminal that listens on another port (not one reserved by PenDevo) gives `ProjectWarning::WrongPort`.

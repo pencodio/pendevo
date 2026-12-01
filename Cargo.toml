@@ -52,6 +52,8 @@ insta = "1.49.0"
 
 # Real services and logs (milestone 5).
 vte = "0.15.0"
+# The project folder watch for package.json (spec: "Suggested start command").
+notify = "9.0.0"
 
 # UI (milestone 7). egui-phosphor 0.14 is built for egui 0.36: only its font bytes and glyph
 # constants are used.

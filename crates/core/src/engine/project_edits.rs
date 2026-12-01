@@ -387,6 +387,7 @@ impl Core {
                 let mut entry = ProjectEntry::new(*project);
                 entry.read_folder();
                 self.projects.push(entry);
+                self.sync_folder_watch();
                 self.finish_task_quietly(id, TaskState::Done);
                 self.notify(
                     NoticeLevel::Success,
@@ -458,6 +459,7 @@ impl Core {
         let name = changed.name.clone();
         self.projects[index].project = changed;
         self.projects[index].read_folder();
+        self.sync_folder_watch();
         self.rescan_installed();
         if restart {
             self.stop_project(&name, true);
@@ -503,6 +505,7 @@ impl Core {
         let entry = self.projects.remove(index);
         entry.cancel_start();
         let result = project::delete_files(&self.paths, name);
+        self.sync_folder_watch();
         self.save_running();
         self.rescan_installed();
         match result {
