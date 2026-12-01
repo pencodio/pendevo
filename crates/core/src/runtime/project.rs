@@ -227,7 +227,10 @@ impl ProjectRunner {
                 ServiceSpec {
                     name: format!("apache {} ({})", installed.web_server_version, project.name),
                     program: bin.join("httpd.exe"),
-                    command_line: arguments(&["-f", &slashed(&etc.join("httpd.conf"))]),
+                    // One process (-X): Apache's own child process has no console, so the
+                    // rotatelogs.exe it starts would each open a visible console window.
+                    // PenDevo never restarts Apache gracefully, so the child adds nothing.
+                    command_line: arguments(&["-X", "-f", &slashed(&etc.join("httpd.conf"))]),
                     working_dir: installed.web_server_dir.clone(),
                     environment: server_environment.to_list(),
                     log_file: logs.join("apache-console.log"),
