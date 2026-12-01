@@ -43,7 +43,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
     FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
 };
-use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -537,10 +539,14 @@ pub fn local_time_now() -> LocalTime {
 
 /// Keeps a crashed PenDevo from waiting on the Windows Error Reporting dialog, which would
 /// keep its Job Objects (and so every service) alive. Call once at startup.
+///
+/// Child processes inherit the mode, so a build that misses a DLL (an old PHP without its
+/// Visual C++ runtime) fails at once with an exit code instead of showing a "DLL was not
+/// found" box that blocks the version check or a start.
 pub fn disable_crash_dialog() {
     // SAFETY: SetErrorMode only changes a flag of the calling process.
     unsafe {
-        SetErrorMode(SEM_NOGPFAULTERRORBOX);
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     }
 }
 
