@@ -506,7 +506,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - Manual run on Windows of every item in MVP features: not done yet (7.8f, with the user).
 
 **Measured** (this machine, 20 threads; also in the README)
-- `pendevo.exe` release, stripped: 17.4 MB (10.7 MB at milestone 1). Fonts are about 1.2 MB of the growth; eframe with wgpu, accesskit and the PNG writer of the preview make up most of the rest.
+- `pendevo.exe` release, stripped: 17.4 MB (10.7 MB at milestone 1). The three embedded Noto fonts are 1.8 MB of the growth; the rest is the UI code and its dependencies (not measured per crate).
 - First build: release 1 min 27 s, debug 1 min 48 s. After changing one app file: debug about 3 s, release 27 s.
 
 **Tests:** 297 pass and 15 are ignored (network, real services, real templates, terminal windows, the firewall-prompting port test). That is 196 unit tests in `pendevo-core`, 56 app tests (35 snapshots, 2 shortcut tests and unit tests), 15 supervisor, 12 process, 11 installer and 5 engine tests, plus the app log test and the forbidden-API check.
@@ -518,7 +518,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - Saving a project restarts the whole project; the spec restarts only what changed.
 
 **Wrong or unclear in the spec**
-- `egui-notify` (Stack table) is not used. Its releases follow egui with a delay, and the toasts are a few lines of egui; they are drawn in `ui/notifications.rs` with the theme.
+- `egui-notify` (Stack table) is not used: the toasts need the theme's frames and colours and are a few lines of egui, drawn in `ui/notifications.rs`. One dependency fewer to keep in step with the pinned egui.
 - `tracing-appender` rotates by time. PenDevo rotates by size, so `pendevo.log` is written through `tracing-subscriber` and moved aside at start when it is over 10 MB.
 - `WM_POWERBROADCAST` needs the window's message loop, which winit owns. `PowerRegisterSuspendResumeNotification` with a callback gives the same events to the core without a window.
 - `egui-phosphor` 0.14 is built for egui 0.36; only its font and glyph names are used, which works with egui 0.37.
