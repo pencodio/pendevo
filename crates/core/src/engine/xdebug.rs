@@ -166,10 +166,20 @@ impl Core {
                     _ => "unknown error".to_owned(),
                 };
                 self.finish_task_quietly(id, state);
-                self.notify(
-                    NoticeLevel::Error,
-                    format!("Cannot download Xdebug: {message} Xdebug stays off."),
-                );
+                // From the switch, the project was never saved with Xdebug on. After a PHP
+                // change or at start, the switch is already on and stays on.
+                let switch_is_on = self
+                    .project_index(name)
+                    .map(|index| self.projects[index].project.xdebug)
+                    .unwrap_or(false);
+                let text = if switch_is_on {
+                    format!(
+                        "Cannot download Xdebug: {message} {name} runs without Xdebug; the download is tried again on its next start."
+                    )
+                } else {
+                    format!("Cannot download Xdebug: {message} Xdebug stays off.")
+                };
+                self.notify(NoticeLevel::Error, text);
             }
         }
     }
