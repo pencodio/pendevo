@@ -15,6 +15,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
 | 8 | Crash safety and orphan recovery | |
 | 9 | Release hardening | |
+| 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | |
 
 ## Milestone 1: workspace and Windows process primitives
 
