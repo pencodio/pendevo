@@ -41,30 +41,41 @@ pub enum ButtonSize {
     Toolbar,
     /// 30 points, 13 pt: a dropdown such as Sort.
     Select,
+    /// 30 points, 12 pt: toolbar buttons next to a 30-point search box.
+    ToolbarSmall,
+    /// 28 points, 12 pt: actions in a table row.
+    RowSmall,
 }
 
 impl ButtonSize {
     fn height(self) -> f32 {
         match self {
             ButtonSize::Normal => 32.0,
-            ButtonSize::Row => 28.0,
+            ButtonSize::Row | ButtonSize::RowSmall => 28.0,
             ButtonSize::Small => 26.0,
             ButtonSize::Tiny => 22.0,
-            ButtonSize::Toolbar | ButtonSize::Select => 30.0,
+            ButtonSize::Toolbar | ButtonSize::Select | ButtonSize::ToolbarSmall => 30.0,
         }
     }
 
     fn font_size(self) -> f32 {
         match self {
             ButtonSize::Normal | ButtonSize::Row | ButtonSize::Toolbar | ButtonSize::Select => 13.0,
-            ButtonSize::Small | ButtonSize::Tiny => 12.0,
+            ButtonSize::Small
+            | ButtonSize::Tiny
+            | ButtonSize::ToolbarSmall
+            | ButtonSize::RowSmall => 12.0,
         }
     }
 
     fn padding(self) -> f32 {
         match self {
             ButtonSize::Normal => 13.0,
-            ButtonSize::Row | ButtonSize::Small | ButtonSize::Toolbar => 10.0,
+            ButtonSize::Row
+            | ButtonSize::Small
+            | ButtonSize::Toolbar
+            | ButtonSize::ToolbarSmall
+            | ButtonSize::RowSmall => 10.0,
             ButtonSize::Tiny => 7.0,
             ButtonSize::Select => 9.0,
         }

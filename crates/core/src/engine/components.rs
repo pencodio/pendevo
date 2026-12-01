@@ -297,6 +297,67 @@ impl Core {
         }
     }
 
+    /// Deletes the Xdebug DLL from every PHP build of a series, unless a project of that
+    /// series has Xdebug on.
+    ///
+    /// * `series` - the PHP series, such as "8.4".
+    pub(super) fn remove_xdebug(&mut self, series: &str) {
+        let rows: Vec<InstalledComponent> = self
+            .installed
+            .iter()
+            .filter(|row| {
+                row.kind == ComponentKind::Php
+                    && row.xdebug.is_some()
+                    && crate::builds::series(&row.version) == series
+            })
+            .cloned()
+            .collect();
+        let mut users: Vec<String> = Vec::new();
+        for entry in &self.projects {
+            let project = &entry.project;
+            let crate::project::Runtime::Php(php) = &project.runtime else {
+                continue;
+            };
+            if !project.xdebug {
+                continue;
+            }
+            let uses_series = rows
+                .iter()
+                .any(|row| row.id.as_deref() == Some(php.php.as_str()) || row.version == php.php);
+            if uses_series {
+                users.push(project.name.to_string());
+            }
+        }
+        if !users.is_empty() {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "Xdebug is on in {}. Turn it off there first.",
+                    users.join(", ")
+                ),
+            );
+            return;
+        }
+        for row in &rows {
+            let Some(dll) = installed_dll(&row.folder) else {
+                continue;
+            };
+            if let Err(error) = std::fs::remove_file(&dll) {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Cannot delete {}: {error}", dll.display()),
+                );
+                self.rescan_installed();
+                return;
+            }
+        }
+        self.rescan_installed();
+        self.notify(
+            NoticeLevel::Success,
+            format!("Xdebug removed from PHP {series}."),
+        );
+    }
+
     /// Reads the official version lists on a worker thread.
     pub(super) fn refresh_catalog(&mut self) {
         if self.refreshing {

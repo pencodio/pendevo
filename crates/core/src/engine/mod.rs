@@ -638,6 +638,7 @@ impl Core {
             Command::CancelTask(id) => self.cancel_task(id),
             Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
             Command::RescanComponents => self.rescan_builds(true),
+            Command::RemoveXdebug { series } => self.remove_xdebug(&series),
             Command::RefreshCatalog => self.refresh_catalog(),
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetUpDnsRule => self.change_dns_rule(true),

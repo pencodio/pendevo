@@ -898,6 +898,10 @@ pub enum Command {
     },
     /// Scan `bin` again, also running the folders that could not be used before.
     RescanComponents,
+    /// Delete the Xdebug DLL from every PHP build of a series ("8.4").
+    RemoveXdebug {
+        series: String,
+    },
     RefreshCatalog,
 
     SaveSettings(Box<Settings>),

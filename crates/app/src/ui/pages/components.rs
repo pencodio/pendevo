@@ -1,58 +1,84 @@
 // 3.2: Components.
 
-//! The Components page (spec: 3.2): what is downloaded into the bin folder, grouped as PHP,
-//! Web servers, Databases, and JavaScript and tools. Each row is a version with a note and
-//! Installed + Remove, Install, or the download's progress with Cancel. Remove is blocked while
-//! a project or instance uses the version.
+//! The Components page (design updates B, C and E): the builds in `<data>\bin`, one row each,
+//! with tabs per component on the left. PHP rows are grouped by series with the Xdebug of the
+//! series below them; folders that cannot be used come first under NEEDS ATTENTION. Remove
+//! is greyed out while a project, an instance or the Web proxy uses the build.
 
 use std::cmp::Ordering;
 
 use eframe::egui::{
-    self, Align, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2,
+    self, Align, Align2, Color32, CornerRadius, FontId, Galley, Layout, Margin, Pos2, Rect,
+    ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
-use pendevo_core::api::{Command, CoreHandle, Snapshot, Task, TaskKind, TaskState};
+use egui_phosphor::regular as icon;
+use pendevo_core::api::{
+    Command, CoreHandle, InstalledComponent, OpenTarget, Snapshot, Task, TaskKind, TaskState,
+};
+use pendevo_core::builds::detect::Health;
+use pendevo_core::builds::vcruntime::DOWNLOAD_PAGE;
+use pendevo_core::builds::{main_file_name, series};
 use pendevo_core::catalog::{ComponentKind, Release, compare_versions};
+use pendevo_core::project::Runtime;
+use std::sync::Arc;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::format::{self, now_ms};
-use crate::ui::pen::{self, PenButton};
+use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
-use crate::ui::widgets::card_row;
 
-/// Height of one version row.
-const ROW_HEIGHT: f32 = 51.0;
-
-/// Width of the progress bar in a downloading row.
-const BAR_WIDTH: f32 = 96.0;
-
-/// The groups of the page, each with its kinds.
-const GROUPS: [(&str, &[ComponentKind]); 4] = [
-    ("PHP", &[ComponentKind::Php]),
-    (
-        "Web servers",
-        &[ComponentKind::Apache, ComponentKind::Nginx],
-    ),
-    ("Databases", &[ComponentKind::Mysql, ComponentKind::Redis]),
-    (
-        "JavaScript and tools",
-        &[
-            ComponentKind::Node,
-            ComponentKind::Bun,
-            ComponentKind::Mailpit,
-            ComponentKind::Composer,
-        ],
-    ),
+/// The components that have a tab, in the order of the tabs.
+const TABS: [ComponentKind; 9] = [
+    ComponentKind::Php,
+    ComponentKind::Apache,
+    ComponentKind::Nginx,
+    ComponentKind::Mysql,
+    ComponentKind::Redis,
+    ComponentKind::Node,
+    ComponentKind::Bun,
+    ComponentKind::Mailpit,
+    ComponentKind::Composer,
 ];
 
-/// One version on the page.
+/// Width of the tab list on the left.
+const TAB_WIDTH: f32 = 150.0;
+/// Height of one tab.
+const TAB_HEIGHT: f32 = 32.0;
+/// Width of the Version, Build, Size and actions columns; Used by takes the rest.
+const VERSION_WIDTH: f32 = 96.0;
+const BUILD_WIDTH: f32 = 76.0;
+const SIZE_WIDTH: f32 = 52.0;
+const ACTIONS_WIDTH: f32 = 112.0;
+/// Space between columns and at the sides of the table.
+const COLUMN_GAP: f32 = 10.0;
+const SIDE_PADDING: f32 = 12.0;
+/// Height of a build row (version line and folder name line) and of a single-line row.
+const BUILD_ROW_HEIGHT: f32 = 42.0;
+const LINE_ROW_HEIGHT: f32 = 40.0;
+/// Height of a section title row (NEEDS ATTENTION, PHP 8.4).
+const SECTION_HEIGHT: f32 = 25.0;
+/// Height of the column titles.
+const HEADER_HEIGHT: f32 = 30.0;
+/// Indent of an Xdebug row under its PHP series.
+const CHILD_INDENT: f32 = 28.0;
+/// Width of the progress bar of a download.
+const BAR_WIDTH: f32 = 96.0;
+
+/// What the Components page remembers between frames.
+#[derive(Debug, Clone, Default)]
+pub struct ComponentsState {
+    /// The selected tab; `None` is All.
+    pub tab: Option<ComponentKind>,
+    /// The text of the search box.
+    pub search: String,
+}
+
+/// One version in the Install component dialog: installed, in the catalog, or both.
 pub struct VersionRow<'a> {
     pub kind: ComponentKind,
     pub version: String,
     pub installed: bool,
     pub release: Option<&'a Release>,
-    /// Projects and instances that use it.
-    pub used_by_projects: Vec<String>,
-    pub used_by_instances: Vec<String>,
     /// The download running for it.
     pub task: Option<&'a Task>,
 }
@@ -74,7 +100,8 @@ pub fn install_task<'a>(
     })
 }
 
-/// Returns every version of a component, installed or in the catalog, newest first.
+/// Returns every version of a component, installed or in the catalog, newest first (the
+/// Install component dialog).
 ///
 /// * `snapshot` - installed versions, the catalog and tasks.
 /// * `kind` - the component.
@@ -91,8 +118,6 @@ pub fn versions(snapshot: &Snapshot, kind: ComponentKind) -> Vec<VersionRow<'_>>
             version: installed.version.clone(),
             installed: true,
             release: None,
-            used_by_projects: installed.used_by_projects.clone(),
-            used_by_instances: installed.used_by_instances.clone(),
             task: None,
         });
     }
@@ -109,8 +134,6 @@ pub fn versions(snapshot: &Snapshot, kind: ComponentKind) -> Vec<VersionRow<'_>>
                 version: release.version.clone(),
                 installed: false,
                 release: Some(release),
-                used_by_projects: Vec::new(),
-                used_by_instances: Vec::new(),
                 task: None,
             }),
         }
@@ -146,18 +169,318 @@ pub fn checked_text(checked_at: Option<u64>) -> String {
     }
 }
 
+/// One line of the table.
+enum Line<'a> {
+    /// A section title: NEEDS ATTENTION, INSTALLING, PHP 8.4, MySQL.
+    Section { title: String, attention: bool },
+    /// A build folder.
+    Build(&'a InstalledComponent),
+    /// The Xdebug of a PHP series.
+    Xdebug(XdebugRow),
+    /// A download that is running.
+    Download(&'a Task),
+    /// Nothing to show.
+    Empty(String),
+}
+
+/// The Xdebug row under a PHP series.
+struct XdebugRow {
+    series: String,
+    version: String,
+    /// The PHP builds of the series that have Xdebug, and how many builds the series has.
+    with_xdebug: usize,
+    builds: usize,
+    /// Projects of the series that have Xdebug on.
+    on_in: Vec<String>,
+}
+
+/// Returns whether a build is in the selected tab and matches the search.
+///
+/// * `state` - the tab and the search text.
+/// * `build` - the build.
+fn shown(state: &ComponentsState, build: &InstalledComponent) -> bool {
+    if !TABS.contains(&build.kind) {
+        return false;
+    }
+    if let Some(tab) = state.tab
+        && tab != build.kind
+    {
+        return false;
+    }
+    matches_search(
+        &state.search,
+        build.kind,
+        &build.version,
+        &build.folder_name,
+    )
+}
+
+/// Returns whether every word of the search is in the component's name, version or folder.
+///
+/// * `search` - what the user typed, such as "php 8.4" or "24.11".
+/// * `kind` - the component.
+/// * `version` - the version.
+/// * `folder_name` - the folder name.
+fn matches_search(search: &str, kind: ComponentKind, version: &str, folder_name: &str) -> bool {
+    let haystack = format!(
+        "{} {} {} {}",
+        kind.display_name(),
+        kind.folder_name(),
+        version,
+        folder_name
+    )
+    .to_lowercase();
+    search
+        .to_lowercase()
+        .split_whitespace()
+        .all(|word| haystack.contains(word))
+}
+
+/// Returns the builds that cannot be used: they go under NEEDS ATTENTION.
+///
+/// * `build` - the build.
+fn needs_attention(build: &InstalledComponent) -> bool {
+    build.health != Health::Ready || build.id.is_none()
+}
+
+/// Returns the group title of a usable build: "PHP 8.4" for PHP, the component name otherwise.
+///
+/// * `build` - the build.
+fn group_title(build: &InstalledComponent) -> String {
+    if build.kind == ComponentKind::Php {
+        format!("PHP {}", series(&build.version))
+    } else {
+        build.kind.display_name().to_owned()
+    }
+}
+
+/// Returns the projects that have Xdebug on and run on one of the given builds.
+///
+/// * `snapshot` - the projects.
+/// * `builds` - PHP builds.
+fn xdebug_users(snapshot: &Snapshot, builds: &[&InstalledComponent]) -> Vec<String> {
+    let mut names = Vec::new();
+    for view in &snapshot.projects {
+        let project = &view.project;
+        let Runtime::Php(php) = &project.runtime else {
+            continue;
+        };
+        if !project.xdebug {
+            continue;
+        }
+        let Some(build) = snapshot.components.build(ComponentKind::Php, &php.php) else {
+            continue;
+        };
+        if builds
+            .iter()
+            .any(|candidate| candidate.folder == build.folder)
+        {
+            names.push(project.name.to_string());
+        }
+    }
+    names
+}
+
+/// Builds the lines of the table for the selected tab.
+///
+/// * `snapshot` - builds, projects and tasks.
+/// * `state` - the tab and the search text.
+fn lines<'a>(snapshot: &'a Snapshot, state: &ComponentsState) -> Vec<Line<'a>> {
+    let mut builds: Vec<&InstalledComponent> = snapshot
+        .components
+        .installed
+        .iter()
+        .filter(|build| shown(state, build))
+        .collect();
+    builds.sort_by(|first, second| {
+        let first_tab = TABS.iter().position(|kind| *kind == first.kind);
+        let second_tab = TABS.iter().position(|kind| *kind == second.kind);
+        first_tab
+            .cmp(&second_tab)
+            .then_with(|| newest_first(&first.version, &second.version))
+            .then_with(|| first.added_by_hand.cmp(&second.added_by_hand))
+            .then_with(|| first.folder_name.cmp(&second.folder_name))
+    });
+    let mut result: Vec<Line<'a>> = Vec::new();
+
+    let downloads: Vec<&Task> = snapshot
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.state == TaskState::Running
+                && matches!(&task.kind, TaskKind::Install { kind, version }
+                    if TABS.contains(kind)
+                        && state.tab.is_none_or(|tab| tab == *kind)
+                        && matches_search(&state.search, *kind, version, ""))
+        })
+        .collect();
+    if !downloads.is_empty() {
+        result.push(Line::Section {
+            title: format!("INSTALLING · {}", downloads.len()),
+            attention: false,
+        });
+        for task in downloads {
+            result.push(Line::Download(task));
+        }
+    }
+
+    let attention: Vec<&InstalledComponent> = builds
+        .iter()
+        .copied()
+        .filter(|build| needs_attention(build))
+        .collect();
+    if !attention.is_empty() {
+        result.push(Line::Section {
+            title: format!("NEEDS ATTENTION · {}", attention.len()),
+            attention: true,
+        });
+        for build in attention {
+            result.push(Line::Build(build));
+        }
+    }
+
+    let usable: Vec<&InstalledComponent> = builds
+        .iter()
+        .copied()
+        .filter(|build| !needs_attention(build))
+        .collect();
+    let mut index = 0;
+    while index < usable.len() {
+        let title = group_title(usable[index]);
+        let mut group: Vec<&InstalledComponent> = Vec::new();
+        while index < usable.len() && group_title(usable[index]) == title {
+            group.push(usable[index]);
+            index += 1;
+        }
+        result.push(Line::Section {
+            title,
+            attention: false,
+        });
+        for build in &group {
+            result.push(Line::Build(build));
+        }
+        if group[0].kind == ComponentKind::Php
+            && let Some(row) = xdebug_row(snapshot, &group)
+        {
+            result.push(Line::Xdebug(row));
+        }
+    }
+
+    if result.is_empty() {
+        let text = if state.search.trim().is_empty() {
+            match state.tab {
+                Some(kind) => format!(
+                    "No {} builds yet. Install one, or copy an unzipped build into bin\\{} and press Rescan.",
+                    kind.display_name(),
+                    kind.folder_name()
+                ),
+                None => "Nothing installed yet. Press + Install component.".to_owned(),
+            }
+        } else {
+            format!("No build matches “{}”.", state.search.trim())
+        };
+        result.push(Line::Empty(text));
+    }
+    result
+}
+
+/// Returns the Xdebug row of a PHP series, when one of its builds has Xdebug.
+///
+/// * `snapshot` - the projects.
+/// * `group` - the usable builds of the series.
+fn xdebug_row(snapshot: &Snapshot, group: &[&InstalledComponent]) -> Option<XdebugRow> {
+    let with: Vec<&InstalledComponent> = group
+        .iter()
+        .copied()
+        .filter(|build| build.xdebug.is_some())
+        .collect();
+    let newest = with
+        .iter()
+        .filter_map(|build| build.xdebug.clone())
+        .max_by(|first, second| compare_versions(first, second))?;
+    Some(XdebugRow {
+        series: series(&group[0].version),
+        version: series(&newest),
+        with_xdebug: with.len(),
+        builds: group.len(),
+        on_in: xdebug_users(snapshot, &with),
+    })
+}
+
+/// Counts the rows of each tab: builds, plus the Xdebug rows under PHP.
+///
+/// * `snapshot` - builds and projects.
+///
+/// Returns the count and the builds that need attention, per tab, in the order of `TABS`.
+fn tab_counts(snapshot: &Snapshot) -> Vec<(usize, usize)> {
+    let mut counts = Vec::new();
+    for kind in TABS {
+        let state = ComponentsState {
+            tab: Some(kind),
+            search: String::new(),
+        };
+        let mut rows = 0;
+        let mut attention = 0;
+        for line in lines(snapshot, &state) {
+            match line {
+                Line::Build(build) => {
+                    rows += 1;
+                    if needs_attention(build) {
+                        attention += 1;
+                    }
+                }
+                Line::Xdebug(_) => rows += 1,
+                _ => {}
+            }
+        }
+        counts.push((rows, attention));
+    }
+    counts
+}
+
+/// Returns a total size: "2.1 GB", or megabytes below 1 GB.
+///
+/// * `bytes` - the size in bytes.
+fn total_size(bytes: u64) -> String {
+    let gigabytes = bytes as f64 / (1024.0 * 1024.0 * 1024.0);
+    if gigabytes >= 1.0 {
+        format!("{gigabytes:.1} GB")
+    } else {
+        format::file_size(bytes)
+    }
+}
+
+/// Lays out text on one line, cut with "…" when it is wider than the space.
+///
+/// * `ui` - for the fonts.
+/// * `parts` - each part's text, font and colour.
+/// * `max_width` - the space.
+fn one_line(ui: &Ui, parts: &[(&str, FontId, Color32)], max_width: f32) -> Arc<Galley> {
+    let mut job = egui::text::LayoutJob::default();
+    for (text, font, color) in parts {
+        job.append(text, 0.0, egui::TextFormat::simple(font.clone(), *color));
+    }
+    job.wrap = egui::text::TextWrapping {
+        max_width: max_width.max(1.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    ui.painter().layout_job(job)
+}
+
 /// Draws the Components page.
 ///
 /// * `ui` - the central panel.
-/// * `state` - for opening Install component.
-/// * `snapshot` - components, catalog and tasks.
+/// * `state` - the tab, the search and for opening Install component.
+/// * `snapshot` - builds, projects and tasks.
 /// * `core` - for sending commands.
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
     let full = ui.max_rect();
     let rect = Rect::from_min_max(
         Pos2::new(full.left() + 32.0, full.top() + 24.0),
-        Pos2::new(full.right() - 32.0, full.bottom()),
+        Pos2::new(full.right() - 32.0, full.bottom() - 16.0),
     );
     let mut page = ui.new_child(
         UiBuilder::new()
@@ -167,12 +490,18 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     let ui = &mut page;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let components = &snapshot.components;
+    let all_builds: Vec<&InstalledComponent> = components
+        .installed
+        .iter()
+        .filter(|build| TABS.contains(&build.kind))
+        .collect();
+    let total: u64 = all_builds.iter().map(|build| build.size_bytes).sum();
     pen::text_and_buttons(
         ui,
         |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             if ui.add(PenButton::primary("+ Install component")).clicked() {
-                state.dialog = Some(Dialog::InstallComponent(None));
+                state.dialog = Some(Dialog::InstallComponent(state.components.tab));
             }
             let check = if components.refreshing {
                 PenButton::new("Checking…").enabled(false)
@@ -187,293 +516,941 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 pen::text(ui, "Components", theme.bold(24.0), theme.ink);
-                pen::text(
+                ui.add_space(2.0);
+                let rest = format!(
+                    " · {} · {}",
+                    format::plural(all_builds.len() as u64, "build"),
+                    total_size(total)
+                );
+                pen::spans(
                     ui,
-                    format!(
-                        "Downloaded into bin\\ · version lists checked {}",
-                        checked_text(components.checked_at)
-                    ),
-                    theme.body(13.0),
-                    theme.muted,
+                    &[
+                        ("Installed on this PC, in ", theme.body(13.0), theme.muted),
+                        ("<data>\\bin", theme.mono(13.0), theme.muted),
+                        (&rest, theme.body(13.0), theme.muted),
+                    ],
                 );
             });
         },
     );
     ui.add_space(14.0);
-    ScrollArea::vertical()
-        .id_salt("components")
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            ui.set_width(rect.width());
-            let padding = Margin {
-                left: 14,
-                right: 14,
-                top: 12,
-                bottom: 4,
-            };
-            for (index, pair) in GROUPS.chunks(2).enumerate() {
-                let (left_title, left_kinds) = pair[0];
-                let (right_title, right_kinds) = pair[1];
-                card_row::pair(
-                    ui,
-                    &format!("components-{index}"),
-                    padding,
-                    &mut (),
-                    |ui, _| group(ui, snapshot, core, left_title, left_kinds),
-                    |ui, _| group(ui, snapshot, core, right_title, right_kinds),
-                );
-                ui.add_space(card_row::GAP);
-            }
-            pen::wrapped(
-                ui,
-                "Remove is blocked while a project uses that version. Apache, Nginx and MySQL versions not listed can be added in catalog.extra.json.",
-                theme.body(12.0),
-                theme.muted,
-            );
-            ui.add_space(20.0);
-        });
+    let body = Rect::from_min_max(ui.cursor().min, rect.max);
+    let tabs_rect = Rect::from_min_size(body.min, Vec2::new(TAB_WIDTH, body.height()));
+    tabs(ui, tabs_rect, state, snapshot);
+    let right = Rect::from_min_max(
+        Pos2::new(body.left() + TAB_WIDTH + 16.0, body.top()),
+        body.max,
+    );
+    let mut column = ui.new_child(
+        UiBuilder::new()
+            .max_rect(right)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    column.spacing_mut().item_spacing = Vec2::ZERO;
+    builds_column(&mut column, state, snapshot, core);
 }
 
-/// Draws one group card: its title and a row per version.
+/// Draws the tab list: All and one tab per component, with counts and a red badge for the
+/// builds that need attention.
 ///
-/// * `ui` - the card.
-/// * `snapshot` - components and tasks.
-/// * `core` - for sending commands.
-/// * `title` - the group title.
-/// * `kinds` - the components in the group.
-fn group(
-    ui: &mut Ui,
-    snapshot: &Snapshot,
-    core: &CoreHandle,
-    title: &str,
-    kinds: &[ComponentKind],
-) {
-    let theme = theme();
-    ui.spacing_mut().item_spacing = Vec2::ZERO;
-    pen::text(ui, title, theme.bold(13.0), theme.ink);
-    ui.add_space(10.0);
-    for kind in kinds {
-        let rows = versions(snapshot, *kind);
-        if rows.is_empty() {
-            empty_row(ui, *kind);
+/// * `ui` - the page.
+/// * `rect` - the space of the list.
+/// * `state` - the selected tab.
+/// * `snapshot` - builds, for the counts.
+fn tabs(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot) {
+    let counts = tab_counts(snapshot);
+    let all_count: usize = counts.iter().map(|(rows, _)| rows).sum();
+    let mut entries: Vec<(Option<ComponentKind>, &str, usize, usize)> =
+        vec![(None, "All", all_count, 0)];
+    for (index, kind) in TABS.iter().enumerate() {
+        let (rows, attention) = counts[index];
+        entries.push((Some(*kind), kind.display_name(), rows, attention));
+    }
+    let mut top = rect.top();
+    for (kind, label, count, attention) in entries {
+        let tab_rect = Rect::from_min_size(
+            Pos2::new(rect.left(), top),
+            Vec2::new(rect.width(), TAB_HEIGHT),
+        );
+        let id = egui::Id::unique(("components-tab", label));
+        let response = ui.interact(tab_rect, id, Sense::click());
+        if response.clicked() {
+            state.components.tab = kind;
         }
-        for row in &rows {
-            version_row(ui, snapshot, core, row);
-        }
+        paint_tab(
+            ui,
+            tab_rect,
+            label,
+            count,
+            attention,
+            state.components.tab == kind,
+            response.hovered(),
+        );
+        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        top += TAB_HEIGHT + 2.0;
     }
 }
 
-/// Draws a row for a component with no version known yet.
+/// Paints one tab.
 ///
-/// * `ui` - the card.
-/// * `kind` - the component.
-fn empty_row(ui: &mut Ui, kind: ComponentKind) {
+/// * `ui` - the page.
+/// * `rect` - the tab.
+/// * `label` - the component name, or All.
+/// * `count` - the rows in the tab.
+/// * `attention` - the builds that need attention; 0 hides the badge.
+/// * `selected` - the tab is open.
+/// * `hovered` - the pointer is over it.
+fn paint_tab(
+    ui: &Ui,
+    rect: Rect,
+    label: &str,
+    count: usize,
+    attention: usize,
+    selected: bool,
+    hovered: bool,
+) {
     let theme = theme();
-    let rect = row_rect(ui);
     let painter = ui.painter();
+    if selected {
+        painter.rect_filled(rect, CornerRadius::same(6), theme.chip);
+    } else if hovered {
+        painter.rect_filled(rect, CornerRadius::same(6), theme.subtle);
+    }
+    let font = if selected {
+        theme.bold(13.0)
+    } else {
+        theme.body(13.0)
+    };
     painter.text(
-        Pos2::new(rect.left(), rect.top() + 16.0),
-        egui::Align2::LEFT_CENTER,
-        kind.display_name(),
-        theme.body(13.0),
+        Pos2::new(rect.left() + 10.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
         theme.ink,
     );
-    painter.text(
-        Pos2::new(rect.left(), rect.top() + 33.0),
-        egui::Align2::LEFT_CENTER,
-        "no version listed · Check for new versions",
-        theme.body(12.0),
+    let count_rect = painter.text(
+        Pos2::new(rect.right() - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        theme.body(11.0),
+        theme.disabled,
+    );
+    if attention > 0 {
+        let badge =
+            painter.layout_no_wrap(attention.to_string(), theme.bold(10.0), theme.on_primary);
+        let width = badge.size().x + 10.0;
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(count_rect.left() - 6.0 - width, rect.center().y - 8.0),
+            Vec2::new(width, 16.0),
+        );
+        painter.rect_filled(badge_rect, CornerRadius::same(8), theme.error_dot);
+        painter.galley(
+            badge_rect.center() - badge.size() / 2.0,
+            badge,
+            theme.on_primary,
+        );
+    }
+}
+
+/// Draws the right column: search, Open folder and Rescan, the hint, the table and the
+/// footer.
+///
+/// * `ui` - the column.
+/// * `state` - the tab and the search.
+/// * `snapshot` - builds, projects and tasks.
+/// * `core` - for sending commands.
+fn builds_column(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let width = ui.available_width();
+    let bottom = ui.max_rect().bottom();
+    let (toolbar_rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    toolbar(ui, toolbar_rect, state, snapshot, core);
+    if let Some(kind) = state.components.tab {
+        ui.add_space(8.0);
+        hint(ui, kind);
+    }
+    ui.add_space(8.0);
+    let footer = "Remove deletes the build folder and is greyed out while a project, an instance or the Web proxy uses it; hover it to see who.";
+    let footer_galley =
+        ui.painter()
+            .layout(footer.to_owned(), theme.body(12.0), theme.muted, width);
+    let footer_height = footer_galley.size().y;
+    let table_bottom = bottom - footer_height - 8.0;
+    let table_rect = Rect::from_min_max(
+        ui.cursor().min,
+        Pos2::new(ui.cursor().min.x + width, table_bottom),
+    );
+    table(ui, table_rect, state, snapshot, core);
+    ui.painter().galley(
+        Pos2::new(table_rect.left(), table_bottom + 8.0),
+        footer_galley,
         theme.muted,
     );
 }
 
-/// Takes the space of one row and draws the line above it.
+/// Draws the search box, Open bin folder and Rescan.
 ///
-/// * `ui` - the card.
+/// * `ui` - the column.
+/// * `rect` - the toolbar's space.
+/// * `state` - the search text and the tab.
+/// * `snapshot` - the bin folder.
+/// * `core` - for sending commands.
+fn toolbar(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let components = &snapshot.components;
+    let mut buttons = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    buttons.spacing_mut().item_spacing.x = 8.0;
+    let (folder, label) = match state.components.tab {
+        Some(kind) => (
+            components.bin.join(kind.folder_name()),
+            format!("bin\\{}", kind.folder_name()),
+        ),
+        None => (components.bin.clone(), "bin".to_owned()),
+    };
+    let rescan = if components.scanning {
+        PenButton::new("Scanning…").enabled(false)
+    } else {
+        PenButton::new("Rescan")
+    };
+    let rescan = buttons
+        .add(rescan.size(ButtonSize::ToolbarSmall))
+        .on_hover_text(format!("Look for builds you copied into {label}"));
+    if rescan.clicked() {
+        core.send(Command::RescanComponents);
+    }
+    let open = buttons
+        .add(
+            PenButton::new(format!("Open {label}"))
+                .icon(icon::FOLDER)
+                .size(ButtonSize::ToolbarSmall),
+        )
+        .on_hover_text(format!("Open <data>\\{label} in Explorer"));
+    if open.clicked() {
+        core.send(Command::Open(OpenTarget::Folder(folder)));
+    }
+    let search_right = buttons.min_rect().left() - 8.0;
+    let search_rect = Rect::from_min_max(rect.min, Pos2::new(search_right, rect.bottom()));
+    ui.painter().rect(
+        search_rect,
+        CornerRadius::same(theme.radius_control),
+        theme.surface,
+        Stroke::new(theme.stroke_control, theme.control),
+        StrokeKind::Inside,
+    );
+    ui.painter().text(
+        Pos2::new(search_rect.left() + 17.0, search_rect.center().y),
+        Align2::CENTER_CENTER,
+        icon::MAGNIFYING_GLASS,
+        theme.body(14.0),
+        theme.muted,
+    );
+    let field_rect = Rect::from_min_max(
+        Pos2::new(search_rect.left() + 30.0, search_rect.top() + 1.0),
+        Pos2::new(search_rect.right() - 8.0, search_rect.bottom() - 1.0),
+    );
+    let mut field = ui.new_child(
+        UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    field
+        .add(
+            egui::TextEdit::singleline(&mut state.components.search)
+                .frame(egui::Frame::NONE)
+                .hint_text(
+                    egui::RichText::new("Find a component or version, e.g. php 8.4 or 24.11")
+                        .color(theme.muted),
+                )
+                .font(theme.body(13.0))
+                .text_color(theme.ink)
+                .margin(Margin::ZERO)
+                .align(Align2::LEFT_CENTER)
+                .min_size(field_rect.size())
+                .desired_width(field_rect.width()),
+        )
+        .accessible_name("Find a component or version");
+}
+
+/// Draws the grey hint on how to add a build by hand.
 ///
-/// Returns the row's rect.
-fn row_rect(ui: &mut Ui) -> Rect {
+/// * `ui` - the column.
+/// * `kind` - the selected component.
+fn hint(ui: &mut Ui, kind: ComponentKind) {
+    let theme = theme();
+    let folder = format!("bin\\{}", kind.folder_name());
+    let first = format!("Copy an unzipped {} build into ", kind.display_name());
+    let mut parts: Vec<(&str, FontId, Color32)> = vec![
+        (&first, theme.body(12.0), theme.ink2),
+        (&folder, theme.mono(12.0), theme.ink2),
+        (
+            " and press Rescan; it is picked up with its folder name as is.",
+            theme.body(12.0),
+            theme.ink2,
+        ),
+    ];
+    if kind == ComponentKind::Php {
+        parts.push((
+            " Copy only the PHP folder (e.g. ",
+            theme.body(12.0),
+            theme.ink2,
+        ));
+        parts.push(("xampp\\php", theme.mono(12.0), theme.ink2));
+        parts.push(("), not all of xampp.", theme.body(12.0), theme.ink2));
+    }
+    pen::subtle_box(Margin::symmetric(10, 7))
+        .corner_radius(CornerRadius::same(theme.radius_control))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::spans(ui, &parts);
+        });
+}
+
+/// Draws the table: column titles and the lines, scrolling.
+///
+/// * `ui` - the column.
+/// * `rect` - the table's space.
+/// * `state` - the tab and the search.
+/// * `snapshot` - builds, projects and tasks.
+/// * `core` - for sending commands.
+fn table(ui: &mut Ui, rect: Rect, state: &UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let radius = CornerRadius::same(8);
+    ui.painter().rect_filled(rect, radius, theme.surface);
+    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEADER_HEIGHT));
+    ui.painter().rect_filled(
+        header,
+        CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        theme.subtle,
+    );
+    let columns = Columns::new(header, 0.0);
+    let font = theme.body(12.0);
+    let y = header.center().y;
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(columns.version.left(), y),
+        Align2::LEFT_CENTER,
+        "Version",
+        font.clone(),
+        theme.muted,
+    );
+    painter.text(
+        Pos2::new(columns.build.left(), y),
+        Align2::LEFT_CENTER,
+        "Build",
+        font.clone(),
+        theme.muted,
+    );
+    painter.text(
+        Pos2::new(columns.used_by.left(), y),
+        Align2::LEFT_CENTER,
+        "Used by",
+        font.clone(),
+        theme.muted,
+    );
+    painter.text(
+        Pos2::new(columns.size.right(), y),
+        Align2::RIGHT_CENTER,
+        "Size",
+        font,
+        theme.muted,
+    );
+    let list_rect = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
+    let mut list = ui.new_child(
+        UiBuilder::new()
+            .max_rect(list_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    list.set_clip_rect(list_rect.intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt("components-builds")
+        .auto_shrink([false, false])
+        .show(&mut list, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for line in lines(snapshot, &state.components) {
+                match line {
+                    Line::Section { title, attention } => section_row(ui, &title, attention),
+                    Line::Build(build) => build_row(ui, snapshot, core, build),
+                    Line::Xdebug(row) => xdebug_line(ui, core, &row),
+                    Line::Download(task) => download_row(ui, core, task),
+                    Line::Empty(text) => empty_row(ui, &text),
+                }
+            }
+        });
+    ui.painter()
+        .rect_stroke(rect, radius, theme.line_stroke(), StrokeKind::Inside);
+}
+
+/// The x ranges of the columns of a row.
+struct Columns {
+    version: Rect,
+    build: Rect,
+    used_by: Rect,
+    size: Rect,
+    actions: Rect,
+}
+
+impl Columns {
+    /// Splits a row into the five columns.
+    ///
+    /// * `row` - the row.
+    /// * `indent` - the space on the left when it is more than the usual 12 points (Xdebug rows).
+    fn new(row: Rect, indent: f32) -> Columns {
+        let shift = (indent - SIDE_PADDING).max(0.0);
+        let version_left = row.left() + SIDE_PADDING + shift;
+        let build_left = version_left + VERSION_WIDTH + COLUMN_GAP;
+        let used_left = build_left + BUILD_WIDTH + COLUMN_GAP;
+        let actions_right = row.right() - SIDE_PADDING;
+        let actions_left = actions_right - ACTIONS_WIDTH;
+        let size_right = actions_left - COLUMN_GAP;
+        let size_left = size_right - SIZE_WIDTH;
+        let used_right = (size_left - COLUMN_GAP).max(used_left);
+        let span = |left: f32, right: f32| {
+            Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(right, row.bottom()))
+        };
+        Columns {
+            version: span(version_left, build_left - COLUMN_GAP),
+            build: span(build_left, build_left + BUILD_WIDTH),
+            used_by: span(used_left, used_right),
+            size: span(size_left, size_right),
+            actions: span(actions_left, actions_right),
+        }
+    }
+}
+
+/// Takes the space of a row and draws its top line and background.
+///
+/// * `ui` - the list.
+/// * `height` - the row height.
+/// * `fill` - the background, if any.
+fn take_row(ui: &mut Ui, height: f32, fill: Option<Color32>) -> Rect {
     let theme = theme();
     let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
-    ui.painter()
-        .line_segment([rect.left_top(), rect.right_top()], theme.line_stroke());
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    if let Some(fill) = fill {
+        ui.painter().rect_filled(rect, CornerRadius::ZERO, fill);
+    }
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(theme.stroke_line, theme.divider),
+    );
     rect
 }
 
-/// Returns the grey note under a version: what uses it, LTS, end of life, the build.
+/// Draws a section title: NEEDS ATTENTION · 2, PHP 8.4.
+///
+/// * `ui` - the list.
+/// * `title` - the text.
+/// * `attention` - red text on a pink background.
+fn section_row(ui: &mut Ui, title: &str, attention: bool) {
+    let theme = theme();
+    let (fill, color) = if attention {
+        (theme.error_row, theme.error_text)
+    } else {
+        (theme.paper, theme.muted)
+    };
+    let rect = take_row(ui, SECTION_HEIGHT, Some(fill));
+    let mut job = egui::text::LayoutJob::default();
+    let mut format = egui::TextFormat::simple(theme.bold(11.0), color);
+    format.extra_letter_spacing = 0.44;
+    job.append(title, 0.0, format);
+    let galley = ui.painter().layout_job(job);
+    let pos = Pos2::new(
+        rect.left() + SIDE_PADDING,
+        rect.center().y - galley.size().y / 2.0,
+    );
+    ui.painter().galley(pos, galley, color);
+}
+
+/// Returns the names shown in Used by and in Remove's hover: projects, instances and the
+/// Web proxy.
 ///
 /// * `snapshot` - instances, for their names.
-/// * `row` - the version.
-pub fn note(snapshot: &Snapshot, row: &VersionRow<'_>) -> String {
-    if let Some(task) = row.task {
-        let step = if task.step.is_empty() {
-            "downloading".to_owned()
-        } else {
-            task.step.to_lowercase()
-        };
-        return format!("{step}…");
-    }
-    let mut parts: Vec<String> = Vec::new();
-    if let Some(release) = row.release {
-        if row.kind == ComponentKind::Nginx && !release.build.is_empty() {
-            parts.push(release.build.clone());
-        }
-        if release.lts {
-            parts.push("LTS".to_owned());
-        }
-        if let Some(note) = &release.note {
-            parts.push(note.clone());
-        }
-    }
-    if !row.used_by_projects.is_empty() {
-        parts.push(format!(
-            "used by {}",
-            format::plural(row.used_by_projects.len() as u64, "project")
-        ));
-    }
-    for name in &row.used_by_instances {
+/// * `build` - the build.
+fn users(snapshot: &Snapshot, build: &InstalledComponent) -> Vec<String> {
+    let mut names = build.used_by_projects.clone();
+    for name in &build.used_by_instances {
         let label = snapshot
             .instances
             .iter()
             .find(|view| &view.instance.name == name)
             .map(|view| format::instance_label(&view.instance))
             .unwrap_or_else(|| name.clone());
-        parts.push(format!("runs instance {label}"));
+        names.push(label);
     }
-    if row.installed && row.kind == ComponentKind::Mailpit {
-        parts.push("runs the Mailpit service".to_owned());
+    if build.used_by_proxy {
+        names.push("Web proxy".to_owned());
     }
-    if row.release.is_some_and(|release| release.end_of_life) {
-        parts.push("end of life, for old sites".to_owned());
-    }
-    parts.join(" · ")
+    names
 }
 
-/// Draws one version row.
+/// Returns the catalog release of a build's version, for "end of life".
 ///
-/// * `ui` - the card.
-/// * `snapshot` - for the note.
-/// * `core` - for Install, Remove and Cancel.
-/// * `row` - the version.
-fn version_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, row: &VersionRow<'_>) {
+/// * `snapshot` - the catalog.
+/// * `build` - the build.
+fn release_of<'a>(snapshot: &'a Snapshot, build: &InstalledComponent) -> Option<&'a Release> {
+    snapshot
+        .components
+        .catalog
+        .iter()
+        .find(|release| release.kind == build.kind && release.version == build.version)
+}
+
+/// Draws a chip in the Used by column and returns its width.
+///
+/// * `ui` - the list.
+/// * `left` - its left edge.
+/// * `center_y` - the middle of the line.
+/// * `text` - the label.
+/// * `fill` - the background.
+/// * `color` - the text colour.
+fn paint_chip(ui: &Ui, left: f32, center_y: f32, text: &str, fill: Color32, color: Color32) -> f32 {
     let theme = theme();
-    let rect = row_rect(ui);
-    let mut right = ui.new_child(
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme.body(12.0), color);
+    let rect = Rect::from_min_size(
+        Pos2::new(left, center_y - 10.0),
+        Vec2::new(galley.size().x + 16.0, 20.0),
+    );
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(theme.radius_chip), fill);
+    ui.painter().galley(
+        Pos2::new(rect.left() + 8.0, center_y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    rect.width()
+}
+
+/// Draws one build: version, build, used by or what is wrong, size, Open folder and Remove,
+/// and the folder name below.
+///
+/// * `ui` - the list.
+/// * `snapshot` - instances and the catalog.
+/// * `core` - for Open folder, Remove and Get it.
+/// * `build` - the build.
+fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &InstalledComponent) {
+    let theme = theme();
+    let attention = needs_attention(build);
+    let fill = if attention {
+        Some(theme.error_row)
+    } else {
+        None
+    };
+    let rect = take_row(ui, BUILD_ROW_HEIGHT, fill);
+    let columns = Columns::new(rect, 0.0);
+    let line_y = rect.top() + 6.0 + 9.0;
+    let name_y = rect.top() + 6.0 + 21.0;
+    let painter = ui.painter().clone();
+    if build.version.is_empty() {
+        painter.text(
+            Pos2::new(columns.version.left(), line_y),
+            Align2::LEFT_CENTER,
+            "—",
+            theme.bold(12.0),
+            theme.disabled,
+        );
+    } else {
+        let galley = one_line(
+            ui,
+            &[(&build.version, theme.mono(12.0), theme.ink)],
+            columns.version.width(),
+        );
+        painter.galley(
+            Pos2::new(columns.version.left(), line_y - galley.size().y / 2.0),
+            galley,
+            theme.ink,
+        );
+    }
+    painter.text(
+        Pos2::new(columns.build.left(), line_y),
+        Align2::LEFT_CENTER,
+        &build.build,
+        theme.body(12.0),
+        theme.muted,
+    );
+    used_by_cell(ui, snapshot, core, build, columns.used_by, line_y);
+    painter.text(
+        Pos2::new(columns.size.right(), line_y),
+        Align2::RIGHT_CENTER,
+        format::file_size(build.size_bytes),
+        theme.body(12.0),
+        theme.muted,
+    );
+    let name_width = columns.used_by.right() - columns.version.left();
+    let name = one_line(
+        ui,
+        &[(&build.folder_name, theme.mono(11.0), theme.disabled)],
+        name_width,
+    );
+    ui.painter().galley(
+        Pos2::new(columns.version.left(), name_y - name.size().y / 2.0),
+        name,
+        theme.disabled,
+    );
+
+    let mut actions = ui.new_child(
         UiBuilder::new()
-            .max_rect(rect)
+            .max_rect(columns.actions)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    right.spacing_mut().item_spacing.x = 10.0;
-    let name = format!("{} {}", row.kind.display_name(), row.version);
-    if let Some(task) = row.task {
-        if right
-            .add(PenButton::new("Cancel").min_width(70.0))
-            .clicked()
-        {
-            core.send(Command::CancelTask(task.id));
-        }
-        progress(&mut right, task);
-    } else if row.installed {
-        let users: Vec<String> = row
-            .used_by_projects
-            .iter()
-            .chain(row.used_by_instances.iter())
-            .cloned()
-            .collect();
-        let remove = right
+    actions.spacing_mut().item_spacing.x = 6.0;
+    let names = users(snapshot, build);
+    let removable = !matches!(build.health, Health::NotRecognised { .. });
+    if removable {
+        let remove = actions
             .add(
                 PenButton::new("Remove")
-                    .min_width(74.0)
-                    .enabled(users.is_empty()),
+                    .size(ButtonSize::RowSmall)
+                    .enabled(names.is_empty()),
             )
-            .accessible_name(format!("Remove {name}"));
-        let remove = if users.is_empty() {
+            .accessible_name(format!("Remove {}", build.folder_name));
+        let remove = if names.is_empty() {
             remove
         } else {
-            remove.on_disabled_hover_text(format!("Used by {}", users.join(", ")))
+            remove.on_disabled_hover_text(format!("Used by {}", names.join(", ")))
         };
         if remove.clicked() {
             core.send(Command::RemoveComponent {
-                kind: row.kind,
-                folder: row.version.clone(),
-            });
-        }
-        pen::tag(&mut right, "Installed", theme.ok_tint, theme.ok);
-    } else {
-        let install = right
-            .add(PenButton::new("Install").min_width(66.0))
-            .accessible_name(format!("Install {name}"));
-        if install.clicked() {
-            core.send(Command::Install {
-                kind: row.kind,
-                version: row.version.clone(),
+                kind: build.kind,
+                folder: build.folder_name.clone(),
             });
         }
     }
-    let text_right = right.min_rect().left() - 12.0;
-    let text_rect = Rect::from_min_max(rect.min, Pos2::new(text_right, rect.max.y));
-    ui.painter().with_clip_rect(text_rect).text(
-        Pos2::new(rect.left(), rect.top() + 16.0),
-        egui::Align2::LEFT_CENTER,
-        &name,
-        theme.body(13.0),
-        theme.ink,
-    );
-    let mut note_ui = ui.new_child(
-        UiBuilder::new()
-            .max_rect(Rect::from_min_max(
-                Pos2::new(rect.left(), rect.top() + 25.0),
-                Pos2::new(text_right, rect.bottom()),
-            ))
-            .layout(Layout::top_down(Align::Min)),
-    );
-    note_ui.add(
-        egui::Label::new(
-            egui::RichText::new(note(snapshot, row))
-                .font(theme.body(12.0))
-                .color(theme.muted),
+    let open = actions
+        .add(
+            PenButton::new("")
+                .icon(icon::FOLDER)
+                .size(ButtonSize::RowSmall)
+                .min_width(30.0),
         )
-        .wrap(),
+        .accessible_name("Open folder")
+        .on_hover_text(format!(
+            "Open bin\\{}\\{} in Explorer",
+            build.kind.folder_name(),
+            build.folder_name
+        ));
+    if open.clicked() {
+        core.send(Command::Open(OpenTarget::Folder(build.folder.clone())));
+    }
+}
+
+/// Draws the Used by cell: chips and names, or what is wrong with the build.
+///
+/// * `ui` - the list.
+/// * `snapshot` - instances and the catalog.
+/// * `core` - for Get it.
+/// * `build` - the build.
+/// * `cell` - the column.
+/// * `line_y` - the middle of the first line.
+fn used_by_cell(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    build: &InstalledComponent,
+    cell: Rect,
+    line_y: f32,
+) {
+    let theme = theme();
+    let body = theme.body(12.0);
+    match &build.health {
+        Health::CantRun { dll, runtime, arch } => {
+            let need = format!(" needs {} {}", runtime.label(), arch.label());
+            let first = one_line(
+                ui,
+                &[
+                    ("Can’t run:", theme.bold(12.0), theme.error_text),
+                    (&need, body.clone(), theme.ink2),
+                    (" · ", body.clone(), theme.ink2),
+                ],
+                cell.width() - 40.0,
+            );
+            let first_rect = Rect::from_min_size(
+                Pos2::new(cell.left(), line_y - first.size().y / 2.0),
+                first.size(),
+            );
+            ui.painter().galley(first_rect.min, first, theme.ink2);
+            if !dll.is_empty() {
+                ui.interact(
+                    first_rect,
+                    egui::Id::unique(("cant-run", &build.folder_name)),
+                    Sense::hover(),
+                )
+                .on_hover_text(format!("{dll} missing"));
+            }
+            let link = ui
+                .painter()
+                .layout_no_wrap("Get it".to_owned(), body, theme.primary);
+            let link_rect = Rect::from_min_size(
+                Pos2::new(first_rect.right(), line_y - link.size().y / 2.0),
+                link.size(),
+            );
+            ui.painter().galley(link_rect.min, link, theme.primary);
+            let response = ui
+                .interact(
+                    link_rect,
+                    egui::Id::unique(("get-it", &build.folder_name)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(DOWNLOAD_PAGE);
+            if response.clicked() {
+                core.send(Command::Open(OpenTarget::Url(DOWNLOAD_PAGE.to_owned())));
+            }
+        }
+        Health::NotRecognised { reason } => {
+            let text = format!(" {reason}");
+            problem(ui, cell, line_y, "Not recognised:", &text, theme.warn_text);
+        }
+        Health::VersionUnknown => {
+            problem(
+                ui,
+                cell,
+                line_y,
+                "Version unknown:",
+                " it did not say its version",
+                theme.warn_text,
+            );
+        }
+        Health::MainFileMissing => {
+            let text = format!(" no {} inside", main_file_name(build.kind));
+            problem(ui, cell, line_y, "Missing:", &text, theme.error_text);
+        }
+        Health::Ready => {
+            let mut left = cell.left();
+            if build.added_by_hand {
+                left += paint_chip(
+                    ui,
+                    left,
+                    line_y,
+                    "added by hand",
+                    theme.warn_box,
+                    theme.warn_text,
+                ) + 6.0;
+            }
+            if release_of(snapshot, build).is_some_and(|release| release.end_of_life) {
+                left += paint_chip(
+                    ui,
+                    left,
+                    line_y,
+                    "end of life",
+                    theme.error_box,
+                    theme.error_text,
+                ) + 6.0;
+            }
+            if let Some(says) = &build.folder_name_says {
+                let text = format!("folder name says {says}");
+                left += paint_chip(ui, left, line_y, &text, theme.warn_box, theme.warn_text) + 6.0;
+            }
+            let names = users(snapshot, build);
+            let text = if names.is_empty() {
+                "no projects yet".to_owned()
+            } else {
+                names.join(", ")
+            };
+            let galley = one_line(ui, &[(&text, body, theme.ink2)], cell.right() - left);
+            ui.painter().galley(
+                Pos2::new(left, line_y - galley.size().y / 2.0),
+                galley,
+                theme.ink2,
+            );
+        }
+    }
+}
+
+/// Draws a bold label and the reason, such as "Not recognised: no php-cgi.exe inside".
+///
+/// * `ui` - the list.
+/// * `cell` - the Used by column.
+/// * `line_y` - the middle of the line.
+/// * `label` - the bold part.
+/// * `reason` - the rest.
+/// * `color` - the colour of the bold part.
+fn problem(ui: &Ui, cell: Rect, line_y: f32, label: &str, reason: &str, color: Color32) {
+    let theme = theme();
+    let galley = one_line(
+        ui,
+        &[
+            (label, theme.bold(12.0), color),
+            (reason, theme.body(12.0), theme.ink2),
+        ],
+        cell.width(),
+    );
+    ui.painter().galley(
+        Pos2::new(cell.left(), line_y - galley.size().y / 2.0),
+        galley,
+        theme.ink2,
     );
 }
 
-/// Draws a download's bar and "62% · 18 MB".
+/// Draws the Xdebug row of a PHP series, indented under its builds.
 ///
-/// * `ui` - the row's right side, laid out right to left.
-/// * `task` - the download.
-fn progress(ui: &mut Ui, task: &Task) {
+/// * `ui` - the list.
+/// * `core` - for Remove.
+/// * `row` - the series and who has Xdebug on.
+fn xdebug_line(ui: &mut Ui, core: &CoreHandle, row: &XdebugRow) {
     let theme = theme();
+    let rect = take_row(ui, LINE_ROW_HEIGHT, None);
+    let columns = Columns::new(rect, CHILD_INDENT);
+    let y = rect.center().y;
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(columns.version.left(), y),
+        Align2::LEFT_CENTER,
+        format!("Xdebug {}", row.version),
+        theme.mono(12.0),
+        theme.ink2,
+    );
+    let note = if !row.on_in.is_empty() {
+        format!("on in {}", row.on_in.join(", "))
+    } else if row.with_xdebug == row.builds && row.builds > 1 {
+        format!("shared by every {} build", row.series)
+    } else if row.builds > 1 {
+        format!(
+            "in {} of {} PHP {} builds",
+            row.with_xdebug, row.builds, row.series
+        )
+    } else {
+        "off in every project".to_owned()
+    };
+    let galley = one_line(
+        ui,
+        &[(&note, theme.body(12.0), theme.ink2)],
+        columns.used_by.width(),
+    );
+    ui.painter().galley(
+        Pos2::new(columns.used_by.left(), y - galley.size().y / 2.0),
+        galley,
+        theme.ink2,
+    );
+    let mut actions = ui.new_child(
+        UiBuilder::new()
+            .max_rect(columns.actions)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    let remove = actions
+        .add(
+            PenButton::new("Remove")
+                .size(ButtonSize::RowSmall)
+                .enabled(row.on_in.is_empty()),
+        )
+        .accessible_name(format!("Remove Xdebug from PHP {}", row.series));
+    let remove = if row.on_in.is_empty() {
+        remove.on_hover_text(format!(
+            "Delete the Xdebug DLL from every PHP {} build",
+            row.series
+        ))
+    } else {
+        remove.on_disabled_hover_text(format!("Used by {}", row.on_in.join(", ")))
+    };
+    if remove.clicked() {
+        core.send(Command::RemoveXdebug {
+            series: row.series.clone(),
+        });
+    }
+}
+
+/// Draws a download that is running: version, progress and Cancel.
+///
+/// * `ui` - the list.
+/// * `core` - for Cancel.
+/// * `task` - the install task.
+fn download_row(ui: &mut Ui, core: &CoreHandle, task: &Task) {
+    let theme = theme();
+    let TaskKind::Install { kind, version } = &task.kind else {
+        return;
+    };
+    let rect = take_row(ui, LINE_ROW_HEIGHT, None);
+    let columns = Columns::new(rect, 0.0);
+    let y = rect.center().y;
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(columns.version.left(), y),
+        Align2::LEFT_CENTER,
+        version,
+        theme.mono(12.0),
+        theme.ink,
+    );
+    painter.text(
+        Pos2::new(columns.build.left(), y),
+        Align2::LEFT_CENTER,
+        kind.display_name(),
+        theme.body(12.0),
+        theme.muted,
+    );
     let fraction = match task.total_bytes {
         Some(total) if total > 0 => (task.done_bytes as f32 / total as f32).clamp(0.0, 1.0),
         _ => 0.0,
     };
+    let bar = Rect::from_min_size(
+        Pos2::new(columns.used_by.left(), y - 3.0),
+        Vec2::new(BAR_WIDTH, 6.0),
+    );
+    painter.rect_filled(bar, CornerRadius::same(3), theme.line);
+    let mut filled = bar;
+    filled.set_width(bar.width() * fraction);
+    painter.rect_filled(filled, CornerRadius::same(3), theme.primary);
+    let step = if task.step.is_empty() {
+        "downloading".to_owned()
+    } else {
+        task.step.to_lowercase()
+    };
     let text = format!(
-        "{}% · {}",
+        "{step}… {}% · {}",
         (fraction * 100.0).round() as u32,
         format::megabytes(task.done_bytes)
     );
-    ui.allocate_ui_with_layout(
-        Vec2::new(84.0, ROW_HEIGHT),
-        Layout::top_down(Align::Min),
-        |ui| {
-            ui.add_space(9.0);
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(text)
-                        .font(theme.body(12.0))
-                        .color(theme.muted),
-                )
-                .wrap(),
-            );
-        },
+    let galley = one_line(
+        ui,
+        &[(&text, theme.body(12.0), theme.muted)],
+        columns.used_by.width() - BAR_WIDTH - 10.0,
     );
-    let (bar, _) = ui.allocate_exact_size(Vec2::new(BAR_WIDTH, 6.0), Sense::hover());
-    ui.painter()
-        .rect_filled(bar, CornerRadius::same(3), theme.line);
-    let mut filled = bar;
-    filled.set_width(bar.width() * fraction);
-    ui.painter()
-        .rect_filled(filled, CornerRadius::same(3), theme.primary);
+    ui.painter().galley(
+        Pos2::new(bar.right() + 10.0, y - galley.size().y / 2.0),
+        galley,
+        theme.muted,
+    );
+    let mut actions = ui.new_child(
+        UiBuilder::new()
+            .max_rect(columns.actions)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    if actions
+        .add(PenButton::new("Cancel").size(ButtonSize::RowSmall))
+        .accessible_name(format!("Cancel {} {version}", kind.display_name()))
+        .clicked()
+    {
+        core.send(Command::CancelTask(task.id));
+    }
+}
+
+/// Draws the line shown when the tab or the search has no builds.
+///
+/// * `ui` - the list.
+/// * `text` - what to say.
+fn empty_row(ui: &mut Ui, text: &str) {
+    let theme = theme();
+    let rect = take_row(ui, 48.0, None);
+    let galley = one_line(
+        ui,
+        &[(text, theme.body(13.0), theme.muted)],
+        rect.width() - SIDE_PADDING * 2.0,
+    );
+    ui.painter().galley(
+        Pos2::new(
+            rect.left() + SIDE_PADDING,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        theme.muted,
+    );
 }

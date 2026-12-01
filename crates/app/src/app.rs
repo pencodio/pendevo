@@ -130,6 +130,8 @@ pub struct UiState {
     pub dialogs: DialogForms,
     /// The Databases page: the selected instance.
     pub databases: DatabasesState,
+    /// The Components page: the selected tab and the search.
+    pub components: crate::ui::pages::components::ComponentsState,
     /// The Settings page: the unsaved draft.
     pub settings: SettingsState,
     /// The toasts on screen.
@@ -151,6 +153,7 @@ impl Default for UiState {
             project: ProjectPageState::default(),
             dialogs: DialogForms::default(),
             databases: DatabasesState::default(),
+            components: Default::default(),
             settings: SettingsState::default(),
             toasts: ToastState::default(),
             closing: false,

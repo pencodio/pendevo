@@ -517,11 +517,21 @@ fn components(snapshot: &mut Snapshot, now: u64) {
         installed_build(php, "7.4.33", "php-7.4.33-nts-Win32-vc15-x64", 27),
         installed_build(php, "5.6.40", "php-5.6.40-nts-Win32-VC11-x86", 18),
         installed_build(php, "", "xampp", 212),
-        installed_build(ComponentKind::Apache, "2.4.71", "httpd-2.4.71-250101-win64-VS18", 64),
+        installed_build(
+            ComponentKind::Apache,
+            "2.4.71",
+            "httpd-2.4.71-250101-win64-VS18",
+            64,
+        ),
         installed_build(ComponentKind::Nginx, "1.30.8", "nginx-1.30.8", 4),
         installed_build(ComponentKind::Mysql, "8.4.11", "mysql-8.4.11-winx64", 260),
         installed_build(ComponentKind::Mysql, "8.0.46", "mysql-8.0.46-winx64", 250),
-        installed_build(ComponentKind::Redis, "8.10.1", "Redis-8.10.1-Windows-x64-cygwin", 6),
+        installed_build(
+            ComponentKind::Redis,
+            "8.10.1",
+            "Redis-8.10.1-Windows-x64-cygwin",
+            6,
+        ),
         installed_build(ComponentKind::Node, "24.11.0", "node-v24.11.0-win-x64", 88),
         installed_build(ComponentKind::Node, "22.21.1", "node-v22.21.1-win-x64", 84),
         installed_build(ComponentKind::Bun, "1.3.2", "bun-windows-x64-1.3.2", 110),
@@ -634,17 +644,6 @@ fn components(snapshot: &mut Snapshot, now: u64) {
     }
     snapshot.components.catalog = catalog;
     snapshot.components.checked_at = Some((now - (2 * 60 + 48) * 60_000) / 1000);
-    snapshot.tasks.push(Task {
-        id: 3,
-        kind: TaskKind::Install {
-            kind: ComponentKind::Php,
-            version: "8.2.29".to_owned(),
-        },
-        step: "Downloading".to_owned(),
-        done_bytes: 18_000_000,
-        total_bytes: Some(29_000_000),
-        state: TaskState::Running,
-    });
 }
 
 /// The Settings screen: the defaults the design shows.
@@ -1229,7 +1228,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
         _ if screen.starts_with("2.") => set_up_databases(screen, state),
         "3.1" => state.navigate(Page::Services),
-        "3.2" => state.navigate(Page::Components),
+        "3.2" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Php);
+        }
         "4.1" => state.navigate(Page::Settings),
         "orphans" => {
             state.navigate(Page::Settings);
