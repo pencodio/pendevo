@@ -131,12 +131,13 @@ pub fn site_conf(
 }
 
 /// Returns the route for the dev server's own files of a Node project (Next.js hot reload under
-/// `/_next` and `/__nextjs`), or an empty string when every name ends in `.localhost`.
+/// `/_next` and `/__nextjs`, the Nuxt loading page under `/__nuxt_dev__`), or an empty
+/// string when every name ends in `.localhost`.
 ///
-/// Next.js serves these only to pages opened on `localhost` or `*.localhost`. For a page
-/// opened on one of the project's own names with another suffix, such as `shop.test`, the
-/// route sends the `Origin` of its `.localhost` twin instead. Other origins pass unchanged,
-/// so Next.js still blocks other websites.
+/// Next.js and Nuxt serve these only to `localhost` or `*.localhost`. For a request to one of
+/// the project's own names with another suffix, such as `shop.test`, the route sends the
+/// `.localhost` twin as the `Host`, and as the `Origin` when the page was opened on such a
+/// name. Other origins pass unchanged, so Next.js still blocks other websites.
 ///
 /// * `names` - the project's domain and aliases with their `.localhost` twins.
 /// * `backend_port` - the port of the dev server.
@@ -149,6 +150,9 @@ fn dev_resources_location(names: &[String], backend_port: Port, read_timeout: u3
         let Some(twin) = crate::domains::localhost_twin(name) else {
             continue;
         };
+        rewrites.push_str(&format!(
+            "        if ($host = \"{name}\") {{\n            set $pendevo_host \"{twin}\";\n        }}\n"
+        ));
         let pattern = name.replace('.', "\\.");
         rewrites.push_str(&format!(
             "        if ($http_origin ~* \"^(https?://){pattern}(:[0-9]+)?$\") {{\n            set $pendevo_origin \"$1{twin}$2\";\n        }}\n"
@@ -159,13 +163,14 @@ fn dev_resources_location(names: &[String], backend_port: Port, read_timeout: u3
     }
     format!(
         "
-    # Next.js serves its dev files (hot reload) only to localhost pages: a page opened on
-    # one of this project's names sends the .localhost twin as its Origin here.
-    location ~ ^/(_next|__nextjs) {{
+    # Next.js and Nuxt serve their dev files (hot reload, loading page) only to localhost:
+    # a request to one of this project's names sends its .localhost twin here.
+    location ~ ^/(_next|__nextjs|__nuxt_dev__) {{
+        set $pendevo_host $host;
         set $pendevo_origin $http_origin;
 {rewrites}        proxy_pass http://127.0.0.1:{backend_port};
         proxy_http_version 1.1;
-        proxy_set_header Host $host;
+        proxy_set_header Host $pendevo_host;
         proxy_set_header Origin $pendevo_origin;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
@@ -403,7 +408,11 @@ mod tests {
             app_port: Port(3000),
         });
         let conf = site_conf(&folders, &node, Port(80), false).unwrap();
-        assert!(conf.contains("location ~ ^/(_next|__nextjs) {"));
+        assert!(conf.contains("location ~ ^/(_next|__nextjs|__nuxt_dev__) {"));
+        assert!(conf.contains(
+            "if ($host = \"shop-next.test\") {\n            set $pendevo_host \"shop-next.localhost\";"
+        ));
+        assert!(conf.contains("proxy_set_header Host $pendevo_host;"));
         assert!(conf.contains(
             "if ($http_origin ~* \"^(https?://)shop-next\\.test(:[0-9]+)?$\") {\n            set $pendevo_origin \"$1shop-next.localhost$2\";"
         ));

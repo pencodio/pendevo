@@ -341,6 +341,15 @@ impl ProjectRunner {
         self.environment.set("HOST", "127.0.0.1");
         self.environment.set("BROWSER", "none");
         self.environment.set("FORCE_COLOR", "1");
+        // Vite (also inside Nuxt) answers only localhost names unless told about others.
+        let allowed_hosts = vite_allowed_hosts(&self.project);
+        if !allowed_hosts.is_empty() {
+            self.environment.set(
+                "__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS",
+                allowed_hosts.as_str(),
+            );
+        }
+        // The project's own variables come last, so they can change any of the above.
         let variables = self.project.environment.clone();
         self.environment.extend(&variables);
         Ok(())
@@ -1221,6 +1230,22 @@ fn create_folder(folder: &Path) -> Result<(), RunError> {
     })
 }
 
+/// The value of `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS`: the project's domain and aliases that
+/// do not end in `.localhost` (Vite allows those by itself), separated by commas.
+///
+/// * `project` - the project.
+///
+/// Returns an empty string when every name ends in `.localhost`.
+pub fn vite_allowed_hosts(project: &Project) -> String {
+    let mut hosts: Vec<&str> = Vec::new();
+    for name in std::iter::once(&project.domain).chain(project.aliases.iter()) {
+        if crate::domains::localhost_twin(name).is_some() && !hosts.contains(&name.as_str()) {
+            hosts.push(name.as_str());
+        }
+    }
+    hosts.join(",")
+}
+
 /// The value of `PENDEVO_DNS_SUFFIXES` for the Node DNS preload: `localhost`, then the custom
 /// suffix when there is one, separated by commas.
 ///
@@ -1236,6 +1261,20 @@ pub fn dns_suffixes(suffix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vite_is_told_only_the_names_that_do_not_end_in_localhost() {
+        let mut project = crate::project::tests::php_project("shop", 1, 2);
+        project.domain = "shop.localhost".to_owned();
+        assert_eq!(vite_allowed_hosts(&project), "");
+        project.domain = "shop.test".to_owned();
+        project.aliases = vec![
+            "www.shop.test".to_owned(),
+            "old.localhost".to_owned(),
+            "shop.test".to_owned(),
+        ];
+        assert_eq!(vite_allowed_hosts(&project), "shop.test,www.shop.test");
+    }
 
     #[test]
     fn a_bun_project_gets_a_node_that_is_its_bun() {
