@@ -13,6 +13,13 @@ use crate::ui::format;
 use crate::ui::pen::{ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
+/// The height the dialog needs around the list: title, text, buttons and margins.
+const LIST_ROOM: f32 = 260.0;
+/// The list always shows at least this much, about four lines.
+const LIST_MIN_HEIGHT: f32 = 80.0;
+/// A taller list scrolls.
+const LIST_MAX_HEIGHT: f32 = 240.0;
+
 /// What the user answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -96,15 +103,23 @@ pub fn show(
                 theme.ink,
             );
             ui.add_space(8.0);
-            for item in &items {
-                dialogs::paragraph(
-                    ui,
-                    &[(item.as_str(), Part::Bold)],
-                    13.0,
-                    theme.ink2,
-                    theme.ink,
-                );
-            }
+            // A long list scrolls, so the dialog and its buttons stay inside the window.
+            let list_height = (page.height() - LIST_ROOM).clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
+            egui::ScrollArea::vertical()
+                .id_salt("confirm-quit-list")
+                .max_height(list_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for item in &items {
+                        dialogs::paragraph(
+                            ui,
+                            &[(item.as_str(), Part::Bold)],
+                            13.0,
+                            theme.ink2,
+                            theme.ink,
+                        );
+                    }
+                });
         },
         |ui, _| {
             if ui

@@ -117,6 +117,29 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 done: false,
             });
         }
+        "closing-long" => {
+            let mut waiting_for = vec!["MySQL 8.4".to_owned()];
+            for number in 1..=30 {
+                waiting_for.push(format!("project-{number}"));
+            }
+            snapshot.closing = Some(Closing {
+                waiting_for,
+                done: false,
+            });
+        }
+        "quit-long" => {
+            let first = snapshot.projects[0].clone();
+            for number in 1..=30 {
+                let mut view = first.clone();
+                view.status = ProjectStatus::Running;
+                if let Ok(name) =
+                    pendevo_core::project::ProjectId::new(&format!("project-{number}"))
+                {
+                    view.project.name = name;
+                }
+                snapshot.projects.push(view);
+            }
+        }
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
@@ -1251,7 +1274,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         // Sorted by name, the starting row would be below the fold.
         "1.1b" => view.sort = ProjectSort::LastStarted,
-        "closing" => state.closing = true,
+        "closing" | "closing-long" => state.closing = true,
         "1.2" => state.projects.menu = Some(id("joomla-demo")),
         "1.2b" => {
             // The row nearest the bottom of the visible list (sorted by name).
@@ -1294,7 +1317,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);
         }
-        "quit" => state.dialog = Some(Dialog::ConfirmQuit),
+        "quit" | "quit-long" => state.dialog = Some(Dialog::ConfirmQuit),
         "dns" => state.navigate(Page::Settings),
         "suffix" => {
             state.navigate(Page::Settings);
