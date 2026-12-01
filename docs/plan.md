@@ -369,7 +369,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8a | Toasts, taskbar flash on errors, the "Stopping services" view, window persistence | ✅ |
 | 7.8b | Keyboard shortcuts (Ctrl+N, Ctrl+F, Ctrl+L, Esc, Ctrl+S) | ✅ |
 | 7.8c | Sleep and resume: pause start timeouts and health checks across sleep | ✅ |
-| 7.8c2 | Log hints in the Logs tab (node-gyp, `.localhost` resolve, MySQL connection lost after resume) | |
+| 7.8c2 | Log hints in the Logs tab (node-gyp, `.localhost` resolve, MySQL connection lost after resume) | ✅ |
 | 7.8d | The app log `pendevo.log` | |
 | 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | |
 | 7.8f | Manual run of every MVP feature (with the user) | |
@@ -403,6 +403,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8c2 notes:
+  - The Logs tab drew `ProcessView::hint`, but the engine never filled it. `logs::hints::find_hint` now reads the newest 300 lines of each process (all its log files, merged by time), newest first, and the first known problem wins: node-gyp in a failed install step; `::1:<MySQL port>` (the 1.3d design hint); `ENOTFOUND`, `getaddrinfo` or `Could not resolve host` with a `.localhost` name (with the target project's internal URL when the name is a known domain or alias, and for a Node app with the resolve switch on the cross-env sentence and a **Copy flag** button for the `--require` flag); a lost MySQL connection within 5 minutes after the last resume (`ECONNRESET` only with `127.0.0.1:<MySQL port>`).
 - 7.8c notes:
   - The sleep-aware clock, `PowerSuspend`/`PowerResume` and the 10-second grace already existed; nothing sent the commands. The engine now registers `PowerRegisterSuspendResumeNotification` with a callback when it starts (`platform::windows::watch_power`) instead of reading `WM_POWERBROADCAST` on the main window, so the core needs no window handle (a deviation in mechanism, not in behaviour). Suspend pauses the clock; resume waits the grace period, then lets the clock run and counts one resume, which restarts running start timeouts at full length. Windows may report one wake-up twice (`PBT_APMRESUMEAUTOMATIC` and `PBT_APMRESUMESUSPEND`); only the first counts.
   - Not tested with a real sleep yet: that is part of the manual run (7.8f).

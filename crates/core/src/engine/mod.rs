@@ -260,6 +260,8 @@ struct Core {
     slot: Arc<RwLock<Arc<Snapshot>>>,
     repaint: Repaint,
     clock: Arc<SleepAwareClock>,
+    /// When the PC last woke up, milliseconds since 1970, for the lost-connection hint.
+    resumed_ms: Option<u64>,
     events: Sender<Event>,
     events_in: Receiver<Event>,
     downloader: Downloader,
@@ -356,6 +358,7 @@ impl Core {
             slot,
             repaint,
             clock,
+            resumed_ms: None,
             events,
             events_in,
             downloader: Downloader::new(),
@@ -545,6 +548,7 @@ impl Core {
             }
             Command::PowerSuspend => self.clock.suspend(),
             Command::PowerResume => {
+                self.resumed_ms = Some(now_ms());
                 let clock = Arc::clone(&self.clock);
                 std::thread::spawn(move || {
                     std::thread::sleep(RESUME_GRACE);

@@ -1,6 +1,7 @@
 //! Projects in the engine (spec: "Project commands"): start, stop and restart on worker
 //! threads, and the views the Projects screens draw.
 
+use crate::logs::hints::{HintContext, HintLine, LINES_SEARCHED, find_hint};
 use crate::platform::windows::{bring_window_to_front, process_list};
 use crate::runtime::external::tree_to_stop;
 use std::path::{Path, PathBuf};
@@ -812,6 +813,7 @@ impl Core {
             });
             previous_label = definition.label.clone();
         }
+        self.add_hints(index, &mut processes);
         let entry = &self.projects[index];
         ProjectView {
             project: entry.project.clone(),
@@ -835,6 +837,78 @@ impl Core {
             folder_info: entry.folder.clone(),
             newer_installed,
             has_htaccess: entry.has_htaccess,
+        }
+    }
+
+    /// Fills the Hint box of each process from the newest lines of its log.
+    ///
+    /// * `index` - the project.
+    /// * `processes` - the project's processes, as built for the view.
+    fn add_hints(&self, index: usize, processes: &mut [ProcessView]) {
+        let project = &self.projects[index].project;
+        let mut domains = Vec::new();
+        for entry in &self.projects {
+            let port = entry.project.backend_port().0;
+            domains.push((entry.project.domain.to_ascii_lowercase(), port));
+            for alias in &entry.project.aliases {
+                domains.push((alias.to_ascii_lowercase(), port));
+            }
+        }
+        let is_node = matches!(
+            &project.runtime,
+            Runtime::Js(js) if js.engine == crate::project::JsEngine::Node
+        );
+        let node_preload = if is_node && project.node.resolve_localhost {
+            let preload = self.paths.data().join("lib").join("pendevo-dns.cjs");
+            let slashed = preload.to_string_lossy().replace('\\', "/");
+            Some(format!("--require \"{slashed}\""))
+        } else {
+            None
+        };
+        let base = HintContext {
+            mysql_ports: self
+                .instances
+                .iter()
+                .filter(|entry| entry.instance.engine == crate::databases::instance::Engine::Mysql)
+                .map(|entry| entry.instance.port.0)
+                .collect(),
+            domains,
+            node_preload: None,
+            resumed_ms: self.resumed_ms,
+            failed_install: false,
+        };
+        for process in processes.iter_mut() {
+            if process.logs.is_empty() {
+                continue;
+            }
+            let mut texts: Vec<(u64, String)> = Vec::new();
+            for log in &process.logs {
+                let buffer = crate::sync::lock(&log.buffer);
+                let lines = buffer.lines();
+                let start = lines.len().saturating_sub(LINES_SEARCHED);
+                for line in lines.iter().skip(start) {
+                    texts.push((line.time_ms, line.line.text()));
+                }
+            }
+            texts.sort_by_key(|(time_ms, _)| *time_ms);
+            let lines: Vec<HintLine> = texts
+                .iter()
+                .map(|(time_ms, text)| HintLine {
+                    time_ms: *time_ms,
+                    text: text.as_str(),
+                })
+                .collect();
+            let context = HintContext {
+                node_preload: if process.kind == ProcessKind::App {
+                    node_preload.clone()
+                } else {
+                    None
+                },
+                failed_install: process.kind == ProcessKind::Install
+                    && matches!(process.state, ProcessState::Failed { .. }),
+                ..base.clone()
+            };
+            process.hint = find_hint(&lines, &context);
         }
     }
 

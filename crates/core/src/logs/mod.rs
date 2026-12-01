@@ -5,5 +5,6 @@
 //! ANSI colours (`clean`), and keeps the files from growing without bound (`rotate`).
 
 pub mod clean;
+pub mod hints;
 pub mod rotate;
 pub mod tail;
