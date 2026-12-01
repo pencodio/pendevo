@@ -52,6 +52,100 @@ use common::{Setup, clock, http_get, release, root, setup, start, wait_for_page}
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
+/// Release checklist: `PHP_FCGI_CHILDREN` works on every bundled PHP build. Each build runs
+/// behind Nginx with 4 workers and answers 4 slow requests (2 s each) at the same time: with
+/// one worker they would take 8 s. Downloads every PHP build once.
+#[test]
+#[ignore = "downloads every PHP build once; run with --ignored"]
+fn every_php_build_serves_four_requests_in_parallel() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[]);
+    let catalog = Catalog::built_in().unwrap();
+    let mut problems: Vec<String> = Vec::new();
+
+    for (index, php) in catalog.releases(ComponentKind::Php).into_iter().enumerate() {
+        common::ensure_installed(&setup.paths, php);
+        let offset = u16::try_from(index).unwrap();
+        let backend = Port(18200 + offset);
+        let fastcgi = Port(19200 + offset * 10);
+        let name = format!("real-workers-{index}");
+        let folder = root().join("www").join(&name);
+        std::fs::create_dir_all(folder.join("public")).unwrap();
+        std::fs::write(
+            folder.join("public").join("index.php"),
+            "<?php sleep(2); echo 'slow page on PHP ' . PHP_VERSION;\n",
+        )
+        .unwrap();
+        let mut project = base_project(
+            &name,
+            &folder,
+            Runtime::Php(PhpRuntime {
+                php: php.version.clone(),
+                web_server: WebServer {
+                    kind: WebServerKind::Nginx,
+                    version: setup.nginx.version.clone(),
+                },
+                backend_port: backend,
+                fastcgi_port: fastcgi,
+                workers: 4,
+                node: None,
+            }),
+        );
+        project.web_root = "public".to_owned();
+        let runner =
+            ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+        start(&runner);
+        wait_for_page(backend, "127.0.0.1", "slow page", Duration::from_secs(20));
+
+        let processes = runner.services()[0].service.process_count().unwrap();
+        let started = Instant::now();
+        let mut requests = Vec::new();
+        for _ in 0..4 {
+            requests.push(std::thread::spawn(move || {
+                http_get(backend, "127.0.0.1", "/")
+            }));
+        }
+        let mut answered = 0;
+        for request in requests {
+            if let Some(page) = request.join().unwrap()
+                && page.text.contains("slow page")
+            {
+                answered += 1;
+            }
+        }
+        let elapsed = started.elapsed();
+        runner.stop();
+
+        println!(
+            "PHP {}: {processes} processes in the php-cgi job, 4 requests of 2 s answered {answered} in {:.1} s",
+            php.version,
+            elapsed.as_secs_f32()
+        );
+        if processes < 5 {
+            problems.push(format!(
+                "PHP {}: only {processes} processes in the job",
+                php.version
+            ));
+        }
+        if answered != 4 {
+            problems.push(format!(
+                "PHP {}: {answered} of 4 requests answered",
+                php.version
+            ));
+        }
+        if elapsed > Duration::from_secs(6) {
+            problems.push(format!(
+                "PHP {}: 4 requests took {:.1} s, so they did not run in parallel",
+                php.version,
+                elapsed.as_secs_f32()
+            ));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// Opens a WebSocket like a browser on the page would, and returns the first answer.
 fn websocket_handshake(port: Port, host: &str, path: &str) -> String {
     let mut socket = TcpStream::connect(("127.0.0.1", port.0)).unwrap();
