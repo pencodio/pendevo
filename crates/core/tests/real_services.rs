@@ -1163,6 +1163,13 @@ fn services_left_by_a_previous_session_are_re_attached() {
     std::mem::forget(old_mysql);
     std::mem::forget(old_project);
 
+    // Nothing else starts with the engine: the data folder is shared with other tests.
+    let mut settings = pendevo_core::settings::Settings::load(setup.paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(setup.paths.data()).unwrap();
+
     // The next launch offers them, then re-attaches them with the same PIDs.
     let core =
         pendevo_core::engine::start(setup.paths.clone(), std::sync::Arc::new(|| {})).unwrap();
@@ -1210,7 +1217,12 @@ fn services_left_by_a_previous_session_are_re_attached() {
         let instance_down = snapshot
             .instances
             .iter()
-            .any(|view| view.instance.name == instance_name && view.state == ProcessState::Stopped);
+            // While the stop runs the view shows busy "Stopping".
+            .any(|view| {
+                view.instance.name == instance_name
+                    && view.state == ProcessState::Stopped
+                    && view.busy.is_none()
+            });
         let project_down = snapshot.projects.iter().any(|view| {
             view.project.name == name
                 && view
@@ -1220,20 +1232,34 @@ fn services_left_by_a_previous_session_are_re_attached() {
         });
         instance_down && project_down
     });
+    let log = std::fs::read_to_string(error_log(&setup.paths, &instance)).unwrap();
     for (owner, pid) in &owned {
+        let started = Instant::now();
+        while process_identity(*pid).is_ok() && started.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!(
+            "{owner:?} gone after {:.1}s",
+            started.elapsed().as_secs_f32()
+        );
+        let tail: Vec<&str> = log.lines().rev().take(15).collect();
         assert!(
             process_identity(*pid).is_err(),
-            "{owner:?} (PID {pid}) still runs"
+            "{owner:?} (PID {pid}) still runs; log tail:\n{}",
+            tail.join("\n")
         );
     }
-    let log = std::fs::read_to_string(error_log(&setup.paths, &instance)).unwrap();
     assert!(
         log.contains("Shutdown complete"),
         "MySQL did not stop gracefully:\n{log}"
     );
     assert!(ports::is_free(Port(13309)) && ports::is_free(Port(18084)));
     let started = Instant::now();
-    while !leftovers::load(&setup.paths.run()).is_empty() {
+    let owned_pids: Vec<u32> = owned.iter().map(|(_, pid)| *pid).collect();
+    while leftovers::load(&setup.paths.run())
+        .iter()
+        .any(|record| owned_pids.contains(&record.pid))
+    {
         assert!(
             started.elapsed() < Duration::from_secs(5),
             "the records were not cleared"

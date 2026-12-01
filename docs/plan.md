@@ -13,7 +13,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ✅ Done (2026-11-30) |
 | 6 | Project templates | ✅ Done (2026-11-30) |
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
-| 8 | Crash safety and orphan recovery | ⏳ In progress |
+| 8 | Crash safety and orphan recovery | ✅ Done |
 | 9 | Release hardening | |
 | 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | |
 
@@ -578,7 +578,7 @@ Objects for every service, and the single instance (7.8g).
 | 8.5 | A start blocked by a port held by a program from `<data>\bin` says "left over from a previous PenDevo session" with **Stop** | ✅ |
 | 8.6 | Settings → **Clean up orphans**: lists processes from `<data>\bin` that no PenDevo service holds, and stops them | ✅ |
 | 8.7 | Session end (`WM_QUERYENDSESSION` / `WM_ENDSESSION` on a hidden window of the core): stop everything, MySQL gracefully, before Windows logs off | ✅ |
-| 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | ⏳ Written; run after the 7.8f manual test |
+| 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | ✅ |
 
 Notes:
 - **Wrong or unclear in the spec:** "verify the exe path is under `<data>\bin`" does not fit a
@@ -594,3 +594,25 @@ Notes:
   the manual test with them.
 - At log off the hidden window asks Windows to wait (`ShutdownBlockReasonCreate`) and
   `WM_ENDSESSION` returns only after every service stopped, at most 60 s.
+
+### Milestone 8 summary
+
+Built:
+- `run\processes.json` records every running service process (owner, PID, creation time,
+  program).
+- At launch, records whose process still runs are offered in **Services still running**:
+  **Re-attach** (`Service::adopt` moves the tree into a new job, MySQL keeps its graceful
+  stop, a project restarts only processes that are gone) or **Stop**. Start-on-open waits.
+- A start blocked by a port held by a stray program from `<data>\bin` says "left over from
+  a previous PenDevo session" with **Stop**.
+- Settings → **Clean up orphans** lists and stops programs from `<data>\bin` outside any job.
+- Log off and shutdown stop every service (MySQL gracefully) through a hidden window.
+- Real test `services_left_by_a_previous_session_are_re_attached` passes: MySQL and a PHP
+  project keep their PIDs after re-attach, the page keeps answering, and the new session
+  stops them (MySQL with "Shutdown complete").
+
+Fixed along the way: `process_identity` treated an ended process that someone still held a
+handle to as running; it now checks the exit time. The engine reads the records before its
+first snapshot, which rewrites the file.
+
+Left: manual checks H5 to H8 (`docs/manual-test.md`).

@@ -590,7 +590,8 @@ pub struct ProcessIdentity {
 ///
 /// * `pid` - the process.
 ///
-/// Returns its identity, or the OS error (no such process, or access is denied).
+/// Returns its identity, or an error when it does not run (also when it has exited but a
+/// handle keeps it readable) or access is denied.
 pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
     let program = process_image_path(pid)?;
     // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
@@ -616,6 +617,13 @@ pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
     };
     if ok == 0 {
         return Err(io::Error::last_os_error());
+    }
+    // An ended process stays readable while someone holds a handle to it.
+    if exited.dwHighDateTime != 0 || exited.dwLowDateTime != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "the process has exited",
+        ));
     }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     Ok(ProcessIdentity { created, program })

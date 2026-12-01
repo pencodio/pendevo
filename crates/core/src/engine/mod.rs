@@ -456,6 +456,8 @@ impl Core {
         for index in 0..core.projects.len() {
             core.projects[index].read_folder();
         }
+        // Read before anything publishes: publishing rewrites the record file.
+        core.find_leftovers();
         core.sync_folder_watch();
         core.rescan_installed();
         for problem in problems {
@@ -474,7 +476,7 @@ impl Core {
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
         // Services left from the last session wait for Re-attach or Stop first.
-        if !self.find_leftovers() {
+        if self.leftovers.is_empty() {
             self.start_on_open();
         }
         loop {

@@ -45,11 +45,10 @@ pub(super) fn owner_label(owner: &Owner) -> String {
 }
 
 impl Core {
-    /// Reads the records of the last session and keeps those whose process still runs.
-    /// Returns whether any was found; then start-on-open waits for the user's choice.
-    pub(super) fn find_leftovers(&mut self) -> bool {
+    /// Reads the records of the last session and keeps those whose process still runs. When
+    /// any was found, start-on-open waits for the user's choice.
+    pub(super) fn find_leftovers(&mut self) {
         self.leftovers = leftovers::find(&self.paths.run());
-        !self.leftovers.is_empty()
     }
 
     /// Builds the dialog's list of services left from the last session.
