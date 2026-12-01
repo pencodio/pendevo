@@ -77,7 +77,10 @@ pub fn build_label(components: &Components, build: &InstalledComponent) -> Strin
         .iter()
         .filter(|other| other.version == build.version)
         .count();
-    if twins > 1 {
+    if twins > 1 && build.folder_name == build.version {
+        // A folder named after the bare version comes from an older PenDevo.
+        format!("{} · older install", build.version)
+    } else if twins > 1 {
         format!("{} · {}", build.version, build.folder_name)
     } else {
         build.version.clone()

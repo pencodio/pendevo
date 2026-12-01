@@ -254,14 +254,27 @@ pub fn fixed_value(ui: &mut Ui, text: &str, width: f32) -> Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
     ui.painter()
         .rect_filled(rect, CornerRadius::same(6), theme.paper);
-    ui.painter().text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        theme.mono(13.0),
-        theme.ink2,
+    // A value too long for the box ends in "…"; the whole value shows on hover.
+    let mut job = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(theme.mono(13.0), theme.ink2),
     );
-    response
+    job.wrap = egui::text::TextWrapping {
+        max_width: (width - 20.0).max(10.0),
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let cut = galley.elided;
+    let top = rect.center().y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(Pos2::new(rect.left() + 10.0, top), galley, theme.ink2);
+    if cut {
+        response.on_hover_text(text)
+    } else {
+        response
+    }
 }
 
 /// Draws a 30-point dropdown. Each choice is a label; the picked index is written back.

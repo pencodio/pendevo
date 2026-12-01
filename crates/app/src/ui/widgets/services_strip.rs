@@ -27,10 +27,15 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
     let theme = theme();
     let mut chips = Vec::new();
     for instance in &snapshot.instances {
+        // The instance pins a build id; show the version that build has.
+        let version = snapshot.components.version_of(
+            instance.instance.engine.component(),
+            &instance.instance.version,
+        );
         let name = format!(
             "{} {}",
             engine_name(instance.instance.engine),
-            short_version(&instance.instance.version, 2)
+            short_version(&version, 2)
         );
         chips.push(StripChip {
             text: format!(
@@ -74,12 +79,36 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
                         theme.muted,
                     );
                 } else {
-                    for chip in &chips {
+                    // Chips that do not fit before Manage are counted in a "+N more" chip,
+                    // so the strip never makes the page wider than the window.
+                    let manage_width = 60.0;
+                    let more_width = 80.0;
+                    let mut room = ui.available_width() - manage_width;
+                    let mut shown = 0;
+                    for (index, chip) in chips.iter().enumerate() {
+                        let width = chip_width(ui, &chip.text) + 10.0;
+                        let is_last = index + 1 == chips.len();
+                        let needed = if is_last { width } else { width + more_width };
+                        if needed > room {
+                            break;
+                        }
+                        room -= width;
+                        shown += 1;
+                    }
+                    for chip in &chips[..shown] {
                         let color = state_color(&chip.state);
                         let response = pen::chip_with_dot(ui, Some(color), &chip.text)
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         if response.clicked() {
                             state.navigate(chip.page.clone());
+                        }
+                    }
+                    let hidden = chips.len() - shown;
+                    if hidden > 0 {
+                        let response = pen::chip(ui, &format!("+{hidden} more"))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.clicked() {
+                            state.navigate(Page::Services);
                         }
                     }
                 }
@@ -90,6 +119,17 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
                 });
             });
         });
+}
+
+/// Returns the width a chip with a status dot takes, as `pen::chip_with_dot` draws it.
+///
+/// * `ui` - for measuring the text.
+/// * `text` - the label.
+fn chip_width(ui: &Ui, text: &str) -> f32 {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme().body(12.0), theme().ink2);
+    (galley.size().x + 16.0 + 14.0).round()
 }
 
 fn shared_chip(name: &str, service: &SharedService, port: Option<u16>) -> StripChip {

@@ -421,23 +421,26 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     card_title(ui, "General");
     let data = snapshot.folders.data.display().to_string();
     let projects_folder = &mut form.projects_folder;
+    // One folder per row: paths are long, and half a row cuts most of them.
     field_row(
         ui,
-        2,
-        vec![
-            (
-                "Data folder",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    form::fixed_value(ui, &data, width);
-                }),
-            ),
-            (
-                "Projects folder",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "Projects folder", projects_folder, width, true);
-                }),
-            ),
-        ],
+        1,
+        vec![(
+            "Data folder",
+            Box::new(|ui: &mut Ui, width: f32| {
+                form::fixed_value(ui, &data, width);
+            }),
+        )],
+    );
+    field_row(
+        ui,
+        1,
+        vec![(
+            "Projects folder",
+            Box::new(|ui: &mut Ui, width: f32| {
+                text_field(ui, "Projects folder", projects_folder, width, true);
+            }),
+        )],
     );
     dialogs::paragraph(
         ui,
@@ -461,35 +464,27 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     let settings = &mut form.settings;
     let mut theme_index = if settings.theme == Theme::Dark { 1 } else { 0 };
     let mut restart = settings.restart_running_projects;
+    // One setting per row, like the folders above.
     field_row(
         ui,
-        2,
-        vec![
-            (
-                "Theme",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    let choices = ["Light".to_owned(), "Dark".to_owned()];
-                    form::select(ui, "Theme", &mut theme_index, &choices, width);
-                }),
-            ),
-            (
-                "",
-                Box::new(|ui: &mut Ui, _width: f32| {
-                    ui.add_space(18.0);
-                    pen::checkbox(
-                        ui,
-                        &mut restart,
-                        egui::RichText::new(
-                            "Restart projects that were running when PenDevo closed",
-                        )
-                        .font(theme.body(13.0))
-                        .color(theme.ink),
-                        true,
-                    );
-                }),
-            ),
-        ],
+        1,
+        vec![(
+            "Theme",
+            Box::new(|ui: &mut Ui, width: f32| {
+                let choices = ["Light".to_owned(), "Dark".to_owned()];
+                form::select(ui, "Theme", &mut theme_index, &choices, width);
+            }),
+        )],
     );
+    pen::checkbox(
+        ui,
+        &mut restart,
+        egui::RichText::new("Restart projects that were running when PenDevo closed")
+            .font(theme.body(13.0))
+            .color(theme.ink),
+        true,
+    );
+    ui.add_space(12.0);
     settings.theme = if theme_index == 1 {
         Theme::Dark
     } else {
@@ -510,26 +505,19 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
     field_row(
         ui,
-        2,
-        vec![
-            (
-                "Terminal",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    let choices: Vec<String> = TERMINALS
-                        .iter()
-                        .map(|(_, name)| (*name).to_owned())
-                        .collect();
-                    form::select(ui, "Terminal", &mut terminal, &choices, width);
-                }),
-            ),
-            (
-                "",
-                Box::new(|ui: &mut Ui, _width: f32| {
-                    ui.add_space(18.0);
-                    pen::wrapped(ui, auto.as_str(), theme.body(12.0), theme.muted);
-                }),
-            ),
-        ],
+        1,
+        vec![(
+            "Terminal",
+            Box::new(|ui: &mut Ui, width: f32| {
+                let choices: Vec<String> = TERMINALS
+                    .iter()
+                    .map(|(_, name)| (*name).to_owned())
+                    .collect();
+                form::select(ui, "Terminal", &mut terminal, &choices, width);
+                ui.add_space(6.0);
+                pen::wrapped(ui, auto.as_str(), theme.body(12.0), theme.muted);
+            }),
+        )],
     );
     settings.terminal = TERMINALS[terminal].0;
 }
@@ -888,11 +876,11 @@ fn php_defaults(ui: &mut Ui, form: &mut Form) {
             (
                 "",
                 Box::new(|ui: &mut Ui, _width: f32| {
-                    ui.add_space(18.0);
+                    ui.add_space(24.0);
                     pen::checkbox(
                         ui,
                         display_errors,
-                        egui::RichText::new("display_errors on")
+                        egui::RichText::new("display_errors")
                             .font(theme.body(13.0))
                             .color(theme.ink),
                         true,

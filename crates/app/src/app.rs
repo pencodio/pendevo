@@ -319,7 +319,10 @@ impl PenDevoApp {
                 ui::pages::show(ui, &mut self.state, snapshot, &self.core);
             })
             .response
-            .rect;
+            .rect
+            // A page wider than the window (a wide table) must not move dialogs and toasts
+            // off centre: they are placed on the visible part only.
+            .intersect(ui.ctx().content_rect());
         if !snapshot.leftovers.is_empty()
             && !self.state.leftovers_answered
             && self.state.dialog.is_none()

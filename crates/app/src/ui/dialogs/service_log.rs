@@ -110,7 +110,9 @@ fn shown<'a>(snapshot: &'a Snapshot, which: &ServiceLog) -> Option<Shown<'a>> {
                 line: format!(
                     "{} {} · 127.0.0.1:{} · {}",
                     format::engine_name(view.instance.engine),
-                    view.instance.version,
+                    snapshot
+                        .components
+                        .version_of(view.instance.engine.component(), &view.instance.version),
                     view.instance.port.0,
                     since(&view.state, view.started_ms)
                 ),
