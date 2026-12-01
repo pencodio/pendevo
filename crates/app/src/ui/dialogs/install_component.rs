@@ -1,7 +1,6 @@
 // 3.3, 3.3b: Install component.
 
-//! Install component (design updates C and D): a tab per component, a search box and "Show
-//! older versions" for the archives, the releases grouped by series with Installed, and the
+//! Install component (design updates C and D): a tab per component, a search box, the releases grouped by series with Installed, and the
 //! notes an old build needs before it is installed: a missing Visual C++ runtime, a SHA-1 or
 //! no published checksum, x86 limits and end of life. The footer names the folder it goes to.
 
@@ -62,8 +61,6 @@ pub struct Form {
     pub ca_bundle: bool,
     /// The text of the search box.
     pub search: String,
-    /// Also list the builds from the source's archives.
-    pub show_older: bool,
 }
 
 impl Form {
@@ -76,7 +73,6 @@ impl Form {
             picked: None,
             ca_bundle: true,
             search: String::new(),
-            show_older: false,
         }
     }
 }
@@ -177,9 +173,6 @@ fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
     let usable = components.usable_builds(form.kind);
     let mut list: Vec<Row<'a>> = Vec::new();
     for release in &all {
-        if release.archived && !form.show_older {
-            continue;
-        }
         let haystack = format!(
             "{} {} {}",
             release.version,
@@ -423,63 +416,15 @@ fn tab_list(ui: &mut Ui, form: &mut Form) {
     }
 }
 
-/// Draws the search box and the "Show older versions" switch.
+/// Draws the search box.
 ///
 /// * `ui` - the right column.
-/// * `form` - the search text and the switch.
+/// * `form` - the search text.
 fn search_line(ui: &mut Ui, form: &mut Form) {
     let theme = theme();
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
-    let label = "Show older versions";
-    let label_galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme.body(12.0), theme.ink);
-    let switch_width = 30.0 + 8.0 + label_galley.size().x;
-    let switch_rect =
-        Rect::from_min_max(Pos2::new(rect.right() - switch_width, rect.top()), rect.max);
-    let response = ui
-        .interact(
-            switch_rect,
-            egui::Id::unique("install-show-older"),
-            Sense::click(),
-        )
-        .accessible_name(label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        form.show_older = !form.show_older;
-        form.picked = None;
-    }
-    let track = Rect::from_min_size(
-        Pos2::new(switch_rect.left(), rect.center().y - 8.5),
-        Vec2::new(30.0, 17.0),
-    );
-    let track_color = if form.show_older {
-        theme.primary
-    } else {
-        theme.control
-    };
-    ui.painter()
-        .rect_filled(track, CornerRadius::same(9), track_color);
-    let knob_x = if form.show_older {
-        track.right() - 8.5
-    } else {
-        track.left() + 8.5
-    };
-    ui.painter()
-        .circle_filled(Pos2::new(knob_x, track.center().y), 6.5, theme.surface);
-    ui.painter().galley(
-        Pos2::new(
-            track.right() + 8.0,
-            rect.center().y - label_galley.size().y / 2.0,
-        ),
-        label_galley,
-        theme.ink,
-    );
-    let box_rect = Rect::from_min_max(
-        rect.min,
-        Pos2::new(switch_rect.left() - 10.0, rect.bottom()),
-    );
+    let box_rect = rect;
     ui.painter().rect(
         box_rect,
         CornerRadius::same(theme.radius_control),
@@ -543,12 +488,6 @@ fn release_list(
     let only_archives = !list.is_empty() && list.iter().all(|row| row.release.archived);
     let mut head_text = if only_archives {
         format!("{} archives", source(form.kind))
-    } else if form.show_older {
-        format!(
-            "{}, releases and archives · checked {}",
-            source(form.kind),
-            components::checked_text(snapshot.components.checked_at)
-        )
     } else {
         format!(
             "{} · checked {}",
@@ -606,7 +545,7 @@ fn release_list(
                 let text = if form.search.trim().is_empty() {
                     "No versions listed. Press Check for new versions on the Components page."
                 } else {
-                    "No build matches. Turn on Show older versions to search the archives."
+                    "No build matches."
                 };
                 ui.painter().text(
                     Pos2::new(rect.left() + 12.0, rect.center().y),

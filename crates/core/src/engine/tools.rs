@@ -150,8 +150,15 @@ impl Core {
             return;
         };
         if self.adminer.port_if_up().is_some() && !self.adminer.busy {
-            self.show_adminer(instance);
-            return;
+            let current = self.adminer.running_versions().is_some_and(|(php, adminer)| {
+                php == php_version && adminer == adminer_version
+            });
+            if current {
+                self.show_adminer(instance);
+                return;
+            }
+            // A newer Adminer or PHP was installed since it started: start it again on those.
+            self.stop_adminer();
         }
         self.adminer.pending = Some(instance.to_owned());
         if self.adminer.busy {

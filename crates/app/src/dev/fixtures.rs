@@ -1382,7 +1382,6 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
             let mut form = install_component::Form::new(ComponentKind::Php);
-            form.show_older = true;
             if screen == "3.3" {
                 form.search = "8.5".to_owned();
                 form.picked = Some(("8.5.12".to_owned(), Arch::X64));
