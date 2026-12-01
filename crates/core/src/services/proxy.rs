@@ -1,10 +1,12 @@
 //! The Web proxy: one shared Nginx on 127.0.0.1:80 that sends each `<name>.localhost` to the
-//! project's backend port (spec: "Web proxy and domains"). Files live in `<data>\proxy`:
-//! `nginx.conf`, `sites\<project>.conf`, `html` and `logs`.
+//! project's backend port (spec: "Web proxy and domains"). The config lives in `<data>\proxy`
+//! (`nginx.conf`, `sites\<project>.conf`, `html`), the logs in `<data>\logs\proxy` and the
+//! PID file and temporary files in `<data>\run\proxy`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::paths::Paths;
 use crate::ports::Port;
 use crate::project::Project;
 use crate::services::{ConfigError, render, slashed, write_file};
@@ -15,34 +17,44 @@ const SITE_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-sit
 /// The proxy's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyFolders {
-    /// `<data>\proxy`, also the proxy Nginx's prefix (`-p`).
-    pub root: PathBuf,
+    /// `<data>\proxy`: `nginx.conf`, `sites` and `html`.
+    pub config: PathBuf,
+    /// `<data>\logs\proxy`.
+    pub logs: PathBuf,
+    /// `<data>\run\proxy`: the PID file and temporary files; the proxy Nginx's prefix (`-p`).
+    pub run: PathBuf,
 }
 
 impl ProxyFolders {
-    /// Returns the proxy folders under `<data>`.
+    /// Returns the proxy folders.
     ///
-    /// * `data_dir` - `<data>`.
-    pub fn at(data_dir: &Path) -> ProxyFolders {
+    /// * `paths` - the app folders.
+    pub fn of(paths: &Paths) -> ProxyFolders {
         ProxyFolders {
-            root: data_dir.join("proxy"),
+            config: paths.proxy(),
+            logs: paths.proxy_logs(),
+            run: paths.proxy_run(),
         }
     }
 
+    /// The proxy's main `nginx.conf`.
+    pub fn main_conf(&self) -> PathBuf {
+        self.config.join("nginx.conf")
+    }
+
+    /// The folder with one route file per project.
     pub fn sites(&self) -> PathBuf {
-        self.root.join("sites")
+        self.config.join("sites")
     }
 
+    /// The built-in pages: the project list and the "project stopped" page.
     pub fn html(&self) -> PathBuf {
-        self.root.join("html")
+        self.config.join("html")
     }
 
-    pub fn logs(&self) -> PathBuf {
-        self.root.join("logs")
-    }
-
+    /// Nginx's temporary files.
     pub fn temp(&self) -> PathBuf {
-        self.root.join("temp")
+        self.run.join("temp")
     }
 
     /// The route file of one project.
@@ -65,9 +77,9 @@ pub fn proxy_conf(
 ) -> Result<String, ConfigError> {
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("sites_dir", slashed(&folders.sites()));
-    values.insert("pid_file", slashed(&folders.root.join("nginx.pid")));
-    values.insert("error_log", slashed(&folders.logs().join("error.log")));
-    values.insert("access_log", slashed(&folders.logs().join("access.log")));
+    values.insert("pid_file", slashed(&folders.run.join("nginx.pid")));
+    values.insert("error_log", slashed(&folders.logs.join("error.log")));
+    values.insert("access_log", slashed(&folders.logs.join("access.log")));
     values.insert(
         "mime_types",
         slashed(&nginx_dir.join("conf").join("mime.types")),
@@ -124,7 +136,8 @@ pub fn write_proxy_files(
     for folder in [
         folders.sites(),
         folders.html(),
-        folders.logs(),
+        folders.logs.clone(),
+        folders.run.clone(),
         folders.temp(),
     ] {
         if let Err(source) = std::fs::create_dir_all(&folder) {
@@ -134,10 +147,7 @@ pub fn write_proxy_files(
             });
         }
     }
-    write_file(
-        &folders.root.join("nginx.conf"),
-        &proxy_conf(folders, nginx_dir, port)?,
-    )?;
+    write_file(&folders.main_conf(), &proxy_conf(folders, nginx_dir, port)?)?;
     let mut wanted = Vec::new();
     for project in projects {
         let file = folders.site_file(project.name.as_str());
@@ -212,7 +222,7 @@ mod tests {
     #[test]
     fn proxy_conf_snapshot() {
         let paths = fixture_paths();
-        let folders = ProxyFolders::at(paths.data());
+        let folders = ProxyFolders::of(&paths);
         let nginx_dir = paths.bin().join("nginx").join("1.30.8");
         insta::assert_snapshot!(
             "proxy_nginx_conf",
@@ -223,7 +233,7 @@ mod tests {
     #[test]
     fn site_conf_snapshots() {
         let paths = fixture_paths();
-        let folders = ProxyFolders::at(paths.data());
+        let folders = ProxyFolders::of(&paths);
         let mut php = php_project("joomla-demo", 8081, 9104);
         php.aliases.push("www.joomla-demo.localhost".to_owned());
         insta::assert_snapshot!(
@@ -254,16 +264,17 @@ mod tests {
 
     #[test]
     fn write_keeps_routes_in_step_with_the_projects() {
-        let data = std::env::temp_dir().join(format!("pendevo-proxy-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
-        let folders = ProxyFolders::at(&data);
+        let root = std::env::temp_dir().join(format!("pendevo-proxy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let folders = ProxyFolders::of(&paths);
         std::fs::create_dir_all(folders.sites()).unwrap();
         std::fs::write(folders.site_file("deleted-project"), "server {}").unwrap();
         let projects = vec![
             php_project("shop", 8080, 9100),
             php_project("blog", 8081, 9104),
         ];
-        write_proxy_files(&folders, &data.join("bin"), Port(80), &projects).unwrap();
+        write_proxy_files(&folders, &paths.bin(), Port(80), &projects).unwrap();
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());
         assert!(!folders.site_file("deleted-project").exists());
@@ -272,6 +283,9 @@ mod tests {
         assert!(index.contains("http://shop.localhost/"), "{index}");
         assert!(index.contains("blog.localhost"));
         assert!(folders.temp().is_dir());
-        std::fs::remove_dir_all(&data).unwrap();
+        assert!(folders.logs.is_dir());
+        assert!(!folders.config.join("logs").exists());
+        assert!(!folders.config.join("temp").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

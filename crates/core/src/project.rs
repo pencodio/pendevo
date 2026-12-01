@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::ComponentKind;
+use crate::paths::Paths;
 use crate::ports::{NoFreePort, Port, allocate};
 use crate::settings::{PortRanges, SettingsError, WebServerKind, read_json, write_json};
 
@@ -771,19 +772,20 @@ pub fn save(data_dir: &Path, project: &Project) -> Result<(), SettingsError> {
     )
 }
 
-/// Deletes what PenDevo keeps for a project: its settings folder, generated config, logs and
-/// proxy route. The code folder and all databases are kept (spec: 1.6 Delete project). The
-/// caller stops the project first.
+/// Deletes what PenDevo keeps for a project: its settings folder, generated config, logs,
+/// runtime files and proxy route. The code folder and all databases are kept (spec: 1.6
+/// Delete project). The caller stops the project first.
 ///
-/// * `data_dir` - `<data>`.
+/// * `paths` - the app folders.
 /// * `name` - the project.
 ///
 /// Returns the first error; the remaining items are still attempted.
-pub fn delete_files(data_dir: &Path, name: &ProjectId) -> std::io::Result<()> {
+pub fn delete_files(paths: &Paths, name: &ProjectId) -> std::io::Result<()> {
     let folders = [
-        project_dir(data_dir, name),
-        data_dir.join("etc").join(name.as_str()),
-        data_dir.join("logs").join(name.as_str()),
+        project_dir(paths.data(), name),
+        paths.project_etc(name.as_str()),
+        paths.project_logs(name.as_str()),
+        paths.project_run(name.as_str()),
     ];
     let mut first_error = None;
     for folder in folders {
@@ -797,10 +799,7 @@ pub fn delete_files(data_dir: &Path, name: &ProjectId) -> std::io::Result<()> {
             }
         }
     }
-    let route = data_dir
-        .join("proxy")
-        .join("sites")
-        .join(format!("{name}.conf"));
+    let route = paths.proxy().join("sites").join(format!("{name}.conf"));
     match std::fs::remove_file(&route) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1071,17 +1070,22 @@ pub(crate) mod tests {
 
     #[test]
     fn save_load_and_delete() {
-        let data = std::env::temp_dir().join(format!("pendevo-projects-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&data);
+        let root = std::env::temp_dir().join(format!("pendevo-projects-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let data = paths.data().to_path_buf();
         let project = php_project("shop", 8080, 9100);
         save(&data, &project).unwrap();
-        std::fs::create_dir_all(data.join("etc").join("shop")).unwrap();
-        std::fs::create_dir_all(data.join("proxy").join("sites")).unwrap();
-        std::fs::write(
-            data.join("proxy").join("sites").join("shop.conf"),
-            "server {}",
-        )
-        .unwrap();
+        for folder in [
+            paths.project_etc("shop"),
+            paths.project_logs("shop"),
+            paths.project_run("shop"),
+            paths.instance_etc("shop"),
+            paths.proxy().join("sites"),
+        ] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        std::fs::write(paths.proxy().join("sites").join("shop.conf"), "server {}").unwrap();
         std::fs::create_dir_all(data.join("projects").join("broken")).unwrap();
         std::fs::write(data.join("projects").join("broken").join(PROJECT_FILE), "{").unwrap();
 
@@ -1089,10 +1093,16 @@ pub(crate) mod tests {
         assert_eq!(projects, vec![project.clone()]);
         assert_eq!(broken.len(), 1);
 
-        delete_files(&data, &project.name).unwrap();
+        delete_files(&paths, &project.name).unwrap();
         assert!(!project_dir(&data, &project.name).exists());
-        assert!(!data.join("etc").join("shop").exists());
-        assert!(!data.join("proxy").join("sites").join("shop.conf").exists());
-        std::fs::remove_dir_all(&data).unwrap();
+        assert!(!paths.project_etc("shop").exists());
+        assert!(!paths.project_logs("shop").exists());
+        assert!(!paths.project_run("shop").exists());
+        assert!(
+            paths.instance_etc("shop").is_dir(),
+            "an instance with the same name keeps its config"
+        );
+        assert!(!paths.proxy().join("sites").join("shop.conf").exists());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

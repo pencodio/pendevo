@@ -48,22 +48,22 @@ pub fn redis_conf(paths: &Paths, instance: &Instance) -> String {
     )
 }
 
-/// Returns `<data>\logs\<instance>\redis.log`, the log Redis writes itself.
+/// Returns `<data>\logs\instances\<instance>\redis.log`, the log Redis writes itself.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a Redis instance.
 pub fn redis_log(paths: &Paths, instance: &Instance) -> PathBuf {
-    paths.logs().join(&instance.name).join("redis.log")
+    paths.instance_logs(&instance.name).join("redis.log")
 }
 
-/// Writes `etc\<instance>\redis.conf` and returns the service that runs the instance.
+/// Writes `etc\instances\<instance>\redis.conf` and returns the service that runs the instance.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a Redis instance.
 pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, RunError> {
-    let conf = paths.etc().join(&instance.name).join("redis.conf");
+    let conf = paths.instance_etc(&instance.name).join("redis.conf");
     let data = instance.data_folder(paths.data());
-    for folder in [data.clone(), paths.logs().join(&instance.name)] {
+    for folder in [data.clone(), paths.instance_logs(&instance.name)] {
         std::fs::create_dir_all(&folder).map_err(|source| RunError::Io {
             action: "create",
             path: folder.clone(),
@@ -80,7 +80,9 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
         command_line: arguments(&[cygwin_path(&conf)]),
         working_dir: data,
         environment: environment.to_list(),
-        log_file: paths.logs().join(&instance.name).join("redis-console.log"),
+        log_file: paths
+            .instance_logs(&instance.name)
+            .join("redis-console.log"),
         ports: vec![instance.port],
         ready_port: Some(instance.port),
         start_timeout: START_TIMEOUT,
@@ -119,7 +121,7 @@ pub fn cygwin_path(path: &std::path::Path) -> String {
     text
 }
 
-/// Returns the service that runs Mailpit, with its mail kept in `<data>\data\mailpit`.
+/// Returns the service that runs Mailpit, with its mail kept in `<data>\mailpit\mailpit.db`.
 ///
 /// * `paths` - the app folders.
 /// * `version` - the installed Mailpit version.
@@ -131,8 +133,8 @@ pub fn mailpit_spec(
     smtp: Port,
     web: Port,
 ) -> Result<ServiceSpec, RunError> {
-    let data = paths.data().join("data").join("mailpit");
-    let logs = paths.logs().join("mailpit");
+    let data = paths.mailpit();
+    let logs = paths.mailpit_logs();
     for folder in [data.clone(), logs.clone()] {
         std::fs::create_dir_all(&folder).map_err(|source| RunError::Io {
             action: "create",

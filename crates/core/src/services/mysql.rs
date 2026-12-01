@@ -9,12 +9,12 @@ use crate::settings::DatabaseSettings;
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/my.ini");
 
-/// Returns where an instance's `my.ini` is written: `<data>\etc\<instance>\my.ini`.
+/// Returns where an instance's `my.ini` is written: `<data>\etc\instances\<instance>\my.ini`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
 pub fn my_ini_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
-    paths.etc().join(&instance.name).join("my.ini")
+    paths.instance_etc(&instance.name).join("my.ini")
 }
 
 /// Generates `my.ini` for one MySQL instance.
@@ -36,7 +36,7 @@ pub fn my_ini(
         });
     }
     let basedir = paths.bin().join("mysql").join(&instance.version);
-    let logs = paths.logs().join(&instance.name);
+    let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("instance", instance.name.clone());
     values.insert("mysql_version", instance.version.clone());
@@ -53,7 +53,7 @@ pub fn my_ini(
     render("my.ini", TEMPLATE, &values)
 }
 
-/// Writes `etc\<instance>\my.ini` and creates the instance's log folder and `run`.
+/// Writes `etc\instances\<instance>\my.ini` and creates the instance's log folder and `run`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
@@ -66,7 +66,7 @@ pub fn write_my_ini(
     options: &DatabaseSettings,
 ) -> Result<std::path::PathBuf, ConfigError> {
     let text = my_ini(paths, instance, options)?;
-    for folder in [paths.logs().join(&instance.name), paths.run()] {
+    for folder in [paths.instance_logs(&instance.name), paths.run()] {
         if let Err(source) = std::fs::create_dir_all(&folder) {
             return Err(ConfigError::Write {
                 path: folder,
@@ -145,7 +145,7 @@ mod tests {
         };
         let text = my_ini(&paths, &instance("8.4.13", 3307), &options).unwrap();
         assert!(text.contains("sql_mode=\"NO_ENGINE_SUBSTITUTION\"\n"));
-        assert!(text.contains("datadir=\"D:/PenDevo/data/data/mysql-8.4\""));
+        assert!(text.contains("datadir=\"D:/PenDevo/data/databases/mysql-8.4\""));
         options.innodb_buffer_pool_size = "lots".to_owned();
         assert!(my_ini(&paths, &instance("8.4.13", 3307), &options).is_err());
     }

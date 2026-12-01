@@ -320,6 +320,7 @@ fn a_cancelled_install_leaves_nothing() {
 fn php_apache_and_mysql_install_from_the_official_sources() {
     let folder = temp_dir("network");
     let bin = folder.join("data").join("bin");
+    let downloads = folder.join("data").join("downloads");
     let catalog = Catalog::built_in().unwrap();
     let downloader = Downloader::new();
     let cancel = AtomicBool::new(false);
@@ -342,6 +343,7 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
             &downloader,
             release,
             &bin,
+            &downloads,
             &mut |step| {
                 if let Step::Downloading { done, total } = step {
                     last_download = (done, total);
@@ -383,7 +385,8 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
             .join("mysqld.exe")
             .is_file()
     );
-    assert!(!bin.join(".downloads").join("php-8.4.download").exists());
+    assert!(!downloads.join("php-8.4.download").exists());
+    assert!(!bin.join(".downloads").exists());
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

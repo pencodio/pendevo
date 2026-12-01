@@ -7,14 +7,14 @@ expression: text
 
 [mysqld]
 basedir="D:/PenDevo/data/bin/mysql/8.0.46"
-datadir="D:/PenDevo/data/data/mysql-8.0"
+datadir="D:/PenDevo/data/databases/mysql-8.0"
 port=3308
 bind-address=127.0.0.1
 mysqlx=OFF
 performance_schema=OFF
 innodb_buffer_pool_size=128M
 # sql_mode: the server default
-log-error="D:/PenDevo/data/logs/mysql-8.0/mysql-error.log"
+log-error="D:/PenDevo/data/logs/instances/mysql-8.0/mysql-error.log"
 pid-file="D:/PenDevo/data/run/mysql-8.0.pid"
 character-set-server=utf8mb4
 max_allowed_packet=64M

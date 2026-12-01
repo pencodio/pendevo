@@ -136,6 +136,7 @@ pub fn installed_versions(bin: &Path, kind: ComponentKind) -> Vec<String> {
 /// * `downloader` - the HTTPS client.
 /// * `release` - what to install.
 /// * `bin` - `<data>\bin`.
+/// * `downloads` - `<data>\downloads`, where the file is kept until it is checked.
 /// * `progress` - called at each step and while downloading.
 /// * `cancel` - set to `true` to stop; nothing is left behind.
 ///
@@ -144,6 +145,7 @@ pub fn install(
     downloader: &Downloader,
     release: &Release,
     bin: &Path,
+    downloads: &Path,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, InstallError> {
@@ -152,8 +154,7 @@ pub fn install(
     if target.exists() && is_installed(bin, release.kind, &release.version) {
         return Err(already_installed(release, &target));
     }
-    let downloads = bin.join(".downloads");
-    create_dir(&downloads)?;
+    create_dir(downloads)?;
     let archive = downloads.join(format!(
         "{}-{}.download",
         release.kind.folder_name(),

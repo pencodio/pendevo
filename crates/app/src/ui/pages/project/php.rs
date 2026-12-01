@@ -203,9 +203,8 @@ pub fn show(
     }
     let override_file = snapshot
         .folders
-        .data
-        .join("etc")
-        .join(view.name())
+        .paths()
+        .project_etc(view.name())
         .join("php.override.ini");
     let theme = theme();
     pen::text_and_buttons(

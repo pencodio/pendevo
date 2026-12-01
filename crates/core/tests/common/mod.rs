@@ -42,7 +42,14 @@ pub fn ensure_installed(paths: &Paths, release: &Release) {
     let result = if cached.is_file() {
         install_from_file(&cached, release, &bin, &mut |_| {}, &cancel)
     } else {
-        install(&Downloader::new(), release, &bin, &mut |_| {}, &cancel)
+        install(
+            &Downloader::new(),
+            release,
+            &bin,
+            &paths.downloads(),
+            &mut |_| {},
+            &cancel,
+        )
     };
     result.unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version));
 }

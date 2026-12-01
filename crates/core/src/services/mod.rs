@@ -1,5 +1,5 @@
 //! Services PenDevo runs. In milestone 4 this holds config generation only (spec: "Generated
-//! config is disposable"): every file under `etc\<project>` is rewritten from the project
+//! config is disposable"): every file under `etc\projects\<project>` is rewritten from the project
 //! settings on each start. Users change settings or the override files, never the
 //! generated files.
 
@@ -204,10 +204,12 @@ impl EffectivePhp {
 /// Where a project's generated files go.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectFolders {
-    /// `<data>\etc\<project>`: generated config, pid files, the Nginx prefix.
+    /// `<data>\etc\projects\<project>`: generated config and override files.
     pub etc: PathBuf,
-    /// `<data>\logs\<project>`.
+    /// `<data>\logs\projects\<project>`.
     pub logs: PathBuf,
+    /// `<data>\run\projects\<project>`: PID files, temporary files, sessions; the Nginx prefix.
+    pub run: PathBuf,
 }
 
 impl ProjectFolders {
@@ -217,8 +219,9 @@ impl ProjectFolders {
     /// * `project` - the project name.
     pub fn of(paths: &Paths, project: &ProjectId) -> ProjectFolders {
         ProjectFolders {
-            etc: paths.etc().join(project.as_str()),
-            logs: paths.logs().join(project.as_str()),
+            etc: paths.project_etc(project.as_str()),
+            logs: paths.project_logs(project.as_str()),
+            run: paths.project_run(project.as_str()),
         }
     }
 
@@ -239,12 +242,12 @@ impl ProjectFolders {
 
     /// Temporary files of PHP (uploads) and Nginx.
     pub fn temp(&self) -> PathBuf {
-        self.etc.join("temp")
+        self.run.join("temp")
     }
 
     /// PHP session files.
     pub fn sessions(&self) -> PathBuf {
-        self.etc.join("sessions")
+        self.run.join("sessions")
     }
 }
 
@@ -403,7 +406,7 @@ pub fn generate_php_project(
     })
 }
 
-/// Generates and writes a PHP project's config into `etc\<project>`, creating the folders
+/// Generates and writes a PHP project's config into `etc\projects\<project>`, creating the folders
 /// the servers need and empty override files (never rewritten once they exist).
 ///
 /// * `paths` - the app folders.
@@ -419,14 +422,13 @@ pub fn write_php_project(
     installed: &Installed,
 ) -> Result<ProjectFolders, ConfigError> {
     let folders = ProjectFolders::of(paths, &project.name);
-    let mut needed = vec![
+    let needed = vec![
         folders.etc.clone(),
         folders.logs.clone(),
+        folders.run.clone(),
         folders.temp(),
         folders.sessions(),
     ];
-    // Nginx on Windows fails to start without logs\ and temp\ in its prefix folder.
-    needed.push(folders.etc.join("logs"));
     for folder in needed {
         if let Err(source) = std::fs::create_dir_all(&folder) {
             return Err(ConfigError::Write {
@@ -651,8 +653,11 @@ pub(crate) mod tests {
 
         write_php_project(&paths, &project, &Settings::default(), &installed).unwrap();
         assert!(folders.etc.join("nginx.conf").is_file());
-        assert!(folders.etc.join("logs").is_dir());
+        assert!(!folders.etc.join("logs").exists());
+        assert!(!folders.etc.join("temp").exists());
+        assert!(folders.temp().starts_with(&folders.run));
         assert!(folders.temp().is_dir());
+        assert!(folders.sessions().is_dir());
         assert_eq!(
             std::fs::read_to_string(folders.php_override()).unwrap(),
             "memory_limit = 2G\n"

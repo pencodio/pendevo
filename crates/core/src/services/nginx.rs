@@ -1,6 +1,6 @@
 //! Nginx: the generated `nginx.conf` of a project (spec: "Service-specific rules" for Nginx,
-//! "Apache ↔ Nginx"). Nginx runs with `-p etc\<project>` as its prefix, so its pid file and
-//! temporary folders never collide with another project on the same install.
+//! "Apache ↔ Nginx"). Nginx runs with `-p run\projects\<project>` as its prefix, so its pid
+//! file and temporary folders never collide with another project on the same install.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     values.insert("project", input.project.name.to_string());
     values.insert("nginx_version", input.runtime.web_server.version.clone());
     values.insert("override_path", slashed(&input.folders.nginx_override()));
-    values.insert("pid_file", slashed(&input.folders.etc.join("nginx.pid")));
+    values.insert("pid_file", slashed(&input.folders.run.join("nginx.pid")));
     values.insert("error_log", slashed(&input.folders.logs.join("error.log")));
     values.insert(
         "access_log",

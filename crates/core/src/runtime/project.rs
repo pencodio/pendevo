@@ -167,6 +167,7 @@ impl ProjectRunner {
         write_php_project(&self.paths, &project, settings, &installed)?;
         let etc = self.folders.etc.clone();
         let logs = self.folders.logs.clone();
+        let run = self.folders.run.clone();
 
         // The environment of php-cgi and of the project's PHP commands.
         self.environment
@@ -234,8 +235,13 @@ impl ProjectRunner {
                 ServiceSpec {
                     name: format!("nginx {} ({})", php.web_server.version, project.name),
                     program: installed.web_server_dir.join("nginx.exe"),
-                    command_line: arguments(&nginx_arguments(&etc, &[])),
-                    working_dir: etc.clone(),
+                    command_line: arguments(&nginx_arguments(
+                        &run,
+                        &etc.join("nginx.conf"),
+                        &logs.join("error.log"),
+                        &[],
+                    )),
+                    working_dir: run.clone(),
                     environment: server_environment.to_list(),
                     log_file: logs.join("nginx-console.log"),
                     ports: vec![php.backend_port],
@@ -520,13 +526,20 @@ impl ProjectRunner {
                     ComponentKind::Nginx,
                     &php.web_server.version,
                 );
-                let etc = self.folders.etc.clone();
+                let config = self.folders.etc.join("nginx.conf");
+                let error_log = self.folders.logs.join("error.log");
+                let run = self.folders.run.clone();
                 let log_file = self.folders.logs.join("nginx-console.log");
                 Rotation::RenameThenReopen(Arc::new(move || {
                     let command = OneShot {
                         program: nginx.join("nginx.exe"),
-                        command_line: arguments(&nginx_arguments(&etc, &["-s", "reopen"])),
-                        working_dir: etc.clone(),
+                        command_line: arguments(&nginx_arguments(
+                            &run,
+                            &config,
+                            &error_log,
+                            &["-s", "reopen"],
+                        )),
+                        working_dir: run.clone(),
                         environment: Environment::from_system().to_list(),
                         log_file: log_file.clone(),
                         timeout: Duration::from_secs(30),
@@ -728,16 +741,26 @@ pub fn install_command(folder: &Path, is_bun: bool, clean: bool) -> String {
     command.to_owned()
 }
 
-/// The arguments that point Nginx at a project's prefix folder and config.
+/// The arguments that point Nginx at its prefix folder, config and error log. The error log
+/// is also given with `-e`, so Nginx never needs a `logs` folder inside its prefix.
 ///
-/// * `etc` - `etc\<project>` (or `proxy`), the prefix.
+/// * `prefix` - `run\projects\<project>` (or `run\proxy`): PID file and temporary files.
+/// * `config` - the `nginx.conf` to use.
+/// * `error_log` - the error log named in that config.
 /// * `extra` - more arguments, such as `-s reload`.
-pub fn nginx_arguments(etc: &Path, extra: &[&str]) -> Vec<String> {
+pub fn nginx_arguments(
+    prefix: &Path,
+    config: &Path,
+    error_log: &Path,
+    extra: &[&str],
+) -> Vec<String> {
     let mut list = vec![
         "-p".to_owned(),
-        format!("{}/", slashed(etc)),
+        format!("{}/", slashed(prefix)),
         "-c".to_owned(),
-        slashed(&etc.join("nginx.conf")),
+        slashed(config),
+        "-e".to_owned(),
+        slashed(error_log),
     ];
     for argument in extra {
         list.push((*argument).to_owned());
@@ -932,14 +955,21 @@ mod tests {
 
     #[test]
     fn nginx_gets_its_prefix_and_config() {
-        let list = nginx_arguments(Path::new("D:\\PenDevo\\data\\etc\\shop"), &["-s", "reload"]);
+        let list = nginx_arguments(
+            Path::new("D:\\PenDevo\\data\\run\\projects\\shop"),
+            Path::new("D:\\PenDevo\\data\\etc\\projects\\shop\\nginx.conf"),
+            Path::new("D:\\PenDevo\\data\\logs\\projects\\shop\\error.log"),
+            &["-s", "reload"],
+        );
         assert_eq!(
             list,
             vec![
                 "-p",
-                "D:/PenDevo/data/etc/shop/",
+                "D:/PenDevo/data/run/projects/shop/",
                 "-c",
-                "D:/PenDevo/data/etc/shop/nginx.conf",
+                "D:/PenDevo/data/etc/projects/shop/nginx.conf",
+                "-e",
+                "D:/PenDevo/data/logs/projects/shop/error.log",
                 "-s",
                 "reload"
             ]

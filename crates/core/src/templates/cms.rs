@@ -170,14 +170,14 @@ pub fn install_release(
             message: format!("no checksum for {}", release.url),
         });
     };
-    let run = paths.run();
-    std::fs::create_dir_all(&run).map_err(|source| TemplateError::Io {
+    let downloads = paths.downloads();
+    std::fs::create_dir_all(&downloads).map_err(|source| TemplateError::Io {
         action: "create",
-        path: run.clone(),
+        path: downloads.clone(),
         source,
     })?;
     let file_name = release.url.rsplit('/').next().unwrap_or("cms.zip");
-    let archive = run.join(format!("template-{file_name}"));
+    let archive = downloads.join(format!("template-{file_name}"));
     let result = download_check_unpack(
         downloader, release, checksum, &archive, folder, progress, cancel,
     );

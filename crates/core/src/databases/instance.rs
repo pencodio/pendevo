@@ -70,11 +70,11 @@ pub struct Instance {
 }
 
 impl Instance {
-    /// Returns `<data>\data\<instance>`.
+    /// Returns `<data>\databases\<instance>`.
     ///
     /// * `data_dir` - `<data>`.
     pub fn data_folder(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join("data").join(&self.name)
+        data_dir.join("databases").join(&self.name)
     }
 
     /// Returns what this instance reserves, for conflict checks with projects.
@@ -298,7 +298,7 @@ mod tests {
         );
         assert_eq!(
             instances[0].data_folder(&data),
-            data.join("data").join("mysql-8.4")
+            data.join("databases").join("mysql-8.4")
         );
         std::fs::remove_dir_all(&data).unwrap();
     }

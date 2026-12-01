@@ -8,8 +8,8 @@ expression: "proxy_conf(&folders, &nginx_dir, Port(80)).unwrap()"
 worker_processes 1;
 # After a reload, old workers keep open requests and WebSockets (hot reload) at most this long.
 worker_shutdown_timeout 10m;
-pid "D:/PenDevo/data/proxy/nginx.pid";
-error_log "D:/PenDevo/data/proxy/logs/error.log" warn;
+pid "D:/PenDevo/data/run/proxy/nginx.pid";
+error_log "D:/PenDevo/data/logs/proxy/error.log" warn;
 
 events {
     worker_connections 1024;
@@ -22,13 +22,13 @@ http {
     server_names_hash_bucket_size 128;
     server_names_hash_max_size 1024;
     default_type application/octet-stream;
-    access_log "D:/PenDevo/data/proxy/logs/access.log";
+    access_log "D:/PenDevo/data/logs/proxy/access.log";
 
-    client_body_temp_path "D:/PenDevo/data/proxy/temp/client_body";
-    proxy_temp_path "D:/PenDevo/data/proxy/temp/proxy";
-    fastcgi_temp_path "D:/PenDevo/data/proxy/temp/fastcgi";
-    uwsgi_temp_path "D:/PenDevo/data/proxy/temp/uwsgi";
-    scgi_temp_path "D:/PenDevo/data/proxy/temp/scgi";
+    client_body_temp_path "D:/PenDevo/data/run/proxy/temp/client_body";
+    proxy_temp_path "D:/PenDevo/data/run/proxy/temp/proxy";
+    fastcgi_temp_path "D:/PenDevo/data/run/proxy/temp/fastcgi";
+    uwsgi_temp_path "D:/PenDevo/data/run/proxy/temp/uwsgi";
+    scgi_temp_path "D:/PenDevo/data/run/proxy/temp/scgi";
 
     sendfile off;
     server_tokens off;

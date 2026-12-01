@@ -272,7 +272,7 @@ fn mysql_keeps_its_data_across_a_restart() {
     };
     // Start from nothing, so the first start initializes the data folder.
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
-    let _ = std::fs::remove_dir_all(setup.paths.logs().join(&instance.name));
+    let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
     let options = DatabaseSettings::default();
     let mut server = MysqlServer::new(&setup.paths, clock());
 
@@ -528,7 +528,7 @@ fn redis_and_mailpit_start_and_stop() {
     );
     assert!(ports::is_free(Port(16380)));
     let log =
-        std::fs::read_to_string(setup.paths.logs().join("redis-test").join("redis.log")).unwrap();
+        std::fs::read_to_string(setup.paths.instance_logs("redis-test").join("redis.log")).unwrap();
     assert!(
         log.contains("DB saved on disk"),
         "Redis did not save on stop:\n{log}"

@@ -105,6 +105,7 @@ impl Core {
         );
         let downloader = self.downloader.clone();
         let bin = self.paths.bin();
+        let downloads = self.paths.downloads();
         let events = self.events.clone();
         std::thread::spawn(move || {
             let progress_events = events.clone();
@@ -117,7 +118,14 @@ impl Core {
                     total,
                 });
             };
-            let result = install(&downloader, &release, &bin, &mut progress, &cancel);
+            let result = install(
+                &downloader,
+                &release,
+                &bin,
+                &downloads,
+                &mut progress,
+                &cancel,
+            );
             let state = match result {
                 Ok(_) => TaskState::Done,
                 Err(_) if cancel.load(Ordering::SeqCst) => TaskState::Cancelled,

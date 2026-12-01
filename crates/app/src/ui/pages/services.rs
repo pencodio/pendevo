@@ -219,7 +219,7 @@ fn proxy_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Core
         }
         if ui.add(PenButton::new("Config")).clicked() {
             core.send(Command::Open(OpenTarget::Folder(
-                snapshot.folders.data.join("proxy"),
+                snapshot.folders.paths().proxy(),
             )));
         }
         let running = proxy.state == ProcessState::Running;

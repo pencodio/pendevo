@@ -353,7 +353,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.5 | Databases: 2.1 to 2.7 | ✅ |
 | 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | ✅ |
 | 7.7a | `core::engine`: the command thread, worker threads and `Snapshot` publishing; projects, database instances, Web proxy and Mailpit start, stop and restart; component install, removal and catalog refresh; Save settings, Open, Clear log, power events, the close sequence; `main.rs` runs the engine | ✅ |
-| 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | |
+| 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | ✅ |
 | 7.7b | Database admin: databases, users, passwords, backup and import, Adminer, HeidiSQL | |
 | 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
@@ -378,7 +378,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Times ("running since 07:41", "checked today 09:12") are shown in UTC until the core gives a local offset.
   - Settings: the core has no setting for the data folder, so Data folder is read-only. Version dropdowns show full versions and "Newest" (the newest installed) instead of the short labels in the picture. Save is enabled only when the draft differs from the saved settings, and shows what is wrong when a field does not parse. Copy diagnostics is greyed out until the core can build the report (7.7).
   - Two cards in a row share a height; the row remembers the taller card from the last frame, so the first frame after a change can be uneven.
-- Data folder layout, agreed changes (step 7.7a2, not done yet). The spec's "`data/<instance>`" and its other paths stay the reference; these are deliberate changes:
+- Data folder layout, agreed changes (step 7.7a2, done). The spec's "`data/<instance>`" and its other paths stay the reference; these are deliberate changes:
   - Instance data moves from `<data>\data\<instance>` to `<data>\databases\<instance>`, and Mailpit's database from `<data>\data\mailpit` to `<data>\mailpit\mailpit.db`.
   - Projects and instances no longer share folders (today a project and an instance with the same name write into the same `etc\<name>` and `logs\<name>`): `etc\projects\<name>`, `etc\instances\<name>`, `logs\projects\<name>`, `logs\instances\<name>`.
   - Every log lives under `<data>\logs`: `logs\proxy\` (was `proxy\logs`), `logs\mailpit\`, `logs\pendevo.log`.
@@ -387,6 +387,13 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Unchanged, as the spec says: npm global packages in `bin\node\<version>\global` and the Xdebug DLL in `bin\php\<version>\ext`.
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
+- 7.7a2 notes:
+  - Every folder of the layout comes from one `Paths` method (`project_etc`, `project_logs`, `project_run`, `instance_etc`, `instance_logs`, `proxy`, `proxy_logs`, `proxy_run`, `mailpit`, `mailpit_logs`, `downloads`, `app_log`); `Instance::data_folder` gives `databases\<instance>`. The app gets the same layout from `Folders::paths()` and no longer spells out folder names.
+  - Nginx (projects and the proxy) uses `run\…` as its prefix and gets its error log with `-e`, so the prefix needs no `logs` folder. Checked with the real servers: `real_config` and `real_services` (PHP through Apache, Nginx and the proxy; MySQL; Redis; Mailpit) pass. The Next.js test was not run (it downloads npm packages).
+  - CMS template zips also go to `<data>\downloads`.
+  - Not moved: MySQL's PID file and one-off SQL files stay in `run\` (`run\<instance>.pid`); the plan did not list them and they cannot collide with `run\projects` or `run\proxy`.
+  - `delete_files` now also removes `run\projects\<name>` and takes `&Paths`.
+  - The pictures of 1.3d, 1.3e, 2.1 and 2.2 show the new paths (`logs\projects\…`, `data\databases\mysql-8.4`); the design HTML still shows the old ones, on purpose.
 - 7.7a notes:
   - Commands of 7.7b to 7.7d are not handled yet; the engine answers each with a warning toast ("… is not available in this build yet") instead of ignoring the click.
   - Not filled in yet: RAM and child processes of a process, Mailpit's message count, `InstanceView.databases` and `backups` (7.7b), the detected framework, terminal windows, `Snapshot.auto_terminal`.

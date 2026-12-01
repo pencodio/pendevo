@@ -84,19 +84,89 @@ impl Paths {
         self.data.join("bin")
     }
 
-    /// Returns `<data>\etc`, the generated config.
+    /// Returns `<data>\etc`, the generated config. Nothing else is kept there.
     pub fn etc(&self) -> PathBuf {
         self.data.join("etc")
     }
 
-    /// Returns `<data>\logs`.
+    /// Returns `<data>\logs`, which holds every log PenDevo and its services write.
     pub fn logs(&self) -> PathBuf {
         self.data.join("logs")
     }
 
-    /// Returns `<data>\run`, for PID files and other runtime bookkeeping.
+    /// Returns `<data>\run`, for PID files, temporary files and other runtime bookkeeping.
     pub fn run(&self) -> PathBuf {
         self.data.join("run")
+    }
+
+    /// Returns `<data>\downloads`, where unfinished downloads are kept until they are checked.
+    pub fn downloads(&self) -> PathBuf {
+        self.data.join("downloads")
+    }
+
+    /// Returns `<data>\logs\pendevo.log`, PenDevo's own log.
+    pub fn app_log(&self) -> PathBuf {
+        self.logs().join("pendevo.log")
+    }
+
+    /// Returns `<data>\etc\projects\<project>`, a project's generated config and override files.
+    ///
+    /// * `project` - the project name.
+    pub fn project_etc(&self, project: &str) -> PathBuf {
+        self.etc().join("projects").join(project)
+    }
+
+    /// Returns `<data>\logs\projects\<project>`.
+    ///
+    /// * `project` - the project name.
+    pub fn project_logs(&self, project: &str) -> PathBuf {
+        self.logs().join("projects").join(project)
+    }
+
+    /// Returns `<data>\run\projects\<project>`: PID files, temporary files and PHP sessions.
+    ///
+    /// * `project` - the project name.
+    pub fn project_run(&self, project: &str) -> PathBuf {
+        self.run().join("projects").join(project)
+    }
+
+    /// Returns `<data>\etc\instances\<instance>`, a database instance's generated config.
+    ///
+    /// * `instance` - the instance name.
+    pub fn instance_etc(&self, instance: &str) -> PathBuf {
+        self.etc().join("instances").join(instance)
+    }
+
+    /// Returns `<data>\logs\instances\<instance>`.
+    ///
+    /// * `instance` - the instance name.
+    pub fn instance_logs(&self, instance: &str) -> PathBuf {
+        self.logs().join("instances").join(instance)
+    }
+
+    /// Returns `<data>\proxy`, the Web proxy's config: `nginx.conf`, `sites` and `html`.
+    pub fn proxy(&self) -> PathBuf {
+        self.data.join("proxy")
+    }
+
+    /// Returns `<data>\logs\proxy`.
+    pub fn proxy_logs(&self) -> PathBuf {
+        self.logs().join("proxy")
+    }
+
+    /// Returns `<data>\run\proxy`, the proxy Nginx's prefix: its PID file and temporary files.
+    pub fn proxy_run(&self) -> PathBuf {
+        self.run().join("proxy")
+    }
+
+    /// Returns `<data>\mailpit`, which holds Mailpit's `mailpit.db`.
+    pub fn mailpit(&self) -> PathBuf {
+        self.data.join("mailpit")
+    }
+
+    /// Returns `<data>\logs\mailpit`.
+    pub fn mailpit_logs(&self) -> PathBuf {
+        self.logs().join("mailpit")
     }
 
     /// Creates every folder that is missing. Called on every start.
@@ -109,10 +179,12 @@ impl Paths {
             self.etc(),
             self.logs(),
             self.run(),
+            self.downloads(),
             self.data.join("projects"),
-            self.data.join("data"),
+            self.data.join("databases"),
             self.data.join("backups"),
-            self.data.join("proxy"),
+            self.proxy(),
+            self.mailpit(),
             self.data.join("lib"),
             self.www.clone(),
         ];
@@ -153,9 +225,35 @@ mod tests {
         paths.create_folders().unwrap();
         assert!(root.join("data").join("bin").is_dir());
         assert!(root.join("data").join("projects").is_dir());
+        assert!(root.join("data").join("databases").is_dir());
+        assert!(root.join("data").join("downloads").is_dir());
+        assert!(!root.join("data").join("data").exists());
         assert!(root.join("www").is_dir());
         assert!(is_writable(&root));
         assert!(!paths.is_fallback());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn projects_and_instances_never_share_a_folder() {
+        let paths = Paths::at(Path::new("D:\\PenDevo"));
+        let data = Path::new("D:\\PenDevo\\data");
+        assert_eq!(paths.project_etc("shop"), data.join("etc\\projects\\shop"));
+        assert_eq!(
+            paths.instance_etc("shop"),
+            data.join("etc\\instances\\shop")
+        );
+        assert_eq!(
+            paths.project_logs("shop"),
+            data.join("logs\\projects\\shop")
+        );
+        assert_eq!(
+            paths.instance_logs("shop"),
+            data.join("logs\\instances\\shop")
+        );
+        assert_eq!(paths.project_run("shop"), data.join("run\\projects\\shop"));
+        assert_eq!(paths.proxy_logs(), data.join("logs\\proxy"));
+        assert_eq!(paths.mailpit_logs(), data.join("logs\\mailpit"));
+        assert_eq!(paths.app_log(), data.join("logs\\pendevo.log"));
     }
 }

@@ -14,6 +14,7 @@ use crate::catalog::{ComponentKind, Release};
 use crate::databases::admin::Access;
 use crate::databases::instance::{Engine, Instance};
 use crate::logs::tail::LogBuffer;
+use crate::paths::Paths;
 use crate::ports::Port;
 use crate::project::{Commands, JsEngine, Project, ProjectId, Template};
 use crate::settings::{Settings, WebServerKind};
@@ -61,6 +62,14 @@ pub struct Folders {
     pub is_fallback: bool,
     /// OneDrive, spaces or a long path: shown in Settings and in diagnostics.
     pub warnings: Vec<String>,
+}
+
+impl Folders {
+    /// Returns the core's folder layout below `root`, for paths to files the core writes
+    /// (logs, override files), so the app never spells out folder names itself.
+    pub fn paths(&self) -> Paths {
+        Paths::at(&self.root)
+    }
 }
 
 /// The state of a whole project, as the list shows it.

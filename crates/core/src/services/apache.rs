@@ -54,7 +54,7 @@ pub fn httpd_conf(input: &ApacheInput) -> Result<String, ConfigError> {
     values.insert("override_path", slashed(&input.folders.apache_override()));
     values.insert("server_root", slashed(&installed.web_server_dir));
     values.insert("port", input.runtime.backend_port.to_string());
-    values.insert("pid_file", slashed(&input.folders.etc.join("httpd.pid")));
+    values.insert("pid_file", slashed(&input.folders.run.join("httpd.pid")));
     values.insert("modules", module_lines(&installed.apache_modules));
     values.insert(
         "timeout",
@@ -171,6 +171,10 @@ mod tests {
         assert!(text.contains("DocumentRoot \"D:/PenDevo/www/joomla-demo/public\""));
         assert!(text.contains("LimitRequestBody 268435456"));
         assert!(!text.contains("mod_autoindex"));
-        assert!(text.contains("ErrorLog \"D:/PenDevo/data/logs/joomla-demo/apache-error.log\""));
+        assert!(
+            text.contains(
+                "ErrorLog \"D:/PenDevo/data/logs/projects/joomla-demo/apache-error.log\""
+            )
+        );
     }
 }

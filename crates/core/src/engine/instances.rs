@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 use super::{Core, Event, folder_size, now_ms};
 use crate::api::{InstanceView, NoticeLevel, ProcessState};
 use crate::catalog::install::is_installed;
-use crate::databases::instance::{Engine, Instance, new_instance_port, save_instances};
+use crate::databases::instance::{
+    Engine, Instance, new_instance_port, save_instances, validate_instance_name,
+};
 use crate::paths::Paths;
 use crate::ports::{Port, is_free};
 use crate::power::Clock;
@@ -312,7 +314,11 @@ impl Core {
         start_on_open: bool,
     ) {
         let name = name.trim();
-        if name.is_empty() || self.instance_index(name).is_some() {
+        if let Err(message) = validate_instance_name(name) {
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
+        if self.instance_index(name).is_some() {
             self.notify(
                 NoticeLevel::Error,
                 format!("An instance named \"{name}\" already exists."),

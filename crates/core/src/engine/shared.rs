@@ -412,7 +412,7 @@ impl Core {
             }
             None => (ProcessState::Stopped, None),
         };
-        let logs_folder = ProxyFolders::at(self.paths.data()).logs();
+        let logs_folder = ProxyFolders::of(&self.paths).logs;
         let logs = vec![
             self.log_file(&logs_folder.join("access.log"), "access.log"),
             self.log_file(&logs_folder.join("error.log"), "error.log"),
@@ -445,7 +445,7 @@ impl Core {
             }
             None => (ProcessState::Stopped, None),
         };
-        let log = self.paths.logs().join("mailpit").join("mailpit.log");
+        let log = self.paths.mailpit_logs().join("mailpit.log");
         let logs = vec![self.log_file(&log, "mailpit.log")];
         SharedService {
             started_ms: if state.is_up() {

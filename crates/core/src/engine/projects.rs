@@ -487,7 +487,7 @@ impl Core {
         let Some(runner) = entry.runner.clone() else {
             return;
         };
-        let logs = self.paths.logs().join(name.as_str());
+        let logs = self.paths.project_logs(name.as_str());
         let Some(position) = definitions(&entry.project, &logs)
             .iter()
             .position(|definition| definition.key == key)
@@ -607,8 +607,7 @@ impl Core {
     pub(super) fn project_view(&mut self, index: usize) -> ProjectView {
         let log_folder = self
             .paths
-            .logs()
-            .join(self.projects[index].project.name.as_str());
+            .project_logs(self.projects[index].project.name.as_str());
         let entry = &self.projects[index];
         let statuses = entry.statuses();
         let status = entry.status(&statuses);

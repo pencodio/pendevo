@@ -57,6 +57,8 @@ fn first_snapshot_shows_the_folders() {
     assert!(snapshot.projects.is_empty());
     assert!(snapshot.instances.is_empty());
     assert!(root.join("data").join("run").is_dir());
+    assert!(root.join("data").join("databases").is_dir());
+    assert!(root.join("data").join("downloads").is_dir());
 }
 
 #[test]

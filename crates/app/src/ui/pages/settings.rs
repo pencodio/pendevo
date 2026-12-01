@@ -853,13 +853,12 @@ fn network_and_logs(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Co
         theme.muted,
     );
     ui.add_space(10.0);
-    let logs = snapshot.folders.data.join("logs");
+    let paths = snapshot.folders.paths();
+    let logs = paths.logs();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if pen::link(ui, "Open PenDevo log", 12.0).clicked() {
-            core.send(Command::Open(OpenTarget::InEditor(
-                logs.join("pendevo.log"),
-            )));
+            core.send(Command::Open(OpenTarget::InEditor(paths.app_log())));
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Show logs folder", 12.0).clicked() {

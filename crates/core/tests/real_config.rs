@@ -25,6 +25,7 @@ use pendevo_core::project::{
     Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
     Template, WebServer,
 };
+use pendevo_core::runtime::project::nginx_arguments;
 use pendevo_core::services::mysql::write_my_ini;
 use pendevo_core::services::proxy::{ProxyFolders, write_proxy_files};
 use pendevo_core::services::{Installed, ProjectFolders, write_php_project};
@@ -49,7 +50,14 @@ fn ensure_installed(paths: &Paths, release: &Release) {
     let result = if cached.is_file() {
         install_from_file(&cached, release, &bin, &mut |_| {}, &cancel)
     } else {
-        install(&Downloader::new(), release, &bin, &mut |_| {}, &cancel)
+        install(
+            &Downloader::new(),
+            release,
+            &bin,
+            &paths.downloads(),
+            &mut |_| {},
+            &cancel,
+        )
     };
     result.unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version));
 }
@@ -234,18 +242,19 @@ fn the_servers_accept_the_generated_config() {
     let folders: ProjectFolders =
         write_php_project(&paths, &nginx_project, &settings, &installed).unwrap();
     let nginx_exe = installed.web_server_dir.join("nginx.exe");
-    let prefix = format!("{}/", folders.etc.display());
-    let nginx_conf = folders.etc.join("nginx.conf");
-    let (code, output) = run(
-        &nginx_exe,
-        &["-t", "-p", &prefix, "-c", nginx_conf.to_str().unwrap()],
-        &folders.etc,
+    let arguments = nginx_arguments(
+        &folders.run,
+        &folders.etc.join("nginx.conf"),
+        &folders.logs.join("error.log"),
+        &["-t"],
     );
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let (code, output) = run(&nginx_exe, &arguments, &folders.run);
     assert_eq!(code, 0, "{output}");
     assert!(output.contains("test is successful"), "{output}");
 
     // The Web proxy: nginx -t with both projects routed.
-    let proxy = ProxyFolders::at(paths.data());
+    let proxy = ProxyFolders::of(&paths);
     write_proxy_files(
         &proxy,
         &installed.web_server_dir,
@@ -253,19 +262,14 @@ fn the_servers_accept_the_generated_config() {
         &[apache_project, nginx_project],
     )
     .unwrap();
-    let proxy_prefix = format!("{}/", proxy.root.display());
-    let proxy_conf = proxy.root.join("nginx.conf");
-    let (code, output) = run(
-        &nginx_exe,
-        &[
-            "-t",
-            "-p",
-            &proxy_prefix,
-            "-c",
-            proxy_conf.to_str().unwrap(),
-        ],
-        &proxy.root,
+    let arguments = nginx_arguments(
+        &proxy.run,
+        &proxy.main_conf(),
+        &proxy.logs.join("error.log"),
+        &["-t"],
     );
+    let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let (code, output) = run(&nginx_exe, &arguments, &proxy.run);
     assert_eq!(code, 0, "{output}");
     assert!(output.contains("test is successful"), "{output}");
 

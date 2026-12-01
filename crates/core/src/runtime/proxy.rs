@@ -87,16 +87,21 @@ impl ProxyServer {
     /// * `port` - the proxy port (Settings, 80 by default).
     /// * `clock` - the clock for start timeouts.
     pub fn new(paths: &Paths, nginx_dir: &Path, port: Port, clock: Arc<dyn Clock>) -> ProxyServer {
-        let folders = ProxyFolders::at(paths.data());
+        let folders = ProxyFolders::of(paths);
         let mut environment = Environment::from_system();
         environment.prepend_path(&[nginx_dir.to_path_buf()]);
         let spec = ServiceSpec {
             name: "Web proxy".to_owned(),
             program: nginx_dir.join("nginx.exe"),
-            command_line: arguments(&nginx_arguments(&folders.root, &[])),
-            working_dir: folders.root.clone(),
+            command_line: arguments(&nginx_arguments(
+                &folders.run,
+                &folders.main_conf(),
+                &folders.logs.join("error.log"),
+                &[],
+            )),
+            working_dir: folders.run.clone(),
             environment: environment.to_list(),
-            log_file: folders.logs().join("console.log"),
+            log_file: folders.logs.join("console.log"),
             ports: vec![port],
             ready_port: Some(port),
             start_timeout: START_TIMEOUT,
@@ -129,7 +134,7 @@ impl ProxyServer {
             return Err(RunError::ServiceFailed {
                 service: "Web proxy".to_owned(),
                 reason: format!("has an invalid config: {message}"),
-                log: self.shared.folders.logs().join("error.log"),
+                log: self.shared.folders.logs.join("error.log"),
                 log_tail: Vec::new(),
             });
         }
@@ -221,12 +226,17 @@ impl Shared {
     ///
     /// Returns the exit code (`None` when it did not run) and its output.
     fn nginx(&self, extra: &[&str]) -> (Option<u32>, String) {
-        let log = self.folders.logs().join("command.log");
+        let log = self.folders.logs.join("command.log");
         let _ = std::fs::remove_file(&log);
         let command = OneShot {
             program: self.nginx_dir.join("nginx.exe"),
-            command_line: arguments(&nginx_arguments(&self.folders.root, extra)),
-            working_dir: self.folders.root.clone(),
+            command_line: arguments(&nginx_arguments(
+                &self.folders.run,
+                &self.folders.main_conf(),
+                &self.folders.logs.join("error.log"),
+                extra,
+            )),
+            working_dir: self.folders.run.clone(),
             environment: Environment::from_system().to_list(),
             log_file: log.clone(),
             timeout: COMMAND_TIMEOUT,
@@ -243,7 +253,7 @@ impl Shared {
 /// Reads `nginx.conf` and every route file, so a failed change can be undone.
 fn read_config_files(folders: &ProxyFolders) -> BTreeMap<PathBuf, Option<String>> {
     let mut files = BTreeMap::new();
-    let main = folders.root.join("nginx.conf");
+    let main = folders.main_conf();
     files.insert(main.clone(), std::fs::read_to_string(&main).ok());
     if let Ok(entries) = std::fs::read_dir(folders.sites()) {
         for entry in entries.flatten() {

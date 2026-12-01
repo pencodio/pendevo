@@ -229,8 +229,7 @@ impl MysqlServer {
     fn initialize(&self, instance: &Instance, my_ini: &Path) -> Result<(), RunError> {
         let log = self
             .paths
-            .logs()
-            .join(&instance.name)
+            .instance_logs(&instance.name)
             .join("mysql-initialize.log");
         write_heading(&log, "mysqld --initialize-insecure");
         let command = OneShot {
@@ -284,8 +283,7 @@ impl MysqlServer {
             environment: environment(&self.paths, instance).to_list(),
             log_file: self
                 .paths
-                .logs()
-                .join(&instance.name)
+                .instance_logs(&instance.name)
                 .join("mysqld-console.log"),
             ports: vec![instance.port],
             ready_port: Some(instance.port),
@@ -396,9 +394,9 @@ fn wait_for_greeting(port: crate::ports::Port, service: &Service) -> bool {
     }
 }
 
-/// Returns `<data>\logs\<instance>\mysql-error.log`.
+/// Returns `<data>\logs\instances\<instance>\mysql-error.log`.
 pub fn error_log(paths: &Paths, instance: &Instance) -> PathBuf {
-    paths.logs().join(&instance.name).join("mysql-error.log")
+    paths.instance_logs(&instance.name).join("mysql-error.log")
 }
 
 /// The arguments that connect a client to the instance as `pendevo_admin` over TCP, without

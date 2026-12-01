@@ -5,7 +5,7 @@
 //!
 //! This is the only place where the designs' example data may appear.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
@@ -20,6 +20,7 @@ use pendevo_core::databases::instance::{DbUser, Engine, Instance};
 use pendevo_core::databases::secret::Secret;
 use pendevo_core::logs::clean::{Color, Span, Style, StyledLine};
 use pendevo_core::logs::tail::{LogBuffer, LogLine};
+use pendevo_core::paths::Paths;
 use pendevo_core::ports::Port;
 use pendevo_core::project::{
     Behaviour, Commands, InstallStep, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
@@ -130,9 +131,9 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
         release(ComponentKind::Node, "24.11.0", "", 31, true),
         release(ComponentKind::Node, "22.21.1", "", 30, true),
     ];
-    let data = snapshot.folders.data.clone();
+    let paths = snapshot.folders.paths();
     for view in &mut snapshot.projects {
-        let logs = data.join("logs").join(view.name());
+        let logs = paths.project_logs(view.name());
         match view.name() {
             "joomla-demo" => {
                 view.has_htaccess = true;
@@ -394,7 +395,7 @@ fn services(snapshot: &mut Snapshot, now: u64) {
     snapshot.proxy.started_ms = Some(now - (4 * 60 + 19) * 60_000);
     snapshot.mailpit.count = Some(12);
     snapshot.mailpit.start_on_open = true;
-    let logs = snapshot.folders.data.join("proxy").join("logs");
+    let logs = snapshot.folders.paths().proxy_logs();
     let start = now - 2 * 60_000;
     let mut access = log_file(
         logs.join("access.log"),
@@ -1200,7 +1201,7 @@ fn command(name: &str, command: &str) -> ProcessCommand {
 
 /// A view of a project with no processes and nothing to report.
 fn view(project: Project, status: ProjectStatus) -> ProjectView {
-    let log_folder = PathBuf::from(format!(r"D:\PenDevo\data\logs\{}", project.name));
+    let log_folder = Paths::at(Path::new(r"D:\PenDevo")).project_logs(project.name.as_str());
     ProjectView {
         project,
         status,
