@@ -152,6 +152,15 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
         }
+        "3.2a" => {
+            // Not a design screen: the Adminer tab while Adminer is open.
+            components(&mut snapshot, now);
+            for build in &mut snapshot.components.installed {
+                if build.folder_name == "adminer-5.4.1" {
+                    build.used_by_adminer = true;
+                }
+            }
+        }
         "4.1" => {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
@@ -313,6 +322,7 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Mysql, "8.4.11"),
         (ComponentKind::Mysql, "8.0.46"),
         (ComponentKind::Redis, "8.10.0"),
+        (ComponentKind::Adminer, "5.4.1"),
     ];
     snapshot.components.installed = simple_builds(&installed);
     if screen == "2.2" {
@@ -364,6 +374,13 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "redis" => view.instance.port = Port(6380),
             _ => {}
         }
+    }
+    if screen == "2.1y" {
+        // Not a design screen: the Adminer button before Adminer is installed.
+        snapshot
+            .components
+            .installed
+            .retain(|build| build.kind != ComponentKind::Adminer);
     }
     if screen == "2.1x" {
         // Not a design screen: the Adminer button while Adminer downloads.
@@ -592,6 +609,8 @@ fn components(snapshot: &mut Snapshot, now: u64) {
         installed_build(ComponentKind::Bun, "1.3.2", "bun-windows-x64-1.3.2", 110),
         installed_build(ComponentKind::Mailpit, "1.27.10", "mailpit-1.27.10", 22),
         installed_build(ComponentKind::Composer, "2.8.12", "composer-2.8.12", 3),
+        installed_build(ComponentKind::Adminer, "5.4.1", "adminer-5.4.1", 1),
+        installed_build(ComponentKind::Adminer, "5.3.0", "adminer-5.3.0", 1),
     ];
     for build in &mut builds {
         let users: &[&str] = match build.folder_name.as_str() {
@@ -1161,6 +1180,7 @@ fn installed_build(
         used_by_projects: Vec::new(),
         used_by_instances: Vec::new(),
         used_by_proxy: false,
+        used_by_adminer: false,
     }
 }
 
@@ -1339,6 +1359,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "3.2" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Php);
+        }
+        "3.2a" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Adminer);
         }
         "4.1" => state.navigate(Page::Settings),
         "orphans" => {

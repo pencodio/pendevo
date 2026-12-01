@@ -62,6 +62,14 @@ impl AdminerEntry {
         }
     }
 
+    /// Returns the PHP and Adminer versions while Adminer runs.
+    pub fn running_versions(&self) -> Option<(&str, &str)> {
+        self.service_if_up()?;
+        self.built_for
+            .as_ref()
+            .map(|built| (built.0.as_str(), built.1.as_str()))
+    }
+
     /// Returns Adminer's port while it runs.
     pub fn port_if_up(&self) -> Option<Port> {
         self.service_if_up()?;
@@ -81,6 +89,30 @@ impl Core {
             }],
             None => Vec::new(),
         }
+    }
+
+    /// Returns whether Adminer runs now on a build: the Adminer build or its PHP.
+    ///
+    /// * `row` - the build.
+    pub(super) fn adminer_runs_on(&self, row: &crate::api::InstalledComponent) -> bool {
+        let Some((php, adminer)) = self.adminer.running_versions() else {
+            return false;
+        };
+        match row.kind {
+            ComponentKind::Adminer => row.version == adminer,
+            ComponentKind::Php => row.version == php,
+            _ => false,
+        }
+    }
+
+    /// Stops Adminer and forgets its service, so its files can be removed. The next Adminer
+    /// click starts it again on the builds still installed.
+    pub(super) fn stop_adminer(&mut self) {
+        if let Some(service) = self.adminer.service.take() {
+            let _ = service.stop();
+        }
+        self.adminer.built_for = None;
+        self.dirty = true;
     }
 
     /// Opens Adminer for an instance: installs Adminer first when needed, starts it on the

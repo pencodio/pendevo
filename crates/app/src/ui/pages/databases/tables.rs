@@ -291,6 +291,17 @@ pub fn redis_card(ui: &mut Ui) {
 }
 
 /// Draws the connection box: who connects, the masked connection string, Copy, and for
+/// Returns whether a usable Adminer build is installed.
+///
+/// * `snapshot` - the installed builds.
+pub fn adminer_installed(snapshot: &Snapshot) -> bool {
+    snapshot
+        .components
+        .installed
+        .iter()
+        .any(|build| build.kind == ComponentKind::Adminer && build.is_usable())
+}
+
 /// Returns the running Adminer download, if any. Adminer has no Components tab, so the
 /// Adminer button is the only place that shows it.
 ///
@@ -309,12 +320,15 @@ pub fn adminer_download(snapshot: &Snapshot) -> Option<&Task> {
 /// * `core` - for Adminer and HeidiSQL.
 /// * `view` - the instance.
 /// * `heidisql_installed` - whether the core found HeidiSQL.
+/// * `adminer_installed` - whether an Adminer build is installed; without one the button
+///   downloads it first.
 /// * `adminer_download` - the running Adminer download, started by the first Adminer click.
 pub fn connection_box(
     ui: &mut Ui,
     core: &CoreHandle,
     view: &InstanceView,
     heidisql_installed: bool,
+    adminer_installed: bool,
     adminer_download: Option<&Task>,
 ) {
     let theme = theme();
@@ -349,8 +363,16 @@ pub fn connection_box(
                     ui.add(PenButton::new(&label).enabled(false));
                     ui.add(egui::Spinner::new().size(16.0).color(theme.primary));
                 } else {
-                    let adminer = PenButton::new("Adminer").enabled(running);
-                    if ui.add(adminer).clicked() {
+                    let label = if adminer_installed { "Adminer" } else { "Adminer ↓" };
+                    let mut adminer = ui.add(PenButton::new(label).enabled(running));
+                    if !running {
+                        adminer = adminer.on_disabled_hover_text("Start the instance first");
+                    } else if !adminer_installed {
+                        adminer = adminer.on_hover_text(
+                            "Downloads Adminer first (about 0.5 MB), then opens it. Manage it in Components.",
+                        );
+                    }
+                    if adminer.clicked() {
                         core.send(Command::OpenAdminer(instance.name.clone()));
                     }
                 }

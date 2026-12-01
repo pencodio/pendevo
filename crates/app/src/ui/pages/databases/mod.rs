@@ -429,6 +429,7 @@ fn instance_detail(
                 core,
                 view,
                 snapshot.heidisql.is_some(),
+                tables::adminer_installed(snapshot),
                 tables::adminer_download(snapshot),
             );
             ui.add_space(24.0);

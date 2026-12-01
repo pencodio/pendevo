@@ -297,6 +297,9 @@ impl Core {
             );
             return;
         }
+        if self.adminer_runs_on(&row) {
+            self.stop_adminer();
+        }
         match remove_folder(&row.folder) {
             Ok(()) => {
                 self.rescan_installed();
@@ -533,6 +536,7 @@ impl Core {
             rows.push(InstalledComponent {
                 kind: found.kind,
                 used_by_proxy: id.is_some() && id == proxy_build,
+                used_by_adminer: false,
                 id,
                 folder_name: found.folder_name.clone(),
                 folder: found.folder.clone(),
@@ -561,8 +565,12 @@ impl Core {
 
     /// Builds the Components view.
     pub(super) fn components_view(&self) -> Components {
+        let mut installed = self.installed.clone();
+        for row in &mut installed {
+            row.used_by_adminer = self.adminer_runs_on(row);
+        }
         Components {
-            installed: self.installed.clone(),
+            installed,
             catalog: self.catalog.all().to_vec(),
             checked_at: self.catalog.checked_at(),
             refreshing: self.refreshing,

@@ -28,7 +28,7 @@ use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 10] = [
+const TABS: [ComponentKind; 11] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -39,6 +39,7 @@ const TABS: [ComponentKind; 10] = [
     ComponentKind::Bun,
     ComponentKind::Mailpit,
     ComponentKind::Composer,
+    ComponentKind::Adminer,
 ];
 
 /// Width of the tab list on the left.
@@ -728,7 +729,11 @@ fn toolbar(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot, co
 fn hint(ui: &mut Ui, kind: ComponentKind) {
     let theme = theme();
     let folder = format!("bin\\{}", kind.folder_name());
-    let first = format!("Copy an unzipped {} build into ", kind.display_name());
+    let first = if kind == ComponentKind::Adminer {
+        "Copy a folder with adminer.php into ".to_owned()
+    } else {
+        format!("Copy an unzipped {} build into ", kind.display_name())
+    };
     let mut parts: Vec<(&str, FontId, Color32)> = vec![
         (&first, theme.body(12.0), theme.ink2),
         (&folder, theme.mono(12.0), theme.ink2),
@@ -938,6 +943,21 @@ fn users(snapshot: &Snapshot, build: &InstalledComponent) -> Vec<String> {
     names
 }
 
+/// Returns whether a build is the newest usable Adminer, the one the Adminer button opens.
+///
+/// * `snapshot` - the installed builds.
+/// * `build` - an Adminer build.
+fn is_newest_adminer(snapshot: &Snapshot, build: &InstalledComponent) -> bool {
+    let newest = snapshot
+        .components
+        .installed
+        .iter()
+        .filter(|other| other.kind == ComponentKind::Adminer && other.is_usable())
+        .map(|other| other.version.as_str())
+        .max_by(|first, second| compare_versions(first, second));
+    newest == Some(build.version.as_str())
+}
+
 /// Returns the catalog release of a build's version, for "end of life".
 ///
 /// * `snapshot` - the catalog.
@@ -1061,7 +1081,11 @@ fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &Instal
             )
             .accessible_name(format!("Remove {}", build.folder_name));
         let remove = if names.is_empty() {
-            remove
+            if build.used_by_adminer {
+                remove.on_hover_text("Stops Adminer first")
+            } else {
+                remove
+            }
         } else {
             remove.on_disabled_hover_text(format!("Used by {}", names.join(", ")))
         };
@@ -1197,11 +1221,20 @@ fn used_by_cell(
                 let text = format!("folder name says {says}");
                 left += paint_chip(ui, left, line_y, &text, theme.warn_box, theme.warn_text) + 6.0;
             }
-            let names = users(snapshot, build);
-            let text = if names.is_empty() {
-                "no projects yet".to_owned()
-            } else {
+            let mut names = users(snapshot, build);
+            if build.used_by_adminer {
+                names.push("Adminer (open now)".to_owned());
+            }
+            let text = if !names.is_empty() {
                 names.join(", ")
+            } else if build.kind == ComponentKind::Adminer {
+                if is_newest_adminer(snapshot, build) {
+                    "opens from Databases".to_owned()
+                } else {
+                    "not used · only the newest opens".to_owned()
+                }
+            } else {
+                "no projects yet".to_owned()
             };
             let galley = one_line(ui, &[(&text, body, theme.ink2)], cell.right() - left);
             ui.painter().galley(
