@@ -221,6 +221,13 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
         let address = std::net::SocketAddr::from((std::net::Ipv6Addr::LOCALHOST, proxy_port.0));
         let answer = ipv6_get(address, "real-nginx.localhost");
         assert!(answer.contains("hello from real-nginx"), "{answer}");
+        // With Node 18 in the test data (bin\node\18.x), check the program itself.
+        if let Some(output) = node18_get(&setup.paths, proxy_port, "real-nginx.localhost") {
+            assert!(
+                output.contains("hello from real-nginx"),
+                "Node 18: {output}"
+            );
+        }
     }
 
     // A route change goes through the queue: test, then reload.
@@ -270,6 +277,11 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
         assert!(warning.contains("[::1]"), "{warning}");
         let page = http_get(proxy_port, "unknown.localhost", "/").unwrap();
         assert!(page.text.contains("PenDevo projects"), "{}", page.text);
+        // Node 18 tries only [::1] and reaches the holder instead of the proxy (the holder never
+        // answers, so it times out), which is why the user is warned.
+        if let Some(output) = node18_get(&setup.paths, proxy_port, "unknown.localhost") {
+            assert!(!output.contains("PenDevo projects"), "Node 18: {output}");
+        }
         proxy.stop();
         drop(holder);
         assert!(ports::is_free(proxy_port));
@@ -847,4 +859,37 @@ fn ipv6_get(address: std::net::SocketAddr, host: &str) -> String {
     let mut answer = String::new();
     stream.read_to_string(&mut answer).unwrap();
     answer
+}
+
+/// Asks a `.localhost` page through Node 18, when a Node 18 is in the test data.
+///
+/// * `paths` - the test's app folders.
+/// * `port` - the proxy port.
+/// * `host` - the domain to ask.
+///
+/// Returns what Node printed (the page, "ERROR <code>" or "TIMEOUT" after 5 s), or `None`
+/// without Node 18.
+fn node18_get(paths: &pendevo_core::paths::Paths, port: Port, host: &str) -> Option<String> {
+    let folder = paths.bin().join("node");
+    let mut node = None;
+    for entry in std::fs::read_dir(&folder).ok()?.flatten() {
+        if entry.file_name().to_string_lossy().starts_with("18.") {
+            node = Some(entry.path().join("node.exe"));
+        }
+    }
+    let script = format!(
+        "require('http').get('http://{host}:{port}/', function (res) {{ let body = ''; \
+         res.on('data', function (chunk) {{ body += chunk; }}); \
+         res.on('end', function () {{ console.log(body); }}); }})\
+         .setTimeout(5000, function () {{ console.log('TIMEOUT'); process.exit(0); }}) \
+         .on('error', function (error) {{ console.log('ERROR ' + error.code + ' ' + error.address); }});"
+    );
+    let output = std::process::Command::new(node?)
+        .arg("-e")
+        .arg(script)
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    eprintln!("Node 18 asked {host}: {}", text.trim());
+    Some(text)
 }

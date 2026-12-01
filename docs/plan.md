@@ -411,6 +411,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - [::1] taken by another program: the proxy still starts on 127.0.0.1 (`ServiceSpec::ipv6_optional`) and a warning toast names the program (PID 4 is shown as "Windows (HTTP.sys)"). No IPv6 at all: 127.0.0.1 only, no warning.
   - `ports::is_free` is now `is_free_on_ipv4` plus `ipv6_loopback`; the listening table tells [::1]-only sockets apart.
   - Project web servers stay on 127.0.0.1: the proxy reaches them there, and `*.localhost` always goes through the proxy.
+  - Checked with a real Node 18.20.8 (put by hand in the test data's `bin\node`, since the catalog no longer offers 18): `real-nginx.localhost` through the proxy answers; with [::1] held by another socket it does not reach the proxy. The real test runs this step only when a Node 18 is there.
 - 7.8e2 notes:
   - Framework: `detect::framework_name` reads the dependencies of `package.json` when the folder is read (Next.js, Nuxt, Astro, SvelteKit, Remix, Angular, NestJS, Vite, Hono, Elysia, Fastify, Koa, Express, in that order); the project page, the Server column and the suggestion bar show it for Node and Bun projects.
   - RAM: the working set of each running process and everything below it (Toolhelp parent links, `K32GetProcessMemoryInfo`), read at most every 2 s, for the Services table.
