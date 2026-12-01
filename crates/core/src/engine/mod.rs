@@ -14,6 +14,7 @@ mod memory;
 mod open;
 mod project_edits;
 mod projects;
+mod reattach;
 mod records;
 mod shared;
 mod support;
@@ -323,6 +324,8 @@ struct Core {
     recorded: Vec<(crate::leftovers::Owner, u32)>,
     /// Processes left from the last session that wait for Re-attach or Stop.
     leftovers: Vec<crate::leftovers::Record>,
+    /// `run\processes.json` must be written again even when no service changed.
+    records_stale: bool,
 }
 
 impl Core {
@@ -407,6 +410,7 @@ impl Core {
             crash_watch: crashes::CrashWatch::default(),
             recorded: Vec::new(),
             leftovers: Vec::new(),
+            records_stale: true,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -435,7 +439,10 @@ impl Core {
     ///
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
-        self.start_on_open();
+        // Services left from the last session wait for Re-attach or Stop first.
+        if !self.find_leftovers() {
+            self.start_on_open();
+        }
         loop {
             match commands.recv_timeout(TICK) {
                 Ok(command) => {
@@ -527,6 +534,8 @@ impl Core {
                 backup_first,
                 drop_tables,
             } => self.import_database(&instance, &database, source, backup_first, drop_tables),
+            Command::ReattachLeftovers => self.reattach_leftovers(),
+            Command::StopLeftovers => self.stop_leftovers(),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(false),
@@ -749,17 +758,22 @@ impl Core {
     fn start_on_open(&mut self) {
         let mut names = Vec::new();
         for entry in &self.instances {
-            if entry.instance.start_on_open {
+            // A re-attached instance runs already.
+            if entry.instance.start_on_open && !entry.is_up() {
                 names.push(entry.instance.name.clone());
             }
         }
         for name in names {
             self.start_instance(&name);
         }
-        if self.settings.proxy.start_on_open && self.proxy_nginx().is_some() {
+        if self.settings.proxy.start_on_open && self.proxy_nginx().is_some() && !self.proxy.is_up()
+        {
             self.start_proxy();
         }
-        if self.settings.mailpit_start_on_open && self.mailpit_version().is_some() {
+        if self.settings.mailpit_start_on_open
+            && self.mailpit_version().is_some()
+            && !self.mailpit.is_up()
+        {
             self.start_mailpit();
         }
         let was_running: Vec<String> = if self.settings.restart_running_projects {
@@ -773,7 +787,8 @@ impl Core {
         let mut to_start = Vec::new();
         for entry in &self.projects {
             let name = entry.project.name.as_str().to_owned();
-            if entry.project.behaviour.start_on_open || was_running.contains(&name) {
+            let wanted = entry.project.behaviour.start_on_open || was_running.contains(&name);
+            if wanted && !entry.is_up() {
                 to_start.push(entry.project.name.clone());
             }
         }
@@ -865,6 +880,7 @@ impl Core {
             heidisql: self.heidisql.clone(),
             closing: self.closing.clone(),
             clipboard: self.clipboard.clone(),
+            leftovers: self.leftover_views(),
         };
         match self.slot.write() {
             Ok(mut guard) => *guard = Arc::new(snapshot),

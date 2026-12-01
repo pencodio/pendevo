@@ -217,6 +217,11 @@ fn toasts_of_every_level() {
 }
 
 #[test]
+fn services_left_from_the_last_session() {
+    check("leftovers");
+}
+
+#[test]
 fn closing_stopping_services() {
     check("closing");
 }

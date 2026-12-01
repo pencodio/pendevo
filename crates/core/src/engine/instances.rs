@@ -195,6 +195,54 @@ impl Core {
         });
     }
 
+    /// Returns whether an instance is a MySQL instance.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn instance_is_mysql(&self, name: &str) -> bool {
+        match self.instance_index(name) {
+            Some(index) => self.instances[index].mysql.is_some(),
+            None => false,
+        }
+    }
+
+    /// Takes over a running instance left from the last session (Re-attach).
+    ///
+    /// * `name` - the instance.
+    /// * `pid` - its running server process.
+    ///
+    /// Returns why it could not be taken over.
+    pub(super) fn reattach_instance(&mut self, name: &str, pid: u32) -> Result<(), String> {
+        let Some(index) = self.instance_index(name) else {
+            return Err(format!("{name} is not an instance any more."));
+        };
+        let options = self.settings.databases.clone();
+        let paths = self.paths.clone();
+        let clock = Arc::clone(&self.clock) as Arc<dyn Clock>;
+        let entry = &mut self.instances[index];
+        if entry.is_up() {
+            return Err(format!("{name} runs already."));
+        }
+        let instance = entry.instance.clone();
+        if let Some(mysql) = entry.mysql.clone() {
+            if !instance.initialized {
+                return Err(format!("{name} was never started by PenDevo."));
+            }
+            lock(&mysql)
+                .adopt(&instance, &options, pid)
+                .map_err(|error| error.to_string())?;
+        } else {
+            let spec = redis_spec(&paths, &instance).map_err(|error| error.to_string())?;
+            let service = Service::new(spec, clock);
+            service.adopt(pid).map_err(|error| error.to_string())?;
+            entry.redis = Some(service);
+        }
+        entry.started_ms = Some(now_ms());
+        if self.instances[index].is_running() {
+            self.read_databases(name);
+        }
+        Ok(())
+    }
+
     /// Stops an instance on a worker thread; MySQL shuts down gracefully.
     ///
     /// * `name` - the instance.

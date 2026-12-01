@@ -14,6 +14,7 @@ pub mod drop_database;
 pub mod edit_access;
 pub mod import_database;
 pub mod install_component;
+pub mod leftovers;
 pub mod new_project;
 pub mod on_start;
 pub mod reset_password;
@@ -118,6 +119,7 @@ pub fn show(
         .rect_filled(page, CornerRadius::ZERO, theme.overlay);
     match dialog {
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
+        Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
         Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
         Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),

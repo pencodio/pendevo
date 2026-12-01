@@ -52,7 +52,7 @@ impl Core {
             running.push((Owner::Mailpit, pid));
         }
         running.sort();
-        if running == self.recorded {
+        if running == self.recorded && !self.records_stale {
             return;
         }
         let mut records: Vec<Record> = self.leftovers.clone();
@@ -68,7 +68,10 @@ impl Core {
             }
         }
         match leftovers::save(&self.paths.run(), &records) {
-            Ok(()) => self.recorded = running,
+            Ok(()) => {
+                self.recorded = running;
+                self.records_stale = false;
+            }
             Err(error) => tracing::warn!("Cannot write the process records: {error}"),
         }
     }

@@ -176,6 +176,18 @@ impl ProxyServer {
         };
     }
 
+    /// Takes over a running proxy left from an earlier PenDevo session (Re-attach). The
+    /// next reload keeps [::1] when the proxy listens there now.
+    ///
+    /// * `pid` - the running `nginx.exe` master process.
+    ///
+    /// Returns the status (Running), or why the process could not be taken over.
+    pub fn adopt(&self, pid: u32) -> std::io::Result<ServiceStatus> {
+        let status = self.shared.service.adopt(pid)?;
+        *lock(&self.shared.ipv6) = ports::ipv6_loopback(self.shared.port) == Ipv6Loopback::Busy;
+        Ok(status)
+    }
+
     /// Returns why the last start left out [::1], once; `None` when it did not.
     pub fn take_ipv6_warning(&self) -> Option<String> {
         lock(&self.shared.ipv6_warning).take()

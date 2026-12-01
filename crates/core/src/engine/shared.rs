@@ -53,6 +53,11 @@ impl ProxyEntry {
         Some((Arc::clone(server), port))
     }
 
+    /// Returns whether the proxy is starting or running.
+    pub fn is_up(&self) -> bool {
+        self.running_server().is_some()
+    }
+
     /// A short text that changes when the proxy's state changes.
     pub fn signature(&self) -> String {
         match &self.server {
@@ -96,6 +101,14 @@ impl MailpitEntry {
             count: None,
             counting: false,
             last_count: None,
+        }
+    }
+
+    /// Returns whether Mailpit is starting or running.
+    pub fn is_up(&self) -> bool {
+        match &self.service {
+            Some(service) => process_state(&service.status().state).is_up(),
+            None => false,
         }
     }
 
@@ -230,17 +243,16 @@ impl Core {
         ))
     }
 
-    /// Starts the proxy on a worker thread with every project's route.
-    pub(super) fn start_proxy(&mut self) {
-        if self.proxy.busy {
-            return;
-        }
+    /// Returns the proxy server for a start or a re-attach, built anew when the Nginx
+    /// version or the port changed. `None` (with a toast) when Nginx is missing, or when the
+    /// running proxy still uses the old settings.
+    pub(super) fn prepared_proxy(&mut self) -> Option<Arc<ProxyServer>> {
         let Some(version) = self.proxy_nginx() else {
             self.notify(
                 NoticeLevel::Error,
                 "The Web proxy needs Nginx. Install it in Components.".to_owned(),
             );
-            return;
+            return None;
         };
         let port = self.settings.proxy.port;
         let wanted = (version.clone(), port);
@@ -250,14 +262,52 @@ impl Core {
                 && process_state(&old.status().state).is_up()
             {
                 // Settings changed while it runs: the new server starts after a restart.
-                return;
+                return None;
             }
             let nginx_dir = component_dir(&self.paths.bin(), ComponentKind::Nginx, &version);
             let server = ProxyServer::new(&self.paths, &nginx_dir, port, self.clock());
             self.proxy.server = Some(Arc::new(server));
             self.proxy.built_for = Some(wanted);
         }
-        let Some(server) = self.proxy.server.clone() else {
+        self.proxy.server.clone()
+    }
+
+    /// Takes over a running proxy left from the last session (Re-attach), then writes the
+    /// current routes into it.
+    ///
+    /// * `pid` - the running `nginx.exe` master process.
+    ///
+    /// Returns why it could not be taken over.
+    pub(super) fn reattach_proxy(&mut self, pid: u32) -> Result<(), String> {
+        let Some(server) = self.prepared_proxy() else {
+            return Err("The Web proxy cannot be prepared.".to_owned());
+        };
+        server.adopt(pid).map_err(|error| error.to_string())?;
+        self.proxy.started_ms = Some(now_ms());
+        self.reload_proxy(true);
+        Ok(())
+    }
+
+    /// Takes over a running Mailpit left from the last session (Re-attach).
+    ///
+    /// * `pid` - the running `mailpit.exe`.
+    ///
+    /// Returns why it could not be taken over.
+    pub(super) fn reattach_mailpit(&mut self, pid: u32) -> Result<(), String> {
+        let Some(service) = self.prepared_mailpit() else {
+            return Err("Mailpit cannot be prepared.".to_owned());
+        };
+        service.adopt(pid).map_err(|error| error.to_string())?;
+        self.mailpit.started_ms = Some(now_ms());
+        Ok(())
+    }
+
+    /// Starts the proxy on a worker thread with every project's route.
+    pub(super) fn start_proxy(&mut self) {
+        if self.proxy.busy {
+            return;
+        }
+        let Some(server) = self.prepared_proxy() else {
             return;
         };
         let mut projects = Vec::new();
@@ -362,17 +412,15 @@ impl Core {
         }
     }
 
-    /// Starts Mailpit on a worker thread.
-    pub(super) fn start_mailpit(&mut self) {
-        if self.mailpit.busy {
-            return;
-        }
+    /// Returns Mailpit's service for a start or a re-attach, built anew when the installed
+    /// version changed. `None` (with a toast) when Mailpit is missing.
+    pub(super) fn prepared_mailpit(&mut self) -> Option<Arc<Service>> {
         let Some(version) = self.mailpit_version() else {
             self.notify(
                 NoticeLevel::Error,
                 "Mailpit is not installed. Install it in Components.".to_owned(),
             );
-            return;
+            return None;
         };
         if self.mailpit.built_for.as_ref() != Some(&version) {
             let ranges = self.settings.ports;
@@ -388,13 +436,21 @@ impl Core {
                         NoticeLevel::Error,
                         format!("Mailpit did not start. {error}"),
                     );
-                    return;
+                    return None;
                 }
             };
             self.mailpit.service = Some(Service::new(spec, self.clock()));
             self.mailpit.built_for = Some(version);
         }
-        let Some(service) = self.mailpit.service.clone() else {
+        self.mailpit.service.clone()
+    }
+
+    /// Starts Mailpit on a worker thread.
+    pub(super) fn start_mailpit(&mut self) {
+        if self.mailpit.busy {
+            return;
+        }
+        let Some(service) = self.prepared_mailpit() else {
             return;
         };
         self.mailpit.busy = true;

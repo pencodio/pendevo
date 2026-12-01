@@ -608,10 +608,98 @@ impl Core {
         if let Err(message) = result {
             self.notify(
                 NoticeLevel::Error,
-                format!("{name} did not restart after the change. {message}"),
+                format!("{name} is not fully running. {message}"),
             );
         }
         self.save_running();
+    }
+
+    /// Takes over the running processes of a project left from the last session
+    /// (Re-attach). Its processes that are gone start again.
+    ///
+    /// * `name` - the project.
+    /// * `pids` - the process key and PID of each process left running.
+    ///
+    /// Returns why the project could not be taken over.
+    pub(super) fn reattach_project(
+        &mut self,
+        name: &ProjectId,
+        pids: &[(String, u32)],
+    ) -> Result<(), String> {
+        let Some(index) = self.project_index(name) else {
+            return Err(format!("{name} is not a project any more."));
+        };
+        if self.projects[index].phase != Phase::Idle || self.projects[index].is_up() {
+            return Err(format!("{name} runs already."));
+        }
+        let runner = ProjectRunner::prepare(
+            &self.paths,
+            &self.settings,
+            &self.projects[index].project,
+            self.clock(),
+        )
+        .map_err(|error| error.to_string())?;
+        let logs = self.paths.project_logs(name.as_str());
+        let mut keys = Vec::new();
+        for definition in definitions(&self.projects[index].project, &logs) {
+            keys.push(definition.key);
+        }
+        let mut adopted: Vec<u32> = Vec::new();
+        let mut missing = Vec::new();
+        for (position, part) in runner.services().iter().enumerate() {
+            let recorded = keys
+                .get(position)
+                .and_then(|key| pids.iter().find(|(process, _)| process == key))
+                .map(|(_, pid)| *pid);
+            match recorded {
+                Some(pid) if part.service.adopt(pid).is_ok() => adopted.push(pid),
+                _ => missing.push(position),
+            }
+        }
+        // Processes that could not be taken over would block the ports of their restart.
+        let mut to_end = Vec::new();
+        for (_, pid) in pids {
+            if !adopted.contains(pid) {
+                to_end.push(*pid);
+            }
+        }
+        if adopted.is_empty() {
+            for pid in to_end {
+                super::reattach::end_tree(pid);
+            }
+            return Err(format!(
+                "None of the processes of {name} could be taken over."
+            ));
+        }
+        for (path, kind) in runner.watched_logs() {
+            self.log_watcher.watch(path, runner.rotation_for(kind));
+        }
+        let runner = Arc::new(runner);
+        let entry = &mut self.projects[index];
+        entry.runner = Some(Arc::clone(&runner));
+        entry.error = None;
+        entry.last_started_ms = Some(now_ms());
+        if !missing.is_empty() {
+            let mut labels = Vec::new();
+            for position in &missing {
+                labels.push(runner.services()[*position].name.clone());
+            }
+            entry.phase = Phase::Restarting;
+            entry.progress = Some(format!("Starting {}", labels.join(", ")));
+            let events = self.events.clone();
+            let id = name.clone();
+            std::thread::spawn(move || {
+                for pid in to_end {
+                    super::reattach::end_tree(pid);
+                }
+                let result = runner
+                    .restart_parts(&[], &missing)
+                    .map_err(|error| error.to_string());
+                let _ = events.send(Event::ProjectPartsRestarted { name: id, result });
+            });
+        }
+        self.save_running();
+        Ok(())
     }
 
     /// Restarts one service of a running project.

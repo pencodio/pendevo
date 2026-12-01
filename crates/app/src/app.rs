@@ -110,6 +110,8 @@ pub enum Dialog {
     ServiceLog(ServiceLog),
     /// Install component, on a component's tab when one is given.
     InstallComponent(Option<ComponentKind>),
+    /// Re-attach or Stop the services left running by the last session.
+    Leftovers,
 }
 
 /// What the user is looking at, kept for the session.
@@ -132,6 +134,8 @@ pub struct UiState {
     pub closing: bool,
     /// Ctrl+S was pressed this frame: the open settings tab saves, if it can.
     pub save_shortcut: bool,
+    /// Re-attach or Stop was chosen; the dialog does not open again for this session.
+    pub leftovers_answered: bool,
 }
 
 impl Default for UiState {
@@ -147,6 +151,7 @@ impl Default for UiState {
             toasts: ToastState::default(),
             closing: false,
             save_shortcut: false,
+            leftovers_answered: false,
         }
     }
 }
@@ -306,6 +311,12 @@ impl PenDevoApp {
             })
             .response
             .rect;
+        if !snapshot.leftovers.is_empty()
+            && !self.state.leftovers_answered
+            && self.state.dialog.is_none()
+        {
+            self.state.dialog = Some(Dialog::Leftovers);
+        }
         ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
         let clicked = ui::notifications::show(ui.ctx(), &mut self.state.toasts, snapshot, page);
         if let Some(clicked) = clicked {

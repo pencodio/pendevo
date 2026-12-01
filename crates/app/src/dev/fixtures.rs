@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
     BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
-    LogFile, Notice, NoticeAction, NoticeLevel, ProcessKind, ProcessState, ProcessView,
+    Leftover, LogFile, Notice, NoticeAction, NoticeLevel, ProcessKind, ProcessState, ProcessView,
     ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task,
     TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
@@ -88,6 +88,26 @@ pub fn snapshot(screen: &str) -> Snapshot {
     };
     match screen {
         "toasts" => toasts(&mut snapshot, now),
+        "leftovers" => {
+            let bin = PathBuf::from(r"D:\PenDevo\data\bin");
+            snapshot.leftovers = vec![
+                Leftover {
+                    label: "mysql-8.4".to_owned(),
+                    pid: 6120,
+                    program: bin.join(r"mysql\8.4.7\bin\mysqld.exe"),
+                },
+                Leftover {
+                    label: "shop: php-cgi".to_owned(),
+                    pid: 7344,
+                    program: bin.join(r"php\8.4.15\php-cgi.exe"),
+                },
+                Leftover {
+                    label: "Web proxy".to_owned(),
+                    pid: 4120,
+                    program: bin.join(r"nginx\1.30.8\nginx.exe"),
+                },
+            ];
+        }
         "closing" => {
             snapshot.closing = Some(Closing {
                 waiting_for: vec!["MySQL 8.4".to_owned(), "shop-api".to_owned()],

@@ -51,6 +51,18 @@ pub struct Snapshot {
     pub closing: Option<Closing>,
     /// Text for the UI to put on the clipboard (Copy diagnostics). The UI copies each id once.
     pub clipboard: Option<ClipboardText>,
+    /// Services left running by the last session, waiting for Re-attach or Stop. Empty once
+    /// the user chose.
+    pub leftovers: Vec<Leftover>,
+}
+
+/// A service process left running by the last PenDevo session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Leftover {
+    /// What it is, for example "shop: php-cgi", "mysql-8.4" or "Web proxy".
+    pub label: String,
+    pub pid: u32,
+    pub program: PathBuf,
 }
 
 /// Text the engine prepared for the clipboard.
@@ -743,6 +755,11 @@ pub enum Command {
     RecoverRoot(String),
     OpenAdminer(String),
     OpenHeidiSql(String),
+
+    /// Supervise the services left from the last session again.
+    ReattachLeftovers,
+    /// Stop the services left from the last session.
+    StopLeftovers,
 
     StartProxy,
     StopProxy,

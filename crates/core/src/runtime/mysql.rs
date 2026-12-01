@@ -140,6 +140,35 @@ impl MysqlServer {
         Ok(status)
     }
 
+    /// Takes over a running MySQL left from an earlier PenDevo session (Re-attach). Its
+    /// later stop is graceful, as for one PenDevo started.
+    ///
+    /// * `instance` - the instance; it must be initialized.
+    /// * `options` - Settings → Database instances.
+    /// * `pid` - the running `mysqld.exe`.
+    ///
+    /// Returns the status (Running), or why the process could not be taken over.
+    pub fn adopt(
+        &mut self,
+        instance: &Instance,
+        options: &DatabaseSettings,
+        pid: u32,
+    ) -> Result<ServiceStatus, RunError> {
+        let my_ini = write_my_ini(&self.paths, instance, options)?;
+        let spec = self.spec(instance, &my_ini, None)?;
+        let service = Service::new(spec, Arc::clone(&self.clock));
+        let status = service
+            .adopt(pid)
+            .map_err(|error| RunError::ServiceFailed {
+                service: format!("MySQL {}", instance.name),
+                reason: format!("could not be re-attached ({error})"),
+                log: error_log(&self.paths, instance),
+                log_tail: Vec::new(),
+            })?;
+        self.service = Some(service);
+        Ok(status)
+    }
+
     /// Stops the instance gracefully and waits until it has exited and its port is free.
     pub fn stop(&self) -> Option<ServiceStatus> {
         let service = self.service.as_ref()?;
