@@ -571,7 +571,7 @@ Objects for every service, and the single instance (7.8g).
 
 | Step | What | Status |
 |---|---|---|
-| 8.1 | `platform::windows`: a process's identity (creation time and program path) and adding a running process tree to a new job | |
+| 8.1 | `platform::windows`: a process's identity (creation time and program path) and adding a running process tree to a new job | ✅ |
 | 8.2 | `Service::adopt`: a stopped service takes over a running process (new `Adopt` event in the state machine) | |
 | 8.3 | Runtime record `run\processes.json`: each running service's owner, PID, creation time and program, rewritten when it changes | |
 | 8.4 | Launch check: recorded processes still alive (same creation time, program under `<data>\bin`) are offered as **Re-attach** or **Stop**; start-on-open waits for the choice | |

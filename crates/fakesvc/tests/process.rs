@@ -19,7 +19,8 @@ use common::{
     wait_for_text,
 };
 use pendevo_core::platform::windows::{
-    ChildProcess, CommandLine, Job, SpawnRequest, Window, process_is_running, spawn,
+    ChildProcess, CommandLine, Job, SpawnRequest, Window, process_identity, process_is_running,
+    spawn,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -248,4 +249,37 @@ fn separate_jobs_are_independent() {
         "the other job's process was killed"
     );
     second_job.terminate(1).unwrap();
+}
+
+#[test]
+fn a_running_tree_moves_into_a_new_job_and_keeps_its_identity() {
+    let dir = temp_dir("adopt");
+    let pid_file = dir.join("pids.txt");
+    // A job without kill-on-close stands in for a process left from an earlier session.
+    let lasting = Job::new_lasting().unwrap();
+    let root = start_fakesvc(
+        &lasting,
+        &dir,
+        &["--children", "2", "--pid-file", &pid_file.to_string_lossy()],
+    );
+    let pids = wait_for_pids(&pid_file, 3, TIMEOUT);
+    let processes = open_processes(&pids);
+
+    let identity = process_identity(root.pid()).unwrap();
+    assert!(identity.created > 0);
+    assert_eq!(
+        identity.program.file_name().unwrap().to_ascii_lowercase(),
+        fakesvc().file_name().unwrap().to_ascii_lowercase()
+    );
+    assert_eq!(process_identity(root.pid()).unwrap(), identity, "stable");
+
+    let adopted = Job::new().unwrap();
+    for pid in &pids {
+        adopted.add_process(*pid).unwrap();
+    }
+    assert_eq!(adopted.active_process_count().unwrap(), 3);
+    drop(lasting);
+    // Closing the new job kills the whole tree, as for a process PenDevo started.
+    drop(adopted);
+    assert_all_exit(&processes, TIMEOUT);
 }

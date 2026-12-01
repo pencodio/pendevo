@@ -6,6 +6,8 @@
 //!   never suspended and assigned afterwards.
 //! - Jobs kill their processes when the last handle closes, never allow breakaway, and their
 //!   handle is never inheritable, so an app crash takes every service down with it.
+//! - The one exception to "created inside its job": a process left over from an earlier
+//!   PenDevo session is added to a new job when the user re-attaches it (`Job::add_process`).
 //! - A child inherits only its stdin, stdout and stderr (`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`).
 //! - Output goes straight to a log file opened for append, so the app is never in the path.
 //! - The environment block is built explicitly for each child.
@@ -23,8 +25,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
-    GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM,
-    LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    FILETIME, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE,
+    LPARAM, LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
     WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -46,10 +48,10 @@ use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows_sys::Win32::System::JobObjects::{
-    CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
-    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
-    TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Power::{
@@ -62,12 +64,12 @@ use windows_sys::Win32::System::Registry::{
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
-    InitializeProcThreadAttributeList, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
-    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-    UpdateProcThreadAttribute, WaitForSingleObject,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
+    GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
+    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
+    PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -184,6 +186,28 @@ impl Job {
     pub fn terminate(&self, exit_code: u32) -> io::Result<()> {
         // SAFETY: the handle is a valid job handle owned by `self`.
         let ok = unsafe { TerminateJobObject(self.handle.raw(), exit_code) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Adds a running process to this job (re-attach after an earlier session). Its
+    /// children started from now on join the job by themselves; existing children must be
+    /// added one by one.
+    ///
+    /// * `pid` - the process.
+    ///
+    /// Returns `Ok(())` once the process is in the job, or the OS error (the process ended,
+    /// or access is denied).
+    pub fn add_process(&self, pid: u32) -> io::Result<()> {
+        // SAFETY: OpenProcess has no pointer arguments; a failure returns null, which
+        // `from_raw` turns into an error.
+        let raw = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+        let process = OwnedHandle::from_raw(raw)?;
+        // SAFETY: both handles are valid; the process handle has SET_QUOTA and TERMINATE
+        // access, which AssignProcessToJobObject needs.
+        let ok = unsafe { AssignProcessToJobObject(self.handle.raw(), process.raw()) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -544,6 +568,51 @@ pub fn process_is_running(pid: u32) -> io::Result<bool> {
         return Ok(false);
     }
     Err(io::Error::last_os_error())
+}
+
+/// Who a running process is: its program and when it started. A PID alone is not enough,
+/// because Windows gives the ID of an ended process to a new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    /// When the process started, in 100-nanosecond steps since 1601 (a `FILETIME`).
+    pub created: u64,
+    /// The full path of its program.
+    pub program: PathBuf,
+}
+
+/// Reads who a running process is.
+///
+/// * `pid` - the process.
+///
+/// Returns its identity, or the OS error (no such process, or access is denied).
+pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
+    let program = process_image_path(pid)?;
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    let mut created = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exited = created;
+    let mut kernel = created;
+    let mut user = created;
+    // SAFETY: the handle is valid with QUERY_LIMITED_INFORMATION access, and each pointer
+    // is a writable FILETIME that lives until the call returns.
+    let ok = unsafe {
+        GetProcessTimes(
+            process.raw(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    Ok(ProcessIdentity { created, program })
 }
 
 /// Opens a handle to a running process so its exit can be waited for.
