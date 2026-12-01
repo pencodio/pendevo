@@ -3,13 +3,16 @@
 //! Toasts (spec: UI rules; "Auto-restart only where it is safe"): each new [`Notice`] of the
 //! snapshot is shown once, in the lower right corner above the page. Info, success and
 //! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
-//! arrives while the window is not in front, its taskbar button flashes.
+//! arrives while the window is not in front, its taskbar button flashes. A crash toast has
+//! View log and Restart buttons; Restart also closes it.
 
 use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2};
-use pendevo_core::api::{Notice, NoticeLevel, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, Notice, NoticeAction, NoticeLevel, Snapshot};
 
+use crate::app::{Dialog, UiState};
+use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format::{ago, now_ms};
-use crate::ui::pen::{self, DotStyle};
+use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 
 /// Width of one toast.
@@ -34,6 +37,23 @@ struct OpenToast {
     notice: Notice,
     /// egui's clock when it appeared or was last hovered, in seconds.
     since: f64,
+}
+
+/// What the user clicked on a toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToastClick {
+    Nothing,
+    Close,
+    ViewLog,
+    Restart,
+}
+
+/// A View log or Restart click, for [`act`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToastAction {
+    /// Restart when true, View log when false.
+    restart: bool,
+    action: NoticeAction,
 }
 
 /// Returns how long a toast of a level stays, or `None` when it stays until dismissed.
@@ -101,7 +121,14 @@ impl ToastState {
 /// * `state` - the toasts of the session.
 /// * `snapshot` - the core's latest snapshot.
 /// * `page` - the area right of the sidebar; toasts sit in its lower right corner.
-pub fn show(context: &egui::Context, state: &mut ToastState, snapshot: &Snapshot, page: Rect) {
+///
+/// Returns the View log or Restart click of this frame, if any; pass it to [`act`].
+pub fn show(
+    context: &egui::Context,
+    state: &mut ToastState,
+    snapshot: &Snapshot,
+    page: Rect,
+) -> Option<ToastAction> {
     let now = context.input(|input| input.time);
     let new_error = state.take_new(snapshot, now);
     let focused = context.input(|input| input.viewport().focused.unwrap_or(true));
@@ -112,6 +139,7 @@ pub fn show(context: &egui::Context, state: &mut ToastState, snapshot: &Snapshot
     let start = state.open.len().saturating_sub(MAX_VISIBLE);
     let mut bottom = page.bottom() - GAP;
     let mut dismissed: Option<u64> = None;
+    let mut clicked: Option<ToastAction> = None;
     let mut hovered: Vec<u64> = Vec::new();
     // The newest toast is lowest; older ones stack above it.
     for toast in state.open[start..].iter().rev() {
@@ -121,8 +149,17 @@ pub fn show(context: &egui::Context, state: &mut ToastState, snapshot: &Snapshot
             .pivot(Align2::RIGHT_BOTTOM)
             .fixed_pos(egui::pos2(page.right() - GAP, bottom))
             .show(context, |ui| {
-                if draw_toast(ui, &toast.notice) {
+                let click = draw_toast(ui, &toast.notice);
+                if click == ToastClick::Close || click == ToastClick::Restart {
                     dismissed = Some(id);
+                }
+                if (click == ToastClick::ViewLog || click == ToastClick::Restart)
+                    && let Some(action) = &toast.notice.action
+                {
+                    clicked = Some(ToastAction {
+                        restart: click == ToastClick::Restart,
+                        action: action.clone(),
+                    });
                 }
             })
             .response;
@@ -148,15 +185,45 @@ pub fn show(context: &egui::Context, state: &mut ToastState, snapshot: &Snapshot
     if next.is_finite() {
         context.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.05)));
     }
+    clicked
 }
 
-/// Draws one toast: a dot in the level's colour, the text and a close button.
+/// Carries out a View log or Restart click on a crash toast.
+///
+/// * `clicked` - the click [`show`] returned.
+/// * `state` - the UI state, for the page or dialog View log opens.
+/// * `core` - where Restart is sent.
+pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
+    if clicked.restart {
+        let command = match clicked.action {
+            NoticeAction::Instance(name) => Command::RestartInstance(name),
+            NoticeAction::Process { project, process } => {
+                Command::RestartProcess { project, process }
+            }
+            NoticeAction::Proxy => Command::StartProxy,
+            NoticeAction::Mailpit => Command::RestartMailpit,
+        };
+        core.send(command);
+        return;
+    }
+    match clicked.action {
+        NoticeAction::Instance(name) => {
+            state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name)));
+        }
+        NoticeAction::Process { project, process } => state.view_log(&project, &process),
+        NoticeAction::Proxy => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy)),
+        NoticeAction::Mailpit => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Mailpit)),
+    }
+}
+
+/// Draws one toast: a dot in the level's colour, the text and a close button, and for a
+/// crash the View log and Restart buttons under the text.
 ///
 /// * `ui` - the toast's area.
 /// * `notice` - what it says.
 ///
-/// Returns whether the close button was clicked.
-fn draw_toast(ui: &mut Ui, notice: &Notice) -> bool {
+/// Returns what was clicked.
+fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
     let theme = theme();
     let (dot, fill) = match notice.level {
         NoticeLevel::Info => (theme.disabled, theme.surface),
@@ -165,7 +232,7 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> bool {
         NoticeLevel::Error => (theme.error_dot, theme.error_row),
     };
     let text = notice.text.replace("{ago}", &ago(notice.at_ms, now_ms()));
-    let mut closed = false;
+    let mut click = ToastClick::Nothing;
     pen::popup_frame(Margin::symmetric(14, 11))
         .fill(fill)
         .show(ui, |ui| {
@@ -176,9 +243,25 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> bool {
                 pen::paint_dot(ui.painter(), dot_rect.center(), 8.0, dot, DotStyle::Filled);
                 let close_width = 18.0;
                 let text_width = ui.available_width() - close_width - 10.0;
-                ui.allocate_ui(Vec2::new(text_width, 0.0), |ui| {
+                let text_size = Vec2::new(text_width, 0.0);
+                let column = egui::Layout::top_down(egui::Align::Min);
+                ui.allocate_ui_with_layout(text_size, column, |ui| {
                     ui.set_width(text_width);
                     pen::wrapped(ui, text.as_str(), theme.body(13.0), theme.ink);
+                    if notice.action.is_some() {
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            let view_log = PenButton::new("View log").size(ButtonSize::Small);
+                            if ui.add(view_log).clicked() {
+                                click = ToastClick::ViewLog;
+                            }
+                            let restart = PenButton::new("Restart").size(ButtonSize::Small);
+                            if ui.add(restart).clicked() {
+                                click = ToastClick::Restart;
+                            }
+                        });
+                    }
                 });
                 let close = ui.add(
                     egui::Button::new(
@@ -190,11 +273,11 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> bool {
                     .min_size(Vec2::new(close_width, 18.0)),
                 );
                 if close.on_hover_text("Dismiss").clicked() {
-                    closed = true;
+                    click = ToastClick::Close;
                 }
             });
         });
-    closed
+    click
 }
 
 /// Flashes PenDevo's taskbar button until the window comes to the front.
@@ -213,6 +296,7 @@ mod tests {
             level,
             text: format!("notice {id}"),
             at_ms: 0,
+            action: None,
         }
     }
 

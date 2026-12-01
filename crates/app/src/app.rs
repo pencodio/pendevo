@@ -307,7 +307,10 @@ impl PenDevoApp {
             .response
             .rect;
         ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
-        ui::notifications::show(ui.ctx(), &mut self.state.toasts, snapshot, page);
+        let clicked = ui::notifications::show(ui.ctx(), &mut self.state.toasts, snapshot, page);
+        if let Some(clicked) = clicked {
+            ui::notifications::act(clicked, &mut self.state, &self.core);
+        }
     }
 
     /// Keeps the window open while services stop (spec: UI rules 9). The first close request

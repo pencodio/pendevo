@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
     BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
-    LogFile, Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus,
-    ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task, TaskKind,
-    TaskState, TerminalProcess, TerminalWindow,
+    LogFile, Notice, NoticeAction, NoticeLevel, ProcessKind, ProcessState, ProcessView,
+    ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task,
+    TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
 use pendevo_core::databases::admin::Access;
@@ -80,6 +80,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             level: NoticeLevel::Warning,
             text: "shop-next crashed {ago} · 0 of 3 automatic restarts used".to_owned(),
             at_ms: now - 2 * 60_000 - 5_000,
+            action: None,
         }),
         auto_terminal: "pwsh 7".to_owned(),
         heidisql: Some(PathBuf::from("C:\\Program Files\\HeidiSQL\\heidisql.exe")),
@@ -858,6 +859,7 @@ fn node_starting(snapshot: &mut Snapshot, now: u64) {
         text: "shop-next is starting: npm ci, then next dev on :3000 (start timeout 120 s after install)"
             .to_owned(),
         at_ms: now - 38_000,
+        action: None,
     });
 }
 
@@ -928,6 +930,7 @@ fn blank_states(snapshot: &mut Snapshot, now: u64) {
         level: NoticeLevel::Warning,
         text: "vite-lab is on the wrong port · 2 projects not set up yet".to_owned(),
         at_ms: now,
+        action: None,
     });
 }
 
@@ -955,6 +958,7 @@ fn first_run(snapshot: &mut Snapshot, now: u64) {
             snapshot.folders.projects.display()
         ),
         at_ms: now,
+        action: None,
     });
 }
 
@@ -1512,11 +1516,17 @@ fn toasts(snapshot: &mut Snapshot, now: u64) {
         ),
     ];
     for (index, (level, text)) in samples.into_iter().enumerate() {
+        let crash_action = if level == NoticeLevel::Error {
+            Some(NoticeAction::Instance("mysql-8.4".to_owned()))
+        } else {
+            None
+        };
         snapshot.notices.push(Notice {
             id: 10 + index as u64,
             level,
             text: text.to_owned(),
             at_ms: now,
+            action: crash_action,
         });
     }
 }

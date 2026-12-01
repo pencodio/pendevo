@@ -6,6 +6,7 @@
 //! Start it with [`start`]; the returned [`CoreHandle`] is the UI's only way in.
 
 mod components;
+mod crashes;
 mod databases;
 mod folder_watch;
 mod instances;
@@ -26,7 +27,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{
-    Closing, Command, CoreHandle, Folders, LogFile, Notice, NoticeLevel, Snapshot, TaskState,
+    Closing, Command, CoreHandle, Folders, LogFile, Notice, NoticeAction, NoticeLevel, Snapshot,
+    TaskState,
 };
 use crate::catalog::Catalog;
 use crate::catalog::download::Downloader;
@@ -309,6 +311,8 @@ struct Core {
     clipboard_id: u64,
     /// An update check is running.
     checking_updates: bool,
+    /// Which services were running, for crash toasts.
+    crash_watch: crashes::CrashWatch,
 }
 
 impl Core {
@@ -390,6 +394,7 @@ impl Core {
             clipboard: None,
             clipboard_id: 0,
             checking_updates: false,
+            crash_watch: crashes::CrashWatch::default(),
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -648,6 +653,20 @@ impl Core {
     /// * `level` - how it is shown.
     /// * `text` - the message.
     fn notify(&mut self, level: NoticeLevel, text: String) {
+        self.notify_with_action(level, text, None);
+    }
+
+    /// Adds a toast message with View log and Restart buttons.
+    ///
+    /// * `level` - how it is shown.
+    /// * `text` - the message.
+    /// * `action` - the service the buttons act on; `None` shows no buttons.
+    fn notify_with_action(
+        &mut self,
+        level: NoticeLevel,
+        text: String,
+        action: Option<NoticeAction>,
+    ) {
         match level {
             NoticeLevel::Error => tracing::error!("{text}"),
             NoticeLevel::Warning => tracing::warn!("{text}"),
@@ -660,6 +679,7 @@ impl Core {
             level,
             text,
             at_ms: now_ms(),
+            action,
         });
         if self.notices.len() > MAX_NOTICES {
             let extra = self.notices.len() - MAX_NOTICES;
@@ -797,6 +817,7 @@ impl Core {
         }
         let proxy = self.proxy_view();
         let mailpit = self.mailpit_view();
+        self.notice_crashes(&projects, &instances, &proxy, &mailpit);
         let components = self.components_view();
         let mut tasks = Vec::new();
         for entry in &self.tasks {

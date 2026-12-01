@@ -136,7 +136,8 @@ listed at the end.
 - [ ] G5. Exe in a OneDrive folder or a path with spaces: a warning, nothing blocked.
 - [ ] G6. Shortcuts: Ctrl+N, Ctrl+F, Ctrl+L, Ctrl+S, Esc.
 - [ ] G7. Toasts: success and info fade, errors stay; a new error while the window is in the
-      background flashes the taskbar button.
+      background flashes the taskbar button. Kill `mysqld.exe` (or a Node dev server) in Task
+      Manager: one error toast with **View log** (opens that log) and **Restart** (restarts it).
 - [ ] G8. Starting `pendevo.exe` again (also while minimised) brings the first window to front.
       A copy in another folder shows a message naming the running folder; OK shows it, and
       the copy starts nothing.
@@ -153,6 +154,5 @@ listed at the end.
 
 ## Known gaps before the run
 
-- Toasts have no action buttons yet (View log, Restart).
 - Saving project settings or switching Xdebug restarts the whole project, not only the affected
   processes.

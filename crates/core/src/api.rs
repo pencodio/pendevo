@@ -554,6 +554,22 @@ pub struct Notice {
     /// ("2 minutes ago").
     pub text: String,
     pub at_ms: u64,
+    /// What the toast's View log and Restart buttons act on; `None` shows no buttons.
+    pub action: Option<NoticeAction>,
+}
+
+/// The service a crash toast is about, for its View log and Restart buttons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoticeAction {
+    /// A MySQL or Redis instance, by name.
+    Instance(String),
+    /// One process of a project.
+    Process {
+        project: ProjectId,
+        process: String,
+    },
+    Proxy,
+    Mailpit,
 }
 
 /// How a [`Notice`] is shown.
