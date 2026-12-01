@@ -631,7 +631,7 @@ fn template_grid(ui: &mut Ui, form: &mut Form) {
             Pos2::new(rect.left() + 13.0, rect.center().y - 6.0),
             Align2::LEFT_CENTER,
             label,
-            theme.hand(17.0),
+            theme.body(13.0),
             theme.ink,
         );
         painter.text(

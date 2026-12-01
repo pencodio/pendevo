@@ -114,7 +114,7 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
         Pos2::new(rect.left() + 20.0, rect.top() + 38.0),
         Align2::LEFT_CENTER,
         "Databases",
-        theme.hand(32.0),
+        theme.bold(24.0),
         theme.ink,
     );
     let button_top = rect.bottom() - 20.0 - 32.0;
@@ -253,7 +253,7 @@ fn no_instances(ui: &mut Ui, state: &mut UiState) {
     let mut inner = ui.new_child(UiBuilder::new().max_rect(box_rect));
     pen::card(Margin::same(20)).show(&mut inner, |ui| {
         ui.set_width(320.0);
-        pen::text(ui, "No database instances yet", theme.hand(21.0), theme.ink);
+        pen::text(ui, "No database instances yet", theme.bold(16.0), theme.ink);
         ui.add_space(6.0);
         pen::wrapped(
             ui,
@@ -342,7 +342,7 @@ fn instance_detail(
                 pen::text(
                     ui,
                     format::instance_label(&view.instance),
-                    theme.hand(28.0),
+                    theme.bold(20.0),
                     theme.ink,
                 );
                 let (word, fill, color) = state_tag(view);

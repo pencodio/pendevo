@@ -29,17 +29,17 @@ pub enum ButtonKind {
 /// The height and font size of a [`PenButton`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ButtonSize {
-    /// 32 points, 17 pt hand font.
+    /// 32 points, 13 pt.
     Normal,
-    /// 28 points, 15 pt: actions in a list row.
+    /// 28 points, 13 pt: actions in a list row.
     Row,
-    /// 26 points, 15 pt: buttons in tables and toolbars.
+    /// 26 points, 12 pt: buttons in tables and toolbars.
     Small,
-    /// 22 points, 13 pt: inside chips.
+    /// 22 points, 12 pt: inside chips.
     Tiny,
-    /// 30 points, 15 pt: toolbar buttons next to a segmented control.
+    /// 30 points, 13 pt: toolbar buttons next to a segmented control.
     Toolbar,
-    /// 30 points, 13 pt Nunito: a dropdown such as Sort.
+    /// 30 points, 13 pt: a dropdown such as Sort.
     Select,
 }
 
@@ -56,9 +56,8 @@ impl ButtonSize {
 
     fn font_size(self) -> f32 {
         match self {
-            ButtonSize::Normal => 17.0,
-            ButtonSize::Row | ButtonSize::Small | ButtonSize::Toolbar => 15.0,
-            ButtonSize::Tiny | ButtonSize::Select => 13.0,
+            ButtonSize::Normal | ButtonSize::Row | ButtonSize::Toolbar | ButtonSize::Select => 13.0,
+            ButtonSize::Small | ButtonSize::Tiny => 12.0,
         }
     }
 
@@ -72,15 +71,11 @@ impl ButtonSize {
     }
 
     fn font(self) -> FontId {
-        let theme = theme();
-        match self {
-            ButtonSize::Select => theme.body(self.font_size()),
-            _ => theme.hand(self.font_size()),
-        }
+        theme().body(self.font_size())
     }
 }
 
-/// A button in the Sketchbook style: Patrick Hand text, straight 1.5 pt border, radius 7.
+/// A button in the Sketchbook style: Noto Sans text, straight 1.5 pt border, radius 7.
 #[derive(Debug, Clone)]
 pub struct PenButton {
     text: String,
@@ -467,7 +462,7 @@ pub fn hatch(painter: &egui::Painter, rect: Rect) {
     }
 }
 
-/// Draws a section title in the hand font (21 pt).
+/// Draws a section title in Noto Sans SemiBold (16 pt).
 ///
 /// * `ui` - where to draw.
 /// * `text` - the title.
@@ -476,7 +471,7 @@ pub fn section_title(ui: &mut Ui, text: &str) -> Response {
     let theme = theme();
     ui.label(
         egui::RichText::new(text)
-            .font(theme.hand(21.0))
+            .font(theme.bold(16.0))
             .color(theme.ink),
     )
 }

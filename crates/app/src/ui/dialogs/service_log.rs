@@ -249,7 +249,7 @@ fn header(
                 pen::status_dot(ui, 9.0, state_color(&shown.state), DotStyle::Filled);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    pen::text(ui, &shown.title, theme.hand(25.0), theme.ink);
+                    pen::text(ui, &shown.title, theme.bold(20.0), theme.ink);
                     pen::text(ui, &shown.line, theme.body(12.0), theme.muted);
                 });
             });

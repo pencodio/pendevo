@@ -17,7 +17,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
     let theme = theme();
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(20.0);
-    // App name: a 28 pt blue square with "Pd", then "PenDevo" in the hand font.
+    // App name: a 28 pt blue square with "Pd", then "PenDevo" in SemiBold.
     let (logo_row, _) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 34.0), Sense::hover());
     let logo = Rect::from_center_size(
@@ -34,14 +34,14 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
         logo.center(),
         Align2::CENTER_CENTER,
         "Pd",
-        theme.hand(17.0),
+        theme.body(13.0),
         theme.on_primary,
     );
     painter.text(
         Pos2::new(logo.right() + 10.0, logo.center().y),
         Align2::LEFT_CENTER,
         "PenDevo",
-        theme.hand(25.0),
+        theme.bold(20.0),
         theme.ink,
     );
     ui.add_space(25.0);
@@ -87,7 +87,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
             Pos2::new(rect.left() + 38.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            theme.hand(19.0),
+            theme.body(14.0),
             color,
         );
         if response.clicked() {

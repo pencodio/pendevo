@@ -236,7 +236,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                pen::text(ui, "Settings", theme.hand(32.0), theme.ink);
+                pen::text(ui, "Settings", theme.bold(24.0), theme.ink);
                 pen::text(
                     ui,
                     "Apply to the whole app. Project settings live in each project.",
@@ -300,7 +300,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
 /// * `title` - the title.
 fn card_title(ui: &mut Ui, title: &str) {
     let theme = theme();
-    pen::text(ui, title, theme.hand(22.0), theme.ink);
+    pen::text(ui, title, theme.bold(17.0), theme.ink);
     ui.add_space(8.0);
 }
 

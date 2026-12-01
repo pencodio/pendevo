@@ -186,7 +186,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                pen::text(ui, "Components", theme.hand(32.0), theme.ink);
+                pen::text(ui, "Components", theme.bold(24.0), theme.ink);
                 pen::text(
                     ui,
                     format!(

@@ -1,21 +1,18 @@
 // Every screen: the embedded fonts and the icon font.
 
-//! Fonts are compiled into the exe (spec: Stack and project setup → Font setup). Only Nunito
-//! Regular and Bold are embedded: design weights 400 and 500 use Regular, 600 and 700 use
-//! Bold (UI rules 13). Phosphor icons are glyphs in every family.
+//! Fonts are compiled into the exe (spec: Stack and project setup → Font setup). Only Noto
+//! Sans Regular and SemiBold are embedded: design weights 400 and 500 use Regular, 600 and 700
+//! use SemiBold (UI rules 13). Phosphor icons are glyphs in every family.
 
 use std::sync::Arc;
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 
-/// Family for titles, buttons and navigation (Patrick Hand).
-pub const HAND: &str = "hand";
-/// Family for bold labels and table headers (Nunito Bold).
+/// Family for titles, names, labels and table headers (Noto Sans SemiBold).
 pub const BOLD: &str = "bold";
 
-const NUNITO: &str = "nunito";
-const NUNITO_BOLD: &str = "nunito-bold";
-const PATRICK_HAND: &str = "patrick-hand";
+const NOTO_SANS: &str = "noto-sans";
+const NOTO_SANS_SEMIBOLD: &str = "noto-sans-semibold";
 const NOTO_MONO: &str = "noto-mono";
 const PHOSPHOR: &str = "phosphor";
 
@@ -30,26 +27,21 @@ fn add_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]) {
         .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
 }
 
-/// Returns the font definitions PenDevo uses: Nunito for body text, Patrick Hand for titles,
-/// Noto Sans Mono for code and logs, and Phosphor icons after the text fonts in each family.
+/// Returns the font definitions PenDevo uses: Noto Sans for all UI text (SemiBold for titles
+/// and labels), Noto Sans Mono for code and logs, and Phosphor icons after the text fonts in each family.
 /// egui's built-in fonts stay last as a fallback for symbols.
 pub fn definitions() -> FontDefinitions {
     let mut fonts = FontDefinitions::default();
 
     add_font(
         &mut fonts,
-        NUNITO,
-        include_bytes!("../../../../assets/fonts/Nunito-Regular.ttf"),
+        NOTO_SANS,
+        include_bytes!("../../../../assets/fonts/NotoSans-Regular.ttf"),
     );
     add_font(
         &mut fonts,
-        NUNITO_BOLD,
-        include_bytes!("../../../../assets/fonts/Nunito-Bold.ttf"),
-    );
-    add_font(
-        &mut fonts,
-        PATRICK_HAND,
-        include_bytes!("../../../../assets/fonts/PatrickHand-Regular.ttf"),
+        NOTO_SANS_SEMIBOLD,
+        include_bytes!("../../../../assets/fonts/NotoSans-SemiBold.ttf"),
     );
     add_font(
         &mut fonts,
@@ -74,8 +66,12 @@ pub fn definitions() -> FontDefinitions {
         .cloned()
         .unwrap_or_default();
 
-    // Noto Sans Mono after the text fonts covers arrows and other symbols Nunito lacks.
-    let mut proportional = vec![NUNITO.to_owned(), NOTO_MONO.to_owned(), PHOSPHOR.to_owned()];
+    // Noto Sans Mono after the text fonts covers arrows and other symbols Noto Sans lacks.
+    let mut proportional = vec![
+        NOTO_SANS.to_owned(),
+        NOTO_MONO.to_owned(),
+        PHOSPHOR.to_owned(),
+    ];
     proportional.extend(built_in_proportional.iter().cloned());
     fonts
         .families
@@ -85,18 +81,9 @@ pub fn definitions() -> FontDefinitions {
     monospace.extend(built_in_monospace.iter().cloned());
     fonts.families.insert(FontFamily::Monospace, monospace);
 
-    let mut hand = vec![
-        PATRICK_HAND.to_owned(),
-        NUNITO.to_owned(),
-        NOTO_MONO.to_owned(),
-        PHOSPHOR.to_owned(),
-    ];
-    hand.extend(built_in_proportional.iter().cloned());
-    fonts.families.insert(FontFamily::Name(HAND.into()), hand);
-
     let mut bold = vec![
-        NUNITO_BOLD.to_owned(),
-        NUNITO.to_owned(),
+        NOTO_SANS_SEMIBOLD.to_owned(),
+        NOTO_SANS.to_owned(),
         NOTO_MONO.to_owned(),
         PHOSPHOR.to_owned(),
     ];

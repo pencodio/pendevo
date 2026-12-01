@@ -20,7 +20,7 @@ pub fn title(ui: &mut Ui, title: &str, subtitle: &str) {
     let theme = theme();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        pen::text(ui, title, theme.hand(22.0), theme.ink);
+        pen::text(ui, title, theme.bold(17.0), theme.ink);
         pen::wrapped(ui, subtitle, theme.body(12.0), theme.muted);
     });
 }

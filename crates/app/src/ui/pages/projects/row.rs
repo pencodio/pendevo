@@ -112,7 +112,7 @@ pub fn show(
 
     // Name (opens the project page) and domain.
     let name_galley =
-        painter.layout_no_wrap(project.name().to_owned(), theme.hand(18.0), theme.ink);
+        painter.layout_no_wrap(project.name().to_owned(), theme.bold(14.0), theme.ink);
     let name_rect = Rect::from_min_size(
         Pos2::new(columns.name.left, center_y - name_galley.size().y / 2.0),
         name_galley.size(),
@@ -617,7 +617,7 @@ fn process_chip(
         Some(text) => {
             let galley = ui
                 .painter()
-                .layout_no_wrap(text.to_owned(), theme.hand(13.0), theme.ink);
+                .layout_no_wrap(text.to_owned(), theme.body(12.0), theme.ink);
             (galley.size().x + 14.0).round()
         }
         None => 0.0,

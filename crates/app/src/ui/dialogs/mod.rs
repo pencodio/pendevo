@@ -221,7 +221,7 @@ pub fn frame<T>(
                                 close = true;
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                pen::text(ui, title, theme.hand(25.0), theme.ink);
+                                pen::text(ui, title, theme.bold(20.0), theme.ink);
                             });
                         },
                     );

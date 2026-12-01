@@ -229,7 +229,7 @@ Every screen and popup of the MVP is drawn in `design/screens/` (listed in [desi
 
 **1 · Projects**
 
-- **1.1 Projects.** Title with a count line ("10 projects · 4 running · 1 crashed · 5 stopped"), a search box, and the one primary button **+ New project**. Below it a Services strip of chips (each database instance including stopped ones in grey, Web proxy, Mailpit, with a status dot and port) and a Manage link to Services. Hovering a row tints it; hovering a project name underlines it in blue with a small › after it (shown on docs-vite). Then the toolbar: status segmented control with counts, Filter button, and Sort at the right. Then the project list in one bordered box: a header row (Project, Runtime, Server, Status) and one 44-point row per project: chevron (when the row has details), status dot, name in Patrick Hand (opens the project page) with the domain beside it, runtime chip, server or framework chip, status word, and actions that depend on state: Running → Open, Stop, ···; Crashed → View log, Restart, ··· (row tinted red); Starting → View log, Stop, ··· (blue dot); Stopped → Start (blue outline), ···; Not set up → Open terminal, ···; Running in terminal → Open, Stop…, ···. An opened row shows its details below at full width, indented to the name: process chips (status dot, name in mono, port or state such as "done · before start" or "exit 1", workers, and a small Restart or View log), the error line of a crash, the Xdebug state, a suggestion bar or a warning. The list scrolls inside its box with the header fixed. A footer line shows the latest notable event, such as a crash with the automatic-restart count.
+- **1.1 Projects.** Title with a count line ("10 projects · 4 running · 1 crashed · 5 stopped"), a search box, and the one primary button **+ New project**. Below it a Services strip of chips (each database instance including stopped ones in grey, Web proxy, Mailpit, with a status dot and port) and a Manage link to Services. Hovering a row tints it; hovering a project name underlines it in blue with a small › after it (shown on docs-vite). Then the toolbar: status segmented control with counts, Filter button, and Sort at the right. Then the project list in one bordered box: a header row (Project, Runtime, Server, Status) and one 44-point row per project: chevron (when the row has details), status dot, name in SemiBold (opens the project page) with the domain beside it, runtime chip, server or framework chip, status word, and actions that depend on state: Running → Open, Stop, ···; Crashed → View log, Restart, ··· (row tinted red); Starting → View log, Stop, ··· (blue dot); Stopped → Start (blue outline), ···; Not set up → Open terminal, ···; Running in terminal → Open, Stop…, ···. An opened row shows its details below at full width, indented to the name: process chips (status dot, name in mono, port or state such as "done · before start" or "exit 1", workers, and a small Restart or View log), the error line of a crash, the Xdebug state, a suggestion bar or a warning. The list scrolls inside its box with the header fixed. A footer line shows the latest notable event, such as a crash with the automatic-restart count.
 - **1.1b Projects · Node project starting.** The shop-next row right after its Node version changed from 22 to 24: blue dot, runtime chip Node 24, status "Starting", opened by itself with the line "Step 1 of 2 · reinstalling dependencies after the Node 22 → 24 change · 38 s" and process chips `npm ci` (running, elapsed time, View log) and `next dev :3000` (waiting for npm ci); actions View log, Stop, ···. Starting counts as Running in the status counts. The footer says what happens next.
 - **1.1c Projects · filtered.** Toolbar: status segmented control `All 10 | Running 4 | Crashed 1 | Stopped 5` with Running selected, the **Filter** button with a blue badge "1", Sort at the right. Under the toolbar the active-filter row: chip "Runtime: PHP ×", Clear all, and "2 of 10 shown" at the right. The list shows joomla-demo and shop-api only.
 - **1.1d Projects · Filter popup.** The Filter button is highlighted and a popup opens under it, aligned to its left edge, with three checkbox groups, each item with its project count: Runtime (PHP, then each installed PHP version indented under it, Node.js, Bun), Web server (Apache, Nginx), Template (Joomla, WordPress, Laravel, Next.js, Nuxt, Vite, Existing); a footer line "Same group: any of them. Different groups: all of them.", Clear all and **Done**. The popup does not close after each tick. The chip row and the list behind it update live ("6 of 10 shown").
@@ -315,7 +315,7 @@ One Rust workspace builds one `pendevo.exe` that needs nothing installed on the 
 | --- | --- | --- |
 | Language | Rust stable, target `x86_64-pc-windows-msvc` | Dev machine needs Visual Studio Build Tools: "MSVC C++ x64/x86 build tools" and "Windows 11 SDK" |
 | UI | `egui` + `eframe`, `wgpu` renderer | wgpu uses DirectX 12 on Windows; keep the `glow` (OpenGL) backend as a fallback feature |
-| Font | Nunito (Regular, Bold), Patrick Hand, Noto Sans Mono; embedded | SIL Open Font License; ship `OFL.txt` with the release |
+| Font | Noto Sans (Regular, SemiBold), Noto Sans Mono; embedded | SIL Open Font License; ship `OFL.txt` with the release |
 | UI extras | `egui_extras` (tables), `rfd` (folder picker), `egui-notify` (toasts), `egui-phosphor` (icon font) | Tray icon (`tray-icon`) comes later, not in the MVP |
 | Windows API | `windows-sys` | Only inside `platform::windows` |
 | HTTP | `ureq` (blocking, rustls) | Called from worker threads only |
@@ -340,7 +340,7 @@ pendevo/
   docs/pendevo-mvp-spec.md      this spec, exported as Markdown (the claude.ai doc stays the source)
   design/                       screens/*.html, INDEX.md, tokens.json, render.ps1, README.md (png/ not committed)
   assets/
-    fonts/                      Nunito-Regular/Bold, PatrickHand-Regular, NotoSansMono-Regular, OFL.txt
+    fonts/                      NotoSans-Regular/SemiBold, NotoSansMono-Regular, OFL.txt
     lib/pendevo-dns.cjs         Node preload, copied to <data>\lib on start
     templates/                  nginx-proxy.conf, nginx-site.conf, httpd.conf, php.ini, my.ini (include_str!)
     catalog.json                component versions, URLs, SHA-256
@@ -557,15 +557,13 @@ jobs:
 
 **Font setup**
 
-Embed three OFL fonts from Google Fonts, all with Vietnamese glyphs: Nunito (body), Patrick Hand (titles and buttons) and Noto Sans Mono (logs and code). Use Nunito's \*\*static\*\* \`Nunito-Regular.ttf\` and \`Nunito-Bold.ttf\` from the download's \`static/\` folder, not the variable font. Load them before the first frame:
+Embed two OFL font families from Google Fonts (Noto), both with Vietnamese glyphs: Noto Sans for all UI text and Noto Sans Mono for logs and code. Use the **static** `NotoSans-Regular.ttf` and `NotoSans-SemiBold.ttf` (the hinted TTFs of notofonts.github.io), not the variable font. Load them before the first frame:
 
 ```rust
 use std::sync::Arc;
 use egui::{FontData, FontDefinitions, FontFamily};
 
-/// Family for titles, buttons and navigation (Patrick Hand).
-pub const HAND: &str = "hand";
-/// Family for bold labels and table headers (Nunito Bold).
+/// Family for titles, names, labels and table headers (Noto Sans SemiBold).
 pub const BOLD: &str = "bold";
 
 fn add_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]) {
@@ -577,17 +575,16 @@ fn add_font(fonts: &mut FontDefinitions, name: &str, bytes: &'static [u8]) {
 fn setup_fonts(context: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
-    add_font(&mut fonts, "nunito", include_bytes!("../../../assets/fonts/Nunito-Regular.ttf"));
-    add_font(&mut fonts, "nunito-bold", include_bytes!("../../../assets/fonts/Nunito-Bold.ttf"));
-    add_font(&mut fonts, "patrick-hand", include_bytes!("../../../assets/fonts/PatrickHand-Regular.ttf"));
+    add_font(&mut fonts, "noto-sans", include_bytes!("../../../assets/fonts/NotoSans-Regular.ttf"));
+    add_font(&mut fonts, "noto-sans-semibold", include_bytes!("../../../assets/fonts/NotoSans-SemiBold.ttf"));
     add_font(&mut fonts, "noto-mono", include_bytes!("../../../assets/fonts/NotoSansMono-Regular.ttf"));
 
-    // Body text: Nunito first; egui's built-in fonts stay as fallback for symbols
+    // All UI text: Noto Sans first; egui's built-in fonts stay as fallback for symbols
     fonts
         .families
         .entry(FontFamily::Proportional)
         .or_default()
-        .insert(0, "nunito".to_owned());
+        .insert(0, "noto-sans".to_owned());
 
     // Logs, paths, ports and commands
     fonts
@@ -596,14 +593,10 @@ fn setup_fonts(context: &egui::Context) {
         .or_default()
         .insert(0, "noto-mono".to_owned());
 
-    // Titles, buttons, navigation; Nunito covers any glyph Patrick Hand lacks
-    fonts.families.insert(
-        FontFamily::Name(HAND.into()),
-        vec!["patrick-hand".to_owned(), "nunito".to_owned()],
-    );
+    // Titles, names and labels (weights 600 and 700)
     fonts.families.insert(
         FontFamily::Name(BOLD.into()),
-        vec!["nunito-bold".to_owned(), "nunito".to_owned()],
+        vec!["noto-sans-semibold".to_owned(), "noto-sans".to_owned()],
     );
 
     // Phosphor icons as glyphs, added after the text fonts in the Proportional family.
@@ -788,10 +781,10 @@ The egui UI sends commands and draws the latest snapshot from the core; it never
 7. **Progress is visible.** Downloads show a `ProgressBar` with bytes done and total; MySQL first-time init and graceful stops show a `Spinner` with a short label.
 8. **Screens are an enum.** `Page::{Projects, Project(ProjectId, ProjectTab), Databases, Services, Components, Settings}`, selected from the left side panel (the project page opens from a project, on the tab asked for). New project, On start commands, Delete project, Install component, Add instance, Create database, Create user, Edit access, Reset password and Service log are `egui::Modal` dialogs; the project ··· menu is an egui popup. No other navigation framework.
 9. **Closing the window stops services first.** On close request, show a small "Stopping services" view, stop every project gracefully (MySQL included, at most about 25 s), then exit.
-10. **Icons come from an icon font.** egui has no icon set. Embed `egui-phosphor` (MIT) and use its glyphs as text, in the same `FontFamily` chain as Nunito. Pick the closest Phosphor glyph for each icon in the designs; no SVG or image loaders for icons.
+10. **Icons come from an icon font.** egui has no icon set. Embed `egui-phosphor` (MIT) and use its glyphs as text, in the same `FontFamily` chain as Noto Sans. Pick the closest Phosphor glyph for each icon in the designs; no SVG or image loaders for icons.
 11. **The log view draws only visible rows.** Do not put the log into a `TextEdit`: with All and six sources it would re-lay out 30,000 lines on every new line. Use `ScrollArea::vertical().stick_to_bottom(true).show_rows(ui, row_height, line_count, ...)` and draw only the rows in view. Each line's `LayoutJob` (ANSI colours, the coloured source prefix in All) is built once when the line arrives and cached as a `Galley`; lines are never wrapped, the panel scrolls sideways for long ones. Selection is by line: click a line, Shift+click or drag to extend, Ctrl+C copies the selected lines as plain text (without ANSI codes), Ctrl+A selects every line in memory. Turning Follow off keeps the scroll position while new lines arrive.
 12. **Cards in one row share a height.** For rows of cards that should line up (Settings sections, the Database and Mail boxes in New project), a small helper remembers each row's tallest card from the previous frame in `ui.data_mut` and gives every card that minimum height. One frame of mismatch on first show is acceptable.
-13. **Font weight maps to two faces.** Only Nunito Regular and Bold are embedded: weights 400 and 500 in the designs use Regular, 600 and 700 use Bold (`FontFamily::Name("bold")`). egui never fakes bold.
+13. **Font weight maps to two faces.** Only Noto Sans Regular and SemiBold are embedded: weights 400 and 500 in the designs use Regular, 600 and 700 use SemiBold (`FontFamily::Name("bold")`). egui never fakes bold.
 14. **Window size.** The window opens at 1100 × 640 logical points, which is also its minimum: `ViewportBuilder::with_inner_size([1100.0, 640.0]).with_min_inner_size([1100.0, 640.0])`; it can be resized and maximised. With the Windows title bar (about 31 points) the minimum is about 1100 × 671, so it fits the common 1920 × 1080 laptop at 150% scaling (work area 1280 × 672) and 1366 × 768 at 100% (work area 1366 × 720). Every design is drawn at the minimum size, plus one maximised example (1.1f, 1600 × 900). Size, position and maximised state are saved on exit and restored on launch; if the saved position is off every connected monitor, open centred on the primary monitor. If the work area is smaller than the minimum (for example 1920 × 1080 at 175%), open at the work area's size and rely on the scroll areas.
 
     **Growing with the window.** The sidebar stays 200 points wide; only the content area grows. Projects: when the content area is at least 1400 points wide, the list adds the Port and On start columns, and the rest of the extra width goes to the name and domain; process chips in an opened row wrap to the row's width. Tables (Services, Databases, Components) give extra width to name, domain and path columns; number columns keep their width. The log viewer (project Logs tab, Service log dialog) takes all extra space. Settings and the project page's settings tabs: forms keep a maximum width of about 1000 points, left-aligned. Dialogs keep their size and stay centred. Content taller than the window scrolls inside its own area (`ScrollArea`): the project list, the main area of Databases, Components and Settings, the Services table (the Services page itself stays fixed), the content of a project page tab, and the body of a dialog. A dialog is at most 600 points tall, or the window height minus 40 if that is smaller, with its header and footer always visible. Long names and paths are cut with an ellipsis (`Label::truncate`), never wrapped mid-word.
@@ -830,12 +823,12 @@ PenDevo uses the Sketchbook minimal skin of PenCodio's pen UI: ivory paper, grap
 | overlay | `rgba(43,43,40,0.32)` | behind modals |
 | log panel | `#2B2B28` background, `#E7E6E0` text, ANSI colours | log viewer |
 
-- **Fonts.** Patrick Hand (a hand-lettered face) only for: screen titles (32 px), dialog titles (25), project, service and section names (21–22), buttons (17; small buttons 15), sidebar items (19) and the app name (25). Nunito for all other text (13–14 px, bold 600/700 for labels). Noto Sans Mono for paths, ports, commands and logs. Tables, form fields, chips and logs never use Patrick Hand.
+- **Fonts.** Noto Sans for all UI text: screen titles 24 px SemiBold, dialog titles and the app name 20 SemiBold, section titles 17 SemiBold, project, service and instance names 14–16 SemiBold, sidebar items 14, buttons 13 (small buttons 12), body text 13–14, small text and table headers 11–12 (SemiBold 600 for labels). Noto Sans Mono for paths, ports, commands and logs.
 - **One primary button per screen or dialog**, filled `primary` with white text. Other buttons are white with a 1.5 px `control` border. Danger is red text only (Delete in a menu) until the confirmation dialog, where the button is filled red.
 - **Shapes.** Corner radius 7 for controls, 10 for cards, 12 for dialogs. Control height 32 px (small buttons 24–26 px).
 - **Status** is always a dot plus a word (Running, Crashed, Stopped), never colour alone.
 - **Hatching** only in empty states (no projects yet, no logs yet, no databases yet), behind the empty-state message. Draw 1 px `hatch` lines at 45°, 7 px apart, with `Painter::line_segment` clipped to the area. No hatching in the sidebar, on controls, tables or text.
-- **egui mapping.** `Visuals::light()` as the base; set `panel_fill`, `window_fill`, `extreme_bg_color`, `faint_bg_color`, `hyperlink_color`, `selection.bg_fill`, and each `widgets.{inactive, hovered, active, open}` `bg_fill`, `weak_bg_fill`, `bg_stroke`, `fg_stroke`, `corner_radius` from the table. Set `text_styles`: Heading = 32 hand, Button = 17 hand, Body = 14 proportional (Nunito), Small = 12, Monospace = 13. Small helpers in `ui/pen.rs` for what `Visuals` cannot express: `primary_button`, `danger_text_button`, `chip`, `status_dot`, `hatch(rect)`, `section_title`.
+- **egui mapping.** `Visuals::light()` as the base; set `panel_fill`, `window_fill`, `extreme_bg_color`, `faint_bg_color`, `hyperlink_color`, `selection.bg_fill`, and each `widgets.{inactive, hovered, active, open}` `bg_fill`, `weak_bg_fill`, `bg_stroke`, `fg_stroke`, `corner_radius` from the table. Set `text_styles`: Heading = 24 SemiBold, Button = 13 proportional, Body = 14 proportional (Noto Sans), Small = 12, Monospace = 13. Small helpers in `ui/pen.rs` for what `Visuals` cannot express: `primary_button`, `danger_text_button`, `chip`, `status_dot`, `hatch(rect)`, `section_title`.
 - **Snapshot tests** (`egui_kittest`) cover the Projects screen, New project and one dialog, so a theme change that breaks the look is caught.
 
 ## Testing strategy

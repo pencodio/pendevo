@@ -81,7 +81,7 @@ fn header(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
         Pos2::new(rect.left(), rect.top() + 18.0),
         Align2::LEFT_CENTER,
         "Projects",
-        theme.hand(32.0),
+        theme.bold(24.0),
         theme.ink,
     );
     let count_line = filter::count_line(&snapshot.projects);
@@ -362,7 +362,7 @@ fn empty_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, body: Rect)
         ui.with_layout(Layout::top_down(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             if nothing_yet {
-                pen::text(ui, "No projects yet", theme.hand(22.0), theme.ink);
+                pen::text(ui, "No projects yet", theme.bold(17.0), theme.ink);
                 pen::text(
                     ui,
                     "Create one, or add a folder you already have.",
@@ -378,7 +378,7 @@ fn empty_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, body: Rect)
                     state.dialog = Some(Dialog::NewProject);
                 }
             } else {
-                pen::text(ui, "No projects match", theme.hand(22.0), theme.ink);
+                pen::text(ui, "No projects match", theme.bold(17.0), theme.ink);
                 pen::text(
                     ui,
                     "Try another tab, search or filter.",

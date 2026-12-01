@@ -54,7 +54,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     );
     let ui = &mut page;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    pen::text(ui, "Services", theme.hand(32.0), theme.ink);
+    pen::text(ui, "Services", theme.bold(24.0), theme.ink);
     pen::text(
         ui,
         "Shared services that are not databases, and a read-only view of every project's web server.",
@@ -107,7 +107,7 @@ fn service_card(
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
-                        pen::text(ui, name, theme.hand(23.0), theme.ink);
+                        pen::text(ui, name, theme.bold(17.0), theme.ink);
                         let (word, fill, color) = state_tag(service);
                         pen::tag(ui, word, fill, color);
                     });
@@ -492,7 +492,7 @@ fn process_table(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
     pen::text(
         &mut left,
         "Project web servers and apps",
-        theme.hand(21.0),
+        theme.bold(16.0),
         theme.ink,
     );
     left.horizontal(|ui| {

@@ -8,7 +8,7 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Shadow, Stroke, TextStyle, Visuals,
 };
 
-use crate::ui::fonts::{BOLD, HAND};
+use crate::ui::fonts::BOLD;
 
 /// Colours, sizes and shapes of one skin.
 #[derive(Debug, Clone, Copy)]
@@ -161,21 +161,16 @@ pub fn theme() -> &'static Theme {
 }
 
 impl Theme {
-    /// Returns Patrick Hand at a size (titles, buttons, navigation).
-    ///
-    /// * `size` - the size in points.
-    pub fn hand(&self, size: f32) -> FontId {
-        FontId::new(size, FontFamily::Name(HAND.into()))
-    }
-
-    /// Returns Nunito Regular at a size (body text).
+    /// Returns Noto Sans Regular at a size (body text, buttons, navigation; weights 400 and
+    /// 500).
     ///
     /// * `size` - the size in points.
     pub fn body(&self, size: f32) -> FontId {
         FontId::new(size, FontFamily::Proportional)
     }
 
-    /// Returns Nunito Bold at a size (labels, table headers; weights 600 and 700).
+    /// Returns Noto Sans SemiBold at a size (titles, names, labels, table headers; weights 600
+    /// and 700).
     ///
     /// * `size` - the size in points.
     pub fn bold(&self, size: f32) -> FontId {
@@ -309,8 +304,8 @@ impl Theme {
 
         context.all_styles_mut(|style| {
             style.text_styles = [
-                (TextStyle::Heading, self.hand(32.0)),
-                (TextStyle::Button, self.hand(17.0)),
+                (TextStyle::Heading, self.bold(24.0)),
+                (TextStyle::Button, self.body(13.0)),
                 (TextStyle::Body, self.body(14.0)),
                 (TextStyle::Small, self.body(12.0)),
                 (TextStyle::Monospace, self.mono(13.0)),

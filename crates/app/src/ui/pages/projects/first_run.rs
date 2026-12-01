@@ -148,7 +148,7 @@ fn box_contents(
     let theme = theme();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     ui.with_layout(Layout::top_down(Align::Min), |ui| {
-        pen::text(ui, "Install the basics", theme.hand(25.0), theme.ink);
+        pen::text(ui, "Install the basics", theme.bold(20.0), theme.ink);
         ui.add_space(2.0);
         let mut intro = egui::text::LayoutJob::default();
         let muted = egui::TextFormat::simple(theme.body(12.0), theme.muted);

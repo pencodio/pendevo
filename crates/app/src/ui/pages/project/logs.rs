@@ -142,7 +142,7 @@ pub fn show(
     if list.is_empty() {
         let rect = ui.available_rect_before_wrap();
         empty_state::show(ui, rect, |ui| {
-            pen::text(ui, "No logs yet", theme.hand(22.0), theme.ink);
+            pen::text(ui, "No logs yet", theme.bold(17.0), theme.ink);
             pen::text(
                 ui,
                 "Start the project to see its output here.",
@@ -690,7 +690,7 @@ fn terminal_view(ui: &mut Ui, view: &ProjectView, process: &ProcessView, core: &
                 ui.set_width(440.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing.y = 8.0;
-                    pen::text(ui, "Running in its own terminal window", theme.hand(22.0), theme.ink);
+                    pen::text(ui, "Running in its own terminal window", theme.bold(17.0), theme.ink);
                     let mut facts = vec![
                         window.shell.clone(),
                         format!("PID {}", window.shell_pid),

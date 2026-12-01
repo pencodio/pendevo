@@ -67,7 +67,7 @@ pub fn show(
         Pos2::new(text_left, rect.top() + 19.0),
         Align2::LEFT_CENTER,
         view.name(),
-        theme.hand(32.0),
+        theme.bold(24.0),
         theme.ink,
     );
     status_line(ui, Pos2::new(text_left, rect.top() + 45.0), view);
