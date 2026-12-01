@@ -6,6 +6,7 @@
 
 pub mod api;
 pub mod applog;
+pub mod builds;
 pub mod catalog;
 pub mod databases;
 pub mod diagnostics;

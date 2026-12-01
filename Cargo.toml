@@ -52,6 +52,10 @@ thiserror = "2.0.21"
 # gzip for database backups (spec: Stack, Data).
 flate2 = "1.1.11"
 
+# Components found in bin (design updates D–F): PE header, version info and imports; folder names.
+pelite = { version = "0.10.0", default-features = false, features = ["std", "derive_pod"] }
+regex = "1.11.1"
+
 # Projects, databases and config generation (milestone 4).
 getrandom = "0.4.3"
 insta = "1.49.0"
