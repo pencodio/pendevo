@@ -1,12 +1,24 @@
 //! Terminals in the engine (spec: "Terminals and the activate command"): Open terminal here,
 //! the activate scripts, and which shell Auto picks.
 
+use std::time::Duration;
+
 use super::Core;
-use crate::api::NoticeLevel;
-use crate::project::ProjectId;
+use crate::api::{NoticeLevel, TerminalProcess};
+use crate::catalog::ComponentKind;
+use crate::catalog::install::component_dir;
+use crate::platform::windows::{
+    process_image_path, process_list, tcp_listeners, terminate_process,
+};
+use crate::ports::{Port, wait_until_free};
+use crate::project::{JsEngine, ProjectId, Runtime};
 use crate::runtime::env::Environment;
+use crate::runtime::external::{Owner, find_on_port, find_wrong_port, tree_to_stop};
 use crate::runtime::project::ProjectRunner;
 use crate::runtime::terminal::{auto_shell, open_terminal, pick_shell, write_activate_scripts};
+
+/// How long Stop… waits for the port to be free before the row is read again.
+const STOP_WAIT: Duration = Duration::from_secs(3);
 
 impl Core {
     /// Looks again at which shell Auto uses, for Settings and the ··· menu.
@@ -104,5 +116,122 @@ impl Core {
                 ),
             );
         }
+    }
+
+    /// Looks for dev servers started from a terminal (spec: "Running in a terminal") and for
+    /// processes from a project's terminal on the wrong port. Runs every 2 seconds and when
+    /// the window gets focus; only reads the socket table and the process list.
+    pub(super) fn scan_terminals(&mut self) {
+        let watched = self.projects.iter().any(|entry| {
+            matches!(entry.project.runtime, Runtime::Js(_)) && !entry.is_up() && !entry.is_busy()
+        });
+        let any_shown = self
+            .projects
+            .iter()
+            .any(|entry| entry.terminal_process.is_some() || entry.wrong_port.is_some());
+        if !watched && !any_shown {
+            return;
+        }
+        let (Ok(listeners), Ok(processes)) = (tcp_listeners(), process_list()) else {
+            return;
+        };
+        let bin = self.paths.bin();
+        let mut all_ports: Vec<u16> = Vec::new();
+        for reservation in self.reservations(None) {
+            for port in reservation.ports {
+                all_ports.push(port.0);
+            }
+        }
+        let image_path = |pid: u32| process_image_path(pid).ok();
+        let mut changed = false;
+        for entry in &mut self.projects {
+            entry
+                .terminal_pids
+                .retain(|pid| processes.iter().any(|process| process.pid == *pid));
+            let mut found_process = None;
+            let mut wrong_port = None;
+            if let Runtime::Js(js) = &entry.project.runtime
+                && !entry.is_up()
+                && !entry.is_busy()
+            {
+                let kind = match js.engine {
+                    JsEngine::Node => ComponentKind::Node,
+                    JsEngine::Bun => ComponentKind::Bun,
+                };
+                let runtime = component_dir(&bin, kind, &js.version);
+                let owner = Owner {
+                    port: js.app_port.0,
+                    folder: &entry.project.folder,
+                    runtime: &runtime,
+                    terminals: &entry.terminal_pids,
+                };
+                match find_on_port(&owner, &listeners, &processes, &image_path) {
+                    Some(found) => {
+                        found_process = Some(TerminalProcess {
+                            image: found.image,
+                            pid: found.pid,
+                            port: Port(found.port),
+                        });
+                    }
+                    None => {
+                        let mut taken = all_ports.clone();
+                        taken.retain(|port| *port != js.app_port.0);
+                        wrong_port = find_wrong_port(&owner, &listeners, &processes, &taken)
+                            .map(|found| Port(found.port));
+                    }
+                }
+            }
+            if entry.terminal_process != found_process || entry.wrong_port != wrong_port {
+                entry.terminal_process = found_process;
+                entry.wrong_port = wrong_port;
+                changed = true;
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Ends a dev server that was started from a terminal, and the processes below it, after
+    /// the user confirmed (Stop…). The terminal itself stays open.
+    ///
+    /// * `name` - the project.
+    /// * `pid` - the listening process the row showed.
+    pub(super) fn stop_terminal_process(&mut self, name: &ProjectId, pid: u32) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let Some(shown) = self.projects[index].terminal_process.clone() else {
+            return;
+        };
+        // Only the process PenDevo identified and showed is ended.
+        if shown.pid != pid {
+            return;
+        }
+        let processes = process_list().unwrap_or_default();
+        let mut first_error = None;
+        for target in tree_to_stop(pid, &processes) {
+            if let Err(error) = terminate_process(target, 1)
+                && target == pid
+            {
+                first_error = Some(error);
+            }
+        }
+        if let Some(error) = first_error {
+            self.notify(
+                NoticeLevel::Error,
+                format!("Cannot stop {} (PID {pid}): {error}", shown.image),
+            );
+            return;
+        }
+        let _ = wait_until_free(&[shown.port], STOP_WAIT);
+        self.notify(
+            NoticeLevel::Success,
+            format!(
+                "{} (PID {pid}) stopped. The terminal stays open.",
+                shown.image
+            ),
+        );
+        self.scan_terminals();
     }
 }

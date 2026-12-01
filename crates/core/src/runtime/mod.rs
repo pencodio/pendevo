@@ -2,6 +2,7 @@
 //! the Web proxy, on top of the supervisor in `process`.
 
 pub mod env;
+pub mod external;
 pub mod mysql;
 pub mod oneshot;
 pub mod project;

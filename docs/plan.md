@@ -360,7 +360,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | ✅ |
 | 7.7c1 | Projects: create (with missing versions installed first), save, delete, reassign ports, reinstall, Use this | ✅ |
 | 7.7c2 | Terminals: Open terminal here, activate scripts, the shell from Settings (`Snapshot.auto_terminal`) | ✅ |
-| 7.7c3 | Running in terminal detection, Stop… for a terminal process, the wrong-port warning | |
+| 7.7c3 | Running in terminal detection, Stop… for a terminal process, the wrong-port warning | ✅ |
 | 7.7c4 | The `package.json` watch (`notify`), Run in a terminal window and Bring window to front | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
@@ -394,6 +394,11 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7c3 notes:
+  - Every 2 seconds (and when the window gets focus) the engine reads the listening sockets (`GetExtendedTcpTable`, IPv4 and IPv6, with owner PIDs) and the process list (`CreateToolhelp32Snapshot`) for Node and Bun projects PenDevo is not running. A listener on the app port belongs to the project when its program (`QueryFullProcessImageNameW`) is inside the project's runtime or code folder, or when its parent chain reaches a shell PenDevo opened for the project. The scan is skipped when no project needs it. It runs whether or not the window is visible: the engine does not know about the window, and the scan only reads two tables.
+  - Such a project shows Running in terminal (`ProjectView.terminal_process`). A process from the project's terminal that listens on another port (not one reserved by PenDevo) gives `ProjectWarning::WrongPort`.
+  - Stop… ends only the process the row showed, after the user confirmed: `OpenProcess(PROCESS_TERMINATE)` and `TerminateProcess` on it and every process below it (children first), never the shell above. The engine waits up to 3 s for the port to be free, then reads the tables again.
+  - Not built: the "Start while running in a terminal" dialog (Stop it and start here / Keep it). The row has no Start button in that state; a Start from elsewhere gets a toast that says to use Stop… first.
 - 7.7c2 notes:
   - Open terminal here starts the shell directly (`CreateProcessW`, `CREATE_NEW_CONSOLE`) in the project folder with the project's environment block: the same block its processes get (runtime folders first on `PATH`, `PHPRC`, `PORT`, `NPM_CONFIG_PREFIX`, `NODE_OPTIONS`, the Environment tab). PHP projects also get a `composer` command: a `composer.cmd` shim in `run\projects\<name>\bin` that runs Composer on the project's PHP and `php.ini`.
   - Terminals are not services: each shell gets its own job without kill-on-close, so it stays open when PenDevo closes. The engine keeps the shell's PID per project (for the Running in terminal detection, 7.7c3).

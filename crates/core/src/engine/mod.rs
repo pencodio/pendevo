@@ -50,6 +50,9 @@ const TICK: Duration = Duration::from_millis(200);
 /// A snapshot is rebuilt at least this often, for log sizes and the dev server's URL.
 const FULL_REFRESH: Duration = Duration::from_secs(2);
 
+/// How often dev servers started from a terminal are looked for (spec: "Every 2 seconds").
+const TERMINAL_SCAN: Duration = Duration::from_secs(2);
+
 /// Toasts kept in the snapshot.
 const MAX_NOTICES: usize = 50;
 
@@ -247,6 +250,8 @@ struct Core {
     dirty: bool,
     last_signature: String,
     last_full: Instant,
+    /// When dev servers started from a terminal were last looked for.
+    last_terminal_scan: Instant,
 }
 
 impl Core {
@@ -320,6 +325,7 @@ impl Core {
             dirty: true,
             last_signature: String::new(),
             last_full: Instant::now(),
+            last_terminal_scan: Instant::now(),
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -366,6 +372,10 @@ impl Core {
                 self.dirty = true;
             }
             self.forget_old_tasks();
+            if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
+                self.scan_terminals();
+                self.last_terminal_scan = Instant::now();
+            }
             self.publish_if_changed();
         }
     }
@@ -445,6 +455,9 @@ impl Core {
             Command::UseSuggestion(name) => self.use_suggestion(&name),
             Command::OpenTerminal(name) => self.open_project_terminal(&name),
             Command::WriteActivateScripts(name) => self.write_activate(&name),
+            Command::StopTerminalProcess { project, pid } => {
+                self.stop_terminal_process(&project, pid);
+            }
             Command::StartMailpit => self.start_mailpit(),
             Command::StopMailpit => self.stop_mailpit(),
             Command::RestartMailpit => self.restart_mailpit(),
@@ -470,6 +483,7 @@ impl Core {
                 }
                 self.rescan_heidisql();
                 self.rescan_shell();
+                self.scan_terminals();
             }
             Command::PowerSuspend => self.clock.suspend(),
             Command::PowerResume => {

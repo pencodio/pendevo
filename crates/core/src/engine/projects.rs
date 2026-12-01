@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{Core, Event, now_ms};
 use crate::api::{
     FolderInfo, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
-    SuggestionView,
+    SuggestionView, TerminalProcess,
 };
 use crate::catalog::compare_versions;
 use crate::catalog::install::installed_versions;
@@ -63,6 +63,10 @@ pub(super) struct ProjectEntry {
     pub delete_after_stop: bool,
     /// Shells opened with Open terminal here, by process ID.
     pub terminal_pids: Vec<u32>,
+    /// A dev server started from a terminal that serves the app port.
+    pub terminal_process: Option<TerminalProcess>,
+    /// A process from the project's terminal that listens on another port.
+    pub wrong_port: Option<Port>,
 }
 
 impl ProjectEntry {
@@ -86,6 +90,8 @@ impl ProjectEntry {
             has_htaccess: false,
             delete_after_stop: false,
             terminal_pids: Vec::new(),
+            terminal_process: None,
+            wrong_port: None,
         }
     }
 
@@ -204,7 +210,10 @@ impl ProjectEntry {
 
     /// A short text that changes when the project's state changes.
     pub fn signature(&self) -> String {
-        let mut text = format!("{:?}{:?}", self.phase, self.progress);
+        let mut text = format!(
+            "{:?}{:?}{:?}{:?}",
+            self.phase, self.progress, self.terminal_process, self.wrong_port
+        );
         for status in self.statuses() {
             text.push_str(&format!(
                 "{:?}{}{:?}",
@@ -237,6 +246,9 @@ impl ProjectEntry {
         }
         if kinds.contains(&StateKind::Stopping) {
             return ProjectStatus::Stopping;
+        }
+        if self.terminal_process.is_some() {
+            return ProjectStatus::InTerminal;
         }
         let not_set_up = matches!(self.project.runtime, Runtime::Js(_))
             && self.project.commands.processes.is_empty();
@@ -387,6 +399,14 @@ impl Core {
             return;
         };
         if self.projects[index].phase != Phase::Idle || self.projects[index].is_up() {
+            return;
+        }
+        if let Some(process) = &self.projects[index].terminal_process {
+            let text = format!(
+                "{name} is already running in a terminal ({} PID {}). Stop it with Stop… first.",
+                process.image, process.pid
+            );
+            self.notify(NoticeLevel::Warning, text);
             return;
         }
         let clock = self.clock();
@@ -745,8 +765,13 @@ impl Core {
             error: entry.error.clone(),
             progress: entry.progress.clone(),
             suggestion: entry.suggestion.clone(),
-            terminal_process: None,
-            warning: None,
+            terminal_process: entry.terminal_process.clone(),
+            warning: entry
+                .wrong_port
+                .map(|listening| crate::api::ProjectWarning::WrongPort {
+                    listening,
+                    expected: entry.project.backend_port(),
+                }),
             local_url,
             last_started_ms: entry.last_started_ms,
             busy: entry.phase != Phase::Idle,

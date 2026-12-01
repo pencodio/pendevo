@@ -40,6 +40,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_NOGPFAULTERRORBOX, SetErrorMode};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::JobObjects::{
     CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
@@ -52,9 +55,10 @@ use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
     InitializeProcThreadAttributeList, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -1015,6 +1019,25 @@ pub fn build_environment_block(variables: &[(OsString, OsString)]) -> Vec<u16> {
 /// Returns the ports, or the error of the IP Helper call.
 pub fn listening_tcp_ports() -> io::Result<std::collections::BTreeSet<u16>> {
     let mut ports = std::collections::BTreeSet::new();
+    for listener in tcp_listeners()? {
+        ports.insert(listener.port);
+    }
+    Ok(ports)
+}
+
+/// A listening TCP socket and the process that owns it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listener {
+    pub port: u16,
+    pub pid: u32,
+}
+
+/// Lists the listening TCP sockets with their owning process, for IPv4 and IPv6
+/// (`GetExtendedTcpTable` with `TCP_TABLE_OWNER_PID_LISTENER`). Only reads.
+///
+/// Returns the sockets, or the error of the IP Helper call.
+pub fn tcp_listeners() -> io::Result<Vec<Listener>> {
+    let mut listeners = Vec::new();
 
     let ipv4 = listener_table(AF_INET)?;
     let header = size_of::<u32>();
@@ -1030,7 +1053,10 @@ pub fn listening_tcp_ports() -> io::Result<std::collections::BTreeSet<u16>> {
         )
     };
     for row in rows {
-        ports.insert(port_from_network_order(row.dwLocalPort));
+        listeners.push(Listener {
+            port: port_from_network_order(row.dwLocalPort),
+            pid: row.dwOwningPid,
+        });
     }
 
     // A machine without IPv6 has no IPv6 table; that is not an error.
@@ -1046,10 +1072,104 @@ pub fn listening_tcp_ports() -> io::Result<std::collections::BTreeSet<u16>> {
             )
         };
         for row in rows {
-            ports.insert(port_from_network_order(row.dwLocalPort));
+            listeners.push(Listener {
+                port: port_from_network_order(row.dwLocalPort),
+                pid: row.dwOwningPid,
+            });
         }
     }
-    Ok(ports)
+    Ok(listeners)
+}
+
+/// One running process, from a process snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessEntry {
+    pub pid: u32,
+    /// The process that started it. The parent may have exited, and its PID may be reused.
+    pub parent: u32,
+    /// The program's file name, such as `node.exe`.
+    pub image: String,
+}
+
+/// Lists every running process with its parent (`CreateToolhelp32Snapshot`). Only reads.
+///
+/// Returns the processes, or the OS error.
+pub fn process_list() -> io::Result<Vec<ProcessEntry>> {
+    // SAFETY: valid flags; the process ID is ignored for TH32CS_SNAPPROCESS.
+    let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if raw == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let snapshot = OwnedHandle::from_raw(raw)?;
+    let mut list = Vec::new();
+    // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+    let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    entry.dwSize = size_of_u32::<PROCESSENTRY32W>();
+    // SAFETY: the snapshot handle is valid and `entry` is a writable PROCESSENTRY32W whose
+    // dwSize is set.
+    let mut more = unsafe { Process32FirstW(snapshot.raw(), &raw mut entry) } != 0;
+    while more {
+        let length = entry
+            .szExeFile
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(entry.szExeFile.len());
+        list.push(ProcessEntry {
+            pid: entry.th32ProcessID,
+            parent: entry.th32ParentProcessID,
+            image: String::from_utf16_lossy(&entry.szExeFile[..length]),
+        });
+        // SAFETY: as above.
+        more = unsafe { Process32NextW(snapshot.raw(), &raw mut entry) } != 0;
+    }
+    Ok(list)
+}
+
+/// Returns the full path of a process's program (`QueryFullProcessImageNameW`).
+///
+/// * `pid` - the process.
+///
+/// Returns the path, or the OS error (the process ended, or access is denied).
+pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    let mut buffer = vec![0u16; 1024];
+    let mut size = buffer.len() as u32;
+    // SAFETY: the handle is valid, the buffer holds `size` UTF-16 units and Windows updates
+    // `size` to the length written.
+    let ok = unsafe {
+        QueryFullProcessImageNameW(
+            process.raw(),
+            PROCESS_NAME_WIN32,
+            buffer.as_mut_ptr(),
+            &raw mut size,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    buffer.truncate(size as usize);
+    Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+/// Ends a process that is not in one of PenDevo's jobs (Stop… for a dev server started from
+/// a terminal, after the user confirmed).
+///
+/// * `pid` - the process.
+/// * `exit_code` - the exit code it reports.
+///
+/// Returns `Ok(())` once Windows accepted the request.
+pub fn terminate_process(pid: u32, exit_code: u32) -> io::Result<()> {
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    // SAFETY: the handle is valid and was opened with PROCESS_TERMINATE.
+    let ok = unsafe { TerminateProcess(process.raw(), exit_code) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Reads the table of listening TCP sockets of one address family.
@@ -1191,6 +1311,39 @@ mod tests {
             line.to_string_lossy(),
             r#""C:\Windows\System32\cmd.exe" /D /S /C "npm run dev -- -p 3000""#
         );
+    }
+
+    #[test]
+    fn the_socket_table_and_process_list_show_this_test() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let me = std::process::id();
+        let listeners = tcp_listeners().unwrap();
+        assert!(listeners.contains(&Listener { port, pid: me }));
+        let processes = process_list().unwrap();
+        let entry = processes.iter().find(|entry| entry.pid == me).unwrap();
+        assert!(entry.image.to_lowercase().ends_with(".exe"));
+        let path = process_image_path(me).unwrap();
+        assert!(path.is_file());
+    }
+
+    #[test]
+    fn terminate_process_ends_a_process_outside_any_job() {
+        let job = Job::new_lasting().unwrap();
+        let request = SpawnRequest {
+            program: PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+                .join("System32")
+                .join("cmd.exe"),
+            command_line: CommandLine::Raw(OsString::from("/D /C ping -n 30 127.0.0.1")),
+            working_dir: std::env::temp_dir(),
+            environment: std::env::vars_os().collect(),
+            output_log: Some(std::env::temp_dir().join("pendevo-terminate-test.log")),
+            job: &job,
+            window: Window::Hidden,
+        };
+        let child = spawn(&request).unwrap();
+        terminate_process(child.pid(), 7).unwrap();
+        assert_eq!(child.wait(Some(Duration::from_secs(5))).unwrap(), Some(7));
     }
 
     #[test]
