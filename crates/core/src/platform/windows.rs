@@ -67,11 +67,11 @@ use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    GetProcessTimes, INFINITE, InitializeProcThreadAttributeList, OpenProcess,
-    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW,
-    TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    GetProcessHandleCount, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList,
+    OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1507,6 +1507,25 @@ pub fn process_memory(pid: u32) -> io::Result<u64> {
         return Err(io::Error::last_os_error());
     }
     Ok(counters.WorkingSetSize as u64)
+}
+
+/// Returns how many handles a process holds now (Task Manager's "Handles" column). The soak
+/// test watches PenDevo's own count to find handle leaks.
+///
+/// * `pid` - the process.
+///
+/// Returns the handle count, or an error when the process is gone or not readable.
+pub fn handle_count(pid: u32) -> io::Result<u32> {
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    let mut count: u32 = 0;
+    // SAFETY: the handle is valid and `count` is a writable u32.
+    let ok = unsafe { GetProcessHandleCount(process.raw(), &raw mut count) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(count)
 }
 
 /// A change of the machine's power state.

@@ -232,7 +232,8 @@ impl ProjectRunner {
                     ipv6_optional: false,
                     ready_port: Some(php.backend_port),
                     start_timeout: SERVER_START_TIMEOUT,
-                    auto_restart: false,
+                    // A web server keeps no data, so it restarts after a crash like php-cgi.
+                    auto_restart: true,
                     graceful_stop: None,
                     terminal: None,
                 }
@@ -259,7 +260,8 @@ impl ProjectRunner {
                     ipv6_optional: false,
                     ready_port: Some(php.backend_port),
                     start_timeout: SERVER_START_TIMEOUT,
-                    auto_restart: false,
+                    // A web server keeps no data, so it restarts after a crash like php-cgi.
+                    auto_restart: true,
                     graceful_stop: None,
                     terminal: None,
                 }
