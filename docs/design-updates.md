@@ -1,0 +1,156 @@
+# Design changes after the last spec update
+
+The changes below came after the last update of the spec (`docs/pendevo-mvp-spec.md`). Where they differ from the spec, **follow this file**. The matching screens are in `design/screens/` (1.2, 1.2b, 1.7, 3.2, 3.3, 3.3b).
+
+## A. Duplicate a project with another version (1.2, 1.2b, 1.7)
+
+1. **The project's "···" menu** has a new item "Duplicate with another version…", after "Project settings…", with the hint "same folder". Each menu item is 25px tall. The menu is clamped to the window and opens upwards when the row is near the bottom (1.2b).
+2. **Dialog 1.7:**
+   - Source box (the original project).
+   - Name (default `<name>-<version>`, for example `shop-api-8416`).
+   - Domain.
+   - PHP (or Node) version select and Web server select.
+   - Read-only Folder with a "same folder" chip: the duplicate shares the source folder.
+3. **On start commands** of the duplicate are unticked by default, each with its reason. For example: `composer install` would overwrite the shared `vendor`.
+4. **Ports** are assigned anew (for example :8086 / :9106). Button "Create duplicate".
+
+## B. Component versions
+
+1. **Each folder in bin is a separate build.** A project pins the **build's id** (see D), not a version number. Several builds of one line (8.4.15, 8.4.16), and even two builds of the exact same version (two 8.4.15 folders), can be installed side by side and run at the same time.
+2. **Xdebug is stored per version line** (8.4, 8.3) and shared by every patch build of that line.
+3. **A newer build never upgrades a project by itself.** New builds only show in Install component. The user changes the version on the project page, or uses Duplicate to compare.
+4. **Catalog sources:**
+   - PHP: windows.php.net releases + archives.
+   - Node: `index.json` (with SHA-256).
+   - Nginx: nginx.org. MySQL: the MySQL archives.
+   - Apache Lounge: the current build only.
+   - GitHub Releases for Mailpit/Bun.
+
+## C. Components screen (3.2)
+
+1. **Only installed builds are listed.** The screen no longer has per-row Install buttons or "is available" rows.
+2. **Layout:**
+   - Component tabs on the left with counts. A tab with a broken build gets a red badge.
+   - Search box "Find a component or version, e.g. php 8.4 or 24.11".
+   - A table grouped by version line (PHP 8.5, PHP 8.4…), as in Install component. Columns: Version | Build | Used by | Size | actions.
+3. **The header** has only "Check for new versions" and "+ Install component".
+4. **Next to the search box:**
+   - Button "Open bin\<component>": opens Explorer; the name follows the selected tab.
+   - Button "Rescan".
+5. **Hint line under the search box:** copy an extracted build into `bin\<component>`, then press Rescan. Copy only the component's folder (for example `xampp\php`), not all of xampp.
+6. **Each row has:**
+   - The real folder name (mono, small, muted) under the version.
+   - A button that opens the folder.
+   - A Remove button that deletes that build's folder. It is disabled, with a tooltip naming the users, while a project, instance or the Web proxy uses it.
+   - Xdebug rows indented under their version row.
+7. **A "NEEDS ATTENTION · n" group** at the top of the list gathers broken builds (see E).
+
+## D. No Add from folder: the bin folder instead
+
+1. **The Add from folder screen** (old 3.5) and its button are removed. The user copies an extracted build into `<data>\bin\<component>\` by hand.
+2. **Folder names stay as downloaded**, for example:
+   - `bin\php\php-8.5.12-nts-Win32-vs17-x64`
+   - `bin\node\node-v24.11.1-win-x64`
+   - `bin\mysql\mysql-8.4.7-winx64`
+
+   Install component extracts to these same names. The app never renames or deletes a user's folder by itself.
+3. **Each build has a `pendevo.json` file** in its folder:
+   - Contents: `id` (random, written once on first recognition), component, version, build (nts/ts), arch (x64/x86), toolset (vs17/vc15/VC11), source (install/hand), version_source (run/pe/name), checksum (if any), added_at.
+   - The manifest is the source of truth. The folder name is only a guess when there is no manifest.
+   - The app keeps `id → path` in its data. When the user renames a folder, the next scan finds it again by id and projects keep working.
+4. **Projects pin the build's id.** When that build is missing or broken, the project row says "PHP 8.4.15 missing" with Install or Reinstall, and it cannot Start.
+5. **Two builds of the same version are two builds, never merged:**
+   - Components screen: both sit in the same version group (for example PHP 8.4), each row with its own folder name, Used by and Remove.
+   - Version selects (project page, New project, Duplicate project): when two builds share a version, the folder name is added, for example `8.4.15 · php84-custom-pecl`. Otherwise just `8.4.15`.
+   - php-cgi pools are split by **build id**, not by version. Two 8.4.15 builds run two pools on separate ports and can run at the same time.
+   - Xdebug is still stored per line (8.4) and shared.
+
+## E. Scanning the bin folder
+
+The scan runs when the app starts, when the Components screen opens and on Rescan.
+
+- **With a manifest:** only the manifest is read; no exe is run. The main exe must still exist.
+- **No manifest but a main exe** (php-cgi.exe, node.exe, mysqld.exe, nginx.exe, httpd.exe, redis-server.exe, bun.exe, mailpit.exe, composer.phar): the version is recognised as in F. When it is recognised, the manifest is written with `source: "hand"` and an "added by hand" chip shows; the user does not have to press anything.
+- **An exe that cannot run:**
+  - A missing DLL is turned into the runtime to install: msvcr90 → Visual C++ 2008; msvcr110 → 2012; msvcr120 → 2013; vcruntime140 → 2015–2022, with x86 or x64.
+  - Shows "Can't run: needs VC++ 2012 x86 · Get it". The link opens Microsoft's download page. PenDevo never installs runtimes itself.
+- **No main exe:** shows "Not recognised" with only an open-folder button.
+- **Two folders with the same id** (a folder that already had a manifest was copied): the folder at the recorded path keeps the id. The other one gets a new id and `source: "hand"`, and its manifest is rewritten.
+- **Same version is not an error:** both show normally (see D.5).
+- **Leftover `.tmp-*` folders** from an interrupted install are cleaned up on start.
+- **Recognition runs again** only on Rescan and only for folders that changed (different mtime, or the main exe changed size).
+
+## F. Recognising the version of a folder without a manifest
+
+The app tries three ways in order and moves to the next when one gives no answer.
+
+**a. Run the version command**
+- Runs hidden, limited to 5 seconds, inside a Job Object so a hang can be killed. The working folder is a temporary folder.
+- Reads both stdout and stderr.
+
+| Component | Command | How the output is read |
+|---|---|---|
+| PHP | `php -n -v` | Version, NTS/TS, toolset (Visual C++ 2022 → vs17), x64/x86 |
+| Apache | `httpd -v` | The line `Apache/<ver> (Win64\|Win32)` |
+| Nginx | `nginx -v` | Written to stderr: `nginx/<ver>` |
+| MySQL | `mysqld --version` | `Ver <ver>` and `Win64`. When the text has `MariaDB`: "Not recognised: MariaDB isn't supported yet" |
+| Redis | `redis-server --version` | `v=<ver>` and `bits=64\|32` |
+| Node.js | `node -v`, `node -p process.arch` | |
+| Bun | `bun --version` | |
+| Mailpit | `mailpit version` | |
+| Composer | `<php> composer.phar --version` | `<php>` is any registered PHP build. Without one, go to c |
+
+**b. Read the files without running them**
+- The architecture comes from the Machine field of the PE header: `0x8664` is x64, `0x14c` is x86. This field is always read to cross-check the command's result.
+- The version comes from VERSIONINFO (FileVersion/ProductVersion) of: `php8.dll`/`php8ts.dll` (or `php7*.dll`, `php5*.dll`), `httpd.exe`, `node.exe`, `php_xdebug.dll`. The `pelite` crate can be used.
+- Used when the exe cannot run (for example a missing VC++ runtime). The right version still shows, with the "Can't run" state.
+
+**c. Guess from the folder or file name**
+- A regex per component, for example:
+  - `php-(\d+\.\d+\.\d+)-(nts|ts)?-?Win32-(vc\d+|vs\d+)-(x64|x86)`
+  - `node-v(\d+\.\d+\.\d+)-win-(x64|x86)`
+  - `mysql-(\d+\.\d+\.\d+)-winx64`
+  - `nginx-(\d+\.\d+\.\d+)`
+  - `php_xdebug-(\d+\.\d+\.\d+)-(\d+\.\d+)-`
+- For Composer: look for the literal `VERSION` constant in `composer.phar`.
+- A name-based result is used only when a and b both fail. Then `"version_source": "name"` is written to the manifest.
+
+**Handling the result**
+- **All three fail:** shows a "Version unknown" row with an open-folder button. No version can be typed by hand and no project can pin this build.
+- **a gives a different version than the folder name:** trust a. Show a small note "Folder name says <x>"; the folder is not renamed.
+
+## G. Install component (3.3, 3.3b)
+
+1. **Dialog:**
+   - Component tabs on the left.
+   - A version search box and a "Show older versions" switch. When on, it lists the archive builds too.
+   - The list is grouped by version line. Installed builds show an "Installed" chip and cannot be selected.
+2. **Versions already in bin** (hand-copied ones too) show "Installed" and cannot be selected, since a new download would clash with the folder name. For a second build of the same version, the user copies the folder by hand.
+3. **The dialog footer** shows the full target path, for example "Goes to bin\php\php-8.5.12-nts-Win32-vs17-x64; no project changes."
+4. **Install order:**
+   1. Download and check the checksum.
+   2. Extract into `.tmp-*`.
+   3. Test-run the exe.
+   4. Write the manifest (with a new id).
+   5. Rename the temporary folder to the real name.
+5. **Checksums** (replacing the spec's "SHA-256 only" rule):
+   - SHA-256 when the source publishes it.
+   - PHP archives only have `sha1sum.txt`: check SHA-1 and show an amber "Checksum" box explaining it. Then run `php -n -v` to confirm the version.
+6. **Architecture exceptions** (replacing the "x64 only" rule):
+   - PHP 5.5 and 5.6: x86 by default, noted "recommended for 5.x". The x64 build is still listed, marked "experimental x64 build".
+   - PHP 5.4 and older: x86 only.
+7. **Very old builds** (PHP < 7.4, Node < 16) show an amber "Old build: check before you install" box (3.3b):
+   - The VC++ runtime needed, whether this machine has it, and an "Open Microsoft download page" button.
+   - "Only SHA-1 is published" when the source has only SHA-1.
+   - Known limits: x86 uses 32-bit integers, no files over 2 GB, no more security fixes. For Node 10: no corepack, so pnpm/yarn must be installed globally.
+8. **An "Install the CA bundle too" option** (on by default) so cURL and HTTPS work in PHP.
+
+## H. Old Node and the DNS preload file
+
+The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before wrapping it. Node 10 has it only from 10.6, and still experimental there. Always load the preload with `--require`, never `--import`.
+
+## I. Domain field and the domain suffix
+
+1. **One suffix for the whole app.** The domain suffix is set only in Settings › Web proxy. Changing it moves every project to the new suffix (the "Change the domain suffix" dialog). There is no per-project suffix.
+2. **The Domain field takes only the name**, in New project, Duplicate and the project's General tab. The suffix (`.localhost` or the one set in Settings) is shown beside the field as fixed text and cannot be edited there. A typed suffix is not added twice.
+3. **Next.js hot reload on another suffix.** Next.js serves its dev files (`/_next/…`, `/__nextjs…`) only to pages on `localhost` or `*.localhost`. For Node projects whose names use another suffix, the proxy route has an extra `location` for those paths that sends the `.localhost` twin as the `Origin` when the page was opened on one of the project's own names (`http://shop.test` → `http://shop.localhost`). Other origins pass unchanged, so Next.js still blocks other websites. No project file (`next.config`) is changed.

@@ -44,4 +44,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 1.7, 3.2, 3.3 and 3.3b changed after the spec was last updated: read `docs/design-updates-vi.md` for them. Add from folder (old 3.5) was removed.
+Screens 1.7, 3.2, 3.3 and 3.3b changed after the spec was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
