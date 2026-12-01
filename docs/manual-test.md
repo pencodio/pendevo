@@ -137,7 +137,9 @@ listed at the end.
 - [ ] G6. Shortcuts: Ctrl+N, Ctrl+F, Ctrl+L, Ctrl+S, Esc.
 - [ ] G7. Toasts: success and info fade, errors stay; a new error while the window is in the
       background flashes the taskbar button.
-- [ ] G8. Starting a second `pendevo.exe` brings the first window to front instead.
+- [ ] G8. Starting `pendevo.exe` again (also while minimised) brings the first window to front.
+      A copy in another folder shows a message naming the running folder; OK shows it, and
+      the copy starts nothing.
 - [ ] G9. "Restart projects that were running when the app closed" works.
 
 ## H. Close, crash and sleep

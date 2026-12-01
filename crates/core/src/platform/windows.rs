@@ -72,9 +72,10 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DEVICE_NOTIFY_CALLBACK, EnumWindows, FLASHW_ALL,
-    FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SW_RESTORE,
-    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetWindowThreadProcessId, IDOK, IsIconic,
+    IsWindowVisible, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow,
 };
 use windows_sys::core::BOOL;
 
@@ -1305,6 +1306,29 @@ pub fn named_mutex(name: &str) -> io::Result<(NamedMutex, bool)> {
     let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
     let handle = OwnedHandle::from_raw(raw)?;
     Ok((NamedMutex { _handle: handle }, !already_exists))
+}
+
+/// Shows a Windows message box before the app window exists.
+///
+/// * `title` - the box title.
+/// * `text` - the message.
+/// * `with_cancel` - show OK and Cancel; otherwise only OK.
+///
+/// Returns `true` when the user pressed OK.
+pub fn ask_ok_cancel(title: &str, text: &str, with_cancel: bool) -> bool {
+    let title = to_wide_null(OsStr::new(title));
+    let text = to_wide_null(OsStr::new(text));
+    let buttons = if with_cancel { MB_OKCANCEL } else { MB_OK };
+    // SAFETY: both strings are NUL-terminated UTF-16 that live for the call; no owner window.
+    let answer = unsafe {
+        MessageBoxW(
+            std::ptr::null_mut(),
+            text.as_ptr(),
+            title.as_ptr(),
+            buttons | MB_ICONINFORMATION | MB_SETFOREGROUND,
+        )
+    };
+    answer == IDOK
 }
 
 /// What the window search collects.

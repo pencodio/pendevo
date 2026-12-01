@@ -375,6 +375,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | ✅ |
 | 7.8e2 | Fill the empty snapshot fields: framework, RAM of each process tree, Mailpit message count | ✅ |
 | 7.8e3 | The Web proxy also listens on [::1], so tools that try it first (Node 18) reach `*.localhost` | ✅ |
+| 7.8g | One PenDevo per Windows session, whatever its folder; a copy in another folder names the running one | ✅ |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
@@ -406,6 +407,10 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8g notes:
+  - The spec asks for one running PenDevo; the lock was per data folder, so a copy in another folder ran beside the first and lost port 80. The mutex is now `Local\PenDevo` for the whole session.
+  - The running copy writes its PID and root folder to `%TEMP%\pendevo-instance.txt`. A second start from the same folder brings that window to the front (restored when minimised); from another folder a Windows message box names the running folder, and OK shows it. The second copy then ends without starting anything.
+  - The design preview and the tests never take the lock.
 - 7.8e3 notes:
   - Measured on this machine: Windows answers `::1, 127.0.0.1` for `*.localhost`. Node 18 tries only `::1` and fails with `ECONNREFUSED ::1` against a server on 127.0.0.1; Node 20+ (`autoSelectFamily`) and PHP's curl (`*.localhost` is loopback since curl 7.85) work. No hosts entry is needed.
   - The proxy adds `listen [::1]:<port>` to its default server and every route when [::1] is free at start. Binding port 80 on [::1] needs no admin rights.

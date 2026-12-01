@@ -49,12 +49,13 @@ fn main() -> eframe::Result {
     if let Err(error) = pendevo_core::applog::init(&paths) {
         eprintln!("PenDevo cannot open its log: {error}");
     }
-    // One PenDevo per data folder: a second start shows the first window and ends. When the
-    // lock cannot be created at all, PenDevo still runs.
+    // One PenDevo per Windows session: a second start shows the running one (or asks, when
+    // it runs from another folder) and ends. When the lock cannot be created at all,
+    // PenDevo still runs.
     let instance_lock = match pendevo_core::single_instance::claim(&paths) {
-        Ok(Some(lock)) => Some(lock),
-        Ok(None) => {
-            pendevo_core::single_instance::show_first(&paths);
+        Ok(pendevo_core::single_instance::Claim::First(lock)) => Some(lock),
+        Ok(pendevo_core::single_instance::Claim::Taken(running)) => {
+            pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
             return Ok(());
         }
         Err(error) => {
