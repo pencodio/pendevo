@@ -102,7 +102,7 @@ pub struct ProjectRunner {
     services: Vec<ProjectService>,
     /// Log files the log watcher rotates while the project runs.
     watched: Vec<(PathBuf, WatchKind)>,
-    /// The domain suffix without its dot (Settings → Domains), for the Node DNS preload.
+    /// The domain suffix without its dot (Settings → Web proxy), for the Node DNS preload.
     domain_suffix: String,
 }
 

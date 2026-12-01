@@ -15,7 +15,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
 | 8 | Crash safety and orphan recovery | ✅ Done |
 | 9 | Release hardening | ⏳ In progress |
-| 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | ⏳ In progress |
+| 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | ✅ Done (see the summary; Windows 10 and antivirus checks left) |
 
 ## Milestone 1: workspace and Windows process primitives
 
@@ -659,7 +659,22 @@ Decisions (owner, 2026-12-01):
 | 10.1 | Settings: domain suffix with validation; renaming project domains and aliases; the proxy answers both `<name>.<suffix>` and `<name>.localhost` | ✅ `domains.rs` (normalize, refuse HSTS-preloaded, real and special TLDs); `proxy.domain_suffix`; changing it moves every project's domain and aliases, Adminer follows; each route also answers the `.localhost` twin. The confirmation list is drawn in 10.5 |
 | 10.2 | DNS server in the core on 127.0.0.1:53 (UDP and TCP): A → 127.0.0.1 for the suffix, nothing else; unit tests with DNS packets | ✅ `dns.rs`: A → 127.0.0.1 for `<name>.<suffix>`, empty answer for other types, REFUSED for other names; UDP and TCP threads in the core; runs only while the suffix is not `.localhost`, follows suffix changes; `Snapshot.dns` shows its state. Checked with Windows' nslookup on 127.0.0.1:53 |
 | 10.3 | NRPT rule: read its state from the registry; Set up and Remove through an elevated `reg.exe` | ✅ `nrpt.rs` writes `<data>\etc\dns\pendevo-dns-rule.reg` (the values `Add-DnsClientNrptRule` writes, fixed key name); Set up / Remove run one elevated `cmd.exe /d /s /c "reg.exe … && sc.exe control Dnscache paramchange"` (one UAC prompt; `paramchange` makes Windows read the rule at once and needs admin too); the rule state is read from HKLM without elevation, again on window focus; `Snapshot.dns` carries the state and both commands. Not yet run for real (10.6) |
-| 10.4 | The Node DNS preload and the log Hints know the suffix | ✅ `PENDEVO_DNS_SUFFIXES` (`localhost,test`) is set next to the preload; the preload answers those suffixes (checked with Node 24: callback and promise lookups give 127.0.0.1, other names go to Node); Hints recognise the custom suffix, map the `.localhost` twins and point at Settings › Domains |
+| 10.4 | The Node DNS preload and the log Hints know the suffix | ✅ `PENDEVO_DNS_SUFFIXES` (`localhost,test`) is set next to the preload; the preload answers those suffixes (checked with Node 24: callback and promise lookups give 127.0.0.1, other names go to Node); Hints recognise the custom suffix, map the `.localhost` twins and point at Settings › Web proxy |
 | 10.5 | UI: Settings (suffix, rule state, Set up / Remove, the command), New project and the Domain fields; snapshots | ✅ Settings › Web proxy: the suffix is a text field; Save with a new suffix opens "Change the domain suffix" listing every renamed domain and alias; while a custom suffix is saved the card shows the DNS server and Windows rule state, Set up / Remove and the command with Copy (for Command Prompt as administrator). New project's Domain field, aliases and note use the suffix; Services shows `*.<suffix>`. New snapshots `dns` and `suffix`; `4.1` and `orphans` updated (the suffix box is editable now) |
 | 10.6 | Real test: Windows resolves `<name>.test` through the rule (one UAC prompt by the owner); the server-side matrix again | ✅ `real_dns_rule`: with PenDevo's DNS server on 127.0.0.1:53, one UAC prompt set up the rule and Windows resolved `pendevo-check.test` and `api.shop.test` to 127.0.0.1 at once (2 ms). Set up and the test skip the prompt when the rule is already right, and the rule is kept. The server-side `*.localhost` matrix passes again |
-| 10.7 | Spec, README and milestone summary | |
+| 10.7 | Spec, README and milestone summary | ✅ Spec: "Custom domain suffix" under the proxy, Settings and New project texts, the rule 10 exception, Out of scope / After the MVP updated. README: "Custom domain suffix (`.test`)" |
+
+### Milestone 10 summary
+
+Built:
+- Domain suffix in Settings › Web proxy (`.localhost` by default). Unsafe suffixes are refused (HSTS-preloaded, real TLDs, `.local` and other special ones). Changing it asks for confirmation with the list of renamed domains and aliases; routes keep answering the `.localhost` twins, Adminer follows.
+- DNS server inside the core on 127.0.0.1:53 (UDP and TCP), only while a custom suffix is set: A → 127.0.0.1 for `<name>.<suffix>`, REFUSED for everything else.
+- NRPT rule: state read from HKLM without admin rights; Set up / Remove start one elevated `cmd.exe` (`reg.exe import` or `reg.exe delete`, then `sc.exe control Dnscache paramchange`) through a single UAC prompt, and only when the rule has to change. The command is shown with Copy for running by hand.
+- Node DNS preload and log Hints know the suffix; New project and Services use it.
+- Tests: unit tests for suffixes, renames, DNS packets, the `.reg` file and rule states; snapshots `dns` and `suffix`; real tests `nslookup_gets_127_0_0_1_on_port_53` and `real_dns_rule` (Windows 11 resolved `.test` at once after one prompt); the server-side `*.localhost` matrix still passes.
+
+Left:
+- Windows 10 and Windows Home: check that the NRPT rule works there.
+- Port 53 taken by something else (Docker, WSL, ICS on 0.0.0.0:53 was fine here): only the error is shown; no other port is possible because NRPT rules use port 53.
+- Antivirus check of the elevated command (Defender, VirusTotal) before a release, with the release build (owner).
+- The server-side matrix with `.test` names (PHP curl, file_get_contents, curl.exe) while the rule is set up; Node is covered by the preload.

@@ -92,6 +92,34 @@ On this Windows 11 build the Windows resolver itself answers `shop-api.localhost
 `127.0.0.1`, so every client works even without the preload. Older Windows builds may not; there
 the preload covers Node, and the Hint and Copy internal URL cover the rest.
 
+## Custom domain suffix (`.test`)
+
+Projects use `<name>.localhost` by default, which every browser resolves on its own. To use
+another suffix such as `.test`:
+
+1. Settings › Web proxy › Domain suffix: type `.test` and Save. PenDevo lists the project
+   domains and aliases it renames (`shop.localhost` → `shop.test`); the `.localhost` names keep
+   working through the proxy.
+2. Press **Set up** in the DNS part of the same card and answer **Yes** in the Windows prompt.
+   This happens once: the rule stays after restarts, and PenDevo does not ask again while it is
+   right.
+
+What Set up does: PenDevo runs a small DNS server on `127.0.0.1:53` that answers only
+`<name>.test` (with `127.0.0.1`) and refuses every other name. Set up adds one Windows NRPT rule
+that sends only `.test` lookups to it, with this command (also shown in Settings, to run by hand
+in Command Prompt opened as administrator):
+
+```
+reg.exe import "<data>\etc\dns\pendevo-dns-rule.reg" && sc.exe control Dnscache paramchange
+```
+
+PenDevo itself never runs as administrator. **Remove** deletes the rule the same way. Suffixes that
+browsers open only over HTTPS (`.dev`, `.app`, …), real domains (`.com`, …) and `.local` are
+refused. While PenDevo is closed, `.test` names do not resolve; nothing else is affected.
+
+Checked on Windows 11 Pro (build 26300): with the rule set up, Windows resolved `<name>.test` to
+127.0.0.1 at once (`crates/core/tests/real_dns_rule.rs`).
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):

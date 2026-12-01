@@ -75,7 +75,7 @@ pub fn reg_file(suffix: &str) -> Vec<u8> {
     let text = format!(
         "Windows Registry Editor Version 5.00\r\n\r\n\
          ; PenDevo: send {namespace} lookups to PenDevo's DNS server on {SERVER}.\r\n\
-         ; Remove it in PenDevo (Settings > Domains) or with:\r\n\
+         ; Remove it in PenDevo (Settings > Web proxy) or with:\r\n\
          ; reg.exe delete \"HKLM\\{RULE_KEY}\" /f\r\n\r\n\
          [HKEY_LOCAL_MACHINE\\{RULE_KEY}]\r\n\
          \"Version\"=dword:00000002\r\n\

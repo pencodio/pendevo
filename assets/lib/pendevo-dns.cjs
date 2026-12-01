@@ -1,6 +1,6 @@
 // Written by PenDevo. Loaded with --require in NODE_OPTIONS for every Node process of a
 // project, so server-side code resolves *.localhost (and the custom suffix from Settings >
-// Domains, passed in PENDEVO_DNS_SUFFIXES) to 127.0.0.1 without the hosts file (spec:
+// Web proxy, passed in PENDEVO_DNS_SUFFIXES) to 127.0.0.1 without the hosts file (spec:
 // "Server-side calls to *.localhost"). Every other name goes to Node's own lookup.
 'use strict';
 

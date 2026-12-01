@@ -60,7 +60,7 @@ pub struct Snapshot {
     pub orphans: Option<Vec<Leftover>>,
 }
 
-/// The state of PenDevo's DNS server (Settings → Domains).
+/// The state of PenDevo's DNS server (Settings → Web proxy).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DnsView {
     /// It answers on 127.0.0.1:53. Always false while the suffix is `.localhost`.
