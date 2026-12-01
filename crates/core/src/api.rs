@@ -461,16 +461,21 @@ pub struct Components {
     /// When the version lists were last checked, Unix seconds.
     pub checked_at: Option<u64>,
     pub refreshing: bool,
+    /// `<data>\bin`, shown in the header and opened by Open folder.
+    pub bin: PathBuf,
+    /// A scan of `bin` runs (Rescan).
+    pub scanning: bool,
 }
 
 impl Components {
-    /// Returns the installed versions of one component, newest first.
+    /// Returns the installed versions of one component that projects can use, each once,
+    /// newest first.
     ///
     /// * `kind` - the component.
     pub fn installed_versions(&self, kind: ComponentKind) -> Vec<String> {
-        let mut list = Vec::new();
-        for component in &self.installed {
-            if component.kind == kind {
+        let mut list: Vec<String> = Vec::new();
+        for component in self.usable_builds(kind) {
+            if !list.contains(&component.version) {
                 list.push(component.version.clone());
             }
         }
@@ -478,14 +483,61 @@ impl Components {
         list
     }
 
-    /// Returns whether a version is installed.
+    /// Returns the builds of one component that projects can use, newest version first.
     ///
     /// * `kind` - the component.
-    /// * `version` - the exact version.
-    pub fn is_installed(&self, kind: ComponentKind, version: &str) -> bool {
-        self.installed
+    pub fn usable_builds(&self, kind: ComponentKind) -> Vec<&InstalledComponent> {
+        let mut list: Vec<&InstalledComponent> = Vec::new();
+        for component in &self.installed {
+            if component.kind == kind && component.is_usable() {
+                list.push(component);
+            }
+        }
+        list.sort_by(|first, second| {
+            crate::catalog::compare_versions(&second.version, &first.version)
+                .then_with(|| first.folder_name.cmp(&second.folder_name))
+        });
+        list
+    }
+
+    /// Finds the build a project or instance pins.
+    ///
+    /// * `kind` - the component.
+    /// * `pin` - a build id, or a version from an older project.
+    pub fn build(&self, kind: ComponentKind, pin: &str) -> Option<&InstalledComponent> {
+        let by_id = self
+            .installed
             .iter()
-            .any(|component| component.kind == kind && component.version == version)
+            .find(|component| component.kind == kind && component.id.as_deref() == Some(pin));
+        if by_id.is_some() {
+            return by_id;
+        }
+        self.usable_builds(kind)
+            .into_iter()
+            .find(|component| component.version == pin)
+    }
+
+    /// Returns whether the build a pin names is there and usable.
+    ///
+    /// * `kind` - the component.
+    /// * `pin` - a build id, or a version.
+    pub fn is_installed(&self, kind: ComponentKind, pin: &str) -> bool {
+        match self.build(kind, pin) {
+            Some(component) => component.is_usable(),
+            None => false,
+        }
+    }
+
+    /// Returns the version to show for a pin: the build's version, or the pin itself when
+    /// the build is missing.
+    ///
+    /// * `kind` - the component.
+    /// * `pin` - a build id, or a version.
+    pub fn version_of(&self, kind: ComponentKind, pin: &str) -> String {
+        match self.build(kind, pin) {
+            Some(component) => component.version.clone(),
+            None => pin.to_owned(),
+        }
     }
 
     /// Returns the releases of one component, newest first.
@@ -505,16 +557,47 @@ impl Components {
     }
 }
 
-/// One installed version of a component.
+/// One build folder in `<data>\bin\<component>` (design updates B and E).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledComponent {
     pub kind: ComponentKind,
+    /// The build id projects pin; `None` for a folder that cannot be used (Needs attention).
+    pub id: Option<String>,
+    /// The folder name, shown in mono under the version.
+    pub folder_name: String,
+    /// The full folder path.
+    pub folder: PathBuf,
+    /// The version found, or empty when unknown.
     pub version: String,
+    /// The Build column: "NTS x64", "x64", or empty.
+    pub build: String,
+    /// Copied into `bin` by the user rather than installed ("added by hand").
+    pub added_by_hand: bool,
+    /// Whether it can be used, and why not.
+    pub health: crate::builds::detect::Health,
+    /// The version the folder name says, when it differs ("Folder name says 8.4.14").
+    pub folder_name_says: Option<String>,
+    /// The Xdebug version found for this PHP build, if any.
+    pub xdebug: Option<String>,
     pub size_bytes: u64,
-    /// Projects that use this version.
+    /// Projects that use this build.
     pub used_by_projects: Vec<String>,
-    /// Instances that use this version.
+    /// Instances that use this build.
     pub used_by_instances: Vec<String>,
+    /// The Web proxy runs on this Nginx build.
+    pub used_by_proxy: bool,
+}
+
+impl InstalledComponent {
+    /// Returns whether projects can use the build: recognised and runs.
+    pub fn is_usable(&self) -> bool {
+        self.id.is_some() && self.health == crate::builds::detect::Health::Ready
+    }
+
+    /// Returns whether anything uses the build, so Remove is greyed out.
+    pub fn is_used(&self) -> bool {
+        !self.used_by_projects.is_empty() || !self.used_by_instances.is_empty() || self.used_by_proxy
+    }
 }
 
 /// Work with progress: a download, an import, a backup or a new project.
@@ -807,10 +890,14 @@ pub enum Command {
         version: String,
     },
     CancelTask(u64),
+    /// Delete a build folder, unless a project, an instance or the Web proxy uses it.
     RemoveComponent {
         kind: ComponentKind,
-        version: String,
+        /// The folder name in `<data>\bin\<component>`.
+        folder: String,
     },
+    /// Scan `bin` again, also running the folders that could not be used before.
+    RescanComponents,
     RefreshCatalog,
 
     SaveSettings(Box<Settings>),

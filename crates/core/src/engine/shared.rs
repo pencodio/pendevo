@@ -32,6 +32,17 @@ pub(super) struct ProxyEntry {
 }
 
 impl ProxyEntry {
+    /// Returns the Nginx pin (build id or version) the proxy runs on, while it runs.
+    pub fn running_nginx(&self) -> Option<&str> {
+        let (pin, _) = self.built_for.as_ref()?;
+        let server = self.server.as_ref()?;
+        if process_state(&server.status().state).is_up() {
+            Some(pin.as_str())
+        } else {
+            None
+        }
+    }
+
     /// Creates the entry of a proxy that was never started.
     pub fn new() -> ProxyEntry {
         ProxyEntry {

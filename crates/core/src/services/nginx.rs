@@ -34,7 +34,7 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     let conf_dir = installed.web_server_dir.join("conf");
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", input.project.name.to_string());
-    values.insert("nginx_version", input.runtime.web_server.version.clone());
+    values.insert("nginx_version", installed.web_server_version.clone());
     values.insert("override_path", slashed(&input.folders.nginx_override()));
     values.insert("pid_file", slashed(&input.folders.run.join("nginx.pid")));
     values.insert("error_log", slashed(&input.folders.logs.join("error.log")));
@@ -59,7 +59,7 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     );
     render(
         "nginx.conf",
-        template_for(&input.runtime.web_server.version),
+        template_for(&installed.web_server_version),
         &values,
     )
 }
@@ -97,6 +97,7 @@ mod tests {
         let effective = EffectivePhp::resolve(&PhpSettings::default(), project).unwrap();
         let mut installed = fixture_installed(&runtime.php);
         installed.web_server_dir = paths.bin().join("nginx").join(&runtime.web_server.version);
+        installed.web_server_version = runtime.web_server.version.clone();
         nginx_conf(&NginxInput {
             project,
             runtime,

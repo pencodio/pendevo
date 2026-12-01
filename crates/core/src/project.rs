@@ -450,6 +450,56 @@ impl Project {
         list
     }
 
+    /// Returns a copy of the project whose pins are the versions of the builds they name,
+    /// for text shown to the user ("php-cgi 8.4.15" rather than the build id).
+    ///
+    /// * `bin` - `<data>\\bin`.
+    pub fn with_versions(&self, bin: &std::path::Path) -> Project {
+        let mut copy = self.clone();
+        copy.repin(&mut |kind, pin| Some(crate::builds::version_of_pin(bin, kind, pin)));
+        copy
+    }
+
+    /// Rewrites the component pins of the project, for example from an old version pin
+    /// ("8.4.15") to the id of the build it resolves to.
+    ///
+    /// * `new_pin` - given a component and its current pin, returns the new pin, or `None`
+    ///   to keep it.
+    ///
+    /// Returns whether any pin changed.
+    pub fn repin(&mut self, new_pin: &mut dyn FnMut(ComponentKind, &str) -> Option<String>) -> bool {
+        let mut changed = false;
+        let mut apply = |kind: ComponentKind, pin: &mut String| {
+            if let Some(new) = new_pin(kind, pin)
+                && new != *pin
+            {
+                *pin = new;
+                changed = true;
+            }
+        };
+        match &mut self.runtime {
+            Runtime::Php(php) => {
+                apply(ComponentKind::Php, &mut php.php);
+                let kind = match php.web_server.kind {
+                    WebServerKind::Apache => ComponentKind::Apache,
+                    WebServerKind::Nginx => ComponentKind::Nginx,
+                };
+                apply(kind, &mut php.web_server.version);
+                if let Some(node) = &mut php.node {
+                    apply(ComponentKind::Node, node);
+                }
+            }
+            Runtime::Js(js) => {
+                let kind = match js.engine {
+                    JsEngine::Node => ComponentKind::Node,
+                    JsEngine::Bun => ComponentKind::Bun,
+                };
+                apply(kind, &mut js.version);
+            }
+        }
+        changed
+    }
+
     /// Checks the project on its own: name, domain, aliases and ports.
     ///
     /// Returns a message for the user for the first problem found.

@@ -12,6 +12,9 @@ pub mod proxy;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::builds::{newest_build, version_of_pin};
+use crate::catalog::ComponentKind;
+use crate::catalog::install::component_dir;
 use crate::paths::Paths;
 use crate::project::{Project, ProjectId, Runtime};
 use crate::settings::{PhpSettings, Settings, WebServerKind};
@@ -256,16 +259,20 @@ impl ProjectFolders {
 /// that exist").
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Installed {
-    /// `bin\php\<version>`.
+    /// The PHP build folder.
     pub php_dir: PathBuf,
+    /// The version of that PHP build ("8.4.15"); the project pins the build id.
+    pub php_version: String,
     /// Extension names found as `ext\php_<name>.dll`.
     pub php_extensions: Vec<String>,
     /// The CA bundle file, when installed.
     pub ca_bundle: Option<PathBuf>,
     /// The Xdebug DLL for this PHP build, when downloaded.
     pub xdebug_dll: Option<PathBuf>,
-    /// `bin\apache\<version>` or `bin\nginx\<version>`.
+    /// The Apache or Nginx build folder.
     pub web_server_dir: PathBuf,
+    /// The version of that web server build.
+    pub web_server_version: String,
     /// Module names found as `modules\mod_<name>.so` (Apache only).
     pub apache_modules: Vec<String>,
     /// Whether `bin\rotatelogs.exe` exists (Apache only).
@@ -286,15 +293,19 @@ impl Installed {
             });
         };
         let bin = paths.bin();
-        let php_dir = bin.join("php").join(&php.php);
-        let folder = match php.web_server.kind {
-            WebServerKind::Apache => "apache",
-            WebServerKind::Nginx => "nginx",
+        let php_dir = component_dir(&bin, ComponentKind::Php, &php.php);
+        let web_server_kind = match php.web_server.kind {
+            WebServerKind::Apache => ComponentKind::Apache,
+            WebServerKind::Nginx => ComponentKind::Nginx,
         };
-        let web_server_dir = bin.join(folder).join(&php.web_server.version);
+        let web_server_dir = component_dir(&bin, web_server_kind, &php.web_server.version);
+        let ca_bundle = newest_build(&bin, ComponentKind::CaBundle)
+            .map(|build| build.folder.join("cacert.pem"));
         Ok(Installed {
             php_extensions: names_in(&php_dir.join("ext"), "php_", ".dll"),
-            ca_bundle: newest_ca_bundle(&bin.join("cacert")),
+            php_version: version_of_pin(&bin, ComponentKind::Php, &php.php),
+            web_server_version: version_of_pin(&bin, web_server_kind, &php.web_server.version),
+            ca_bundle,
             xdebug_dll: crate::catalog::xdebug::installed_dll(&php_dir),
             apache_modules: names_in(&web_server_dir.join("modules"), "mod_", ".so"),
             has_rotatelogs: web_server_dir.join("bin").join("rotatelogs.exe").is_file(),
@@ -324,21 +335,6 @@ fn names_in(folder: &Path, prefix: &str, suffix: &str) -> Vec<String> {
     }
     names.sort();
     names
-}
-
-/// Returns `cacert.pem` of the newest installed CA bundle.
-fn newest_ca_bundle(folder: &Path) -> Option<PathBuf> {
-    let mut versions = Vec::new();
-    for entry in std::fs::read_dir(folder).ok()?.flatten() {
-        let file = entry.path().join("cacert.pem");
-        if file.is_file()
-            && let Some(name) = entry.file_name().to_str()
-        {
-            versions.push((name.to_owned(), file));
-        }
-    }
-    versions.sort_by(|first, second| crate::catalog::compare_versions(&first.0, &second.0));
-    versions.pop().map(|(_, file)| file)
 }
 
 /// The files generated for a PHP project.
@@ -375,7 +371,7 @@ pub fn generate_php_project(
     let effective = EffectivePhp::resolve(&settings.php, project)?;
     let php_ini = php_cgi::php_ini(&php_cgi::PhpIniInput {
         project,
-        php_version: &php.php,
+        php_version: &installed.php_version,
         folders: &folders,
         effective: &effective,
         installed,
@@ -575,6 +571,8 @@ pub(crate) mod tests_support {
         }
         Installed {
             php_dir: bin.join("php").join(php_version),
+            php_version: php_version.to_owned(),
+            web_server_version: "2.4.71".to_owned(),
             php_extensions: extensions,
             ca_bundle: Some(bin.join("cacert").join("2026-11-05").join("cacert.pem")),
             xdebug_dll: None,

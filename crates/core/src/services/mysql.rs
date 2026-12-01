@@ -35,11 +35,15 @@ pub fn my_ini(
             value: options.innodb_buffer_pool_size.clone(),
         });
     }
-    let basedir = paths.bin().join("mysql").join(&instance.version);
+    let bin = paths.bin();
+    let basedir = crate::catalog::install::component_dir(&bin, crate::catalog::ComponentKind::Mysql, &instance.version);
     let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("instance", instance.name.clone());
-    values.insert("mysql_version", instance.version.clone());
+    values.insert(
+        "mysql_version",
+        crate::builds::version_of_pin(&bin, crate::catalog::ComponentKind::Mysql, &instance.version),
+    );
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));
     values.insert("port", instance.port.to_string());

@@ -480,7 +480,7 @@ impl Core {
         // Read before anything publishes: publishing rewrites the record file.
         core.find_leftovers();
         core.sync_folder_watch();
-        core.rescan_installed();
+        core.scan_at_start();
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
@@ -636,7 +636,8 @@ impl Core {
             }
             Command::Install { kind, version } => self.install(kind, &version),
             Command::CancelTask(id) => self.cancel_task(id),
-            Command::RemoveComponent { kind, version } => self.remove_component(kind, &version),
+            Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
+            Command::RescanComponents => self.rescan_builds(true),
             Command::RefreshCatalog => self.refresh_catalog(),
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetUpDnsRule => self.change_dns_rule(true),

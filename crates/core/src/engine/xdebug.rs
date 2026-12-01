@@ -6,6 +6,9 @@ use std::sync::atomic::Ordering;
 
 use super::{Core, Event};
 use crate::api::{NoticeLevel, TaskKind, TaskState};
+use crate::builds::version_of_pin;
+use crate::catalog::ComponentKind;
+use crate::catalog::install::component_dir;
 use crate::catalog::xdebug::{download, installed_dll};
 use crate::project::{ProjectId, Runtime};
 
@@ -21,10 +24,11 @@ impl Core {
         let Runtime::Php(php) = &self.projects[index].project.runtime else {
             return;
         };
-        let php_version = php.php.clone();
-        let php_dir = self.paths.bin().join("php").join(&php_version);
+        let bin = self.paths.bin();
+        let php_version = version_of_pin(&bin, ComponentKind::Php, &php.php);
+        let php_dir = component_dir(&bin, ComponentKind::Php, &php.php);
         if on && installed_dll(&php_dir).is_none() {
-            self.download_xdebug(name, &php_version);
+            self.download_xdebug(name, &php_version, php_dir);
             return;
         }
         self.apply_xdebug(name, on);
@@ -44,7 +48,7 @@ impl Core {
     }
 
     /// Downloads the Xdebug DLL for a PHP version on a worker thread, as a task.
-    fn download_xdebug(&mut self, name: &ProjectId, php_version: &str) {
+    fn download_xdebug(&mut self, name: &ProjectId, php_version: &str, php_dir: std::path::PathBuf) {
         let already = self.tasks.iter().any(|entry| {
             entry.task.state == TaskState::Running
                 && entry.task.kind
@@ -62,7 +66,6 @@ impl Core {
             "Downloading Xdebug",
         );
         let downloader = self.downloader.clone();
-        let php_dir = self.paths.bin().join("php").join(php_version);
         let downloads = self.paths.downloads();
         let events = self.events.clone();
         let php = php_version.to_owned();

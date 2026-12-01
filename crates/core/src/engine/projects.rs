@@ -286,7 +286,8 @@ struct ProcessDefinition {
 ///
 /// * `project` - the project.
 /// * `logs` - its log folder.
-fn definitions(project: &Project, logs: &Path) -> Vec<ProcessDefinition> {
+fn definitions(project: &Project, logs: &Path, bin: &Path) -> Vec<ProcessDefinition> {
+    let project = &project.with_versions(bin);
     let mut list = Vec::new();
     let mut dev_server_port = None;
     let mut command_port = project.backend_port();
@@ -641,7 +642,7 @@ impl Core {
         .map_err(|error| error.to_string())?;
         let logs = self.paths.project_logs(name.as_str());
         let mut keys = Vec::new();
-        for definition in definitions(&self.projects[index].project, &logs) {
+        for definition in definitions(&self.projects[index].project, &logs, &self.paths.bin()) {
             keys.push(definition.key);
         }
         let mut adopted: Vec<u32> = Vec::new();
@@ -715,7 +716,7 @@ impl Core {
             return;
         };
         let logs = self.paths.project_logs(name.as_str());
-        let Some(position) = definitions(&entry.project, &logs)
+        let Some(position) = definitions(&entry.project, &logs, &self.paths.bin())
             .iter()
             .position(|definition| definition.key == key)
         else {
@@ -743,7 +744,7 @@ impl Core {
             return;
         };
         let logs = self.paths.project_logs(name.as_str());
-        let Some(position) = definitions(&entry.project, &logs)
+        let Some(position) = definitions(&entry.project, &logs, &self.paths.bin())
             .iter()
             .position(|definition| definition.key == key)
         else {
@@ -876,7 +877,7 @@ impl Core {
         let runner = entry.runner.clone();
         let statuses = entry.statuses();
         let status = entry.status(&statuses);
-        let definitions = definitions(&entry.project, &log_folder);
+        let definitions = definitions(&entry.project, &log_folder, &self.paths.bin());
         let installs: Vec<PlannedInstall> = match &entry.runner {
             Some(runner) => runner.planned_installs().to_vec(),
             None => Vec::new(),
@@ -1119,7 +1120,8 @@ impl Core {
     /// * `project` - the project.
     fn newer_installed(&self, project: &Project) -> Vec<(crate::catalog::ComponentKind, String)> {
         let mut list = Vec::new();
-        for (kind, version) in project.components() {
+        for (kind, pin) in project.components() {
+            let version = crate::builds::version_of_pin(&self.paths.bin(), kind, &pin);
             let mut newest: Option<String> = None;
             for installed in installed_versions(&self.paths.bin(), kind) {
                 let is_newer = compare_versions(&installed, &version).is_gt();

@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use crate::catalog::install::{component_dir, installed_versions, is_installed};
-use crate::catalog::{ComponentKind, compare_versions};
+use crate::catalog::ComponentKind;
+use crate::catalog::install::{component_dir, is_installed};
 use crate::logs::clean::{LineCleaner, local_url};
 use crate::logs::rotate::{Rotation, rotate_if_over};
 use crate::paths::Paths;
@@ -189,7 +189,7 @@ impl ProjectRunner {
         cgi_environment.set("PHP_FCGI_MAX_REQUESTS", "0");
         let php_ini = etc.join("php.ini");
         let cgi = ServiceSpec {
-            name: format!("php-cgi {} ({})", php.php, project.name),
+            name: format!("php-cgi {} ({})", installed.php_version, project.name),
             program: installed.php_dir.join("php-cgi.exe"),
             command_line: arguments(&[
                 "-b",
@@ -213,7 +213,7 @@ impl ProjectRunner {
         self.watched
             .push((logs.join("php-error.log"), WatchKind::CopyTruncate));
         self.push_service(
-            format!("php-cgi {}", php.php),
+            format!("php-cgi {}", installed.php_version),
             cgi,
             vec![php_ini.clone()],
             clock,
@@ -225,7 +225,7 @@ impl ProjectRunner {
                 let bin = installed.web_server_dir.join("bin");
                 server_environment.prepend_path(std::slice::from_ref(&bin));
                 ServiceSpec {
-                    name: format!("apache {} ({})", php.web_server.version, project.name),
+                    name: format!("apache {} ({})", installed.web_server_version, project.name),
                     program: bin.join("httpd.exe"),
                     command_line: arguments(&["-f", &slashed(&etc.join("httpd.conf"))]),
                     working_dir: installed.web_server_dir.clone(),
@@ -248,7 +248,7 @@ impl ProjectRunner {
                 self.watched
                     .push((logs.join("error.log"), WatchKind::NginxReopen));
                 ServiceSpec {
-                    name: format!("nginx {} ({})", php.web_server.version, project.name),
+                    name: format!("nginx {} ({})", installed.web_server_version, project.name),
                     program: installed.web_server_dir.join("nginx.exe"),
                     command_line: arguments(&nginx_arguments(
                         &run,
@@ -271,8 +271,8 @@ impl ProjectRunner {
             }
         };
         let server_name = match php.web_server.kind {
-            WebServerKind::Apache => format!("apache {}", php.web_server.version),
-            WebServerKind::Nginx => format!("nginx {}", php.web_server.version),
+            WebServerKind::Apache => format!("apache {}", installed.web_server_version),
+            WebServerKind::Nginx => format!("nginx {}", installed.web_server_version),
         };
         let server_inputs = files_in(&etc, &php_ini);
         self.push_service(server_name, server, server_inputs, clock);
@@ -1121,12 +1121,9 @@ fn files_in(folder: &Path, except: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Returns the newest installed version folder of a component.
+/// Returns the folder of the newest usable build of a component.
 fn newest(bin: &Path, kind: ComponentKind) -> Option<PathBuf> {
-    let mut versions = installed_versions(bin, kind);
-    versions.sort_by(|first, second| compare_versions(first, second));
-    let version = versions.pop()?;
-    Some(component_dir(bin, kind, &version))
+    crate::builds::newest_build(bin, kind).map(|build| build.folder)
 }
 
 /// Keeps letters, digits, `-` and `_` of a process name for its log file name.

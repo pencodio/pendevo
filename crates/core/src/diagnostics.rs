@@ -1,6 +1,7 @@
 //! Copy diagnostics (spec: Settings → Network and logs): plain text for a bug report.
 //! Passwords, environment values and database names are left out.
 
+use crate::catalog::ComponentKind;
 use std::path::Path;
 
 use crate::api::{NoticeLevel, ProcessState, ProjectView, SharedService, Snapshot};
@@ -64,7 +65,10 @@ pub fn report(snapshot: &Snapshot, machine: &Machine, log_errors: &[String]) -> 
         lines.push("  (none)".to_owned());
     }
     for component in &snapshot.components.installed {
-        lines.push(format!("  {} {}", component.kind, component.version));
+        lines.push(format!(
+            "  {} {} ({})",
+            component.kind, component.version, component.folder_name
+        ));
     }
 
     lines.push(String::new());
@@ -73,7 +77,7 @@ pub fn report(snapshot: &Snapshot, machine: &Machine, log_errors: &[String]) -> 
         lines.push("  (none)".to_owned());
     }
     for project in &snapshot.projects {
-        project_lines(&mut lines, project);
+        project_lines(&mut lines, project, &snapshot.components);
     }
 
     lines.push(String::new());
@@ -139,14 +143,28 @@ pub fn report(snapshot: &Snapshot, machine: &Machine, log_errors: &[String]) -> 
 }
 
 /// Adds a project and its processes.
-fn project_lines(lines: &mut Vec<String>, view: &ProjectView) {
+fn project_lines(lines: &mut Vec<String>, view: &ProjectView, components: &crate::api::Components) {
     let project = &view.project;
     let runtime = match &project.runtime {
-        Runtime::Php(php) => format!(
-            "PHP {} · {:?} {}",
-            php.php, php.web_server.kind, php.web_server.version
-        ),
-        Runtime::Js(js) => format!("{:?} {}", js.engine, js.version),
+        Runtime::Php(php) => {
+            let server = match php.web_server.kind {
+                crate::settings::WebServerKind::Apache => ComponentKind::Apache,
+                crate::settings::WebServerKind::Nginx => ComponentKind::Nginx,
+            };
+            format!(
+                "PHP {} · {:?} {}",
+                components.version_of(ComponentKind::Php, &php.php),
+                php.web_server.kind,
+                components.version_of(server, &php.web_server.version)
+            )
+        }
+        Runtime::Js(js) => {
+            let kind = match js.engine {
+                crate::project::JsEngine::Node => ComponentKind::Node,
+                crate::project::JsEngine::Bun => ComponentKind::Bun,
+            };
+            format!("{:?} {}", js.engine, components.version_of(kind, &js.version))
+        }
     };
     lines.push(format!(
         "  {} ({runtime}) · {:?} · {}",

@@ -50,7 +50,7 @@ pub fn httpd_conf(input: &ApacheInput) -> Result<String, ConfigError> {
     let installed = input.installed;
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", input.project.name.to_string());
-    values.insert("apache_version", input.runtime.web_server.version.clone());
+    values.insert("apache_version", installed.web_server_version.clone());
     values.insert("override_path", slashed(&input.folders.apache_override()));
     values.insert("server_root", slashed(&installed.web_server_dir));
     values.insert("port", input.runtime.backend_port.to_string());
@@ -151,7 +151,8 @@ mod tests {
     fn httpd_conf_for_every_catalog_version() {
         for release in Catalog::built_in().unwrap().releases(ComponentKind::Apache) {
             let project = apache_project(&release.version);
-            let installed = fixture_installed("8.4.28");
+            let mut installed = fixture_installed("8.4.28");
+            installed.web_server_version = release.version.clone();
             insta::assert_snapshot!(
                 format!("httpd_conf_{}", release.version),
                 generate(&project, &installed)

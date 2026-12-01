@@ -397,7 +397,7 @@ fn version_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, row: &Versio
         if remove.clicked() {
             core.send(Command::RemoveComponent {
                 kind: row.kind,
-                version: row.version.clone(),
+                folder: row.version.clone(),
             });
         }
         pen::tag(&mut right, "Installed", theme.ok_tint, theme.ok);

@@ -42,7 +42,7 @@ pub fn redis_conf(paths: &Paths, instance: &Instance) -> String {
          save 3600 1 300 100 60 10000\n\
          appendonly no\n",
         name = instance.name,
-        version = instance.version,
+        version = crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
         port = instance.port,
         data = slashed(&data),
         log = slashed(&redis_log(paths, instance)),
@@ -76,7 +76,11 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
     let mut environment = Environment::from_system();
     environment.prepend_path(std::slice::from_ref(&folder));
     Ok(ServiceSpec {
-        name: format!("Redis {} ({})", instance.version, instance.name),
+        name: format!(
+            "Redis {} ({})",
+            crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
+            instance.name
+        ),
         program: folder.join("redis-server.exe"),
         command_line: arguments(&[cygwin_path(&conf)]),
         working_dir: data,

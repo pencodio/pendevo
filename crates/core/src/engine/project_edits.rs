@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use super::projects::ProjectEntry;
 use super::{Core, Event};
 use crate::api::{CreateProject, NoticeLevel, RuntimeRequest, TaskKind, TaskState};
+use crate::builds::version_of_pin;
 use crate::catalog::ComponentKind;
 use crate::catalog::download::Downloader;
 use crate::catalog::install::{Step, install, is_installed};
@@ -55,15 +56,25 @@ fn major(version: &str) -> &str {
 /// Returns whether a runtime change means `node_modules` must be installed again (spec:
 /// "When the major version changes (or Node ↔ Bun)").
 ///
+/// * `bin` - `<data>\\bin`, to read the versions of the pinned builds.
 /// * `old` - the saved runtime.
 /// * `new` - the runtime being saved.
-pub(super) fn needs_reinstall(old: &Runtime, new: &Runtime) -> bool {
+pub(super) fn needs_reinstall(bin: &std::path::Path, old: &Runtime, new: &Runtime) -> bool {
+    let node_major = |pin: &str| -> String {
+        major(&version_of_pin(bin, ComponentKind::Node, pin)).to_owned()
+    };
     match (old, new) {
         (Runtime::Js(old), Runtime::Js(new)) => {
-            old.engine != new.engine || major(&old.version) != major(&new.version)
+            let kind = match new.engine {
+                crate::project::JsEngine::Node => ComponentKind::Node,
+                crate::project::JsEngine::Bun => ComponentKind::Bun,
+            };
+            let old_version = version_of_pin(bin, kind, &old.version);
+            let new_version = version_of_pin(bin, kind, &new.version);
+            old.engine != new.engine || major(&old_version) != major(&new_version)
         }
         (Runtime::Php(old), Runtime::Php(new)) => match (&old.node, &new.node) {
-            (Some(old), Some(new)) => major(old) != major(new),
+            (Some(old), Some(new)) => node_major(old) != node_major(new),
             _ => false,
         },
         _ => true,
@@ -483,7 +494,7 @@ impl Core {
         }
         let old = self.projects[index].project.clone();
         let mut changed = changed;
-        if needs_reinstall(&old.runtime, &changed.runtime) {
+        if needs_reinstall(&self.paths.bin(), &old.runtime, &changed.runtime) {
             changed.needs_reinstall = true;
         }
         if let Err(error) = project::save(self.paths.data(), &changed) {
@@ -735,12 +746,12 @@ mod tests {
     #[test]
     fn a_major_or_engine_change_needs_a_reinstall() {
         let node_24 = js(JsEngine::Node, "24.11.0");
-        assert!(!needs_reinstall(&node_24, &js(JsEngine::Node, "24.12.1")));
-        assert!(needs_reinstall(&node_24, &js(JsEngine::Node, "22.20.0")));
-        assert!(needs_reinstall(&node_24, &js(JsEngine::Bun, "1.3.2")));
-        assert!(!needs_reinstall(&php(Some("24.1.0")), &php(Some("24.2.0"))));
-        assert!(needs_reinstall(&php(Some("24.1.0")), &php(Some("22.2.0"))));
-        assert!(!needs_reinstall(&php(None), &php(Some("22.2.0"))));
+        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Node, "24.12.1")));
+        assert!(needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Node, "22.20.0")));
+        assert!(needs_reinstall(std::path::Path::new("no-bin"), &node_24, &js(JsEngine::Bun, "1.3.2")));
+        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &php(Some("24.1.0")), &php(Some("24.2.0"))));
+        assert!(needs_reinstall(std::path::Path::new("no-bin"), &php(Some("24.1.0")), &php(Some("22.2.0"))));
+        assert!(!needs_reinstall(std::path::Path::new("no-bin"), &php(None), &php(Some("22.2.0"))));
     }
 
     /// Makes a folder for one test, empty.
@@ -896,6 +907,25 @@ mod tests {
         let (loaded, _) = project::load_all(core.paths.data());
         let saved = loaded.iter().find(|project| project.name == name).unwrap();
         assert_eq!(saved.aliases, vec!["www.blog.localhost".to_owned()]);
+        // The version picked in the form is pinned as the id of the build it resolved to.
+        let crate::project::Runtime::Php(php) = &saved.runtime else {
+            panic!("a PHP project");
+        };
+        assert!(php.php.starts_with("php-"), "pinned by build id: {}", php.php);
+        let row = core
+            .installed
+            .iter()
+            .find(|row| row.id.as_deref() == Some(php.php.as_str()))
+            .expect("the pinned build is listed");
+        assert_eq!(row.version, "8.4.15");
+        assert_eq!(row.used_by_projects, vec!["blog".to_owned()]);
+        assert!(
+            core.projects[index]
+                .project
+                .with_versions(&core.paths.bin())
+                .components()
+                .contains(&(ComponentKind::Php, "8.4.15".to_owned()))
+        );
 
         core.delete_project(&name);
         assert!(core.project_index(&name).is_none());

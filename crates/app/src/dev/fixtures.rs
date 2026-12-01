@@ -14,6 +14,9 @@ use pendevo_core::api::{
     ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task,
     TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
+use pendevo_core::builds::Arch;
+use pendevo_core::builds::detect::Health;
+use pendevo_core::builds::vcruntime::VcRuntime;
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::instance::{DbUser, Engine, Instance};
@@ -191,16 +194,7 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Node, "22.21.1"),
         (ComponentKind::Bun, "1.3.2"),
     ];
-    snapshot.components.installed = installed
-        .iter()
-        .map(|(kind, version)| InstalledComponent {
-            kind: *kind,
-            version: (*version).to_owned(),
-            size_bytes: 30_000_000,
-            used_by_projects: Vec::new(),
-            used_by_instances: Vec::new(),
-        })
-        .collect();
+    snapshot.components.installed = simple_builds(&installed);
     snapshot.components.catalog = vec![
         release(ComponentKind::Nginx, "1.30.8", "stable", 2, false),
         release(ComponentKind::Node, "24.11.0", "", 31, true),
@@ -237,16 +231,7 @@ fn dialogs(snapshot: &mut Snapshot) {
         (ComponentKind::Node, "24.11.0"),
         (ComponentKind::Bun, "1.3.2"),
     ];
-    snapshot.components.installed = installed
-        .iter()
-        .map(|(kind, version)| InstalledComponent {
-            kind: *kind,
-            version: (*version).to_owned(),
-            size_bytes: 30_000_000,
-            used_by_projects: Vec::new(),
-            used_by_instances: Vec::new(),
-        })
-        .collect();
+    snapshot.components.installed = simple_builds(&installed);
     snapshot.components.catalog = vec![release(ComponentKind::Php, "8.2.29", "NTS x64", 30, false)];
     snapshot.settings.defaults.php = Some("8.3.28".to_owned());
     snapshot.settings.defaults.apache = Some("2.4.71".to_owned());
@@ -288,16 +273,7 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Mysql, "8.0.46"),
         (ComponentKind::Redis, "8.10.0"),
     ];
-    snapshot.components.installed = installed
-        .iter()
-        .map(|(kind, version)| InstalledComponent {
-            kind: *kind,
-            version: (*version).to_owned(),
-            size_bytes: 250_000_000,
-            used_by_projects: Vec::new(),
-            used_by_instances: Vec::new(),
-        })
-        .collect();
+    snapshot.components.installed = simple_builds(&installed);
     if screen == "2.2" {
         // The design adds the MySQL 8.0 instance, so it does not exist yet.
         snapshot
@@ -530,36 +506,99 @@ fn services(snapshot: &mut Snapshot, now: u64) {
 /// * `snapshot` - the snapshot to change.
 /// * `now` - the fixtures' clock.
 fn components(snapshot: &mut Snapshot, now: u64) {
-    let installed: [(ComponentKind, &str, &[&str], &[&str]); 10] = [
-        (ComponentKind::Php, "8.4.15", &["shop-api"], &[]),
-        (ComponentKind::Php, "8.3.28", &["joomla-demo"], &[]),
-        (ComponentKind::Apache, "2.4.71", &["joomla-demo"], &[]),
-        (
-            ComponentKind::Nginx,
-            "1.30.8",
-            &["shop-api", "wp-test"],
-            &[],
-        ),
-        (ComponentKind::Mysql, "8.4.11", &[], &["mysql-8.4"]),
-        (ComponentKind::Mysql, "8.0.46", &[], &["mysql-8.0"]),
-        (ComponentKind::Redis, "8.10.1", &[], &["redis"]),
-        (ComponentKind::Node, "24.11.0", &["docs-vite"], &[]),
-        (ComponentKind::Mailpit, "1.27.10", &[], &[]),
-        (ComponentKind::Composer, "2.8.12", &[], &[]),
+    let php = ComponentKind::Php;
+    let mut builds = vec![
+        installed_build(php, "8.5.13", "php-8.5.13-nts-Win32-vs17-x64", 36),
+        installed_build(php, "8.4.16", "php-8.4.16-nts-Win32-vs17-x64", 34),
+        installed_build(php, "8.4.15", "php-8.4.15-nts-Win32-vs17-x64", 33),
+        installed_build(php, "8.4.15", "php84-custom-pecl", 35),
+        installed_build(php, "8.3.14", "php-8.3.14-nts-Win32-vs17-x64", 32),
+        installed_build(php, "8.2.29", "php-8.2.29-nts-Win32-vs17-x64", 31),
+        installed_build(php, "7.4.33", "php-7.4.33-nts-Win32-vc15-x64", 27),
+        installed_build(php, "5.6.40", "php-5.6.40-nts-Win32-VC11-x86", 18),
+        installed_build(php, "", "xampp", 212),
+        installed_build(ComponentKind::Apache, "2.4.71", "httpd-2.4.71-250101-win64-VS18", 64),
+        installed_build(ComponentKind::Nginx, "1.30.8", "nginx-1.30.8", 4),
+        installed_build(ComponentKind::Mysql, "8.4.11", "mysql-8.4.11-winx64", 260),
+        installed_build(ComponentKind::Mysql, "8.0.46", "mysql-8.0.46-winx64", 250),
+        installed_build(ComponentKind::Redis, "8.10.1", "Redis-8.10.1-Windows-x64-cygwin", 6),
+        installed_build(ComponentKind::Node, "24.11.0", "node-v24.11.0-win-x64", 88),
+        installed_build(ComponentKind::Node, "22.21.1", "node-v22.21.1-win-x64", 84),
+        installed_build(ComponentKind::Bun, "1.3.2", "bun-windows-x64-1.3.2", 110),
+        installed_build(ComponentKind::Mailpit, "1.27.10", "mailpit-1.27.10", 22),
+        installed_build(ComponentKind::Composer, "2.8.12", "composer-2.8.12", 3),
     ];
-    snapshot.components.installed = installed
-        .iter()
-        .map(|(kind, version, projects, instances)| InstalledComponent {
-            kind: *kind,
-            version: (*version).to_owned(),
-            size_bytes: 100_000_000,
-            used_by_projects: projects.iter().map(|name| (*name).to_owned()).collect(),
-            used_by_instances: instances.iter().map(|name| (*name).to_owned()).collect(),
-        })
-        .collect();
+    for build in &mut builds {
+        let users: &[&str] = match build.folder_name.as_str() {
+            "php-8.4.15-nts-Win32-vs17-x64" => &["shop-api"],
+            "php84-custom-pecl" => &["crm-laravel"],
+            "php-8.3.14-nts-Win32-vs17-x64" => &["joomla-demo", "blog-wp"],
+            "php-8.2.29-nts-Win32-vs17-x64" => &["wp-test"],
+            "php-7.4.33-nts-Win32-vc15-x64" => &["legacy-site"],
+            "httpd-2.4.71-250101-win64-VS18" => &["joomla-demo", "blog-wp", "legacy-site"],
+            "nginx-1.30.8" => &["shop-api", "wp-test", "crm-laravel"],
+            "node-v24.11.0-win-x64" => &["docs-vite"],
+            "node-v22.21.1-win-x64" => &["shop-next"],
+            "bun-windows-x64-1.3.2" => &["api-bun", "landing-nuxt"],
+            _ => &[],
+        };
+        build.used_by_projects = users.iter().map(|name| (*name).to_owned()).collect();
+        match build.folder_name.as_str() {
+            "php84-custom-pecl" => {
+                build.added_by_hand = true;
+                build.xdebug = Some("3.4.7".to_owned());
+            }
+            "php-8.4.16-nts-Win32-vs17-x64"
+            | "php-8.4.15-nts-Win32-vs17-x64"
+            | "php-8.3.14-nts-Win32-vs17-x64" => build.xdebug = Some("3.4.7".to_owned()),
+            "php-5.6.40-nts-Win32-VC11-x86" => {
+                build.id = None;
+                build.build = "NTS x86".to_owned();
+                build.health = Health::CantRun {
+                    dll: "msvcr110.dll".to_owned(),
+                    runtime: VcRuntime::Vc2012,
+                    arch: Arch::X86,
+                };
+            }
+            "xampp" => {
+                build.id = None;
+                build.build = String::new();
+                build.health = Health::NotRecognised {
+                    reason: "no php-cgi.exe inside".to_owned(),
+                };
+            }
+            "mysql-8.4.11-winx64" => build.used_by_instances = vec!["mysql-8.4".to_owned()],
+            "mysql-8.0.46-winx64" => build.used_by_instances = vec!["mysql-8.0".to_owned()],
+            "Redis-8.10.1-Windows-x64-cygwin" => build.used_by_instances = vec!["redis".to_owned()],
+            "nginx-1.30.8" => build.used_by_proxy = true,
+            _ => {}
+        }
+    }
+    for view in &mut snapshot.projects {
+        let folder_name = match view.name() {
+            "shop-api" => "php-8.4.15-nts-Win32-vs17-x64",
+            "crm-laravel" => "php84-custom-pecl",
+            "joomla-demo" | "blog-wp" => "php-8.3.14-nts-Win32-vs17-x64",
+            "wp-test" => "php-8.2.29-nts-Win32-vs17-x64",
+            "legacy-site" => "php-7.4.33-nts-Win32-vc15-x64",
+            _ => continue,
+        };
+        let id = builds
+            .iter()
+            .find(|build| build.folder_name == folder_name)
+            .and_then(|build| build.id.clone());
+        if let (Runtime::Php(php), Some(id)) = (&mut view.project.runtime, id) {
+            php.php = id;
+        }
+        view.project.xdebug = view.name() == "joomla-demo";
+    }
+    snapshot.components.installed = builds;
+    snapshot.components.bin = PathBuf::from("D:\\PenDevo\\data\\bin");
     let mut catalog = vec![
+        release(ComponentKind::Php, "8.5.13", "NTS x64", 36, false),
+        release(ComponentKind::Php, "8.4.16", "NTS x64", 34, false),
         release(ComponentKind::Php, "8.4.15", "NTS x64", 32, false),
-        release(ComponentKind::Php, "8.3.28", "NTS x64", 31, false),
+        release(ComponentKind::Php, "8.3.14", "NTS x64", 31, false),
         release(ComponentKind::Php, "8.2.29", "NTS x64", 29, false),
         release(ComponentKind::Php, "8.1.33", "NTS x64", 28, false),
         release(ComponentKind::Php, "8.0.30", "NTS x64", 27, false),
@@ -1026,6 +1065,62 @@ fn first_run(snapshot: &mut Snapshot, now: u64) {
         at_ms: now,
         action: None,
     });
+}
+
+/// Returns an installed build for the fixtures: recognised, runs, installed by PenDevo, unused.
+///
+/// * `kind` - the component.
+/// * `version` - the version found.
+/// * `folder_name` - the folder under `bin\<component>`.
+/// * `megabytes` - the size on disk.
+fn installed_build(
+    kind: ComponentKind,
+    version: &str,
+    folder_name: &str,
+    megabytes: u64,
+) -> InstalledComponent {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in folder_name.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    let build = if kind == ComponentKind::Php {
+        "NTS x64"
+    } else {
+        "x64"
+    };
+    InstalledComponent {
+        kind,
+        id: Some(format!("{}-{hash:08x}", kind.folder_name())),
+        folder_name: folder_name.to_owned(),
+        folder: PathBuf::from(format!(
+            "D:\\PenDevo\\data\\bin\\{}\\{folder_name}",
+            kind.folder_name()
+        )),
+        version: version.to_owned(),
+        build: build.to_owned(),
+        added_by_hand: false,
+        health: Health::Ready,
+        folder_name_says: None,
+        xdebug: None,
+        size_bytes: megabytes * 1024 * 1024,
+        used_by_projects: Vec::new(),
+        used_by_instances: Vec::new(),
+        used_by_proxy: false,
+    }
+}
+
+/// Returns installed builds named `<kind>-<version>`, 30 MB each, for screens that only
+/// need versions to pick from.
+///
+/// * `list` - the components and versions.
+fn simple_builds(list: &[(ComponentKind, &str)]) -> Vec<InstalledComponent> {
+    let mut builds = Vec::new();
+    for (kind, version) in list {
+        let folder_name = format!("{}-{version}", kind.folder_name());
+        builds.push(installed_build(*kind, version, &folder_name, 30));
+    }
+    builds
 }
 
 fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts: bool) -> Release {

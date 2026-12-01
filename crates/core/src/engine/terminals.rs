@@ -68,7 +68,8 @@ impl Core {
         };
         let (shell, note) = pick_shell(self.settings.terminal);
         let project = self.projects[index].project.clone();
-        match open_terminal(&shell, &project, &environment) {
+        let shown = project.with_versions(&self.paths.bin());
+        match open_terminal(&shell, &shown, &environment) {
             Ok(pid) => {
                 self.projects[index].terminal_pids.push(pid);
                 if let Some(note) = note {

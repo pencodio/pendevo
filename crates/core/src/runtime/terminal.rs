@@ -253,7 +253,7 @@ pub fn write_activate_scripts(
         source,
     })?;
     let variables = changed_variables(environment, &Environment::from_system());
-    let banner = banner(project);
+    let banner = banner(&project.with_versions(&paths.bin()));
     let ps1 = folder.join("activate.ps1");
     let cmd = folder.join("activate.cmd");
     // A byte order mark lets Windows PowerShell 5.1 read non-ASCII paths as UTF-8.

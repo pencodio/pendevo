@@ -7,13 +7,14 @@ use std::time::Instant;
 
 use super::{Core, Event, TASK_KEEP, folder_size};
 use crate::api::{Components, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState};
-use crate::catalog::install::{
-    Step, component_dir, install, installed_versions, is_installed, remove,
-};
+use crate::builds::detect::SystemDetector;
+use crate::builds::manifest::Source;
+use crate::builds::resolve::{id_for_pin, is_build_id};
+use crate::builds::scan::{ScanReport, clean_temporary_folders, scan};
+use crate::catalog::install::{Step, install, is_installed, remove_folder};
+use crate::catalog::xdebug::installed_dll;
 use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::{Catalog, ComponentKind, save_cache};
-use crate::databases::instance::instances_using;
-use crate::project::projects_using;
 
 /// A task and what the engine needs to manage it.
 pub(super) struct TaskEntry {
@@ -255,44 +256,42 @@ impl Core {
         }
     }
 
-    /// Removes an installed version, unless a project or instance uses it.
+    /// Deletes a build folder, unless a project, an instance or the Web proxy uses it.
     ///
     /// * `kind` - the component.
-    /// * `version` - the version.
-    pub(super) fn remove_component(&mut self, kind: ComponentKind, version: &str) {
-        let mut projects = Vec::new();
-        for entry in &self.projects {
-            projects.push(entry.project.clone());
-        }
-        let mut instances = Vec::new();
-        for entry in &self.instances {
-            instances.push(entry.instance.clone());
-        }
-        let used_by_projects = projects_using(&projects, kind, version);
-        let used_by_instances = instances_using(&instances, kind, version);
-        if !used_by_projects.is_empty() || !used_by_instances.is_empty() {
-            let mut names = Vec::new();
-            for name in used_by_projects {
-                names.push(name.as_str().to_owned());
+    /// * `folder` - the folder name in `<data>\\bin\\<component>`.
+    pub(super) fn remove_component(&mut self, kind: ComponentKind, folder: &str) {
+        let Some(row) = self
+            .installed
+            .iter()
+            .find(|row| row.kind == kind && row.folder_name == folder)
+            .cloned()
+        else {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{folder} is not in the {} folder any more.", kind.display_name()),
+            );
+            return;
+        };
+        if row.is_used() {
+            let mut names = row.used_by_projects.clone();
+            names.extend(row.used_by_instances.clone());
+            if row.used_by_proxy {
+                names.push("the Web proxy".to_owned());
             }
-            names.extend(used_by_instances);
             self.notify(
                 NoticeLevel::Error,
                 format!(
-                    "{} {version} is used by {}. Switch them to another version first.",
-                    kind.display_name(),
+                    "{folder} is used by {}. Switch them to another build first.",
                     names.join(", ")
                 ),
             );
             return;
         }
-        match remove(&self.paths.bin(), kind, version) {
+        match remove_folder(&row.folder) {
             Ok(()) => {
                 self.rescan_installed();
-                self.notify(
-                    NoticeLevel::Success,
-                    format!("{} {version} removed.", kind.display_name()),
-                );
+                self.notify(NoticeLevel::Success, format!("{folder} removed."));
             }
             Err(error) => self.notify(NoticeLevel::Error, error.to_string()),
         }
@@ -340,36 +339,145 @@ impl Core {
         self.on_task_finished(id, TaskState::Done);
     }
 
-    /// Lists installed component versions with their size and users. Run after an install,
-    /// a removal, or a change to projects or instances.
+    /// Lists the build folders with their size and users. Run after an install, a removal,
+    /// or a change to projects or instances. Folders that could not be used before are only
+    /// run again when they changed; see [`Core::rescan_builds`].
     pub(super) fn rescan_installed(&mut self) {
+        self.rescan_builds(false);
+    }
+
+    /// Scans `bin` (design updates E), pins projects and instances to build ids, and lists
+    /// the builds for the Components screen.
+    ///
+    /// * `redetect` - Rescan: run the folders without a manifest again even when they did
+    ///   not change (a Visual C++ runtime may have been installed since).
+    pub(super) fn rescan_builds(&mut self, redetect: bool) {
         let bin = self.paths.bin();
-        let mut projects = Vec::new();
-        for entry in &self.projects {
-            projects.push(entry.project.clone());
+        let detector = SystemDetector {
+            work_dir: self.paths.run().join("detect"),
+        };
+        let report = scan(&bin, &detector, now_unix(), redetect);
+        for error in &report.errors {
+            self.notify(NoticeLevel::Warning, error.clone());
         }
-        let mut instances = Vec::new();
-        for entry in &self.instances {
-            instances.push(entry.instance.clone());
-        }
-        let mut installed = Vec::new();
-        for kind in ComponentKind::ALL {
-            for version in installed_versions(&bin, kind) {
-                let mut used_by_projects = Vec::new();
-                for name in projects_using(&projects, kind, &version) {
-                    used_by_projects.push(name.as_str().to_owned());
-                }
-                installed.push(InstalledComponent {
-                    kind,
-                    size_bytes: folder_size(&component_dir(&bin, kind, &version)),
-                    used_by_projects,
-                    used_by_instances: instances_using(&instances, kind, &version),
-                    version,
-                });
+        self.repin_builds();
+        self.installed = self.build_rows(&report);
+        self.dirty = true;
+    }
+
+    /// Runs at start: removes unfinished installs, then scans `bin`.
+    pub(super) fn scan_at_start(&mut self) {
+        clean_temporary_folders(&self.paths.bin());
+        self.rescan_builds(false);
+    }
+
+    /// Rewrites version pins of projects and instances (from older PenDevo versions, or
+    /// made before their component was installed) to the id of the build they resolve to.
+    fn repin_builds(&mut self) {
+        let bin = self.paths.bin();
+        let mut lookup = |kind: ComponentKind, pin: &str| -> Option<String> {
+            if is_build_id(kind, pin) {
+                return None;
+            }
+            id_for_pin(&bin, kind, pin)
+        };
+        let mut failed: Vec<String> = Vec::new();
+        for entry in &mut self.projects {
+            if entry.is_busy() {
+                continue;
+            }
+            let mut project = entry.project.clone();
+            if !project.repin(&mut lookup) {
+                continue;
+            }
+            match crate::project::save(self.paths.data(), &project) {
+                Ok(()) => entry.project = project,
+                Err(error) => failed.push(error.to_string()),
             }
         }
-        self.installed = installed;
-        self.dirty = true;
+        let mut instances_changed = false;
+        for entry in &mut self.instances {
+            let kind = entry.instance.engine.component();
+            if let Some(id) = lookup(kind, &entry.instance.version) {
+                entry.instance.version = id;
+                instances_changed = true;
+            }
+        }
+        if instances_changed {
+            self.save_instances();
+        }
+        for message in failed {
+            self.notify(NoticeLevel::Error, message);
+        }
+    }
+
+    /// Turns a scan into the rows of the Components screen.
+    ///
+    /// * `report` - what the scan found.
+    fn build_rows(&self, report: &ScanReport) -> Vec<InstalledComponent> {
+        let proxy_build = self.proxy_build_id();
+        let mut rows = Vec::new();
+        for found in &report.builds {
+            let id = found.id().map(str::to_owned);
+            let mut used_by_projects = Vec::new();
+            let mut used_by_instances = Vec::new();
+            if let Some(id) = &id {
+                for entry in &self.projects {
+                    let uses = entry
+                        .project
+                        .components()
+                        .iter()
+                        .any(|(kind, pin)| *kind == found.kind && pin == id);
+                    if uses {
+                        used_by_projects.push(entry.project.name.as_str().to_owned());
+                    }
+                }
+                for entry in &self.instances {
+                    let instance = &entry.instance;
+                    if instance.engine.component() == found.kind && instance.version == *id {
+                        used_by_instances.push(instance.name.clone());
+                    }
+                }
+            }
+            let xdebug = if found.kind == ComponentKind::Php {
+                installed_dll(&found.folder).and_then(|dll| {
+                    let name = dll.file_name()?.to_string_lossy().into_owned();
+                    crate::builds::names::xdebug_from_file_name(&name).map(|(version, _)| version)
+                })
+            } else {
+                None
+            };
+            let added_by_hand = match &found.manifest {
+                Some(manifest) => manifest.source == Source::Hand,
+                None => true,
+            };
+            rows.push(InstalledComponent {
+                kind: found.kind,
+                used_by_proxy: id.is_some() && id == proxy_build,
+                id,
+                folder_name: found.folder_name.clone(),
+                folder: found.folder.clone(),
+                version: found.detection.version.clone().unwrap_or_default(),
+                build: crate::builds::manifest::build_label(
+                    found.detection.build.as_deref(),
+                    found.detection.arch,
+                ),
+                added_by_hand,
+                health: found.detection.health.clone(),
+                folder_name_says: found.folder_name_says.clone(),
+                xdebug,
+                size_bytes: folder_size(&found.folder),
+                used_by_projects,
+                used_by_instances,
+            });
+        }
+        rows
+    }
+
+    /// Returns the id of the Nginx build the running Web proxy uses.
+    fn proxy_build_id(&self) -> Option<String> {
+        let pin = self.proxy.running_nginx()?;
+        id_for_pin(&self.paths.bin(), ComponentKind::Nginx, pin)
     }
 
     /// Builds the Components view.
@@ -379,6 +487,8 @@ impl Core {
             catalog: self.catalog.all().to_vec(),
             checked_at: self.catalog.checked_at(),
             refreshing: self.refreshing,
+            bin: self.paths.bin(),
+            scanning: false,
         }
     }
 }
