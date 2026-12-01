@@ -1063,3 +1063,186 @@ fn node18_get(paths: &pendevo_core::paths::Paths, port: Port, host: &str) -> Opt
     eprintln!("Node 18 asked {host}: {}", text.trim());
     Some(text)
 }
+
+/// Waits until the engine publishes a snapshot that passes a check.
+///
+/// * `core` - the engine.
+/// * `what` - what is awaited, for the panic message.
+/// * `timeout` - how long to wait.
+/// * `check` - what the snapshot must show.
+///
+/// Returns the first snapshot that passes.
+fn wait_for_snapshot(
+    core: &pendevo_core::api::CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: impl Fn(&pendevo_core::api::Snapshot) -> bool,
+) -> std::sync::Arc<pendevo_core::api::Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        assert!(started.elapsed() < timeout, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Milestone 8: MySQL and a PHP project that a previous session left running are found at
+/// launch from `run\processes.json`, re-attached with the same PIDs, and stopped by the new
+/// session (MySQL gracefully).
+#[test]
+#[ignore = "downloads PHP, Nginx and MySQL once; run with --ignored"]
+fn services_left_by_a_previous_session_are_re_attached() {
+    use pendevo_core::api::{Command, ProcessState};
+    use pendevo_core::leftovers::{self, Owner, Record};
+    use pendevo_core::platform::windows::process_identity;
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Mysql, "8.4.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
+    let mut instance = Instance {
+        name: "mysql-reattach".to_owned(),
+        engine: Engine::Mysql,
+        version: mysql.version.clone(),
+        port: Port(13309),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
+    let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
+    let options = DatabaseSettings::default();
+
+    // The previous session: MySQL and a project, started outside any engine.
+    let mut old_mysql = MysqlServer::new(&setup.paths, clock());
+    old_mysql.start(&mut instance, &options).unwrap();
+    pendevo_core::databases::instance::save_instances(setup.paths.data(), &[instance.clone()])
+        .unwrap();
+    let project = php_project(&setup, "real-reattach", WebServerKind::Nginx, 18084, 19122);
+    pendevo_core::project::save(setup.paths.data(), &project).unwrap();
+    let old_project =
+        ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    start(&old_project);
+    wait_for_page(Port(18084), "127.0.0.1", "hello", Duration::from_secs(10));
+
+    let mysqld = old_mysql.status().unwrap().pid.unwrap();
+    let mut owned = vec![(
+        Owner::Instance {
+            name: instance.name.clone(),
+        },
+        mysqld,
+    )];
+    let keys = ["php-cgi", "nginx"];
+    for (index, part) in old_project.services().iter().enumerate() {
+        let owner = Owner::Process {
+            project: project.name.as_str().to_owned(),
+            process: keys[index].to_owned(),
+        };
+        owned.push((owner, part.service.status().pid.unwrap()));
+    }
+    let mut records = Vec::new();
+    for (owner, pid) in &owned {
+        let identity = process_identity(*pid).unwrap();
+        records.push(Record {
+            owner: owner.clone(),
+            pid: *pid,
+            created: identity.created,
+            program: identity.program,
+        });
+    }
+    leftovers::save(&setup.paths.run(), &records).unwrap();
+    // The old session's jobs stay open until the test ends, as if PenDevo had been killed
+    // in a way that did not end its services.
+    std::mem::forget(old_mysql);
+    std::mem::forget(old_project);
+
+    // The next launch offers them, then re-attaches them with the same PIDs.
+    let core =
+        pendevo_core::engine::start(setup.paths.clone(), std::sync::Arc::new(|| {})).unwrap();
+    let offered = wait_for_snapshot(
+        &core,
+        "the leftovers",
+        Duration::from_secs(10),
+        |snapshot| snapshot.leftovers.len() == 3,
+    );
+    println!("offered: {:?}", offered.leftovers);
+    core.send(Command::ReattachLeftovers);
+    let name = project.name.clone();
+    let instance_name = instance.name.clone();
+    let attached = wait_for_snapshot(&core, "re-attach", Duration::from_secs(20), |snapshot| {
+        let instance_up = snapshot.instances.iter().any(|view| {
+            view.instance.name == instance_name
+                && view.state == ProcessState::Running
+                && view.pid == Some(mysqld)
+        });
+        let project_up = snapshot.projects.iter().any(|view| {
+            view.project.name == name
+                && view
+                    .processes
+                    .iter()
+                    .filter(|process| process.state == ProcessState::Running)
+                    .count()
+                    == 2
+        });
+        snapshot.leftovers.is_empty() && instance_up && project_up
+    });
+    for view in &attached.projects {
+        if view.project.name == name {
+            for (process, (_, pid)) in view.processes.iter().zip(owned.iter().skip(1)) {
+                assert_eq!(process.pid, Some(*pid), "{} kept its PID", process.key);
+            }
+        }
+    }
+    let page = wait_for_page(Port(18084), "127.0.0.1", "hello", Duration::from_secs(5));
+    assert!(page.text.contains("hello"), "{}", page.text);
+
+    // The new session stops them: MySQL through mysqladmin, the project's tree killed.
+    core.send(Command::StopInstance(instance.name.clone()));
+    core.send(Command::StopProject(project.name.clone()));
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(40), |snapshot| {
+        let instance_down = snapshot
+            .instances
+            .iter()
+            .any(|view| view.instance.name == instance_name && view.state == ProcessState::Stopped);
+        let project_down = snapshot.projects.iter().any(|view| {
+            view.project.name == name
+                && view
+                    .processes
+                    .iter()
+                    .all(|process| process.state == ProcessState::Stopped)
+        });
+        instance_down && project_down
+    });
+    for (owner, pid) in &owned {
+        assert!(
+            process_identity(*pid).is_err(),
+            "{owner:?} (PID {pid}) still runs"
+        );
+    }
+    let log = std::fs::read_to_string(error_log(&setup.paths, &instance)).unwrap();
+    assert!(
+        log.contains("Shutdown complete"),
+        "MySQL did not stop gracefully:\n{log}"
+    );
+    assert!(ports::is_free(Port(13309)) && ports::is_free(Port(18084)));
+    let started = Instant::now();
+    while !leftovers::load(&setup.paths.run()).is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the records were not cleared"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    pendevo_core::project::delete_files(&setup.paths, &project.name).unwrap();
+    pendevo_core::databases::instance::save_instances(setup.paths.data(), &[]).unwrap();
+}

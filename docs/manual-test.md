@@ -152,6 +152,17 @@ listed at the end.
 - [ ] H3. Sleep test: one project Starting, one Running and MySQL running; sleep the machine for
       10 minutes; after wake nothing is Crashed and the Starting one finishes or keeps waiting.
 - [ ] H4. `data\logs\pendevo.log` has the state changes, toasts and power events.
+- [ ] H5. Services left from a previous session (hard to cause by hand, since the jobs end
+      them; the real test `services_left_by_a_previous_session_are_re_attached` covers it):
+      the next launch shows **Services still running** and starts nothing until a choice;
+      **Re-attach** shows them Running with the same PIDs, **Stop** ends them (MySQL cleanly).
+- [ ] H6. Start a `php-cgi.exe` or `nginx.exe` from `data\bin` by hand on a project's port,
+      then Start the project: the error says "left over from a previous PenDevo session" with
+      **Stop**; Stop ends it and the next Start works.
+- [ ] H7. Settings → **Clean up orphans**: with such a process running it is listed (a dev server
+      in a PenDevo terminal is not); **Stop all** ends it and the list empties.
+- [ ] H8. Sign out of Windows (or restart) with MySQL running: Windows shows "PenDevo is stopping
+      its services" for a moment; on the next start MySQL's log shows no crash recovery.
 
 ## Known gaps before the run
 

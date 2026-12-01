@@ -578,4 +578,19 @@ Objects for every service, and the single instance (7.8g).
 | 8.5 | A start blocked by a port held by a program from `<data>\bin` says "left over from a previous PenDevo session" with **Stop** | ✅ |
 | 8.6 | Settings → **Clean up orphans**: lists processes from `<data>\bin` that no PenDevo service holds, and stops them | ✅ |
 | 8.7 | Session end (`WM_QUERYENDSESSION` / `WM_ENDSESSION` on a hidden window of the core): stop everything, MySQL gracefully, before Windows logs off | ✅ |
-| 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | |
+| 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | ⏳ Written; run after the 7.8f manual test |
+
+Notes:
+- **Wrong or unclear in the spec:** "verify the exe path is under `<data>\bin`" does not fit a
+  project's own processes, which run through `cmd.exe`. A record matches when the PID, the
+  creation time and the recorded program are all the same; a reused PID fails the creation
+  time check. The "port busy" message and Clean up orphans do require a program under
+  `<data>\bin`.
+- Adminer is not recorded: it holds no data, and Clean up orphans finds a left-over one.
+- Clean up orphans skips processes that belong to any Job Object: PenDevo's services and the
+  dev servers in its terminals all run in one, so only true orphans are listed.
+- A killed `pendevo.exe` ends every service through the kill-on-close jobs; the fakesvc test
+  `killing_the_supervisor_leaves_no_child` covers it without real servers, and H2 of
+  the manual test with them.
+- At log off the hidden window asks Windows to wait (`ShutdownBlockReasonCreate`) and
+  `WM_ENDSESSION` returns only after every service stopped, at most 60 s.
