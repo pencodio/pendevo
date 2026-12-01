@@ -156,4 +156,3 @@ listed at the end.
 - Toasts have no action buttons yet (View log, Restart).
 - Saving project settings or switching Xdebug restarts the whole project, not only the affected
   processes.
-- The Node DNS preload (`pendevo-dns.cjs`) has not been checked end to end (item E10).

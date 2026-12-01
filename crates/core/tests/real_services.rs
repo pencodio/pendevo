@@ -495,6 +495,100 @@ fn mysql_keeps_its_data_across_a_restart() {
 }
 
 #[test]
+#[ignore = "downloads Node.js once; run with --ignored"]
+fn node_processes_resolve_localhost_names_to_ipv4() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24.")]);
+
+    // A server on 127.0.0.1 only: a Node that tries [::1] first would miss it.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ =
+                stream.write_all(b"HTTP/1.0 200 OK\r\nContent-Length: 15\r\n\r\nhello from ipv4");
+        }
+    });
+
+    // Every Node in the test data: 24 from the catalog, and 18 when it was put there by hand.
+    let mut versions = Vec::new();
+    for entry in std::fs::read_dir(setup.paths.bin().join("node"))
+        .unwrap()
+        .flatten()
+    {
+        versions.push(entry.file_name().to_string_lossy().into_owned());
+    }
+    assert!(!versions.is_empty());
+    let folder = root().join("www").join("real-dns");
+    std::fs::create_dir_all(&folder).unwrap();
+    for version in versions {
+        let mut project = base_project(
+            "real-dns",
+            &folder,
+            Runtime::Js(JsRuntime {
+                engine: JsEngine::Node,
+                version: version.clone(),
+                app_port: Port(13006),
+            }),
+        );
+        // The user's own options stay after PenDevo's preload.
+        project.node.node_options = "--max-old-space-size=512".to_owned();
+        let environment =
+            ProjectRunner::terminal_environment(&setup.paths, &setup.settings, &project).unwrap();
+        let options = environment
+            .get("NODE_OPTIONS")
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        assert!(
+            options.starts_with("--require \"") && options.ends_with(" --max-old-space-size=512"),
+            "{options}"
+        );
+        let script = format!(
+            "const http = require('http'); \
+             http.get('http://shop-api.localhost:{port}/', function (res) {{ let body = ''; \
+             res.on('data', function (chunk) {{ body += chunk; }}); \
+             res.on('end', function () {{ console.log('GET ' + body); \
+             fetch('http://a.b.localhost:{port}/').then(function (r) {{ return r.text(); }}) \
+             .then(function (text) {{ console.log('FETCH ' + text); }}) \
+             .catch(function (error) {{ console.log('FETCH-FAILED ' + error.cause); }}); }}); }}) \
+             .setTimeout(5000, function () {{ console.log('TIMEOUT'); process.exit(0); }}) \
+             .on('error', function (error) {{ console.log('GET-FAILED ' + error.code); }});"
+        );
+        let node_dir = component_dir(&setup.paths.bin(), ComponentKind::Node, &version);
+        let output = setup.paths.run().join("dns-preload-check.log");
+        let _ = std::fs::remove_file(&output);
+        let code = oneshot::run(
+            &OneShot {
+                program: node_dir.join("node.exe"),
+                command_line: arguments(&["-e", &script]),
+                working_dir: folder.clone(),
+                environment: environment.to_list(),
+                log_file: output.clone(),
+                timeout: Duration::from_secs(30),
+            },
+            None,
+        )
+        .unwrap();
+        let text = std::fs::read_to_string(&output).unwrap();
+        println!("Node {version}: {}", text.trim().replace('\n', " | "));
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("GET hello from ipv4"),
+            "Node {version}: {text}"
+        );
+        assert!(
+            text.contains("FETCH hello from ipv4"),
+            "Node {version}: {text}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "downloads Node.js and Next.js from npm; run with --ignored"]
 fn nextjs_installs_serves_and_hot_reloads_through_the_domain() {
     let _guard = ONE_AT_A_TIME

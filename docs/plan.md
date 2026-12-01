@@ -376,6 +376,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8e2 | Fill the empty snapshot fields: framework, RAM of each process tree, Mailpit message count | ✅ |
 | 7.8e3 | The Web proxy also listens on [::1], so tools that try it first (Node 18) reach `*.localhost` | ✅ |
 | 7.8g | One PenDevo per Windows session, whatever its folder; a copy in another folder names the running one | ✅ |
+| 7.8h | Real test of the Node DNS preload through the project environment (Node 18 and 24) | ✅ |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
@@ -407,6 +408,10 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8h notes:
+  - `node_processes_resolve_localhost_names_to_ipv4` builds a Node project's environment with `ProjectRunner::terminal_environment` (the same `add_node` its processes use), checks `NODE_OPTIONS` is the preload followed by the user's own options, and runs `http.get` and `fetch` to `*.localhost` against a server on 127.0.0.1 only.
+  - Passes on Node 24.22.3 and Node 18.20.8. Without the preload Node 18 fails there with `ECONNREFUSED ::1`, so projects on Node 18 were already safe before 7.8e3; that step matters for programs PenDevo does not start.
+  - The test runs every Node in the test data's `bin\node`; Node 18 was put there by hand with an install marker, since the catalog no longer offers it.
 - 7.8g notes:
   - The spec asks for one running PenDevo; the lock was per data folder, so a copy in another folder ran beside the first and lost port 80. The mutex is now `Local\PenDevo` for the whole session.
   - The running copy writes its PID and root folder to `%TEMP%\pendevo-instance.txt`. A second start from the same folder brings that window to the front (restored when minimised); from another folder a Windows message box names the running folder, and OK shows it. The second copy then ends without starting anything.
