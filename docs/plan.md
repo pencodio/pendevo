@@ -358,7 +358,10 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7b1 | Database admin: database list, create and drop, users, access, passwords, root recovery, backups | ✅ |
 | 7.7b2 | Import and restore (dialog 2.7): `.sql`, `.sql.gz`, `.zip`, PenDevo backups, collation mapping, progress and cancel | ✅ |
 | 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | ✅ |
-| 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
+| 7.7c1 | Projects: create (with missing versions installed first), save, delete, reassign ports, reinstall, Use this | ✅ |
+| 7.7c2 | Terminals: Open terminal here, activate scripts, the shell from Settings (`Snapshot.auto_terminal`) | |
+| 7.7c3 | Running in terminal detection, Stop… for a terminal process, the wrong-port warning | |
+| 7.7c4 | The `package.json` watch (`notify`), Run in a terminal window and Bring window to front | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
@@ -391,6 +394,15 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7c1 notes:
+  - Create project is a task (`TaskKind::CreateProject`). The engine builds the project record first (template check, free ports, the chosen port, edited On start commands) and checks it against every other project, instance, the Web proxy, Mailpit and Adminer (`adminer.localhost`); a problem fails the task at once and the dialog shows it. Versions that are not installed (and Composer for Laravel) are downloaded first, inside the same task ("Downloading PHP 8.4.15"), then the template runs. Projects still being created count as taken, so two creations cannot pick the same name, domain or ports.
+  - New PHP projects get 4 PHP workers (spec default); the dialog has no workers field.
+  - Save project: a running project restarts as a whole when anything it runs changed (everything but "start when PenDevo opens"). The spec's "restarts only what changed" (only php-cgi for a PHP version change) is not done yet: the runner is built for the whole project at start. A Node major change or Node ↔ Bun sets `needs_reinstall`.
+  - The proxy reloads by itself (without a toast) after a create, a delete, a port change or a route change, when it runs.
+  - Delete project stops a running project first and deletes once it has stopped. The code folder and databases stay.
+  - Reassign ports needs the project stopped and gives new ports only to ports another program holds now; when every port is free, nothing changes and a toast says so.
+  - Reinstall dependencies: a running project restarts with a clean install (`node_modules` removed, lockfile install); a stopped one reinstalls at its next start. Projects without an npm or Bun install step get a toast.
+  - Use this saves the suggestion as the process "dev" and adds the npm or Bun install step when it is missing.
 - 7.7b3 notes:
   - Adminer is a component (`bin\adminer\<version>\adminer.php`, the MySQL-only build `adminer-<v>-mysql.php` from GitHub releases with its SHA-256 digest). The first click installs it when it is missing and opens it once the install ends.
   - It runs as `php -S 127.0.0.1:<port>` on the newest installed PHP, with its own `etc\adminer\php.ini` (mysqli, mbstring, openssl; sessions in `run\adminer\sessions`; errors in `logs\adminer`). The port is the first free one from the Web port range and counts as reserved while Adminer runs. `run\adminer\www\index.php` wraps Adminer so it accepts an empty password (a new instance's root has none); MySQL still checks every login.

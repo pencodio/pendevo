@@ -1,0 +1,851 @@
+//! Project changes in the engine (spec: "New project", "Project settings", "Delete project",
+//! "Reassign ports", "Reinstall dependencies", "Suggested start command"): creating a project
+//! from a template on a worker thread, saving changed settings, deleting, new ports, and the
+//! Use this button.
+
+use std::sync::atomic::Ordering;
+
+use super::projects::ProjectEntry;
+use super::{Core, Event};
+use crate::api::{CreateProject, NoticeLevel, RuntimeRequest, TaskKind, TaskState};
+use crate::catalog::ComponentKind;
+use crate::catalog::download::Downloader;
+use crate::catalog::install::{Step, install, is_installed};
+use crate::catalog::{Catalog, Release};
+use crate::databases::tools::ADMINER_DOMAIN;
+use crate::paths::Paths;
+use crate::ports;
+use crate::project::{
+    self, InstallStep, JsEngine, ProcessCommand, Project, ProjectId, Reservation, Runtime,
+    Template, WebServer, check_conflicts, reassign_ports, reserved_ports,
+};
+use crate::settings::Settings;
+use crate::templates::{CreateStep, Creator, NewProject, RuntimeChoice, build_project};
+
+/// PHP workers of a new PHP project (spec: "the project's PHP workers, default 4").
+pub(super) const DEFAULT_WORKERS: u16 = 4;
+
+/// Turns a create step into the task's step text and byte counts.
+///
+/// * `step` - what the creation does now.
+///
+/// Returns the text, the bytes done and the total when known.
+fn describe_create(step: CreateStep) -> (String, u64, Option<u64>) {
+    match step {
+        CreateStep::Checking => ("Finding the latest release".to_owned(), 0, None),
+        CreateStep::Package(Step::Downloading { done, total }) => {
+            ("Downloading".to_owned(), done, total)
+        }
+        CreateStep::Package(Step::Verifying) => ("Checking the checksum".to_owned(), 0, None),
+        CreateStep::Package(Step::Unpacking { done, total }) => {
+            ("Unpacking".to_owned(), done as u64, Some(total as u64))
+        }
+        CreateStep::Package(Step::Checking) => ("Checking".to_owned(), 0, None),
+        CreateStep::Running { label } => (format!("Running {label}"), 0, None),
+    }
+}
+
+/// Returns the major version: the part before the first dot.
+///
+/// * `version` - a version such as "24.11.0".
+fn major(version: &str) -> &str {
+    version.split('.').next().unwrap_or(version)
+}
+
+/// Returns whether a runtime change means `node_modules` must be installed again (spec:
+/// "When the major version changes (or Node ↔ Bun)").
+///
+/// * `old` - the saved runtime.
+/// * `new` - the runtime being saved.
+pub(super) fn needs_reinstall(old: &Runtime, new: &Runtime) -> bool {
+    match (old, new) {
+        (Runtime::Js(old), Runtime::Js(new)) => {
+            old.engine != new.engine || major(&old.version) != major(&new.version)
+        }
+        (Runtime::Php(old), Runtime::Php(new)) => match (&old.node, &new.node) {
+            (Some(old), Some(new)) => major(old) != major(new),
+            _ => false,
+        },
+        _ => true,
+    }
+}
+
+/// Returns whether a saved change affects the running services, so a running project must
+/// restart. Only "start when PenDevo opens" changes nothing that runs.
+///
+/// * `old` - the saved project.
+/// * `new` - the project being saved.
+pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
+    let mut old = old.clone();
+    let mut new = new.clone();
+    old.behaviour.start_on_open = false;
+    new.behaviour.start_on_open = false;
+    old.needs_reinstall = false;
+    new.needs_reinstall = false;
+    old != new
+}
+
+/// Returns whether a saved change changes the project's proxy route.
+///
+/// * `old` - the saved project.
+/// * `new` - the project being saved.
+pub(super) fn changes_route(old: &Project, new: &Project) -> bool {
+    old.domain != new.domain
+        || old.aliases != new.aliases
+        || old.backend_port() != new.backend_port()
+        || old.proxy_read_timeout_secs != new.proxy_read_timeout_secs
+}
+
+/// What a create worker needs, moved to its thread.
+struct CreateJob {
+    id: u64,
+    project: Project,
+    vite: crate::templates::ViteFlavour,
+    open_terminal: bool,
+    /// Components to install before the project is created.
+    missing: Vec<Release>,
+    paths: Paths,
+    settings: Settings,
+    downloader: Downloader,
+    clock: std::sync::Arc<dyn crate::power::Clock>,
+}
+
+/// Installs the missing components, then creates the project's files and saves it. Runs on
+/// a worker thread and reports through `events`.
+///
+/// * `job` - what to create.
+/// * `cancel` - set to `true` to stop.
+/// * `events` - the engine's channel.
+fn run_create(
+    job: CreateJob,
+    cancel: &std::sync::atomic::AtomicBool,
+    events: &std::sync::mpsc::Sender<Event>,
+) {
+    let id = job.id;
+    let send_progress = |step: String, done: u64, total: Option<u64>| {
+        let _ = events.send(Event::TaskProgress {
+            id,
+            step,
+            done,
+            total,
+        });
+    };
+    for release in &job.missing {
+        let name = format!("{} {}", release.kind.display_name(), release.version);
+        let mut progress = |step: Step| {
+            let (text, done, total) = match step {
+                Step::Downloading { done, total } => (format!("Downloading {name}"), done, total),
+                Step::Verifying => (format!("Checking {name}"), 0, None),
+                Step::Unpacking { done, total } => {
+                    (format!("Unpacking {name}"), done as u64, Some(total as u64))
+                }
+                Step::Checking => (format!("Checking {name}"), 0, None),
+            };
+            send_progress(text, done, total);
+        };
+        let result = install(
+            &job.downloader,
+            release,
+            &job.paths.bin(),
+            &job.paths.downloads(),
+            &mut progress,
+            cancel,
+        );
+        if let Err(error) = result {
+            let state = if cancel.load(Ordering::SeqCst) {
+                TaskState::Cancelled
+            } else {
+                TaskState::Failed {
+                    message: format!("{name} could not be installed. {error}"),
+                }
+            };
+            let _ = events.send(Event::ProjectCreated {
+                id,
+                result: Err(state),
+                open_terminal: false,
+            });
+            return;
+        }
+    }
+    let creator = Creator {
+        paths: &job.paths,
+        settings: &job.settings,
+        downloader: &job.downloader,
+        clock: job.clock.clone(),
+    };
+    let mut progress = |step: CreateStep| {
+        let (text, done, total) = describe_create(step);
+        send_progress(text, done, total);
+    };
+    let result = creator.create(&job.project, job.vite, &mut progress, cancel);
+    let result = match result {
+        Ok(()) => Ok(Box::new(job.project)),
+        Err(_) if cancel.load(Ordering::SeqCst) => Err(TaskState::Cancelled),
+        Err(error) => Err(TaskState::Failed {
+            message: error.to_string(),
+        }),
+    };
+    let _ = events.send(Event::ProjectCreated {
+        id,
+        result,
+        open_terminal: job.open_terminal,
+    });
+}
+
+impl Core {
+    /// Lists what other projects, instances and shared services reserve, for the conflict
+    /// check of a new or changed project.
+    ///
+    /// * `except` - the project being changed, left out of the list.
+    pub(super) fn reservations(&self, except: Option<&ProjectId>) -> Vec<Reservation> {
+        let mut list = Vec::new();
+        for entry in &self.projects {
+            if Some(&entry.project.name) != except {
+                list.push(Reservation::of_project(&entry.project));
+            }
+        }
+        for project in &self.creating {
+            if Some(&project.name) != except {
+                list.push(Reservation::of_project(project));
+            }
+        }
+        for entry in &self.instances {
+            list.push(entry.instance.reservation());
+        }
+        let ranges = &self.settings.ports;
+        list.push(Reservation {
+            owner: "the Web proxy".to_owned(),
+            name: Some("proxy".to_owned()),
+            domains: Vec::new(),
+            ports: vec![self.settings.proxy.port],
+        });
+        list.push(Reservation {
+            owner: "Mailpit".to_owned(),
+            name: Some("mailpit".to_owned()),
+            domains: Vec::new(),
+            ports: vec![ranges.mailpit_smtp, ranges.mailpit_ui],
+        });
+        let mut adminer_ports = Vec::new();
+        if let Some(port) = self.adminer.port_if_up() {
+            adminer_ports.push(port);
+        }
+        list.push(Reservation {
+            owner: "Adminer".to_owned(),
+            name: Some("adminer".to_owned()),
+            domains: vec![ADMINER_DOMAIN.to_owned()],
+            ports: adminer_ports,
+        });
+        list
+    }
+
+    /// Builds the project record of a New project request and checks it against everything
+    /// else. Nothing is written.
+    ///
+    /// * `request` - the form.
+    ///
+    /// Returns the project, or a message for the user.
+    fn project_from_request(&self, request: &CreateProject) -> Result<Project, String> {
+        let runtime = match &request.runtime {
+            RuntimeRequest::Php {
+                php,
+                web_server,
+                web_server_version,
+                node,
+            } => RuntimeChoice::Php {
+                php: php.clone(),
+                web_server: WebServer {
+                    kind: *web_server,
+                    version: web_server_version.clone(),
+                },
+                node: node.clone(),
+                workers: DEFAULT_WORKERS,
+            },
+            RuntimeRequest::Js { engine, version } => RuntimeChoice::Js {
+                engine: *engine,
+                version: version.clone(),
+            },
+        };
+        let new = NewProject {
+            name: request.name.trim().to_owned(),
+            folder: request.folder.clone(),
+            domain: request.domain.clone(),
+            aliases: request.aliases.clone(),
+            template: request.template,
+            runtime,
+        };
+        let reservations = self.reservations(None);
+        let mut reserved = reserved_ports(&reservations);
+        if let Some(port) = request.port {
+            // The chosen port must not be picked again for the php-cgi block.
+            reserved.push(port);
+        }
+        let mut project = build_project(&new, &self.settings.ports, &reserved, &ports::is_free)
+            .map_err(|error| error.to_string())?;
+        if let Some(port) = request.port {
+            match &mut project.runtime {
+                Runtime::Php(php) => php.backend_port = port,
+                Runtime::Js(js) => js.app_port = port,
+            }
+            if !ports::is_free(port) {
+                return Err(format!(
+                    "Port {port} is used by another program. Pick another port or leave it on Auto."
+                ));
+            }
+        }
+        if let Some(commands) = &request.commands {
+            project.commands = commands.clone();
+        }
+        check_conflicts(&project, &reservations).map_err(|error| error.to_string())?;
+        Ok(project)
+    }
+
+    /// Lists the catalog releases a new project needs that are not installed yet: its
+    /// runtime versions, and Composer for Laravel.
+    ///
+    /// * `project` - the new project.
+    ///
+    /// Returns the releases, or a message naming a version the catalog does not have.
+    fn missing_components(&self, project: &Project) -> Result<Vec<Release>, String> {
+        let bin = self.paths.bin();
+        let mut wanted = project.components();
+        if project.template == Template::Laravel
+            && crate::catalog::install::installed_versions(&bin, ComponentKind::Composer).is_empty()
+        {
+            let newest = newest_release(&self.catalog, ComponentKind::Composer)
+                .ok_or("Laravel needs Composer, and the catalog has no Composer version.")?;
+            wanted.push((ComponentKind::Composer, newest.version.clone()));
+        }
+        let mut missing = Vec::new();
+        for (kind, version) in wanted {
+            if is_installed(&bin, kind, &version) {
+                continue;
+            }
+            let Some(release) = self.catalog.find(kind, &version) else {
+                return Err(format!(
+                    "{} {version} is not installed and not in the catalog. Pick another version.",
+                    kind.display_name()
+                ));
+            };
+            missing.push(release.clone());
+        }
+        Ok(missing)
+    }
+
+    /// Creates a project from New project on a worker thread: installs missing versions,
+    /// creates the files from the template and saves the project. The progress and the
+    /// result are a task the dialog follows.
+    ///
+    /// * `request` - the form.
+    pub(super) fn create_project(&mut self, request: CreateProject) {
+        let name = request.name.trim().to_owned();
+        let (id, cancel) =
+            self.add_task(TaskKind::CreateProject { name: name.clone() }, "Checking");
+        let checked = self
+            .project_from_request(&request)
+            .and_then(|project| Ok((self.missing_components(&project)?, project)));
+        let (missing, project) = match checked {
+            Ok(found) => found,
+            Err(message) => {
+                self.finish_task_quietly(id, TaskState::Failed { message });
+                return;
+            }
+        };
+        self.creating.push(project.clone());
+        let job = CreateJob {
+            id,
+            project,
+            vite: request.vite,
+            open_terminal: request.open_terminal,
+            missing,
+            paths: self.paths.clone(),
+            settings: self.settings.clone(),
+            downloader: self.downloader.clone(),
+            clock: self.clock(),
+        };
+        let events = self.events.clone();
+        std::thread::spawn(move || run_create(job, &cancel, &events));
+    }
+
+    /// Applies the end of a project creation.
+    ///
+    /// * `id` - the creation task.
+    /// * `result` - the saved project, or how the task ended.
+    /// * `open_terminal` - open a terminal in the new folder.
+    pub(super) fn on_project_created(
+        &mut self,
+        id: u64,
+        result: Result<Box<Project>, TaskState>,
+        open_terminal: bool,
+    ) {
+        let name = self.task_project_name(id);
+        self.creating
+            .retain(|project| Some(project.name.as_str()) != name.as_deref());
+        self.rescan_installed();
+        match result {
+            Ok(project) => {
+                let id_of_project = project.name.clone();
+                let mut entry = ProjectEntry::new(*project);
+                entry.read_folder();
+                self.projects.push(entry);
+                self.finish_task_quietly(id, TaskState::Done);
+                self.notify(
+                    NoticeLevel::Success,
+                    format!("Project {id_of_project} created."),
+                );
+                self.reload_proxy(true);
+                if open_terminal {
+                    self.handle(crate::api::Command::OpenTerminal(id_of_project));
+                }
+            }
+            Err(state) => self.finish_task_quietly(id, state),
+        }
+    }
+
+    /// Returns the project name of a creation task.
+    ///
+    /// * `id` - the task.
+    fn task_project_name(&self, id: u64) -> Option<String> {
+        for entry in &self.tasks {
+            if entry.task.id == id
+                && let TaskKind::CreateProject { name } = &entry.task.kind
+            {
+                return Some(name.clone());
+            }
+        }
+        None
+    }
+
+    /// Saves changed project settings. A running project restarts when something it runs
+    /// changed; the proxy reloads when the route changed.
+    ///
+    /// * `changed` - the project as edited.
+    pub(super) fn save_project(&mut self, changed: Project) {
+        let Some(index) = self.project_index(&changed.name) else {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{} is not a project any more.", changed.name),
+            );
+            return;
+        };
+        if self.projects[index].is_busy() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!(
+                    "{} is starting or stopping. Save again when it is done.",
+                    changed.name
+                ),
+            );
+            return;
+        }
+        let reservations = self.reservations(Some(&changed.name));
+        if let Err(error) = check_conflicts(&changed, &reservations) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        let old = self.projects[index].project.clone();
+        let mut changed = changed;
+        if needs_reinstall(&old.runtime, &changed.runtime) {
+            changed.needs_reinstall = true;
+        }
+        if let Err(error) = project::save(self.paths.data(), &changed) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        let restart = needs_restart(&old, &changed) && self.projects[index].is_up();
+        let route = changes_route(&old, &changed);
+        let name = changed.name.clone();
+        self.projects[index].project = changed;
+        self.projects[index].read_folder();
+        self.rescan_installed();
+        if restart {
+            self.stop_project(&name, true);
+            self.notify(
+                NoticeLevel::Success,
+                format!("{name} saved and restarting."),
+            );
+        } else {
+            self.notify(NoticeLevel::Success, format!("{name} saved."));
+        }
+        if route {
+            self.reload_proxy(true);
+        }
+    }
+
+    /// Deletes a project: stops it first when it runs, then removes its settings, generated
+    /// config, logs and proxy route. The code folder and databases stay.
+    ///
+    /// * `name` - the project.
+    pub(super) fn delete_project(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = &mut self.projects[index];
+        if entry.is_up() || entry.is_busy() {
+            entry.delete_after_stop = true;
+            self.stop_project(name, false);
+            return;
+        }
+        self.finish_delete(name);
+    }
+
+    /// Removes a stopped project's files and its entry.
+    ///
+    /// * `name` - the project.
+    pub(super) fn finish_delete(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = self.projects.remove(index);
+        entry.cancel_start();
+        let result = project::delete_files(&self.paths, name);
+        self.save_running();
+        self.rescan_installed();
+        match result {
+            Ok(()) => self.notify(
+                NoticeLevel::Success,
+                format!("{name} deleted. Its code folder and databases were kept."),
+            ),
+            Err(error) => self.notify(
+                NoticeLevel::Warning,
+                format!("{name} was removed, but some of its files could not be deleted: {error}"),
+            ),
+        }
+        self.reload_proxy(true);
+    }
+
+    /// Gives a stopped project new ports for every port that another program holds now
+    /// (spec: "Reassign port").
+    ///
+    /// * `name` - the project.
+    pub(super) fn reassign_project_ports(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if self.projects[index].is_up() || self.projects[index].is_busy() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("Stop {name} before reassigning its ports."),
+            );
+            return;
+        }
+        let reserved = reserved_ports(&self.reservations(Some(name)));
+        let mut project = self.projects[index].project.clone();
+        let changes = match reassign_ports(
+            &mut project,
+            &[],
+            &self.settings.ports,
+            &reserved,
+            &ports::is_free,
+        ) {
+            Ok(changes) => changes,
+            Err(error) => {
+                self.notify(NoticeLevel::Error, error.to_string());
+                return;
+            }
+        };
+        if changes.is_empty() {
+            self.notify(
+                NoticeLevel::Info,
+                format!("Every port of {name} is free. Nothing changed."),
+            );
+            return;
+        }
+        if let Err(error) = project::save(self.paths.data(), &project) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        let mut lines = Vec::new();
+        for change in &changes {
+            lines.push(format!(":{} → :{}", change.old, change.new));
+        }
+        self.projects[index].project = project;
+        self.projects[index].read_folder();
+        self.notify(
+            NoticeLevel::Success,
+            format!("New ports for {name}: {}.", lines.join(", ")),
+        );
+        self.reload_proxy(true);
+    }
+
+    /// Marks a project's Node or Bun packages for a clean install. A running project
+    /// restarts at once; a stopped one reinstalls at its next start.
+    ///
+    /// * `name` - the project.
+    pub(super) fn reinstall_dependencies(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let has_js_install = self.projects[index]
+            .project
+            .commands
+            .install
+            .iter()
+            .any(|step| matches!(step, InstallStep::Node | InstallStep::Bun));
+        if !has_js_install {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} has no npm or Bun install step. Add one in On start commands."),
+            );
+            return;
+        }
+        if self.projects[index].is_busy() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} is starting or stopping. Try again when it is done."),
+            );
+            return;
+        }
+        let mut project = self.projects[index].project.clone();
+        project.needs_reinstall = true;
+        if let Err(error) = project::save(self.paths.data(), &project) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.projects[index].project = project;
+        if self.projects[index].is_up() {
+            self.stop_project(name, true);
+        } else {
+            self.notify(
+                NoticeLevel::Info,
+                format!("{name} reinstalls its dependencies at the next start."),
+            );
+        }
+    }
+
+    /// Saves the suggested start command of a project that is not set up yet (Use this).
+    ///
+    /// * `name` - the project.
+    pub(super) fn use_suggestion(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let Some(command) = self.projects[index].suggested_command() else {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} has no suggested start command."),
+            );
+            return;
+        };
+        let mut project = self.projects[index].project.clone();
+        let install = match &project.runtime {
+            Runtime::Js(js) if js.engine == JsEngine::Bun => InstallStep::Bun,
+            _ => InstallStep::Node,
+        };
+        if !project.commands.install.contains(&install) {
+            project.commands.install.push(install);
+        }
+        project.commands.processes = vec![ProcessCommand {
+            name: "dev".to_owned(),
+            command,
+            auto_restart: false,
+        }];
+        if let Err(error) = project::save(self.paths.data(), &project) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.projects[index].project = project;
+        self.projects[index].read_folder();
+        self.notify(
+            NoticeLevel::Success,
+            format!("{name} has its start command. Press Start to run it."),
+        );
+    }
+}
+
+/// Returns the newest release of a component in the catalog.
+///
+/// * `catalog` - the catalog.
+/// * `kind` - the component.
+fn newest_release(catalog: &Catalog, kind: ComponentKind) -> Option<&Release> {
+    catalog.releases(kind).into_iter().next()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::Port;
+    use crate::project::{JsRuntime, PhpRuntime};
+    use crate::settings::WebServerKind;
+
+    fn js(engine: JsEngine, version: &str) -> Runtime {
+        Runtime::Js(JsRuntime {
+            engine,
+            version: version.to_owned(),
+            app_port: Port(3000),
+        })
+    }
+
+    fn php(node: Option<&str>) -> Runtime {
+        Runtime::Php(PhpRuntime {
+            php: "8.4.15".to_owned(),
+            web_server: WebServer {
+                kind: WebServerKind::Nginx,
+                version: "1.30.8".to_owned(),
+            },
+            backend_port: Port(8080),
+            fastcgi_port: Port(9100),
+            workers: 4,
+            node: node.map(str::to_owned),
+        })
+    }
+
+    #[test]
+    fn a_major_or_engine_change_needs_a_reinstall() {
+        let node_24 = js(JsEngine::Node, "24.11.0");
+        assert!(!needs_reinstall(&node_24, &js(JsEngine::Node, "24.12.1")));
+        assert!(needs_reinstall(&node_24, &js(JsEngine::Node, "22.20.0")));
+        assert!(needs_reinstall(&node_24, &js(JsEngine::Bun, "1.3.2")));
+        assert!(!needs_reinstall(&php(Some("24.1.0")), &php(Some("24.2.0"))));
+        assert!(needs_reinstall(&php(Some("24.1.0")), &php(Some("22.2.0"))));
+        assert!(!needs_reinstall(&php(None), &php(Some("22.2.0"))));
+    }
+
+    /// Makes a folder for one test, empty.
+    fn test_root(name: &str) -> std::path::PathBuf {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-edits-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    /// Loads an engine on a test folder, with PHP, Nginx and Node.js marked as installed.
+    fn test_core(root: &std::path::Path) -> Core {
+        let paths = Paths::at(root);
+        paths.create_folders().unwrap();
+        for (kind, version) in [
+            (ComponentKind::Php, "8.4.15"),
+            (ComponentKind::Nginx, "1.30.8"),
+            (ComponentKind::Node, "24.11.0"),
+        ] {
+            let folder = crate::catalog::install::component_dir(&paths.bin(), kind, version);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(crate::catalog::install::MARKER_FILE), "{}").unwrap();
+        }
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let repaint: super::super::Repaint = std::sync::Arc::new(|| {});
+        Core::load(paths, slot, repaint)
+    }
+
+    /// Applies worker reports until a project creation ends.
+    fn wait_for_creation(core: &mut Core) {
+        loop {
+            let event = core
+                .events_in
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the creation did not end");
+            let done = matches!(event, Event::ProjectCreated { .. });
+            core.on_event(event);
+            if done {
+                return;
+            }
+        }
+    }
+
+    fn request(name: &str, folder: &std::path::Path, runtime: RuntimeRequest) -> CreateProject {
+        CreateProject {
+            name: name.to_owned(),
+            folder: folder.to_path_buf(),
+            domain: format!("{name}.localhost"),
+            aliases: Vec::new(),
+            template: Template::Blank,
+            runtime,
+            commands: None,
+            vite: crate::templates::ViteFlavour::React,
+            port: None,
+            open_terminal: false,
+        }
+    }
+
+    fn task_state(core: &Core, name: &str) -> Option<TaskState> {
+        for entry in &core.tasks {
+            if entry.task.kind
+                == (TaskKind::CreateProject {
+                    name: name.to_owned(),
+                })
+            {
+                return Some(entry.task.state.clone());
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn a_blank_php_project_is_created_saved_and_deleted() {
+        let root = test_root("php");
+        let mut core = test_core(&root);
+        let folder = root.join("www").join("blog");
+        let php_request = RuntimeRequest::Php {
+            php: "8.4.15".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: None,
+        };
+        core.create_project(request("blog", &folder, php_request.clone()));
+        wait_for_creation(&mut core);
+        assert_eq!(task_state(&core, "blog"), Some(TaskState::Done));
+        assert!(folder.join("index.php").is_file());
+        let name = ProjectId::new("blog").unwrap();
+        let index = core.project_index(&name).expect("the project is listed");
+        assert!(project::project_dir(core.paths.data(), &name).is_dir());
+
+        // A taken domain is refused before anything is written.
+        let mut same_domain = request("blog-3", &root.join("www").join("blog-3"), php_request);
+        same_domain.domain = "blog.localhost".to_owned();
+        core.create_project(same_domain);
+        assert!(matches!(
+            task_state(&core, "blog-3"),
+            Some(TaskState::Failed { .. })
+        ));
+
+        let mut changed = core.projects[index].project.clone();
+        changed.aliases = vec!["www.blog.localhost".to_owned()];
+        core.save_project(changed);
+        let (loaded, _) = project::load_all(core.paths.data());
+        let saved = loaded.iter().find(|project| project.name == name).unwrap();
+        assert_eq!(saved.aliases, vec!["www.blog.localhost".to_owned()]);
+
+        core.delete_project(&name);
+        assert!(core.project_index(&name).is_none());
+        assert!(!project::project_dir(core.paths.data(), &name).exists());
+        assert!(folder.join("index.php").is_file(), "the code folder stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn use_this_saves_the_suggested_start_command() {
+        let root = test_root("node");
+        let mut core = test_core(&root);
+        let folder = root.join("www").join("site");
+        let node_request = RuntimeRequest::Js {
+            engine: JsEngine::Node,
+            version: "24.11.0".to_owned(),
+        };
+        core.create_project(request("site", &folder, node_request));
+        wait_for_creation(&mut core);
+        let name = ProjectId::new("site").unwrap();
+        let index = core.project_index(&name).expect("the project is listed");
+        assert!(core.projects[index].project.commands.processes.is_empty());
+
+        std::fs::write(
+            folder.join("package.json"),
+            r#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"^7.0.0"}}"#,
+        )
+        .unwrap();
+        core.projects[index].read_folder();
+        core.use_suggestion(&name);
+        let processes = &core.projects[index].project.commands.processes;
+        assert_eq!(processes.len(), 1);
+        assert!(processes[0].command.contains("{port}"));
+        assert!(
+            core.projects[index]
+                .project
+                .commands
+                .install
+                .contains(&InstallStep::Node)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

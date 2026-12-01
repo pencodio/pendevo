@@ -59,6 +59,8 @@ pub(super) struct ProjectEntry {
     folder: FolderInfo,
     suggestion: Option<SuggestionView>,
     has_htaccess: bool,
+    /// Delete was asked while the project ran; it is deleted once stopped.
+    pub delete_after_stop: bool,
 }
 
 impl ProjectEntry {
@@ -80,6 +82,7 @@ impl ProjectEntry {
             folder: FolderInfo::default(),
             suggestion: None,
             has_htaccess: false,
+            delete_after_stop: false,
         }
     }
 
@@ -168,6 +171,18 @@ impl ProjectEntry {
                 StateKind::Starting | StateKind::Running
             )
         })
+    }
+
+    /// Returns whether a start or stop is going on.
+    pub fn is_busy(&self) -> bool {
+        self.phase != Phase::Idle
+    }
+
+    /// Returns the suggested start command (with `{port}` in it), if there is one.
+    pub fn suggested_command(&self) -> Option<String> {
+        self.suggestion
+            .as_ref()
+            .map(|suggestion| suggestion.command.clone())
     }
 
     /// Returns the runner when a service of the project may be up, for the shutdown.
@@ -355,7 +370,7 @@ impl Core {
     /// Finds a project.
     ///
     /// * `name` - its name.
-    fn project_index(&self, name: &ProjectId) -> Option<usize> {
+    pub(super) fn project_index(&self, name: &ProjectId) -> Option<usize> {
         self.projects
             .iter()
             .position(|entry| &entry.project.name == name)
@@ -594,7 +609,9 @@ impl Core {
                 self.log_watcher.unwatch(path);
             }
         }
-        if then_start {
+        if self.projects[index].delete_after_stop {
+            self.finish_delete(name);
+        } else if then_start {
             self.start_project(name);
         } else {
             self.save_running();

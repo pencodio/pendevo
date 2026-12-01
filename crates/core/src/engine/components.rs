@@ -146,6 +146,18 @@ impl Core {
         }
     }
 
+    /// Ends a task without a toast; the caller shows its own message.
+    ///
+    /// * `id` - the task.
+    /// * `state` - how it ended.
+    pub(super) fn finish_task_quietly(&mut self, id: u64, state: TaskState) {
+        if let Some(entry) = self.task_mut(id) {
+            entry.task.state = state;
+            entry.finished = Some(Instant::now());
+        }
+        self.dirty = true;
+    }
+
     /// Applies a progress report of a task.
     ///
     /// * `id` - the task.

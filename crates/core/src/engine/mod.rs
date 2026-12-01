@@ -9,6 +9,7 @@ mod components;
 mod databases;
 mod instances;
 mod open;
+mod project_edits;
 mod projects;
 mod shared;
 mod tools;
@@ -104,6 +105,14 @@ enum Event {
     },
     ProxyReloaded {
         result: Result<(), String>,
+        /// A reload after a project change: only a failure is shown.
+        quiet: bool,
+    },
+    /// A project creation ended: the saved project, or how its task ended.
+    ProjectCreated {
+        id: u64,
+        result: Result<Box<project::Project>, TaskState>,
+        open_terminal: bool,
     },
     MailpitDone {
         result: Result<(), String>,
@@ -211,6 +220,8 @@ struct Core {
     downloader: Downloader,
     settings: Settings,
     projects: Vec<ProjectEntry>,
+    /// Projects being created; their names, domains and ports count as taken.
+    creating: Vec<project::Project>,
     instances: Vec<InstanceEntry>,
     proxy: ProxyEntry,
     mailpit: MailpitEntry,
@@ -282,6 +293,7 @@ impl Core {
             heidisql: crate::databases::tools::find_heidisql(),
             instances: Vec::new(),
             projects: Vec::new(),
+            creating: Vec::new(),
             paths,
             slot,
             repaint,
@@ -420,7 +432,13 @@ impl Core {
             } => self.import_database(&instance, &database, source, backup_first, drop_tables),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
-            Command::ReloadProxy => self.reload_proxy(),
+            Command::ReloadProxy => self.reload_proxy(false),
+            Command::CreateProject(request) => self.create_project(request),
+            Command::SaveProject(changed) => self.save_project(*changed),
+            Command::DeleteProject(name) => self.delete_project(&name),
+            Command::ReassignPorts(name) => self.reassign_project_ports(&name),
+            Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),
+            Command::UseSuggestion(name) => self.use_suggestion(&name),
             Command::StartMailpit => self.start_mailpit(),
             Command::StopMailpit => self.stop_mailpit(),
             Command::RestartMailpit => self.restart_mailpit(),
@@ -501,7 +519,12 @@ impl Core {
             Event::ImportChanges { id, changes } => self.on_import_changes(id, changes),
             Event::BackupMade { instance } => self.refresh_backups(&instance),
             Event::ProxyDone { result } => self.on_proxy_done(result),
-            Event::ProxyReloaded { result } => self.on_proxy_reloaded(result),
+            Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
+            Event::ProjectCreated {
+                id,
+                result,
+                open_terminal,
+            } => self.on_project_created(id, result, open_terminal),
             Event::MailpitDone { result } => self.on_mailpit_done(result),
             Event::AdminerDone { result } => self.on_adminer_done(result),
             Event::OpenUrl { url } => self.open(crate::api::OpenTarget::Url(url)),

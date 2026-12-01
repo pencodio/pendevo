@@ -283,9 +283,20 @@ impl Core {
     }
 
     /// Writes every route again and reloads the proxy.
-    pub(super) fn reload_proxy(&mut self) {
-        let Some(server) = self.proxy.server.clone() else {
-            return;
+    ///
+    /// * `quiet` - a reload after a project change: skipped when the proxy is not running,
+    ///   and only a failure is shown.
+    pub(super) fn reload_proxy(&mut self, quiet: bool) {
+        let server = if quiet {
+            match self.proxy.running_server() {
+                Some((server, _)) => server,
+                None => return,
+            }
+        } else {
+            let Some(server) = self.proxy.server.clone() else {
+                return;
+            };
+            server
         };
         let mut projects = Vec::new();
         for entry in &self.projects {
@@ -299,7 +310,7 @@ impl Core {
                 Some(result) => result,
                 None => Err("The reload did not finish in time.".to_owned()),
             };
-            let _ = events.send(Event::ProxyReloaded { result });
+            let _ = events.send(Event::ProxyReloaded { result, quiet });
         });
     }
 
@@ -319,11 +330,14 @@ impl Core {
     /// Applies the end of a proxy reload.
     ///
     /// * `result` - Nginx's message when the new config was refused.
-    pub(super) fn on_proxy_reloaded(&mut self, result: Result<(), String>) {
+    /// * `quiet` - do not show a success.
+    pub(super) fn on_proxy_reloaded(&mut self, result: Result<(), String>, quiet: bool) {
         match result {
             Ok(()) => {
                 self.proxy.last_reload_ms = Some(now_ms());
-                self.notify(NoticeLevel::Success, "Web proxy reloaded.".to_owned());
+                if !quiet {
+                    self.notify(NoticeLevel::Success, "Web proxy reloaded.".to_owned());
+                }
             }
             Err(message) => self.notify(
                 NoticeLevel::Error,
