@@ -662,6 +662,7 @@ impl Core {
             return;
         }
         self.save_running();
+        self.dns = None;
         let plan = self.shutdown_plan();
         self.closing = Some(crate::api::Closing {
             waiting_for: plan.names(),

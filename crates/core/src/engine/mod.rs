@@ -359,6 +359,12 @@ struct Core {
     records_stale: bool,
     /// What the last Clean up orphans search found.
     orphans: Option<Vec<crate::api::Leftover>>,
+    /// The DNS server for a custom domain suffix; `None` while the suffix is `.localhost`.
+    dns: Option<crate::dns::DnsServer>,
+    /// Why the DNS server could not start.
+    dns_error: Option<String>,
+    /// Where the DNS server listens: 127.0.0.1:53, or a free port in tests.
+    dns_address: std::net::SocketAddr,
 }
 
 impl Core {
@@ -445,6 +451,9 @@ impl Core {
             leftovers: Vec::new(),
             records_stale: true,
             orphans: None,
+            dns: None,
+            dns_error: None,
+            dns_address: crate::dns::LISTEN,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -475,6 +484,7 @@ impl Core {
     ///
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
+        self.sync_dns();
         // Services left from the last session wait for Re-attach or Stop first.
         if self.leftovers.is_empty() {
             self.start_on_open();
@@ -788,6 +798,37 @@ impl Core {
         self.settings = settings;
         if old_suffix != new_suffix {
             self.move_domains(&old_suffix, &new_suffix);
+            self.sync_dns();
+        }
+    }
+
+    /// Starts, updates or stops the DNS server to match the domain suffix: it runs only for a
+    /// suffix other than `.localhost`, which Windows resolves on its own.
+    fn sync_dns(&mut self) {
+        let suffix = self.settings.proxy.domain_suffix.clone();
+        self.dirty = true;
+        if suffix == crate::domains::DEFAULT_SUFFIX {
+            self.dns = None;
+            self.dns_error = None;
+            return;
+        }
+        if let Some(server) = &self.dns {
+            server.set_suffix(&suffix);
+            return;
+        }
+        match crate::dns::DnsServer::start(self.dns_address, &suffix) {
+            Ok(server) => {
+                self.dns = Some(server);
+                self.dns_error = None;
+            }
+            Err(error) => {
+                let message = format!(
+                    "PenDevo's DNS server could not listen on {}: {error}. .{suffix} names will not resolve until it can.",
+                    self.dns_address
+                );
+                self.dns_error = Some(message.clone());
+                self.notify(NoticeLevel::Error, message);
+            }
         }
     }
 
@@ -938,6 +979,10 @@ impl Core {
             instances,
             proxy,
             mailpit,
+            dns: crate::api::DnsView {
+                running: self.dns.is_some(),
+                error: self.dns_error.clone(),
+            },
             components,
             tasks,
             notices: self.notices.clone(),

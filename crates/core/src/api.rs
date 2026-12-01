@@ -36,6 +36,8 @@ pub struct Snapshot {
     pub instances: Vec<InstanceView>,
     pub proxy: SharedService,
     pub mailpit: SharedService,
+    /// PenDevo's DNS server for a custom domain suffix.
+    pub dns: DnsView,
     pub components: Components,
     /// Downloads, imports, backups and project creation that are running or just ended.
     pub tasks: Vec<Task>,
@@ -56,6 +58,15 @@ pub struct Snapshot {
     pub leftovers: Vec<Leftover>,
     /// What the last Clean up orphans search found; `None` before the first search.
     pub orphans: Option<Vec<Leftover>>,
+}
+
+/// The state of PenDevo's DNS server (Settings → Domains).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DnsView {
+    /// It answers on 127.0.0.1:53. Always false while the suffix is `.localhost`.
+    pub running: bool,
+    /// Why it could not start, such as "port 53 is taken".
+    pub error: Option<String>,
 }
 
 /// A service process left running by the last PenDevo session.

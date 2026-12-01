@@ -819,6 +819,7 @@ mod tests {
     fn a_new_suffix_moves_every_project_domain() {
         let root = test_root("suffix");
         let mut core = test_core(&root);
+        core.dns_address = "127.0.0.1:0".parse().unwrap();
         let folder = root.join("www").join("shop");
         let php_request = RuntimeRequest::Php {
             php: "8.4.15".to_owned(),
@@ -851,6 +852,7 @@ mod tests {
         assert_eq!(saved.aliases, vec!["www.shop.test".to_owned()]);
         let reloaded = crate::settings::Settings::load(core.paths.data()).unwrap();
         assert_eq!(reloaded.proxy.domain_suffix, "test");
+        assert!(core.dns.is_some(), "the DNS server runs for .test");
 
         // And back.
         let mut settings = core.settings.clone();
@@ -858,6 +860,7 @@ mod tests {
         core.save_settings(settings);
         let index = core.project_index(&name).unwrap();
         assert_eq!(core.projects[index].project.domain, "shop.localhost");
+        assert!(core.dns.is_none(), "no DNS server for .localhost");
         let _ = std::fs::remove_dir_all(&root);
     }
 
