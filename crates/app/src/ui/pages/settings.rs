@@ -11,7 +11,7 @@ use pendevo_core::api::{Command, CoreHandle, OpenTarget, Snapshot};
 use pendevo_core::catalog::{ComponentKind, compare_versions};
 use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
-use pendevo_core::settings::{Settings, TerminalChoice, Theme, WebServerKind};
+use pendevo_core::settings::{Settings, TerminalChoice, WebServerKind};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
@@ -411,7 +411,7 @@ fn version_select(
     }
 }
 
-/// Draws General: folders, theme, restart, terminal.
+/// Draws General: folders, restart, terminal.
 ///
 /// * `ui` - the card.
 /// * `form` - the draft.
@@ -462,20 +462,8 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     }
     ui.add_space(12.0);
     let settings = &mut form.settings;
-    let mut theme_index = if settings.theme == Theme::Dark { 1 } else { 0 };
     let mut restart = settings.restart_running_projects;
     // One setting per row, like the folders above.
-    field_row(
-        ui,
-        1,
-        vec![(
-            "Theme",
-            Box::new(|ui: &mut Ui, width: f32| {
-                let choices = ["Light".to_owned(), "Dark".to_owned()];
-                form::select(ui, "Theme", &mut theme_index, &choices, width);
-            }),
-        )],
-    );
     pen::checkbox(
         ui,
         &mut restart,
@@ -485,11 +473,6 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         true,
     );
     ui.add_space(12.0);
-    settings.theme = if theme_index == 1 {
-        Theme::Dark
-    } else {
-        Theme::Light
-    };
     settings.restart_running_projects = restart;
     let mut terminal = TERMINALS
         .iter()

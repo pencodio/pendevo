@@ -745,14 +745,7 @@ pub fn popup(button: &Response, state: &mut ProjectsState, options: &FilterOptio
             ui.painter()
                 .rect_filled(line, CornerRadius::ZERO, theme.chip);
             ui.add_space(10.0);
-            let (footer, _) = ui.allocate_exact_size(Vec2::new(408.0, 28.0), Sense::hover());
-            ui.painter().text(
-                Pos2::new(footer.left(), footer.center().y),
-                Align2::LEFT_CENTER,
-                "Same group: any of them. Different groups: all of them.",
-                theme.body(12.0),
-                theme.muted,
-            );
+            let (footer, _) = ui.allocate_exact_size(Vec2::new(408.0, 32.0), Sense::hover());
             let mut right = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(footer)
@@ -769,6 +762,17 @@ pub fn popup(button: &Response, state: &mut ProjectsState, options: &FilterOptio
                 clear(&mut state.view);
                 changed = true;
             }
+            // The hint wraps in the space the buttons leave, so it never runs under them.
+            let hint_width = right.min_rect().left() - footer.left() - 12.0;
+            let hint = ui.painter().layout(
+                "Same group: any of them.\nDifferent groups: all of them.".to_owned(),
+                theme.body(12.0),
+                theme.muted,
+                hint_width,
+            );
+            let top = footer.center().y - hint.size().y / 2.0;
+            ui.painter()
+                .galley(Pos2::new(footer.left(), top), hint, theme.muted);
         });
     state.filter_open = open && !done;
     changed

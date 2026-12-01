@@ -33,15 +33,6 @@ pub enum TerminalChoice {
     Cmd,
 }
 
-/// The light or dark theme.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum Theme {
-    #[default]
-    Light,
-    Dark,
-}
-
 /// All app settings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,7 +40,6 @@ pub struct Settings {
     pub schema: u32,
     /// Where new projects are created. `None` means `<root>\www`.
     pub projects_folder: Option<PathBuf>,
-    pub theme: Theme,
     pub terminal: TerminalChoice,
     pub restart_running_projects: bool,
     pub defaults: NewProjectDefaults,
@@ -74,7 +64,6 @@ impl Default for Settings {
         Settings {
             schema: 1,
             projects_folder: None,
-            theme: Theme::Light,
             terminal: TerminalChoice::Auto,
             restart_running_projects: false,
             defaults: NewProjectDefaults::default(),

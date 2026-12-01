@@ -379,4 +379,12 @@ impl eframe::App for PenDevoApp {
         }
         self.draw(ui, &snapshot);
     }
+
+    /// Keeps only the window's size and position between starts, not egui's widget memory
+    /// (scroll offsets, open popups), so PenDevo always opens on a clean page.
+    ///
+    /// Returns `false`.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }

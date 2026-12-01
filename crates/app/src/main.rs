@@ -86,8 +86,10 @@ fn main() -> eframe::Result {
             .with_title("PenDevo")
             .with_inner_size(WINDOW_SIZE)
             .with_min_inner_size(WINDOW_SIZE),
+        // eframe keeps the window's size and position in this file and restores them on
+        // the next start.
         persist_window: true,
-        persistence_path: Some(paths.data().to_path_buf()),
+        persistence_path: Some(paths.data().join("window.ron")),
         ..Default::default()
     };
     let result = eframe::run_native(
