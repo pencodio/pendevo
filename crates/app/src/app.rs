@@ -114,6 +114,8 @@ pub enum Dialog {
     Leftovers,
     /// Settings → Clean up orphans.
     Orphans,
+    /// Settings → Save with a new domain suffix: the settings to save after the confirmation.
+    ChangeSuffix(Box<pendevo_core::settings::Settings>),
 }
 
 /// What the user is looking at, kept for the session.

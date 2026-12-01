@@ -9,13 +9,14 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align, Layout, Margin, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
 use pendevo_core::api::{Command, CoreHandle, OpenTarget, Snapshot};
 use pendevo_core::catalog::{ComponentKind, compare_versions};
+use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
 use pendevo_core::settings::{Settings, TerminalChoice, Theme, WebServerKind};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
 use crate::ui::pages::project::form;
-use crate::ui::pen::{self, PenButton};
+use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::card_row;
 
@@ -58,6 +59,8 @@ pub struct Form {
     pub upload_max_filesize: String,
     pub max_execution_time: String,
     pub date_timezone: String,
+    /// The domain suffix as typed, such as ".test".
+    pub domain_suffix: String,
     pub buffer_pool: String,
     pub sql_mode: String,
     pub download_proxy: String,
@@ -92,6 +95,7 @@ impl Form {
             upload_max_filesize: settings.php.upload_max_filesize.clone(),
             max_execution_time: settings.php.max_execution_time.to_string(),
             date_timezone: settings.php.date_timezone.clone(),
+            domain_suffix: format!(".{}", settings.proxy.domain_suffix),
             buffer_pool: settings.databases.innodb_buffer_pool_size.clone(),
             sql_mode: settings.databases.sql_mode.clone(),
             download_proxy: settings.download_proxy.clone(),
@@ -115,6 +119,8 @@ impl Form {
                 Some(PathBuf::from(folder))
             };
         settings.proxy.port = port("Web proxy port", &self.proxy_port)?;
+        settings.proxy.domain_suffix =
+            pendevo_core::domains::normalize_suffix(&self.domain_suffix)?;
         settings.ports.web = port("Project web servers", &self.web)?;
         settings.ports.node = port("Node apps", &self.node)?;
         settings.ports.fastcgi = port("PHP FastCGI", &self.fastcgi)?;
@@ -270,7 +276,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 "settings-1",
                 padding,
                 &mut form,
-                |ui, form| proxy_and_ports(ui, form, snapshot),
+                |ui, form| proxy_and_ports(ui, form, snapshot, core),
                 php_defaults,
             );
             ui.add_space(card_row::GAP);
@@ -288,6 +294,12 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         state.dialog = Some(Dialog::Orphans);
     }
     if save && let Ok(settings) = built {
+        if settings.proxy.domain_suffix != snapshot.settings.proxy.domain_suffix {
+            // The confirmation lists the renamed domains, then saves.
+            state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
+            state.settings.form = Some(form);
+            return;
+        }
         core.send(Command::SaveSettings(Box::new(settings)));
         state.settings.form = None;
         return;
@@ -614,15 +626,17 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
 }
 
-/// Draws Web proxy and port ranges.
+/// Draws Web proxy and port ranges, and the DNS rule while a custom suffix is saved.
 ///
 /// * `ui` - the card.
 /// * `form` - the draft.
-/// * `snapshot` - the installed Nginx versions.
-fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
+/// * `snapshot` - the installed Nginx versions and the DNS state.
+/// * `core` - for Set up and Remove.
+fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
     card_title(ui, "Web proxy and port ranges (first port tried)");
     let proxy_nginx = &mut form.settings.proxy.nginx;
     let proxy_port = &mut form.proxy_port;
+    let domain_suffix = &mut form.domain_suffix;
     field_row(
         ui,
         3,
@@ -636,7 +650,7 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "Domain suffix",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    form::fixed_value(ui, ".localhost", width);
+                    text_field(ui, "Domain suffix", domain_suffix, width, true)
                 }),
             ),
             (
@@ -698,6 +712,129 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ),
         ],
     );
+    if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {
+        dns_rule(ui, snapshot, core);
+    }
+}
+
+/// Draws the custom suffix's DNS server and Windows rule: their state, Set up / Remove, and the
+/// command for running it by hand (spec: "Custom domain suffix").
+///
+/// * `ui` - the card.
+/// * `snapshot` - the DNS state.
+/// * `core` - for Set up and Remove.
+fn dns_rule(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let dns = &snapshot.dns;
+    let suffix = &snapshot.settings.proxy.domain_suffix;
+    pen::text(
+        ui,
+        format!("DNS for .{suffix}"),
+        theme.bold(13.0),
+        theme.ink,
+    );
+    ui.add_space(6.0);
+    let (server_text, server_colour) = match (&dns.error, dns.running) {
+        (Some(error), _) => (error.clone(), theme.error_text),
+        (None, true) => (
+            "PenDevo's DNS server answers on 127.0.0.1:53.".to_owned(),
+            theme.ink2,
+        ),
+        (None, false) => (
+            "PenDevo's DNS server is not running.".to_owned(),
+            theme.muted,
+        ),
+    };
+    pen::text(ui, &server_text, theme.body(12.0), server_colour);
+    ui.add_space(4.0);
+    let (rule_text, rule_colour, rule_there) = match &dns.rule {
+        RuleState::Active => (
+            format!("Windows rule: set up. Browsers and tools find *.{suffix}."),
+            theme.ok,
+            true,
+        ),
+        RuleState::Missing => (
+            format!("Windows rule: missing. *.{suffix} does not resolve until it is set up."),
+            theme.error_text,
+            false,
+        ),
+        RuleState::Outdated { names } => (
+            format!(
+                "Windows rule: set up for {} — set it up again for .{suffix}.",
+                names.join(", ")
+            ),
+            theme.error_text,
+            true,
+        ),
+        RuleState::Unknown => (
+            "Windows rule: could not be read.".to_owned(),
+            theme.muted,
+            false,
+        ),
+    };
+    pen::text(ui, &rule_text, theme.body(12.0), rule_colour);
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let busy = dns.rule_busy;
+        let needs_setup = dns.rule != RuleState::Active;
+        let setup = PenButton::new("Set up")
+            .kind(if needs_setup {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            })
+            .enabled(!busy);
+        if ui.add(setup).clicked() {
+            core.send(Command::SetUpDnsRule);
+        }
+        if ui
+            .add(PenButton::new("Remove").enabled(!busy && rule_there))
+            .clicked()
+        {
+            core.send(Command::RemoveDnsRule);
+        }
+        let note = if busy {
+            "Waiting for the Windows prompt…"
+        } else {
+            "One Windows prompt."
+        };
+        pen::text(ui, note, theme.body(12.0), theme.muted);
+    });
+    ui.add_space(8.0);
+    pen::text(
+        ui,
+        "Or run it in Command Prompt (cmd) opened as administrator:",
+        theme.body(12.0),
+        theme.ink2,
+    );
+    ui.add_space(4.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let copy_width = 64.0;
+        let text_width = ui.available_width() - copy_width - 8.0;
+        ui.allocate_ui_with_layout(
+            Vec2::new(text_width, 0.0),
+            Layout::top_down(Align::Min),
+            |ui| {
+                ui.set_width(text_width);
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&dns.setup_command)
+                            .font(theme.mono(11.0))
+                            .color(theme.ink),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+        if ui
+            .add(PenButton::new("Copy").min_width(copy_width))
+            .clicked()
+        {
+            ui.ctx().copy_text(dns.setup_command.clone());
+        }
+    });
 }
 
 /// Draws PHP defaults.

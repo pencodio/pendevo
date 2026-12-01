@@ -227,6 +227,16 @@ fn clean_up_orphans() {
 }
 
 #[test]
+fn custom_suffix_dns_rule() {
+    check("dns");
+}
+
+#[test]
+fn change_the_domain_suffix() {
+    check("suffix");
+}
+
+#[test]
 fn closing_stopping_services() {
     check("closing");
 }

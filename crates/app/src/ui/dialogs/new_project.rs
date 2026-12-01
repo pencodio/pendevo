@@ -63,7 +63,7 @@ pub struct Form {
     pub folder: String,
     /// The user typed or picked a folder; it no longer follows the name.
     pub folder_edited: bool,
-    /// The domain without ".localhost".
+    /// The domain without its suffix (`.localhost` or the one set in Settings).
     pub domain: String,
     /// The user typed a domain; it no longer follows the name.
     pub domain_edited: bool,
@@ -262,8 +262,9 @@ impl Form {
                 ));
             }
         }
-        let domain = full_domain(&self.domain)?;
-        let aliases = parse_aliases(&self.aliases)?;
+        let suffix = &snapshot.settings.proxy.domain_suffix;
+        let domain = full_domain(&self.domain, suffix)?;
+        let aliases = parse_aliases(&self.aliases, suffix)?;
         for view in &snapshot.projects {
             let mut used = vec![view.project.domain.clone()];
             used.extend(view.project.aliases.iter().cloned());
@@ -574,7 +575,7 @@ fn body(
         info_boxes(ui, form, snapshot, actions);
         ui.add_space(16.0);
     }
-    template_note(ui, form);
+    template_note(ui, form, &snapshot.settings.proxy.domain_suffix);
 }
 
 /// Draws the eight template tiles in two rows.
@@ -715,7 +716,8 @@ fn fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actio
         form,
         |ui, form| {
             dialogs::label(ui, "Domain");
-            if domain_field(ui, &mut form.domain, column).changed() {
+            let suffix = &snapshot.settings.proxy.domain_suffix;
+            if domain_field(ui, &mut form.domain, suffix, column).changed() {
                 form.domain_edited = true;
             }
         },
@@ -727,7 +729,10 @@ fn fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actio
                 &mut form.aliases,
                 column,
                 true,
-                "Optional, e.g. j5.localhost",
+                &format!(
+                    "Optional, e.g. j5.{}",
+                    snapshot.settings.proxy.domain_suffix
+                ),
             );
         },
     );
@@ -766,19 +771,20 @@ fn two_columns(
     });
 }
 
-/// Draws the domain field with its fixed ".localhost" ending.
+/// Draws the domain field with its fixed ending (`.localhost` or the suffix set in Settings).
 ///
 /// * `ui` - the column.
 /// * `domain` - the domain without the ending.
+/// * `ending` - the suffix without its dot.
 /// * `width` - the field's width.
 ///
 /// Returns the text edit's response.
-fn domain_field(ui: &mut Ui, domain: &mut String, width: f32) -> egui::Response {
+fn domain_field(ui: &mut Ui, domain: &mut String, ending: &str, width: f32) -> egui::Response {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FIELD_HEIGHT), Sense::hover());
-    let suffix =
-        ui.painter()
-            .layout_no_wrap(".localhost".to_owned(), theme.mono(12.0), theme.muted);
+    let suffix = ui
+        .painter()
+        .layout_no_wrap(format!(".{ending}"), theme.mono(12.0), theme.muted);
     let suffix_width = suffix.size().x + 20.0;
     let suffix_rect =
         Rect::from_min_max(Pos2::new(rect.right() - suffix_width, rect.top()), rect.max);
@@ -1308,9 +1314,9 @@ fn info_box(
 ///
 /// * `ui` - the body.
 /// * `form` - the form.
-fn template_note(ui: &mut Ui, form: &Form) {
+fn template_note(ui: &mut Ui, form: &Form, suffix: &str) {
     let theme = theme();
-    let domain = format!("{}.localhost", form.domain);
+    let domain = format!("{}.{suffix}", form.domain);
     let engine = form.engine();
     let engine_name = format!(
         "{} {}",
@@ -1467,10 +1473,19 @@ fn free_name(snapshot: &Snapshot, base: &str) -> String {
 
 /// Returns the full domain, or why the typed one is not allowed.
 ///
-/// * `typed` - the domain without ".localhost" (a typed ending is accepted too).
-fn full_domain(typed: &str) -> Result<String, String> {
+/// * `typed` - the domain without its suffix. A typed `.<suffix>` ending is accepted too, and
+///   a name typed with `.localhost` keeps it (the proxy answers both).
+/// * `suffix` - the suffix set in Settings, without its dot.
+fn full_domain(typed: &str, suffix: &str) -> Result<String, String> {
     let typed = typed.trim().to_lowercase();
-    let name = typed.strip_suffix(".localhost").unwrap_or(&typed);
+    let own_ending = format!(".{suffix}");
+    let (name, ending) = if let Some(name) = typed.strip_suffix(&own_ending) {
+        (name, suffix)
+    } else if let Some(name) = typed.strip_suffix(".localhost") {
+        (name, "localhost")
+    } else {
+        (typed.as_str(), suffix)
+    };
     let allowed = !name.is_empty()
         && !name.starts_with('-')
         && !name.ends_with('-')
@@ -1483,20 +1498,21 @@ fn full_domain(typed: &str) -> Result<String, String> {
     if !allowed {
         return Err("The domain may use a-z, 0-9 and -.".to_owned());
     }
-    Ok(format!("{name}.localhost"))
+    Ok(format!("{name}.{ending}"))
 }
 
-/// Reads the aliases: separated by commas or spaces, each ending in ".localhost" (added when
+/// Reads the aliases: separated by commas or spaces, each ending in the suffix (added when
 /// missing).
 ///
 /// * `typed` - the field's text.
-fn parse_aliases(typed: &str) -> Result<Vec<String>, String> {
+/// * `suffix` - the suffix set in Settings, without its dot.
+fn parse_aliases(typed: &str, suffix: &str) -> Result<Vec<String>, String> {
     let mut aliases = Vec::new();
     for alias in typed.split([',', ' ']) {
         if alias.trim().is_empty() {
             continue;
         }
-        let alias = full_domain(alias)
+        let alias = full_domain(alias, suffix)
             .map_err(|_| format!("The alias {} is not a valid name.", alias.trim()))?;
         aliases.push(alias);
     }
@@ -1508,16 +1524,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn domains_get_their_localhost_ending() {
-        assert_eq!(full_domain("Shop").unwrap(), "shop.localhost");
+    fn domains_get_their_suffix() {
+        assert_eq!(full_domain("Shop", "localhost").unwrap(), "shop.localhost");
         assert_eq!(
-            full_domain("api.shop.localhost").unwrap(),
+            full_domain("api.shop.localhost", "localhost").unwrap(),
             "api.shop.localhost"
         );
-        assert!(full_domain("shop_1").is_err());
+        assert!(full_domain("shop_1", "localhost").is_err());
         assert_eq!(
-            parse_aliases("j5, admin.localhost").unwrap(),
+            parse_aliases("j5, admin.localhost", "localhost").unwrap(),
             vec!["j5.localhost".to_owned(), "admin.localhost".to_owned()]
+        );
+        assert_eq!(full_domain("shop", "test").unwrap(), "shop.test");
+        assert_eq!(full_domain("shop.test", "test").unwrap(), "shop.test");
+        assert_eq!(
+            full_domain("shop.localhost", "test").unwrap(),
+            "shop.localhost"
         );
     }
 

@@ -6,6 +6,7 @@
 //! footer with the buttons. The page behind is dimmed, the sidebar is not (as in the designs).
 
 pub mod add_instance;
+pub mod change_suffix;
 pub mod create_database;
 pub mod create_user;
 pub mod db_form;
@@ -122,6 +123,9 @@ pub fn show(
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
         Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
         Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
+        Dialog::ChangeSuffix(settings) => {
+            change_suffix::show(ctx, page, state, snapshot, core, &settings)
+        }
         Dialog::OnStart(id) => on_start::show_for_project(ctx, page, state, snapshot, core, &id),
         Dialog::DeleteProject(id) => delete_project::show(ctx, page, state, snapshot, core, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),

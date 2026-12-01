@@ -180,6 +180,7 @@ fn proxy_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Core
         .map(|port| port.0)
         .unwrap_or(snapshot.settings.proxy.port.0);
     let address = format!("127.0.0.1:{port}");
+    let domains = format!("*.{}", snapshot.settings.proxy.domain_suffix);
     let mut details = String::new();
     if let Some(routes) = proxy.count {
         details.push_str(&format!(" · {}", format::plural(routes, "route")));
@@ -197,7 +198,7 @@ fn proxy_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Core
         ("Listens on ", Part::Plain),
         (address.as_str(), Part::Code),
         (" · ", Part::Plain),
-        ("*.localhost", Part::Code),
+        (domains.as_str(), Part::Code),
         (details.as_str(), Part::Plain),
     ];
     let mut start_on_open = proxy.start_on_open;

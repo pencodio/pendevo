@@ -126,6 +126,13 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
         }
+        "dns" | "suffix" => {
+            components(&mut snapshot, now);
+            settings_page(&mut snapshot);
+            if screen == "dns" {
+                custom_suffix(&mut snapshot);
+            }
+        }
         "orphans" => {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
@@ -146,6 +153,28 @@ pub fn snapshot(screen: &str) -> Snapshot {
         _ => {}
     }
     snapshot
+}
+
+/// Settings with the custom suffix .test saved: project domains on .test, the DNS server
+/// running and the Windows rule not set up yet.
+fn custom_suffix(snapshot: &mut Snapshot) {
+    snapshot.settings.proxy.domain_suffix = "test".to_owned();
+    for view in &mut snapshot.projects {
+        if let Some(moved) =
+            pendevo_core::domains::project_with_suffix(&view.project, "localhost", "test")
+        {
+            view.project = moved;
+        }
+    }
+    let file = r"D:\PenDevo\data\etc\dns\pendevo-dns-rule.reg";
+    snapshot.dns = pendevo_core::api::DnsView {
+        running: true,
+        error: None,
+        rule: pendevo_core::nrpt::RuleState::Missing,
+        rule_busy: false,
+        setup_command: pendevo_core::nrpt::setup_command(std::path::Path::new(file)),
+        remove_command: pendevo_core::nrpt::remove_command(),
+    };
 }
 
 /// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
@@ -1024,6 +1053,9 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
 pub fn screen_size(screen: &str) -> [f32; 2] {
     if screen == "1.1f" {
         [1600.0, 900.0]
+    } else if screen == "dns" {
+        // Tall enough to show the DNS part at the bottom of the Web proxy card.
+        [1100.0, 1000.0]
     } else {
         crate::WINDOW_SIZE
     }
@@ -1105,6 +1137,13 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "orphans" => {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);
+        }
+        "dns" => state.navigate(Page::Settings),
+        "suffix" => {
+            state.navigate(Page::Settings);
+            let mut settings = snapshot("suffix").settings;
+            settings.proxy.domain_suffix = "test".to_owned();
+            state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
         "3.3" => {
             state.navigate(Page::Components);

@@ -215,7 +215,7 @@ pub fn node(ui: &mut Ui, state: &mut UiState, view: &ProjectView) {
                 pen::checkbox(
                     ui,
                     &mut options.resolve_localhost,
-                    "Resolve *.localhost to 127.0.0.1 inside the project's Node processes",
+                    "Resolve *.localhost (and the custom suffix) to 127.0.0.1 inside the project's Node processes",
                     true,
                 );
             },
