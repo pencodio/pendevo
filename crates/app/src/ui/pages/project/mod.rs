@@ -413,7 +413,9 @@ pub fn show(
             ui.set_width(ui.available_width() - 4.0);
             match tab {
                 ProjectTab::Logs => {}
-                ProjectTab::General => other::general(ui, state, view),
+                ProjectTab::General => {
+                    other::general(ui, state, view, &snapshot.settings.proxy.domain_suffix)
+                }
                 ProjectTab::Runtime => runtime::show(ui, state, view, snapshot),
                 ProjectTab::Php => php::show(ui, state, view, snapshot, core),
                 ProjectTab::Node => other::node(ui, state, view),

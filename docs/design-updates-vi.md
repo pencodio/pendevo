@@ -148,3 +148,8 @@ App thử lần lượt ba cách, cách trước không ra thì chuyển sang c�
 ## H. Node cũ và file preload DNS
 
 File preload `pendevo-dns.cjs` phải kiểm tra `dns.promises` có tồn tại không trước khi bọc. Node 10 chỉ có hàm này từ bản 10.6 và vẫn ở dạng thử nghiệm. Luôn nạp preload bằng `--require`, không dùng `--import`.
+
+## I. Domain field and the domain suffix
+
+1. **One suffix for the whole app.** The domain suffix is set only in Settings › Web proxy. Changing it moves every project to the new suffix (the "Change the domain suffix" dialog). There is no per-project suffix.
+2. **The Domain field takes only the name**, in New project, Duplicate and the project's General tab. The suffix (`.localhost` or the one set in Settings) is shown beside the field as fixed text and cannot be edited there. A typed suffix is not added twice.
