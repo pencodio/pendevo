@@ -366,7 +366,12 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7d1 | Single instance | ✅ |
 | 7.7d2 | Copy diagnostics and Check for updates | ✅ |
 | 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | ✅ |
-| 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
+| 7.8a | Toasts, taskbar flash on errors, the "Stopping services" view, window persistence | ✅ |
+| 7.8b | Keyboard shortcuts (Ctrl+N, Ctrl+F, Ctrl+L, Esc, Ctrl+S) | |
+| 7.8c | Sleep and resume: pause start timeouts and health checks across sleep | |
+| 7.8d | The app log `pendevo.log` | |
+| 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | |
+| 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
 - `egui-phosphor` 0.14 (the newest) depends on egui 0.36, not the pinned 0.37. Only its font bytes and glyph constants are used, and the font is added to egui 0.37's `FontDefinitions` by PenDevo's own code; its `add_to_fonts` cannot be called. Cargo builds egui 0.36 once as an unused dependency (build time only; nothing of it is linked).
@@ -397,6 +402,11 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8a notes:
+  - Toasts have no design screen; they use the Sketchbook tokens (popup frame, a dot in the level colour, a Dismiss button) and sit in the lower right corner of the page, newest lowest, at most four at once. Info and success fade after 5 s, warnings after 8 s (hovering restarts the timer), errors stay until dismissed. Each notice id is shown once. A new error while the window is not in front flashes the taskbar button (`FlashWindowEx` with `FLASHW_TIMERNOFG`, in `platform`). The toasts have no action buttons (the spec's **View log** and **Restart** on a MySQL crash): `Notice` carries text only.
+  - Closing the window cancels the close, sends `StopAllForExit` and replaces every page with the "Stopping services" card (spinner and what is still stopping); the window closes when `closing.done`. `main.rs` still waits after `run_native` returns, as a fallback.
+  - Window persistence was already in place (`persist_window` with `persistence_path` = the data folder); egui-winit keeps a window saved on a missing monitor inside the visible ones.
+  - Preview and snapshot screens `toasts` and `closing` were added (no design HTML).
 - 7.7d3 notes:
   - Turning the switch on when `bin\php\<version>\ext\php_xdebug-*.dll` is missing starts an "Xdebug" task. It reads https://xdebug.org/download, picks the newest release (no alpha, beta or RC) of the NTS x86_64 DLL for the project's PHP series, and takes the SHA-256 from the link's title. If the page cannot be read, it uses a built-in table (3.5.3 for PHP 8.1 to 8.5, checked on 2026-12-01). It downloads over HTTPS into `downloads`, checks the hash, moves the DLL into `ext`, then saves the project with `xdebug = true`. A running project restarts as a whole (the same deviation as 7.7c1: the spec restarts only php-cgi). Turning it off just saves. `Installed::scan` now finds the DLL, so `php.ini` gets the Xdebug lines.
   - The PHP tab shows no download progress yet; the switch turns on when the download ends, and a failure gives an error toast.

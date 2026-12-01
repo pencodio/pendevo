@@ -210,3 +210,13 @@ fn screen_3_4_service_log() {
 fn screen_4_1_settings() {
     check("4.1");
 }
+
+#[test]
+fn toasts_of_every_level() {
+    check("toasts");
+}
+
+#[test]
+fn closing_stopping_services() {
+    check("closing");
+}

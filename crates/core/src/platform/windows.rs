@@ -66,8 +66,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
+    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO,
+    FlashWindowEx, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
+    SetForegroundWindow, ShowWindow,
 };
 use windows_sys::core::BOOL;
 
@@ -1311,6 +1312,35 @@ pub fn bring_window_to_front(pids: &[u32]) -> bool {
         }
         SetForegroundWindow(window);
     }
+    true
+}
+
+/// Flashes the taskbar button of a process's window until it comes to the front (spec:
+/// a crash while the window is in the background).
+///
+/// * `pid` - the process that owns the window, PenDevo itself.
+///
+/// Returns whether a window was found.
+pub fn flash_window(pid: u32) -> bool {
+    let pids = [pid];
+    let mut search = WindowSearch {
+        pids: &pids,
+        found: std::ptr::null_mut(),
+    };
+    // SAFETY: the callback only reads and writes `search`, which lives until the call returns.
+    unsafe { EnumWindows(Some(match_window), &raw mut search as LPARAM) };
+    if search.found.is_null() {
+        return false;
+    }
+    let info = FLASHWINFO {
+        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        hwnd: search.found,
+        dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
+        uCount: 0,
+        dwTimeout: 0,
+    };
+    // SAFETY: `info` is a filled FLASHWINFO that lives for the call.
+    unsafe { FlashWindowEx(&raw const info) };
     true
 }
 

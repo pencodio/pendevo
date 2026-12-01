@@ -1,0 +1,249 @@
+// No design screen: toasts in the corner of the window, drawn with the Sketchbook tokens.
+
+//! Toasts (spec: UI rules; "Auto-restart only where it is safe"): each new [`Notice`] of the
+//! snapshot is shown once, in the lower right corner above the page. Info, success and
+//! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
+//! arrives while the window is not in front, its taskbar button flashes.
+
+use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2};
+use pendevo_core::api::{Notice, NoticeLevel, Snapshot};
+
+use crate::ui::format::{ago, now_ms};
+use crate::ui::pen::{self, DotStyle};
+use crate::ui::theme::theme;
+
+/// Width of one toast.
+const TOAST_WIDTH: f32 = 360.0;
+/// Toasts shown at once; older ones wait until one closes.
+const MAX_VISIBLE: usize = 4;
+/// Distance from the window's edges and between toasts.
+const GAP: f32 = 12.0;
+
+/// The toasts of the session.
+#[derive(Debug, Clone, Default)]
+pub struct ToastState {
+    /// The highest notice id already taken from a snapshot.
+    seen: u64,
+    /// The toasts still shown, oldest first.
+    open: Vec<OpenToast>,
+}
+
+/// A toast on screen.
+#[derive(Debug, Clone)]
+struct OpenToast {
+    notice: Notice,
+    /// egui's clock when it appeared or was last hovered, in seconds.
+    since: f64,
+}
+
+/// Returns how long a toast of a level stays, or `None` when it stays until dismissed.
+///
+/// * `level` - the notice level.
+pub fn lifetime(level: NoticeLevel) -> Option<f64> {
+    match level {
+        NoticeLevel::Info | NoticeLevel::Success => Some(5.0),
+        NoticeLevel::Warning => Some(8.0),
+        NoticeLevel::Error => None,
+    }
+}
+
+impl ToastState {
+    /// Takes the notices of a snapshot that were not shown yet.
+    ///
+    /// * `snapshot` - the core's latest snapshot.
+    /// * `now` - egui's clock in seconds.
+    ///
+    /// Returns whether one of the new notices is an error.
+    pub fn take_new(&mut self, snapshot: &Snapshot, now: f64) -> bool {
+        let mut new_error = false;
+        for notice in &snapshot.notices {
+            if notice.id <= self.seen {
+                continue;
+            }
+            self.seen = notice.id;
+            if notice.level == NoticeLevel::Error {
+                new_error = true;
+            }
+            self.open.push(OpenToast {
+                notice: notice.clone(),
+                since: now,
+            });
+        }
+        new_error
+    }
+
+    /// Closes the toasts whose time is up.
+    ///
+    /// * `now` - egui's clock in seconds.
+    fn expire(&mut self, now: f64) {
+        self.open
+            .retain(|toast| match lifetime(toast.notice.level) {
+                Some(seconds) => now - toast.since < seconds,
+                None => true,
+            });
+    }
+
+    /// Returns the ids of the toasts on screen, oldest first.
+    #[cfg(test)]
+    fn visible_ids(&self) -> Vec<u64> {
+        let start = self.open.len().saturating_sub(MAX_VISIBLE);
+        self.open[start..]
+            .iter()
+            .map(|toast| toast.notice.id)
+            .collect()
+    }
+}
+
+/// Takes new notices, flashes the taskbar for a new error while the window is in the
+/// background, and draws the toasts.
+///
+/// * `context` - the egui context.
+/// * `state` - the toasts of the session.
+/// * `snapshot` - the core's latest snapshot.
+/// * `page` - the area right of the sidebar; toasts sit in its lower right corner.
+pub fn show(context: &egui::Context, state: &mut ToastState, snapshot: &Snapshot, page: Rect) {
+    let now = context.input(|input| input.time);
+    let new_error = state.take_new(snapshot, now);
+    let focused = context.input(|input| input.viewport().focused.unwrap_or(true));
+    if new_error && !focused {
+        flash_taskbar();
+    }
+    state.expire(now);
+    let start = state.open.len().saturating_sub(MAX_VISIBLE);
+    let mut bottom = page.bottom() - GAP;
+    let mut dismissed: Option<u64> = None;
+    let mut hovered: Vec<u64> = Vec::new();
+    // The newest toast is lowest; older ones stack above it.
+    for toast in state.open[start..].iter().rev() {
+        let id = toast.notice.id;
+        let response = Area::new(Id::unique(("toast", id)))
+            .order(Order::Foreground)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(egui::pos2(page.right() - GAP, bottom))
+            .show(context, |ui| {
+                if draw_toast(ui, &toast.notice) {
+                    dismissed = Some(id);
+                }
+            })
+            .response;
+        if response.contains_pointer() {
+            hovered.push(id);
+        }
+        bottom = response.rect.top() - GAP / 2.0;
+    }
+    for toast in &mut state.open {
+        if hovered.contains(&toast.notice.id) {
+            toast.since = now;
+        }
+    }
+    if let Some(id) = dismissed {
+        state.open.retain(|toast| toast.notice.id != id);
+    }
+    // Fading toasts need a frame when their time is up.
+    let next = state
+        .open
+        .iter()
+        .filter_map(|toast| lifetime(toast.notice.level).map(|seconds| toast.since + seconds - now))
+        .fold(f64::INFINITY, f64::min);
+    if next.is_finite() {
+        context.request_repaint_after(std::time::Duration::from_secs_f64(next.max(0.05)));
+    }
+}
+
+/// Draws one toast: a dot in the level's colour, the text and a close button.
+///
+/// * `ui` - the toast's area.
+/// * `notice` - what it says.
+///
+/// Returns whether the close button was clicked.
+fn draw_toast(ui: &mut Ui, notice: &Notice) -> bool {
+    let theme = theme();
+    let (dot, fill) = match notice.level {
+        NoticeLevel::Info => (theme.disabled, theme.surface),
+        NoticeLevel::Success => (theme.ok, theme.surface),
+        NoticeLevel::Warning => (theme.warn, theme.surface),
+        NoticeLevel::Error => (theme.error_dot, theme.error_row),
+    };
+    let text = notice.text.replace("{ago}", &ago(notice.at_ms, now_ms()));
+    let mut closed = false;
+    pen::popup_frame(Margin::symmetric(14, 11))
+        .fill(fill)
+        .show(ui, |ui| {
+            ui.set_width(TOAST_WIDTH - 28.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
+                pen::paint_dot(ui.painter(), dot_rect.center(), 8.0, dot, DotStyle::Filled);
+                let close_width = 18.0;
+                let text_width = ui.available_width() - close_width - 10.0;
+                ui.allocate_ui(Vec2::new(text_width, 0.0), |ui| {
+                    ui.set_width(text_width);
+                    pen::wrapped(ui, text.as_str(), theme.body(13.0), theme.ink);
+                });
+                let close = ui.add(
+                    egui::Button::new(
+                        egui::RichText::new(egui_phosphor::regular::X)
+                            .font(theme.body(13.0))
+                            .color(theme.muted),
+                    )
+                    .frame(false)
+                    .min_size(Vec2::new(close_width, 18.0)),
+                );
+                if close.on_hover_text("Dismiss").clicked() {
+                    closed = true;
+                }
+            });
+        });
+    closed
+}
+
+/// Flashes PenDevo's taskbar button until the window comes to the front.
+fn flash_taskbar() {
+    #[cfg(windows)]
+    pendevo_core::platform::windows::flash_window(std::process::id());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn notice(id: u64, level: NoticeLevel) -> Notice {
+        Notice {
+            id,
+            level,
+            text: format!("notice {id}"),
+            at_ms: 0,
+        }
+    }
+
+    #[test]
+    fn each_notice_is_shown_once_and_only_errors_stay() {
+        let mut state = ToastState::default();
+        let mut snapshot = Snapshot {
+            notices: vec![notice(1, NoticeLevel::Info), notice(2, NoticeLevel::Error)],
+            ..Snapshot::default()
+        };
+        assert!(state.take_new(&snapshot, 0.0));
+        assert!(!state.take_new(&snapshot, 1.0));
+        assert_eq!(state.visible_ids(), vec![1, 2]);
+        state.expire(6.0);
+        assert_eq!(state.visible_ids(), vec![2]);
+        snapshot.notices.push(notice(3, NoticeLevel::Warning));
+        assert!(!state.take_new(&snapshot, 6.0));
+        state.expire(13.0);
+        assert_eq!(state.visible_ids(), vec![2, 3]);
+        state.expire(14.5);
+        assert_eq!(state.visible_ids(), vec![2]);
+    }
+
+    #[test]
+    fn at_most_four_toasts_are_visible() {
+        let mut state = ToastState::default();
+        let mut snapshot = Snapshot::default();
+        for id in 1..=6 {
+            snapshot.notices.push(notice(id, NoticeLevel::Error));
+        }
+        state.take_new(&snapshot, 0.0);
+        assert_eq!(state.visible_ids(), vec![3, 4, 5, 6]);
+    }
+}

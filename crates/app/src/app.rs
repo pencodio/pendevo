@@ -7,13 +7,14 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, CentralPanel, Frame, Margin, Panel};
-use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::ProjectId;
 
 use crate::ui;
 use crate::ui::dialogs::DialogForms;
 use crate::ui::dialogs::service_log::ServiceLog;
+use crate::ui::notifications::ToastState;
 use crate::ui::pages::databases::DatabasesState;
 use crate::ui::pages::project::ProjectPageState;
 use crate::ui::pages::projects::ProjectsState;
@@ -124,6 +125,10 @@ pub struct UiState {
     pub databases: DatabasesState,
     /// The Settings page: the unsaved draft.
     pub settings: SettingsState,
+    /// The toasts on screen.
+    pub toasts: ToastState,
+    /// The window is closing: the "Stopping services" view replaces every page.
+    pub closing: bool,
 }
 
 impl Default for UiState {
@@ -136,6 +141,8 @@ impl Default for UiState {
             dialogs: DialogForms::default(),
             databases: DatabasesState::default(),
             settings: SettingsState::default(),
+            toasts: ToastState::default(),
+            closing: false,
         }
     }
 }
@@ -175,6 +182,9 @@ pub struct PenDevoApp {
     pub state: UiState,
     /// The id of the last clipboard text copied from the snapshot.
     copied_clipboard: u64,
+    /// Whether closing the window stops services first. Off in the design preview, which
+    /// closes itself after its screenshot.
+    pub stops_services_on_close: bool,
 }
 
 impl PenDevoApp {
@@ -195,6 +205,7 @@ impl PenDevoApp {
             core,
             state: UiState::default(),
             copied_clipboard: 0,
+            stops_services_on_close: true,
         }
     }
 
@@ -204,6 +215,10 @@ impl PenDevoApp {
     /// * `ui` - the root ui.
     /// * `snapshot` - the core's latest snapshot.
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
+        if self.state.closing {
+            ui::closing::show(ui, snapshot);
+            return;
+        }
         let theme = theme();
         let sidebar = Panel::left("nav")
             .exact_size(theme.sidebar_width)
@@ -234,6 +249,35 @@ impl PenDevoApp {
             .response
             .rect;
         ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
+        ui::notifications::show(ui.ctx(), &mut self.state.toasts, snapshot, page);
+    }
+
+    /// Keeps the window open while services stop (spec: UI rules 9). The first close request
+    /// is cancelled and starts the stop; once the snapshot says everything has stopped, the
+    /// window closes for real.
+    ///
+    /// * `context` - the egui context.
+    /// * `snapshot` - the core's latest snapshot.
+    fn handle_close(&mut self, context: &egui::Context, snapshot: &Snapshot) {
+        let done = snapshot
+            .closing
+            .as_ref()
+            .is_some_and(|closing| closing.done);
+        let requested = context.input(|input| input.viewport().close_requested());
+        if requested && !done {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !self.state.closing {
+                self.state.closing = true;
+                self.core.send(Command::StopAllForExit);
+            }
+        }
+        if self.state.closing {
+            if done {
+                context.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else {
+                context.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
     }
 }
 
@@ -245,6 +289,9 @@ impl eframe::App for PenDevoApp {
         {
             ui.ctx().copy_text(clipboard.text.clone());
             self.copied_clipboard = clipboard.id;
+        }
+        if self.stops_services_on_close {
+            self.handle_close(&ui.ctx().clone(), &snapshot);
         }
         self.draw(ui, &snapshot);
     }

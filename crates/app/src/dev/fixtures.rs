@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    BackupInfo, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView, LogFile,
-    Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
-    ProjectWarning, SharedService, Snapshot, SuggestionView, Task, TaskKind, TaskState,
-    TerminalProcess, TerminalWindow,
+    BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
+    LogFile, Notice, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus,
+    ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task, TaskKind,
+    TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::catalog::{ArchiveKind, ComponentKind, Release};
 use pendevo_core::databases::admin::Access;
@@ -86,6 +86,13 @@ pub fn snapshot(screen: &str) -> Snapshot {
         ..Snapshot::default()
     };
     match screen {
+        "toasts" => toasts(&mut snapshot, now),
+        "closing" => {
+            snapshot.closing = Some(Closing {
+                waiting_for: vec!["MySQL 8.4".to_owned(), "shop-api".to_owned()],
+                done: false,
+            });
+        }
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
@@ -1018,6 +1025,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         // Sorted by name, the starting row would be below the fold.
         "1.1b" => view.sort = ProjectSort::LastStarted,
+        "closing" => state.closing = true,
         "1.2" => state.projects.menu = Some(id("joomla-demo")),
         "1.2b" => {
             // The row nearest the bottom of the visible list (sorted by name).
@@ -1481,4 +1489,34 @@ fn instances(now: u64) -> Vec<InstanceView> {
             None,
         ),
     ]
+}
+
+/// Toasts of every level for the "toasts" preview.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the clock in milliseconds.
+fn toasts(snapshot: &mut Snapshot, now: u64) {
+    let samples = [
+        (
+            NoticeLevel::Success,
+            "shop-api started on https://shop-api.localhost.",
+        ),
+        (NoticeLevel::Info, "Diagnostics copied to the clipboard."),
+        (
+            NoticeLevel::Warning,
+            "Terminals that are already open keep the old versions. Open a new terminal to use PHP 8.4.",
+        ),
+        (
+            NoticeLevel::Error,
+            "MySQL 8.4 stopped unexpectedly (exit code 1). Check its log, then restart it.",
+        ),
+    ];
+    for (index, (level, text)) in samples.into_iter().enumerate() {
+        snapshot.notices.push(Notice {
+            id: 10 + index as u64,
+            level,
+            text: text.to_owned(),
+            at_ms: now,
+        });
+    }
 }

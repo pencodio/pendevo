@@ -82,6 +82,7 @@ pub fn run(arguments: PreviewArgs) -> eframe::Result {
                 context.set_zoom_factor(1.0 / native);
             }
             let mut app = PenDevoApp::new(context, core);
+            app.stops_services_on_close = false;
             if capture {
                 // Popups fade in; the screenshot is taken before that would finish.
                 context.all_styles_mut(|style| style.animation_time = 0.0);
