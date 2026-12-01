@@ -534,10 +534,18 @@ pub(crate) mod tests_support {
         ] {
             extensions.push(name.to_owned());
         }
-        if php_version.starts_with("7.4") {
-            // PHP 7.4 ships gd as php_gd2.dll.
+        if php_version.starts_with("7.") {
+            // PHP 7 ships gd as php_gd2.dll.
             extensions.retain(|name| name != "gd");
             extensions.push("gd2".to_owned());
+        }
+        if !php_version.starts_with("7.4") && php_version.starts_with("7.") {
+            // FFI arrived in PHP 7.4.
+            extensions.retain(|name| name != "ffi");
+        }
+        if php_version.starts_with("7.1") {
+            // Sodium is bundled from PHP 7.2.
+            extensions.retain(|name| name != "sodium");
         }
         if php_version.starts_with("8.5") || php_version.starts_with("8.6") {
             // OPcache is built in from PHP 8.5.

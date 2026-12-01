@@ -168,3 +168,8 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    - No `mysqlx` line in `my.ini`, and the database list skips `information_schema_stats_expiry`.
    - The tools are `mariadbd`, `mariadb`, `mariadb-dump` and `mariadb-admin`; the client is run with `--skip-ssl-verify-server-cert` so 11.4 and later print no certificate warning.
    - An instance cannot switch between MySQL and MariaDB versions; moving means a new instance and an import.
+
+## K. PHP versions
+
+1. **PHP 7.1, 7.2 and 7.3 are in the catalog** next to 7.4 and 8.x, for old projects: 7.1.33 (VC14), 7.2.34 and 7.3.33 (VC15), the last NTS x64 build of each series, all marked end of life. They come from the windows.php.net archives, which publish no SHA-256 for them, so the hash in the catalog is the one PenDevo computed (as for MySQL 5.7). They need the same VC++ 2015-2022 runtime as 7.4 to 8.3.
+2. **Xdebug works on PHP 7.1 to 8.0 too.** Their DLLs are listed only on xdebug.org/download/historical, and older names put the compiler before `nts` (`php_xdebug-3.1.6-7.4-vc15-nts-x86_64.dll`); both pages and both name styles are read, with a built-in fallback for every series from 7.1. PHP 7.2 to 7.4 get Xdebug 3.1.6. PHP 7.1 only has Xdebug 2 (2.9.8), so its `php.ini` uses the Xdebug 2 names (`xdebug.remote_enable`, `xdebug.remote_autostart`, `xdebug.remote_host`, `xdebug.remote_port`) set to behave like the Xdebug 3 lines: debug every request, connect to 127.0.0.1:9003.

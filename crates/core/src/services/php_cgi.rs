@@ -197,12 +197,18 @@ fn tls_lines(installed: &Installed) -> String {
 /// The port Xdebug connects back to (the IDE listens on it).
 pub const XDEBUG_PORT: u16 = 9003;
 
-/// Xdebug for this project only, when its switch is on and the DLL is downloaded.
+/// Xdebug for this project only, when its switch is on and the DLL is downloaded. Xdebug 2
+/// (the only one for PHP 7.1) has other setting names; it is set to behave the same way.
 fn xdebug_lines(enabled: bool, installed: &Installed) -> String {
     if !enabled {
         return String::new();
     }
     match &installed.xdebug_dll {
+        Some(dll) if is_xdebug_2(dll) => format!(
+            "[xdebug]\nzend_extension = \"{}\"\nxdebug.remote_enable = 1\nxdebug.remote_autostart = 1\nxdebug.remote_host = 127.0.0.1\nxdebug.remote_port = {}",
+            dll.display(),
+            XDEBUG_PORT
+        ),
         Some(dll) => format!(
             "[xdebug]\nzend_extension = \"{}\"\nxdebug.mode = debug\nxdebug.start_with_request = yes\nxdebug.client_host = 127.0.0.1\nxdebug.client_port = {}",
             dll.display(),
@@ -210,6 +216,15 @@ fn xdebug_lines(enabled: bool, installed: &Installed) -> String {
         ),
         None => "; Xdebug is on for this project, but its DLL is not downloaded yet.".to_owned(),
     }
+}
+
+/// Returns whether an Xdebug DLL is Xdebug 2, from its file name ("php_xdebug-2.9.8-...").
+///
+/// * `dll` - the DLL path.
+fn is_xdebug_2(dll: &std::path::Path) -> bool {
+    dll.file_name()
+        .map(|name| name.to_string_lossy().to_lowercase().starts_with("php_xdebug-2."))
+        .unwrap_or(false)
 }
 
 fn override_lines(text: Option<&str>) -> String {
@@ -351,5 +366,23 @@ mod tests {
         assert_eq!(original, same);
         assert_ne!(original, copy);
         assert_eq!(original.len(), 16);
+    }
+
+    #[test]
+    fn xdebug_2_gets_its_own_setting_names() {
+        let mut installed = crate::services::tests_support::fixture_installed("7.1.33");
+        installed.xdebug_dll = Some(std::path::PathBuf::from(
+            "D:\\PenDevo\\data\\bin\\php\\7.1.33\\ext\\php_xdebug-2.9.8-7.1-vc14-nts-x86_64.dll",
+        ));
+        let lines = xdebug_lines(true, &installed);
+        assert!(lines.contains("xdebug.remote_enable = 1"), "{lines}");
+        assert!(lines.contains("xdebug.remote_port = 9003"));
+        assert!(!lines.contains("xdebug.mode"));
+        installed.xdebug_dll = Some(std::path::PathBuf::from(
+            "D:\\PenDevo\\data\\bin\\php\\7.2.34\\ext\\php_xdebug-3.1.6-7.2-vc15-nts-x86_64.dll",
+        ));
+        let lines = xdebug_lines(true, &installed);
+        assert!(lines.contains("xdebug.mode = debug"), "{lines}");
+        assert!(xdebug_lines(false, &installed).is_empty());
     }
 }

@@ -63,7 +63,9 @@ impl Downloader {
     /// Returns the text.
     pub fn get_text(&self, url: &str) -> Result<String, DownloadError> {
         check_https(url)?;
-        let mut response = self.call(url)?;
+        // Pages are read once, so their connection is not kept: xdebug.org's historical page
+        // leaves extra bytes behind, which broke the next request on a reused connection.
+        let mut response = self.call(url, true)?;
         let result = response
             .body_mut()
             .with_config()
@@ -123,7 +125,7 @@ impl Downloader {
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<(), DownloadError> {
-        let response = self.call(url)?;
+        let response = self.call(url, false)?;
         let total = response.body().content_length();
         let mut reader = response.into_body().into_reader();
         let mut file = match std::fs::File::create(destination) {
@@ -181,8 +183,16 @@ impl Downloader {
     }
 
     /// Sends a GET request and turns anything but HTTP 200 into an error.
-    fn call(&self, url: &str) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
-        let response = match self.agent.get(url).call() {
+    fn call(
+        &self,
+        url: &str,
+        close: bool,
+    ) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
+        let mut request = self.agent.get(url);
+        if close {
+            request = request.header("Connection", "close");
+        }
+        let response = match request.call() {
             Ok(response) => response,
             Err(error) => {
                 return Err(DownloadError::Network {

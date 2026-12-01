@@ -13,7 +13,10 @@ use crate::catalog::{ArchiveKind, ComponentKind, Release, validate};
 
 /// PHP release series and the last day of their security support (php.net/supported-versions).
 /// A series past its date is marked end of life. Add a line for each new series.
-const PHP_END_OF_LIFE: [(&str, &str); 8] = [
+const PHP_END_OF_LIFE: [(&str, &str); 11] = [
+    ("7.1", "2019-12-01"),
+    ("7.2", "2020-11-30"),
+    ("7.3", "2021-12-06"),
     ("7.4", "2022-11-28"),
     ("8.0", "2023-11-26"),
     ("8.1", "2025-12-31"),

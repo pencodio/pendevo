@@ -11,34 +11,61 @@ use crate::catalog::verify::sha256_file;
 
 /// The page that lists every Xdebug DLL with its SHA-256.
 pub const DOWNLOAD_PAGE: &str = "https://xdebug.org/download";
+/// The page with the older releases, the only one that lists DLLs for PHP 7.x and 8.0.
+pub const HISTORICAL_PAGE: &str = "https://xdebug.org/download/historical";
 /// Where the files on that page live.
 const FILES: &str = "https://xdebug.org/files/";
-/// Used when the page cannot be read: Xdebug 3.5.3, NTS x86_64, checked on 2026-12-01.
-const BUILT_IN_VERSION: &str = "3.5.3";
-const BUILT_IN: [(&str, &str, &str); 5] = [
+/// Used when the pages cannot be read: the newest NTS x86_64 DLL of each PHP series, checked
+/// on 2026-12-01. PHP 7.1 has only Xdebug 2; Xdebug 3 starts at PHP 7.2.
+const BUILT_IN: [(&str, &str, &str); 10] = [
+    (
+        "7.1",
+        "php_xdebug-2.9.8-7.1-vc14-nts-x86_64.dll",
+        "3bf7895bdadb5d938be4e464bcc29b110e7f8f00bc6349731e4f1a01aeda850c",
+    ),
+    (
+        "7.2",
+        "php_xdebug-3.1.6-7.2-vc15-nts-x86_64.dll",
+        "83c0082be8b056ff9170622b3365e5a876e4819d558056c487e26726f95afc71",
+    ),
+    (
+        "7.3",
+        "php_xdebug-3.1.6-7.3-vc15-nts-x86_64.dll",
+        "daff084a9822c63e9837fe062f23ff00119cedf01fb5aed149742dd039f067bd",
+    ),
+    (
+        "7.4",
+        "php_xdebug-3.1.6-7.4-vc15-nts-x86_64.dll",
+        "704a27985094e71803ab5dd2e75099d860d9fdb1de623013f567219c3d780721",
+    ),
+    (
+        "8.0",
+        "php_xdebug-3.5.3-8.0-nts-vs16-x86_64.dll",
+        "a3ffd4d5b1f9ca0766b1f3ed321246808a51ce4ba49dc32ae195bfafc4d4d9a2",
+    ),
     (
         "8.1",
-        "vs16",
+        "php_xdebug-3.5.3-8.1-nts-vs16-x86_64.dll",
         "15bb3abcd0755af8378550793bcf7603636add31dc4a04d24bfd2a1f764399b4",
     ),
     (
         "8.2",
-        "vs16",
+        "php_xdebug-3.5.3-8.2-nts-vs16-x86_64.dll",
         "b449eda7eeefc80c651fac334582c5f0877cd72cfe55fc1c5f0f98bf6a4edb94",
     ),
     (
         "8.3",
-        "vs16",
+        "php_xdebug-3.5.3-8.3-nts-vs16-x86_64.dll",
         "4c80487592484c36d21a7006a53738dfc07884fc6867720ddc5c11559371cdce",
     ),
     (
         "8.4",
-        "vs17",
+        "php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll",
         "a94d4fcfe4086a300b2decaf7c04e59f4981aa5e56992d48b55c5e49dfd9b9ee",
     ),
     (
         "8.5",
-        "vs17",
+        "php_xdebug-3.5.3-8.5-nts-vs17-x86_64.dll",
         "0a0d52bf276dad7e5f90ac30a5110b3119d291b20c118be0cb7f5752064f1811",
     ),
 ];
@@ -106,8 +133,7 @@ pub fn parse_download_page(html: &str, series: &str) -> Option<XdebugBuild> {
         let Some(rest) = file_name.strip_prefix("php_xdebug-") else {
             continue;
         };
-        let marker = format!("-{series}-nts-");
-        let Some(position) = rest.find(&marker) else {
+        let Some(position) = nts_build_position(rest, series) else {
             continue;
         };
         if !file_name.ends_with("-x86_64.dll") {
@@ -150,6 +176,32 @@ pub fn parse_download_page(html: &str, series: &str) -> Option<XdebugBuild> {
     best
 }
 
+/// Finds where the PHP series starts in an Xdebug file name (after "php_xdebug-"), for an
+/// NTS build only. Newer names read "3.5.3-8.4-nts-vs17-x86_64.dll"; older ones put the
+/// compiler first, "3.1.6-7.4-vc15-nts-x86_64.dll".
+///
+/// * `rest` - the file name without "php_xdebug-".
+/// * `series` - the PHP series, such as "7.4".
+///
+/// Returns the position of "-<series>-", or `None` when the name is not an NTS build of it.
+fn nts_build_position(rest: &str, series: &str) -> Option<usize> {
+    let marker = format!("-{series}-");
+    let position = rest.find(&marker)?;
+    let after = &rest[position + marker.len()..];
+    if after.starts_with("nts-") {
+        return Some(position);
+    }
+    let compiler_end = after.find('-')?;
+    let compiler = &after[..compiler_end];
+    let is_compiler = (compiler.starts_with("vc") || compiler.starts_with("vs"))
+        && compiler.len() > 2
+        && compiler[2..].chars().all(|character| character.is_ascii_digit());
+    if is_compiler && after[compiler_end + 1..].starts_with("nts-") {
+        return Some(position);
+    }
+    None
+}
+
 /// Reads one attribute of an HTML tag, quoted with " or '.
 fn attribute(tag: &str, name: &str) -> Option<String> {
     let start = tag.find(&format!("{name}="))? + name.len() + 1;
@@ -167,14 +219,16 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
 ///
 /// * `series` - the PHP series.
 pub fn built_in(series: &str) -> Option<XdebugBuild> {
-    for (php, compiler, sha256) in BUILT_IN {
+    for (php, file_name, sha256) in BUILT_IN {
         if php == series {
-            let file_name =
-                format!("php_xdebug-{BUILT_IN_VERSION}-{php}-nts-{compiler}-x86_64.dll");
+            let version = file_name
+                .strip_prefix("php_xdebug-")
+                .and_then(|rest| rest.split('-').next())
+                .unwrap_or_default();
             return Some(XdebugBuild {
-                version: BUILT_IN_VERSION.to_owned(),
+                version: version.to_owned(),
                 url: format!("{FILES}{file_name}"),
-                file_name,
+                file_name: file_name.to_owned(),
                 sha256: sha256.to_owned(),
             });
         }
@@ -228,10 +282,15 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, XdebugError> {
     let series = php_series(php);
-    let from_page = match downloader.get_text(DOWNLOAD_PAGE) {
-        Ok(html) => parse_download_page(&html, &series),
-        Err(_) => None,
-    };
+    let mut from_page = None;
+    for page in [DOWNLOAD_PAGE, HISTORICAL_PAGE] {
+        if let Ok(html) = downloader.get_text(page) {
+            from_page = parse_download_page(&html, &series);
+        }
+        if from_page.is_some() {
+            break;
+        }
+    }
     let Some(build) = from_page.or_else(|| built_in(&series)) else {
         return Err(XdebugError::NoBuild { php: series });
     };
@@ -287,7 +346,20 @@ mod tests {
         );
         assert!(parse_download_page(PAGE, "8.3").is_none());
         assert_eq!(built_in("8.4").unwrap(), build);
-        assert!(built_in("7.4").is_none());
+        assert!(built_in("7.0").is_none());
+        assert_eq!(php_series("8.4.15"), "8.4");
+    }
+
+    #[test]
+    fn older_names_put_the_compiler_before_nts() {
+        let page = r#"<a title="SHA256:&nbsp;704a27985094e71803ab5dd2e75099d860d9fdb1de623013f567219c3d780721" href='/files/php_xdebug-3.1.6-7.4-vc15-nts-x86_64.dll'>PHP 7.4</a>
+<a title="SHA256:&nbsp;4444444444444444444444444444444444444444444444444444444444444444" href='/files/php_xdebug-3.1.6-7.4-vc15-x86_64.dll'>PHP 7.4 TS</a>
+<a title="SHA256:&nbsp;5555555555555555555555555555555555555555555555555555555555555555" href='/files/php_xdebug-2.9.8-7.1-vc14-x86_64.dll'>PHP 7.1 TS</a>"#;
+        let build = parse_download_page(page, "7.4").unwrap();
+        assert_eq!(build.version, "3.1.6");
+        assert_eq!(built_in("7.4").unwrap(), build);
+        assert!(parse_download_page(page, "7.1").is_none());
+        assert_eq!(built_in("7.1").unwrap().version, "2.9.8");
         assert_eq!(php_series("8.4.15"), "8.4");
     }
 
@@ -295,18 +367,21 @@ mod tests {
     #[ignore = "downloads from xdebug.org"]
     fn the_real_download_is_checked_and_lands_in_ext() {
         let root = std::env::temp_dir().join(format!("pendevo-xdebug-real-{}", std::process::id()));
-        let php_dir = root.join("php").join("8.4.15");
         let cancel = AtomicBool::new(false);
-        let path = download(
-            &Downloader::new(),
-            "8.4.15",
-            &php_dir,
-            &root.join("downloads"),
-            &mut |_, _| {},
-            &cancel,
-        )
-        .unwrap();
-        assert_eq!(installed_dll(&php_dir), Some(path));
+        for php in ["7.1.33", "7.4.33", "8.0.30", "8.4.15"] {
+            let php_dir = root.join("php").join(php);
+            let path = download(
+                &Downloader::new(),
+                php,
+                &php_dir,
+                &root.join("downloads"),
+                &mut |_, _| {},
+                &cancel,
+            )
+            .unwrap();
+            println!("PHP {php}: {}", path.display());
+            assert_eq!(installed_dll(&php_dir), Some(path));
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
