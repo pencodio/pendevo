@@ -2,6 +2,7 @@
 //! project", "PHP" tab).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use crate::ports::Port;
 use crate::project::Project;
@@ -96,7 +97,7 @@ pub fn php_ini(input: &PhpIniInput) -> Result<String, ConfigError> {
     values.insert("mail_port", input.mail_port.to_string());
     values.insert(
         "extensions",
-        extension_lines(&input.installed.php_extensions),
+        extension_lines(&input.installed.php_extensions, input.php_version),
     );
     values.insert("tls", tls_lines(input.installed));
     values.insert(
@@ -104,23 +105,73 @@ pub fn php_ini(input: &PhpIniInput) -> Result<String, ConfigError> {
         xdebug_lines(input.project.xdebug, input.installed),
     );
     values.insert("override", override_lines(input.override_text));
+    values.insert(
+        "opcache_cache_id",
+        opcache_cache_id(&input.installed.php_dir),
+    );
     let text = render("php.ini", TEMPLATE, &values)?;
     Ok(tidy(&text))
 }
 
+/// Names the OPcache cache of a PHP build folder. Projects on the same folder share one
+/// cache; a copy of that build in another folder gets its own.
+///
+/// * `php_dir` - the PHP build folder.
+///
+/// Returns 16 hex digits made from the folder path, in any letter case.
+fn opcache_cache_id(php_dir: &Path) -> String {
+    let path = php_dir.to_string_lossy().to_lowercase().replace('/', "\\");
+    // FNV-1a: stable across runs and versions, unlike the standard library's hasher.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in path.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Tells whether a PHP version understands short extension names (`extension=mysqli`),
+/// which came with PHP 7.2. Older versions need the file name (`extension=php_mysqli.dll`).
+///
+/// * `php_version` - the version, such as "5.6.40". An unreadable one counts as new.
+///
+/// Returns `true` for PHP 7.2 and newer.
+fn knows_short_extension_names(php_version: &str) -> bool {
+    let mut parts = php_version.split('.');
+    let major: u32 = parts
+        .next()
+        .and_then(|part| part.parse().ok())
+        .unwrap_or(u32::MAX);
+    let minor: u32 = parts.next().and_then(|part| part.parse().ok()).unwrap_or(0);
+    major > 7 || (major == 7 && minor >= 2)
+}
+
 /// The `extension=` lines for the wanted extensions whose DLL exists, then OPcache.
-fn extension_lines(available: &[String]) -> String {
+///
+/// * `available` - extension names found as `ext\php_<name>.dll`.
+/// * `php_version` - the PHP version, which decides how the lines name a DLL.
+///
+/// Returns the lines, or a comment when no DLL was found.
+fn extension_lines(available: &[String], php_version: &str) -> String {
+    let short = knows_short_extension_names(php_version);
+    let line = |directive: &str, name: &str| -> String {
+        if short {
+            format!("{directive}={name}")
+        } else {
+            format!("{directive}=php_{name}.dll")
+        }
+    };
     let mut lines = Vec::new();
     for wanted in WANTED_EXTENSIONS {
         if available.iter().any(|name| name == wanted) {
-            lines.push(format!("extension={wanted}"));
+            lines.push(line("extension", wanted));
         } else if wanted == "gd" && available.iter().any(|name| name == "gd2") {
-            lines.push("extension=gd2".to_owned());
+            lines.push(line("extension", "gd2"));
         }
     }
     // OPcache is a Zend extension; PHP 8.5 builds it in and ships no DLL.
     if available.iter().any(|name| name == "opcache") {
-        lines.push("zend_extension=opcache".to_owned());
+        lines.push(line("zend_extension", "opcache"));
     }
     if lines.is_empty() {
         return "; (no extension DLLs found)".to_owned();
@@ -264,9 +315,41 @@ mod tests {
             "opcache".to_owned(),
         ];
         assert_eq!(
-            extension_lines(&available),
+            extension_lines(&available, "8.4.28"),
             "extension=curl\nextension=gd2\nextension=mbstring\nzend_extension=opcache"
         );
-        assert_eq!(extension_lines(&[]), "; (no extension DLLs found)");
+        assert_eq!(
+            extension_lines(&[], "8.4.28"),
+            "; (no extension DLLs found)"
+        );
+    }
+
+    #[test]
+    fn php_before_7_2_gets_extension_file_names() {
+        let available = vec!["curl".to_owned(), "mysqli".to_owned(), "opcache".to_owned()];
+        assert_eq!(
+            extension_lines(&available, "5.6.40"),
+            "extension=php_curl.dll\nextension=php_mysqli.dll\nzend_extension=php_opcache.dll"
+        );
+        assert_eq!(
+            extension_lines(&available, "7.2.0"),
+            "extension=curl\nextension=mysqli\nzend_extension=opcache"
+        );
+        assert!(!knows_short_extension_names("7.1.33"));
+        assert!(knows_short_extension_names("8.4.28"));
+    }
+
+    #[test]
+    fn each_php_folder_gets_its_own_opcache() {
+        let original = opcache_cache_id(Path::new(
+            "C:/PenDevo/data/bin/php/php-8.4.28-nts-Win32-vs17-x64",
+        ));
+        let same = opcache_cache_id(Path::new(
+            "c:\\pendevo\\data\\bin\\php\\PHP-8.4.28-nts-Win32-vs17-x64",
+        ));
+        let copy = opcache_cache_id(Path::new("C:/PenDevo/data/bin/php/php84-custom-pecl"));
+        assert_eq!(original, same);
+        assert_ne!(original, copy);
+        assert_eq!(original.len(), 16);
     }
 }

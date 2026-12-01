@@ -80,6 +80,9 @@ opcache.memory_consumption = 128
 opcache.max_accelerated_files = 10000
 opcache.validate_timestamps = 1
 opcache.revalidate_freq = 0
+; One cache per PHP build folder: two copies of the same build load at different
+; addresses, and sharing a cache between them stops php-cgi (Windows, PHP 7.4+).
+opcache.cache_id = "51ffa9547e459240"
 
 [curl]
 curl.cainfo = "D:\PenDevo\data\bin\cacert\2026-11-05\cacert.pem"
