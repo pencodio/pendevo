@@ -19,8 +19,8 @@ pub trait Clock: Send + Sync {
     fn resume_count(&self) -> u64;
 }
 
-/// The clock used by the app: told about sleep and resume by the window's power messages
-/// (`WM_POWERBROADCAST`).
+/// The clock used by the app: told about sleep and resume by Windows' power notifications
+/// (see `platform::windows::watch_power`).
 #[derive(Debug)]
 pub struct SleepAwareClock {
     state: Mutex<ClockState>,
@@ -56,13 +56,13 @@ impl SleepAwareClock {
     }
 
     /// Lets the clock run again and counts one resume. Call on `PBT_APMRESUMEAUTOMATIC`
-    /// (after the grace period).
+    /// (after the grace period). Windows may report one wake-up twice; only the first counts.
     pub fn resume(&self) {
         let mut state = lock(&self.state);
         if let Some(since) = state.asleep_since.take() {
             state.asleep_total += since.elapsed();
+            state.resumes += 1;
         }
-        state.resumes += 1;
     }
 }
 
@@ -106,6 +106,8 @@ mod tests {
         assert!(clock.now() - while_asleep < Duration::from_millis(20));
         clock.resume();
         assert!(clock.now() < Duration::from_millis(100));
+        assert_eq!(clock.resume_count(), 1);
+        clock.resume();
         assert_eq!(clock.resume_count(), 1);
     }
 }

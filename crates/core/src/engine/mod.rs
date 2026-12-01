@@ -174,6 +174,7 @@ enum Event {
 /// Returns the handle, or the error when the thread could not be started.
 pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
+    watch_power(sender.clone());
     let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
     let mut core = Core::load(paths, Arc::clone(&slot), repaint);
     core.publish();
@@ -181,6 +182,29 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
         .name("pendevo-engine".to_owned())
         .spawn(move || core.run(&receiver))?;
     Ok(CoreHandle::new(sender, slot))
+}
+
+/// Turns Windows' sleep and resume notifications into commands for the engine. Without them
+/// PenDevo still works; only timeouts may then count the time asleep.
+///
+/// * `sender` - the engine's command channel.
+fn watch_power(sender: mpsc::Sender<Command>) {
+    #[cfg(windows)]
+    {
+        use crate::platform::windows::PowerChange;
+        let callback = Box::new(move |change: PowerChange| {
+            let command = match change {
+                PowerChange::Suspend => Command::PowerSuspend,
+                PowerChange::Resume => Command::PowerResume,
+            };
+            let _ = sender.send(command);
+        });
+        if let Err(error) = crate::platform::windows::watch_power(callback) {
+            eprintln!("PenDevo cannot watch sleep and resume: {error}");
+        }
+    }
+    #[cfg(not(windows))]
+    drop(sender);
 }
 
 /// Returns the time in milliseconds since 1970.

@@ -51,6 +51,9 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Power::{
+    DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
@@ -66,9 +69,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ASFW_ANY, AllowSetForegroundWindow, EnumWindows, FLASHW_ALL, FLASHW_TIMERNOFG, FLASHWINFO,
-    FlashWindowEx, GetWindowThreadProcessId, IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNORMAL,
-    SetForegroundWindow, ShowWindow,
+    ASFW_ANY, AllowSetForegroundWindow, DEVICE_NOTIFY_CALLBACK, EnumWindows, FLASHW_ALL,
+    FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetWindowThreadProcessId, IsIconic,
+    IsWindowVisible, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SW_RESTORE,
+    SW_SHOWNORMAL, SetForegroundWindow, ShowWindow,
 };
 use windows_sys::core::BOOL;
 
@@ -1315,6 +1319,69 @@ pub fn bring_window_to_front(pids: &[u32]) -> bool {
     true
 }
 
+/// A change of the machine's power state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PowerChange {
+    /// The PC is going to sleep or hibernate.
+    Suspend,
+    /// The PC woke up.
+    Resume,
+}
+
+/// What [`watch_power`] calls for each change.
+pub type PowerCallback = Box<dyn Fn(PowerChange) + Send + Sync>;
+
+/// Called by Windows for each suspend and resume.
+unsafe extern "system" fn power_changed(
+    context: *const std::ffi::c_void,
+    kind: u32,
+    _setting: *const std::ffi::c_void,
+) -> u32 {
+    // SAFETY: `context` is the PowerCallback that `watch_power` leaked, which lives until
+    // the process ends.
+    let callback = unsafe { &*(context as *const PowerCallback) };
+    match kind {
+        PBT_APMSUSPEND => callback(PowerChange::Suspend),
+        PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND => callback(PowerChange::Resume),
+        _ => {}
+    }
+    0
+}
+
+/// Calls `callback` when the PC goes to sleep and when it wakes up (spec: "Sleep and
+/// resume"), for the rest of the process's life. Uses a power notification callback instead
+/// of the window's `WM_POWERBROADCAST`, so the core needs no window.
+///
+/// * `callback` - called on a Windows thread for each change.
+///
+/// Returns an error when Windows refused the registration.
+pub fn watch_power(callback: PowerCallback) -> io::Result<()> {
+    let context = Box::into_raw(Box::new(callback));
+    let parameters = Box::into_raw(Box::new(DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(power_changed),
+        Context: context.cast(),
+    }));
+    let mut registration: *mut std::ffi::c_void = std::ptr::null_mut();
+    // SAFETY: `parameters` points to a filled DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS that is never
+    // freed on success, and `registration` is writable.
+    let result = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            parameters.cast(),
+            &raw mut registration,
+        )
+    };
+    if result != 0 {
+        // SAFETY: both boxes came from Box::into_raw above and Windows did not keep them.
+        unsafe {
+            drop(Box::from_raw(parameters));
+            drop(Box::from_raw(context));
+        }
+        return Err(io::Error::from_raw_os_error(result as i32));
+    }
+    Ok(())
+}
+
 /// Flashes the taskbar button of a process's window until it comes to the front (spec:
 /// a crash while the window is in the background).
 ///
@@ -1430,6 +1497,11 @@ fn port_from_network_order(field: u32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_accepts_the_power_registration() {
+        watch_power(Box::new(|_| {})).unwrap();
+    }
 
     #[test]
     fn loopback_listeners_are_in_the_listening_table() {
