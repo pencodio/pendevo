@@ -453,6 +453,8 @@ impl Core {
         }
         let restart = needs_restart(&old, &changed) && self.projects[index].is_up();
         let route = changes_route(&old, &changed);
+        let environment_changed =
+            old.runtime != changed.runtime || old.environment != changed.environment;
         let name = changed.name.clone();
         self.projects[index].project = changed;
         self.projects[index].read_folder();
@@ -468,6 +470,9 @@ impl Core {
         }
         if route {
             self.reload_proxy(true);
+        }
+        if environment_changed {
+            self.refresh_activate(&name);
         }
     }
 
@@ -846,6 +851,14 @@ mod tests {
                 .install
                 .contains(&InstallStep::Node)
         );
+
+        core.write_activate(&name);
+        let scripts = project::project_dir(core.paths.data(), &name);
+        let ps1 = std::fs::read_to_string(scripts.join("activate.ps1")).unwrap();
+        assert!(ps1.contains("$env:PORT = '3000'"));
+        assert!(ps1.contains("NPM_CONFIG_PREFIX"));
+        let cmd = std::fs::read_to_string(scripts.join("activate.cmd")).unwrap();
+        assert!(cmd.contains("set \"PORT=3000\""));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -12,6 +12,7 @@ mod open;
 mod project_edits;
 mod projects;
 mod shared;
+mod terminals;
 mod tools;
 
 use std::collections::HashMap;
@@ -228,6 +229,8 @@ struct Core {
     adminer: AdminerEntry,
     /// Where HeidiSQL is installed, if it is.
     heidisql: Option<PathBuf>,
+    /// The shell Settings → Terminal → Auto uses now, such as "pwsh 7".
+    auto_terminal: String,
     catalog: Catalog,
     installed: Vec<crate::api::InstalledComponent>,
     refreshing: bool,
@@ -291,6 +294,7 @@ impl Core {
             mailpit: MailpitEntry::new(),
             adminer: AdminerEntry::new(),
             heidisql: crate::databases::tools::find_heidisql(),
+            auto_terminal: crate::runtime::terminal::auto_shell().label().to_owned(),
             instances: Vec::new(),
             projects: Vec::new(),
             creating: Vec::new(),
@@ -439,6 +443,8 @@ impl Core {
             Command::ReassignPorts(name) => self.reassign_project_ports(&name),
             Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),
             Command::UseSuggestion(name) => self.use_suggestion(&name),
+            Command::OpenTerminal(name) => self.open_project_terminal(&name),
+            Command::WriteActivateScripts(name) => self.write_activate(&name),
             Command::StartMailpit => self.start_mailpit(),
             Command::StopMailpit => self.stop_mailpit(),
             Command::RestartMailpit => self.restart_mailpit(),
@@ -463,6 +469,7 @@ impl Core {
                     entry.read_folder();
                 }
                 self.rescan_heidisql();
+                self.rescan_shell();
             }
             Command::PowerSuspend => self.clock.suspend(),
             Command::PowerResume => {
@@ -730,7 +737,7 @@ impl Core {
             tasks,
             notices: self.notices.clone(),
             footer: self.notices.last().cloned(),
-            auto_terminal: String::new(),
+            auto_terminal: self.auto_terminal.clone(),
             heidisql: self.heidisql.clone(),
             closing: self.closing.clone(),
         };

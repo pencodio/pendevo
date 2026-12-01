@@ -61,6 +61,8 @@ pub(super) struct ProjectEntry {
     has_htaccess: bool,
     /// Delete was asked while the project ran; it is deleted once stopped.
     pub delete_after_stop: bool,
+    /// Shells opened with Open terminal here, by process ID.
+    pub terminal_pids: Vec<u32>,
 }
 
 impl ProjectEntry {
@@ -83,6 +85,7 @@ impl ProjectEntry {
             suggestion: None,
             has_htaccess: false,
             delete_after_stop: false,
+            terminal_pids: Vec::new(),
         }
     }
 

@@ -144,6 +144,18 @@ impl Job {
         Ok(Job { handle })
     }
 
+    /// Creates a job without kill-on-close, for terminals the user opens: they keep running
+    /// when PenDevo closes, like any window the user started.
+    ///
+    /// Returns the job, or the OS error from `CreateJobObjectW`.
+    pub fn new_lasting() -> io::Result<Job> {
+        // SAFETY: null security attributes give a non-inheritable handle; a null name makes
+        // an anonymous job. Both are valid arguments.
+        let raw = unsafe { CreateJobObjectW(null(), null()) };
+        let handle = OwnedHandle::from_raw(raw)?;
+        Ok(Job { handle })
+    }
+
     /// Kills every process in the job.
     ///
     /// * `exit_code` - the exit code the killed processes report.

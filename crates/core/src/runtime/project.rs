@@ -170,14 +170,7 @@ impl ProjectRunner {
         let run = self.folders.run.clone();
 
         // The environment of php-cgi and of the project's PHP commands.
-        self.environment
-            .prepend_path(std::slice::from_ref(&installed.php_dir));
-        self.environment.set("PHPRC", etc.as_os_str());
-        self.environment.set("PORT", php.backend_port.to_string());
-        if let Some(node) = &php.node {
-            self.add_node(node)?;
-        }
-        self.environment.extend(&project.environment);
+        self.php_environment(php, &installed)?;
 
         let mut cgi_environment = self.environment.clone();
         cgi_environment.set("PHP_FCGI_CHILDREN", php.workers.max(1).to_string());
@@ -269,11 +262,40 @@ impl ProjectRunner {
             });
         }
         let project = self.project.clone();
-        let bin = self.paths.bin();
+        self.js_environment(js)?;
+        let timeout = Duration::from_secs(u64::from(project.node.start_timeout_secs.max(1)));
+        self.prepare_processes(js.app_port, Some((js.app_port, timeout)), clock);
+        Ok(())
+    }
+
+    /// Builds the environment of a PHP project's commands: its PHP first on `PATH`, `PHPRC`,
+    /// `PORT`, its Node.js when it has one, and the Environment tab.
+    ///
+    /// * `php` - the project's runtime.
+    /// * `installed` - the PHP and web server folders.
+    fn php_environment(&mut self, php: &PhpRuntime, installed: &Installed) -> Result<(), RunError> {
+        self.environment
+            .prepend_path(std::slice::from_ref(&installed.php_dir));
+        self.environment
+            .set("PHPRC", self.folders.etc.as_os_str().to_owned());
+        self.environment.set("PORT", php.backend_port.to_string());
+        if let Some(node) = &php.node {
+            self.add_node(node)?;
+        }
+        let variables = self.project.environment.clone();
+        self.environment.extend(&variables);
+        Ok(())
+    }
+
+    /// Builds the environment of a Node or Bun project's commands: its runtime first on
+    /// `PATH`, `PORT`, `HOST`, `BROWSER`, `FORCE_COLOR` and the Environment tab.
+    ///
+    /// * `js` - the project's runtime.
+    fn js_environment(&mut self, js: &JsRuntime) -> Result<(), RunError> {
         match js.engine {
             JsEngine::Node => self.add_node(&js.version)?,
             JsEngine::Bun => {
-                let bun_dir = component_dir(&bin, ComponentKind::Bun, &js.version);
+                let bun_dir = component_dir(&self.paths.bin(), ComponentKind::Bun, &js.version);
                 self.environment.prepend_path(&[bun_dir]);
             }
         }
@@ -281,10 +303,65 @@ impl ProjectRunner {
         self.environment.set("HOST", "127.0.0.1");
         self.environment.set("BROWSER", "none");
         self.environment.set("FORCE_COLOR", "1");
-        self.environment.extend(&project.environment);
-        let timeout = Duration::from_secs(u64::from(project.node.start_timeout_secs.max(1)));
-        self.prepare_processes(js.app_port, Some((js.app_port, timeout)), clock);
+        let variables = self.project.environment.clone();
+        self.environment.extend(&variables);
         Ok(())
+    }
+
+    /// Returns the environment of a terminal opened for a project (Open terminal here and the
+    /// activate scripts): the same as its processes get, plus a `composer` command for PHP
+    /// projects. Writes the project's `php.ini` and the Composer shim; starts nothing.
+    ///
+    /// * `paths` - the app folders.
+    /// * `settings` - the app settings.
+    /// * `project` - the saved project.
+    ///
+    /// Returns the environment, or why it cannot be built (a missing component).
+    pub fn terminal_environment(
+        paths: &Paths,
+        settings: &Settings,
+        project: &Project,
+    ) -> Result<Environment, RunError> {
+        for (kind, version) in project.components() {
+            if !is_installed(&paths.bin(), kind, &version) {
+                return Err(RunError::MissingComponent { kind, version });
+            }
+        }
+        let mut runner = ProjectRunner {
+            project: project.clone(),
+            paths: paths.clone(),
+            folders: ProjectFolders::of(paths, &project.name),
+            environment: Environment::from_system(),
+            installs: Vec::new(),
+            services: Vec::new(),
+            watched: Vec::new(),
+        };
+        match &project.runtime {
+            Runtime::Php(php) => {
+                let installed = Installed::scan(paths, project)?;
+                write_php_project(paths, project, settings, &installed)?;
+                runner.php_environment(php, &installed)?;
+                if let Some(composer) = newest(&paths.bin(), ComponentKind::Composer) {
+                    let shim_folder = runner.folders.run.join("bin");
+                    create_folder(&shim_folder)?;
+                    let shim = shim_folder.join("composer.cmd");
+                    let text = format!(
+                        "@\"{}\" -c \"{}\" \"{}\" %*\r\n",
+                        installed.php_dir.join("php.exe").display(),
+                        runner.folders.etc.join("php.ini").display(),
+                        composer.join("composer.phar").display()
+                    );
+                    std::fs::write(&shim, text).map_err(|source| RunError::Io {
+                        action: "write",
+                        path: shim.clone(),
+                        source,
+                    })?;
+                    runner.environment.prepend_path(&[shim_folder]);
+                }
+            }
+            Runtime::Js(js) => runner.js_environment(js)?,
+        }
+        Ok(runner.environment)
     }
 
     /// Puts a Node.js version first on `PATH` with its own global folder, and sets

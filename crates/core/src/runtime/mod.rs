@@ -7,6 +7,7 @@ pub mod oneshot;
 pub mod project;
 pub mod proxy;
 pub mod shared;
+pub mod terminal;
 
 use std::path::PathBuf;
 
