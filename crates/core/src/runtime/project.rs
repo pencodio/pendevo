@@ -330,7 +330,11 @@ impl ProjectRunner {
             JsEngine::Node => self.add_node(&js.version)?,
             JsEngine::Bun => {
                 let bun_dir = component_dir(&self.paths.bin(), ComponentKind::Bun, &js.version);
-                self.environment.prepend_path(&[bun_dir]);
+                // A Bun project runs on Bun only: tools started through a `node` shebang
+                // (vite, next) find this `node.exe`, which is Bun, before any Node.js on
+                // the user's PATH.
+                let shim_dir = bun_node_shim(&self.paths.run(), &bun_dir)?;
+                self.environment.prepend_path(&[shim_dir, bun_dir]);
             }
         }
         self.environment.set("PORT", js.app_port.to_string());
@@ -1174,6 +1178,41 @@ fn read_end(path: &Path, count: u64) -> Vec<u8> {
     bytes
 }
 
+/// Makes a `node.exe` that is the project's Bun, so commands that call `node` run on Bun
+/// (Bun acts as Node.js when started under that name). The file is a hard link to
+/// `bun.exe`, or a copy when a link cannot be made, in `<run>\bun-node\<bun folder>`.
+///
+/// * `run` - PenDevo's run folder.
+/// * `bun_dir` - the folder of the Bun build that holds `bun.exe`.
+///
+/// Returns the folder that holds `node.exe`, to put first on `PATH`.
+fn bun_node_shim(run: &Path, bun_dir: &Path) -> Result<PathBuf, RunError> {
+    let bun = bun_dir.join("bun.exe");
+    let build_name = bun_dir.file_name().unwrap_or_default();
+    let folder = run.join("bun-node").join(build_name);
+    let shim = folder.join("node.exe");
+    let io_error = |action: &'static str, path: &Path, source: std::io::Error| RunError::Io {
+        action,
+        path: path.to_path_buf(),
+        source,
+    };
+    let bun_size = std::fs::metadata(&bun)
+        .map_err(|source| io_error("read", &bun, source))?
+        .len();
+    let shim_size = std::fs::metadata(&shim).map(|metadata| metadata.len()).ok();
+    if shim_size == Some(bun_size) {
+        return Ok(folder);
+    }
+    create_folder(&folder)?;
+    if shim_size.is_some() {
+        std::fs::remove_file(&shim).map_err(|source| io_error("replace", &shim, source))?;
+    }
+    if std::fs::hard_link(&bun, &shim).is_err() {
+        std::fs::copy(&bun, &shim).map_err(|source| io_error("copy", &shim, source))?;
+    }
+    Ok(folder)
+}
+
 fn create_folder(folder: &Path) -> Result<(), RunError> {
     std::fs::create_dir_all(folder).map_err(|source| RunError::Io {
         action: "create",
@@ -1197,6 +1236,34 @@ pub fn dns_suffixes(suffix: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bun_project_gets_a_node_that_is_its_bun() {
+        let root = std::env::temp_dir().join(format!("pendevo-bun-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bun_dir = root.join("bin").join("bun").join("bun-windows-x64-1.4.5");
+        std::fs::create_dir_all(&bun_dir).unwrap();
+        std::fs::write(bun_dir.join("bun.exe"), b"bun 1.4.5").unwrap();
+        let run = root.join("run");
+
+        let folder = bun_node_shim(&run, &bun_dir).unwrap();
+        assert_eq!(folder, run.join("bun-node").join("bun-windows-x64-1.4.5"));
+        assert_eq!(
+            std::fs::read(folder.join("node.exe")).unwrap(),
+            b"bun 1.4.5"
+        );
+
+        // A changed bun.exe replaces the old node.exe; an unchanged one keeps it.
+        std::fs::remove_file(bun_dir.join("bun.exe")).unwrap();
+        std::fs::write(bun_dir.join("bun.exe"), b"bun 1.4.5 fixed").unwrap();
+        bun_node_shim(&run, &bun_dir).unwrap();
+        assert_eq!(
+            std::fs::read(folder.join("node.exe")).unwrap(),
+            b"bun 1.4.5 fixed"
+        );
+        bun_node_shim(&run, &bun_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn the_install_command_follows_the_lockfile() {
