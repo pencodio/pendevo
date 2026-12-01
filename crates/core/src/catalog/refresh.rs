@@ -60,6 +60,7 @@ pub fn refresh(downloader: &Downloader, now_unix: u64) -> RefreshReport {
         (ComponentKind::Redis, "redis-windows/redis-windows"),
         (ComponentKind::Mailpit, "axllent/mailpit"),
         (ComponentKind::Bun, "oven-sh/bun"),
+        (ComponentKind::Adminer, "vrana/adminer"),
     ];
     for (kind, repository) in github_sources {
         let url = format!("https://api.github.com/repos/{repository}/releases?per_page=10");
@@ -348,11 +349,21 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
         if item.draft || item.prerelease || releases.len() == GITHUB_RELEASES {
             continue;
         }
+        let mut archive = ArchiveKind::Zip;
+        let mut file_name = None;
         let (version, asset_name, build) = match kind {
             ComponentKind::Redis => {
                 let version = item.tag_name.clone();
                 let name = format!("Redis-{version}-Windows-x64-msys2.zip");
                 (version, name, "x64 msys2 (redis-windows)")
+            }
+            ComponentKind::Adminer => {
+                // The MySQL-only build with every language.
+                let version = item.tag_name.trim_start_matches('v').to_owned();
+                let name = format!("adminer-{version}-mysql.php");
+                archive = ArchiveKind::File;
+                file_name = Some("adminer.php".to_owned());
+                (version, name, "MySQL, all languages")
             }
             ComponentKind::Mailpit => (
                 item.tag_name.trim_start_matches('v').to_owned(),
@@ -392,9 +403,9 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             sha256: Some(sha256.to_ascii_lowercase()),
             sha256_source: None,
             size: asset.size,
-            archive: ArchiveKind::Zip,
+            archive,
             root: None,
-            file_name: None,
+            file_name: file_name.clone(),
             lts: false,
             end_of_life: false,
             note: None,

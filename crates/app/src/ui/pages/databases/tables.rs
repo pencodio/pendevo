@@ -8,9 +8,10 @@ use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
 use pendevo_core::api::{
-    Command, CoreHandle, InstanceView, ProcessState, Snapshot, TaskKind, TaskState,
+    Command, CoreHandle, InstanceView, OpenTarget, ProcessState, Snapshot, TaskKind, TaskState,
 };
 use pendevo_core::databases::admin::{ADMIN_USER, Access};
+use pendevo_core::databases::tools::HEIDISQL_DOWNLOAD;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::format;
@@ -288,12 +289,19 @@ pub fn redis_card(ui: &mut Ui) {
 }
 
 /// Draws the connection box: who connects, the masked connection string, Copy, and for
-/// MySQL the Adminer and HeidiSQL buttons, with the 127.0.0.1 hint.
+/// MySQL the Adminer and HeidiSQL buttons (Install HeidiSQL when it is missing), with the
+/// 127.0.0.1 hint.
 ///
 /// * `ui` - the detail area.
 /// * `core` - for Adminer and HeidiSQL.
 /// * `view` - the instance.
-pub fn connection_box(ui: &mut Ui, core: &CoreHandle, view: &InstanceView) {
+/// * `heidisql_installed` - whether the core found HeidiSQL.
+pub fn connection_box(
+    ui: &mut Ui,
+    core: &CoreHandle,
+    view: &InstanceView,
+    heidisql_installed: bool,
+) {
     let theme = theme();
     let instance = &view.instance;
     let is_mysql = instance.engine == pendevo_core::databases::instance::Engine::Mysql;
@@ -310,9 +318,13 @@ pub fn connection_box(ui: &mut Ui, core: &CoreHandle, view: &InstanceView) {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(Vec2::new(width, 32.0), Layout::right_to_left(Align::Center), |ui| {
             if is_mysql {
-                let heidi = PenButton::new("HeidiSQL").enabled(running);
-                if ui.add(heidi).clicked() {
-                    core.send(Command::OpenHeidiSql(instance.name.clone()));
+                if heidisql_installed {
+                    let heidi = PenButton::new("HeidiSQL").enabled(running);
+                    if ui.add(heidi).clicked() {
+                        core.send(Command::OpenHeidiSql(instance.name.clone()));
+                    }
+                } else if ui.add(PenButton::new("Install HeidiSQL")).clicked() {
+                    core.send(Command::Open(OpenTarget::Url(HEIDISQL_DOWNLOAD.to_owned())));
                 }
                 let adminer = PenButton::new("Adminer").enabled(running);
                 if ui.add(adminer).clicked() {

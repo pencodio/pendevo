@@ -82,6 +82,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             at_ms: now - 2 * 60_000 - 5_000,
         }),
         auto_terminal: "pwsh 7".to_owned(),
+        heidisql: Some(PathBuf::from("C:\\Program Files\\HeidiSQL\\heidisql.exe")),
         ..Snapshot::default()
     };
     match screen {

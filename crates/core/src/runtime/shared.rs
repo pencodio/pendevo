@@ -6,6 +6,7 @@ use std::time::Duration;
 use crate::catalog::ComponentKind;
 use crate::catalog::install::component_dir;
 use crate::databases::instance::Instance;
+use crate::databases::tools::{adminer_index, adminer_ini};
 use crate::paths::Paths;
 use crate::ports::Port;
 use crate::process::supervisor::{GracefulStop, ServiceSpec};
@@ -159,6 +160,66 @@ pub fn mailpit_spec(
         log_file: logs.join("mailpit.log"),
         ports: vec![smtp, web],
         ready_port: Some(web),
+        start_timeout: START_TIMEOUT,
+        auto_restart: false,
+        graceful_stop: None,
+    })
+}
+
+/// Writes Adminer's `php.ini` and `index.php` and returns the service that runs PHP's
+/// built-in server for it on 127.0.0.1.
+///
+/// * `paths` - the app folders.
+/// * `php_version` - the installed PHP that runs it (the newest).
+/// * `adminer_version` - the installed Adminer.
+/// * `port` - a free port.
+pub fn adminer_spec(
+    paths: &Paths,
+    php_version: &str,
+    adminer_version: &str,
+    port: Port,
+) -> Result<ServiceSpec, RunError> {
+    let etc = paths.adminer_etc();
+    let run = paths.adminer_run();
+    let www = run.join("www");
+    let sessions = run.join("sessions");
+    let logs = paths.adminer_logs();
+    for folder in [etc.clone(), www.clone(), sessions.clone(), logs.clone()] {
+        std::fs::create_dir_all(&folder).map_err(|source| RunError::Io {
+            action: "create",
+            path: folder.clone(),
+            source,
+        })?;
+    }
+    let php_dir = component_dir(&paths.bin(), ComponentKind::Php, php_version);
+    let adminer_file =
+        component_dir(&paths.bin(), ComponentKind::Adminer, adminer_version).join("adminer.php");
+    let ini = etc.join("php.ini");
+    let index = www.join("index.php");
+    write_file(
+        &ini,
+        &adminer_ini(&php_dir, &sessions, &logs.join("php-error.log")),
+    )?;
+    write_file(&index, &adminer_index(&adminer_file))?;
+    let mut environment = Environment::from_system();
+    environment.prepend_path(std::slice::from_ref(&php_dir));
+    Ok(ServiceSpec {
+        name: format!("Adminer {adminer_version} (PHP {php_version})"),
+        program: php_dir.join("php.exe"),
+        command_line: arguments(&[
+            "-c".to_owned(),
+            ini.display().to_string(),
+            "-S".to_owned(),
+            format!("127.0.0.1:{port}"),
+            "-t".to_owned(),
+            www.display().to_string(),
+            index.display().to_string(),
+        ]),
+        working_dir: www,
+        environment: environment.to_list(),
+        log_file: logs.join("server.log"),
+        ports: vec![port],
+        ready_port: Some(port),
         start_timeout: START_TIMEOUT,
         auto_restart: false,
         graceful_stop: None,

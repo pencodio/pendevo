@@ -43,6 +43,16 @@ impl ProxyEntry {
         }
     }
 
+    /// Returns the proxy server and its port while it is starting or running.
+    pub fn running_server(&self) -> Option<(Arc<ProxyServer>, crate::ports::Port)> {
+        let server = self.server.as_ref()?;
+        if !process_state(&server.status().state).is_up() {
+            return None;
+        }
+        let port = self.built_for.as_ref()?.1;
+        Some((Arc::clone(server), port))
+    }
+
     /// A short text that changes when the proxy's state changes.
     pub fn signature(&self) -> String {
         match &self.server {
@@ -103,6 +113,7 @@ impl MailpitEntry {
 pub(super) struct ShutdownPlan {
     projects: Vec<(String, Arc<ProjectRunner>)>,
     proxy: Option<Arc<ProxyServer>>,
+    adminer: Option<Arc<Service>>,
     mailpit: Option<Arc<Service>>,
     redis: Vec<(String, Arc<Service>)>,
     mysql: Vec<(String, Arc<Mutex<MysqlServer>>)>,
@@ -118,6 +129,9 @@ impl ShutdownPlan {
         if self.proxy.is_some() {
             names.push("Web proxy".to_owned());
         }
+        if self.adminer.is_some() {
+            names.push("Adminer".to_owned());
+        }
         if self.mailpit.is_some() {
             names.push("Mailpit".to_owned());
         }
@@ -130,7 +144,7 @@ impl ShutdownPlan {
         names
     }
 
-    /// Stops projects first (all at once), then the proxy, Mailpit, Redis and MySQL.
+    /// Stops projects first (all at once), then the proxy, Adminer, Mailpit, Redis and MySQL.
     /// Blocks until everything has stopped.
     ///
     /// * `finished` - called with each name once it has stopped.
@@ -151,6 +165,10 @@ impl ShutdownPlan {
             proxy.stop();
             finished("Web proxy".to_owned());
         }
+        if let Some(adminer) = self.adminer {
+            let _ = adminer.stop();
+            finished("Adminer".to_owned());
+        }
         if let Some(mailpit) = self.mailpit {
             let _ = mailpit.stop();
             finished("Mailpit".to_owned());
@@ -169,7 +187,7 @@ impl ShutdownPlan {
 /// Picks the newest version from a list.
 ///
 /// * `versions` - installed versions.
-fn newest(versions: Vec<String>) -> Option<String> {
+pub(super) fn newest(versions: Vec<String>) -> Option<String> {
     let mut best: Option<String> = None;
     for version in versions {
         let is_better = match &best {
@@ -238,6 +256,7 @@ impl Core {
         for entry in &self.projects {
             projects.push(entry.project.clone());
         }
+        server.set_extra_routes(self.extra_routes());
         self.proxy.busy = true;
         self.proxy.started_ms = Some(now_ms());
         let events = self.events.clone();
@@ -272,6 +291,7 @@ impl Core {
         for entry in &self.projects {
             projects.push(entry.project.clone());
         }
+        server.set_extra_routes(self.extra_routes());
         let ticket = server.update(projects);
         let events = self.events.clone();
         std::thread::spawn(move || {
@@ -503,6 +523,7 @@ impl Core {
         ShutdownPlan {
             projects,
             proxy,
+            adminer: self.adminer.service_if_up(),
             mailpit,
             redis,
             mysql,

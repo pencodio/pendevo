@@ -436,7 +436,7 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
         ComponentKind::Bun => Some(("bun.exe", &["--version"])),
-        ComponentKind::Composer | ComponentKind::CaBundle => None,
+        ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => None,
     }
 }
 
@@ -451,6 +451,7 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Node => &["npm.cmd"],
         ComponentKind::Composer => &["composer.phar"],
         ComponentKind::CaBundle => &["cacert.pem"],
+        ComponentKind::Adminer => &["adminer.php"],
     }
 }
 

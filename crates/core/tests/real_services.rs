@@ -40,8 +40,9 @@ use pendevo_core::runtime::mysql::{
 use pendevo_core::runtime::oneshot::{self, OneShot};
 use pendevo_core::runtime::project::{ProjectRunner, arguments};
 use pendevo_core::runtime::proxy::ProxyServer;
-use pendevo_core::runtime::shared::{mailpit_spec, redis_spec};
+use pendevo_core::runtime::shared::{adminer_spec, mailpit_spec, redis_spec};
 use pendevo_core::runtime::write_dns_preload;
+use pendevo_core::services::proxy::ExtraRoute;
 use pendevo_core::settings::{DatabaseSettings, WebServerKind};
 
 mod common;
@@ -677,4 +678,133 @@ fn redis_and_mailpit_start_and_stop() {
     assert_eq!(page.status, 200);
     service.stop().unwrap();
     assert!(ports::is_free(Port(11025)) && ports::is_free(Port(18025)));
+}
+
+/// Sends a raw HTTP request to 127.0.0.1 and returns the whole response, headers included.
+fn http_raw(port: Port, request: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+/// Returns the `name=value` parts of every Set-Cookie header, joined for a Cookie header.
+fn cookies_of(response: &str) -> String {
+    let mut cookies = Vec::new();
+    for line in response.lines() {
+        if let Some(value) = line.strip_prefix("Set-Cookie: ") {
+            cookies.push(value.split(';').next().unwrap_or("").to_owned());
+        }
+    }
+    cookies.join("; ")
+}
+
+#[test]
+#[ignore = "downloads PHP, Nginx and Adminer once; run with --ignored"]
+fn adminer_runs_on_php_and_through_the_proxy() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Adminer, "")]);
+    let catalog = Catalog::built_in().unwrap();
+    let adminer = release(&catalog, ComponentKind::Adminer, "");
+    let port = Port(18090);
+    let spec = adminer_spec(&setup.paths, &setup.php.version, &adminer.version, port).unwrap();
+    let service = Service::new(spec, clock());
+    let status = service.start().unwrap();
+    assert_eq!(status.state.kind(), StateKind::Running, "{status:?}");
+
+    let page = http_get(port, "127.0.0.1", "/?server=127.0.0.1:13399&username=root").unwrap();
+    // Adminer answers its login page with 403.
+    assert_eq!(page.status, 403, "{}", page.text);
+    assert!(
+        page.text.contains("name=\"auth[username]\""),
+        "{}",
+        page.text
+    );
+    assert!(
+        !page.text.contains("None of the supported PHP extensions"),
+        "mysqli is not loaded:\n{}",
+        page.text
+    );
+
+    // An empty password reaches MySQL (nothing listens there, so the connection fails)
+    // instead of Adminer's own "without a password" refusal.
+    let first = http_raw(
+        port,
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    );
+    let cookies = cookies_of(&first);
+    let token_start = first.find("name='token' value='").unwrap() + "name='token' value='".len();
+    let token_length = first[token_start..].find('\'').unwrap();
+    let token = first[token_start..token_start + token_length].replace(':', "%3A");
+    let form = format!(
+        "token={token}&auth%5Bdriver%5D=server&auth%5Bserver%5D=127.0.0.1%3A13399\
+         &auth%5Busername%5D=root&auth%5Bpassword%5D=&auth%5Bdb%5D="
+    );
+    let answer = http_raw(
+        port,
+        &format!(
+            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        ),
+    );
+    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
+    let answer = {
+        let location = answer
+            .lines()
+            .find_map(|line| line.strip_prefix("Location: "))
+            .unwrap_or("")
+            .replace("&amp;", "&");
+        let location = format!("/{location}");
+        // The session id changes at login, and PHP reads the first cookie of a name.
+        let cookies = format!("{}; {cookies}", cookies_of(&answer));
+        http_raw(
+            port,
+            &format!(
+                "GET {location} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\r\n"
+            ),
+        )
+    };
+    let error = answer
+        .lines()
+        .find(|line| line.contains("class='error'"))
+        .unwrap_or("")
+        .to_owned();
+    println!("Adminer login with an empty password: {error}");
+    assert!(
+        !error.is_empty() && !error.contains("without a password"),
+        "Adminer did not try MySQL:\n{answer}"
+    );
+
+    // The proxy route adminer.localhost.
+    let proxy_port = Port(18000);
+    let nginx_dir = component_dir(
+        &setup.paths.bin(),
+        ComponentKind::Nginx,
+        &setup.nginx.version,
+    );
+    let proxy = ProxyServer::new(&setup.paths, &nginx_dir, proxy_port, clock());
+    proxy.set_extra_routes(vec![ExtraRoute {
+        name: "adminer".to_owned(),
+        domain: "adminer.localhost".to_owned(),
+        backend_port: port,
+    }]);
+    assert_eq!(proxy.start(&[]).unwrap().state.kind(), StateKind::Running);
+    let page = wait_for_page(
+        proxy_port,
+        "adminer.localhost",
+        "Adminer",
+        Duration::from_secs(10),
+    );
+    assert!(page.text.contains("Adminer"), "{}", page.text);
+
+    proxy.stop();
+    service.stop().unwrap();
+    assert!(ports::is_free(port) && ports::is_free(proxy_port));
 }

@@ -294,6 +294,20 @@
       "file_name": "cacert.pem",
       "lts": false,
       "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.3.1",
+      "build": "MySQL, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.3.1/adminer-6.3.1-mysql.php"
+      ],
+      "sha256": "97fdb49c3e941636fe4b0559b2b042de3ac105dff0daafec3c255cd6bd81d4b6",
+      "size": 443560,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
     }
   ]
 }

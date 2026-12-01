@@ -69,7 +69,10 @@ fn source(kind: ComponentKind) -> &'static str {
         ComponentKind::Mysql => "dev.mysql.com",
         ComponentKind::Node => "nodejs.org",
         ComponentKind::Composer => "getcomposer.org",
-        ComponentKind::Redis | ComponentKind::Bun | ComponentKind::Mailpit => "GitHub releases",
+        ComponentKind::Redis
+        | ComponentKind::Bun
+        | ComponentKind::Mailpit
+        | ComponentKind::Adminer => "GitHub releases",
         ComponentKind::CaBundle => "curl.se",
     }
 }
@@ -89,6 +92,7 @@ fn checked_program(kind: ComponentKind) -> &'static str {
         ComponentKind::Mailpit => "mailpit.exe",
         ComponentKind::Composer => "composer.phar",
         ComponentKind::CaBundle => "cacert.pem",
+        ComponentKind::Adminer => "adminer.php",
     }
 }
 

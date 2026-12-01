@@ -21,7 +21,7 @@ use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot};
 use crate::runtime::project::{arguments, nginx_arguments};
-use crate::services::proxy::{ProxyFolders, write_proxy_files};
+use crate::services::proxy::{ExtraRoute, ProxyFolders, write_proxy_files};
 use crate::sync::lock;
 
 /// How long the queue waits for more changes before applying them.
@@ -61,6 +61,8 @@ struct Shared {
     nginx_dir: PathBuf,
     port: Port,
     service: Arc<Service>,
+    /// PenDevo's own routes (Adminer), written with every change.
+    extra: Mutex<Vec<ExtraRoute>>,
 }
 
 /// The Web proxy: one shared Nginx with a route per project.
@@ -114,6 +116,7 @@ impl ProxyServer {
             nginx_dir: nginx_dir.to_path_buf(),
             port,
             service: Service::new(spec, clock),
+            extra: Mutex::new(Vec::new()),
         });
         let (sender, receiver) = mpsc::channel::<Change>();
         let worker = Arc::clone(&shared);
@@ -154,6 +157,14 @@ impl ProxyServer {
     /// Returns the supervised service.
     pub fn service(&self) -> &Arc<Service> {
         &self.shared.service
+    }
+
+    /// Sets PenDevo's own routes (Adminer). They are written with the next start or
+    /// [`ProxyServer::update`].
+    ///
+    /// * `routes` - every extra route.
+    pub fn set_extra_routes(&self, routes: Vec<ExtraRoute>) {
+        *lock(&self.shared.extra) = routes;
     }
 
     /// Queues a change of the routes: a project was created, renamed, deleted, or its
@@ -204,7 +215,10 @@ impl Shared {
     /// failed test the previous files are put back.
     fn apply(&self, projects: &[Project], reload: bool) -> Result<(), String> {
         let backup = read_config_files(&self.folders);
-        if let Err(error) = write_proxy_files(&self.folders, &self.nginx_dir, self.port, projects) {
+        let extra = lock(&self.extra).clone();
+        let written =
+            write_proxy_files(&self.folders, &self.nginx_dir, self.port, projects, &extra);
+        if let Err(error) = written {
             restore_config_files(&self.folders, &backup);
             return Err(error.to_string());
         }

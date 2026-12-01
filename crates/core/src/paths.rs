@@ -181,6 +181,21 @@ impl Paths {
         self.logs().join("mailpit")
     }
 
+    /// Returns `<data>\etc\adminer`, which holds the `php.ini` of Adminer's PHP server.
+    pub fn adminer_etc(&self) -> PathBuf {
+        self.etc().join("adminer")
+    }
+
+    /// Returns `<data>\run\adminer`: the `www` folder Adminer is served from and its sessions.
+    pub fn adminer_run(&self) -> PathBuf {
+        self.run().join("adminer")
+    }
+
+    /// Returns `<data>\logs\adminer`.
+    pub fn adminer_logs(&self) -> PathBuf {
+        self.logs().join("adminer")
+    }
+
     /// Creates every folder that is missing. Called on every start.
     ///
     /// Returns an error naming the folder that could not be created.

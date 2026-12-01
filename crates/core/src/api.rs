@@ -45,6 +45,8 @@ pub struct Snapshot {
     pub footer: Option<Notice>,
     /// What Settings → Terminal → Auto found, for example "pwsh 7".
     pub auto_terminal: String,
+    /// Where HeidiSQL is installed; `None` shows "Install HeidiSQL" instead.
+    pub heidisql: Option<PathBuf>,
     /// Set while the app is closing and services are being stopped.
     pub closing: Option<Closing>,
 }

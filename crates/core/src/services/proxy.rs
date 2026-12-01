@@ -114,6 +114,40 @@ pub fn site_conf(
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
+/// A route of PenDevo's own (Adminer) next to the projects' routes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtraRoute {
+    /// The file name in `sites` without `.conf`, and the label in the file. Project names
+    /// cannot take it (`adminer` is reserved).
+    pub name: String,
+    /// The domain, such as `adminer.localhost`.
+    pub domain: String,
+    /// The local port the route sends to.
+    pub backend_port: Port,
+}
+
+/// Generates the route file of an [`ExtraRoute`].
+///
+/// * `folders` - the proxy folders.
+/// * `route` - the route.
+/// * `port` - the proxy port.
+///
+/// Returns the file content.
+pub fn extra_route_conf(
+    folders: &ProxyFolders,
+    route: &ExtraRoute,
+    port: Port,
+) -> Result<String, ConfigError> {
+    let mut values: BTreeMap<&str, String> = BTreeMap::new();
+    values.insert("project", route.name.clone());
+    values.insert("port", port.to_string());
+    values.insert("server_names", route.domain.clone());
+    values.insert("backend_port", route.backend_port.to_string());
+    values.insert("read_timeout", "600".to_owned());
+    values.insert("html_dir", slashed(&folders.html()));
+    render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
 /// The page the proxy shows for a stopped project (`error_page 502`).
 const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Project stopped</title></head>\n<body style=\"font-family: sans-serif; margin: 4em auto; max-width: 36em; color: #222\">\n<h1>This project is not running</h1>\n<p>Press <strong>Start</strong> on the project in PenDevo, then reload this page.</p>\n</body></html>\n";
 
@@ -125,6 +159,7 @@ const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta chars
 /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
 /// * `port` - the proxy port.
 /// * `projects` - every project.
+/// * `extra` - PenDevo's own routes (Adminer while it runs).
 ///
 /// Returns nothing on success.
 pub fn write_proxy_files(
@@ -132,6 +167,7 @@ pub fn write_proxy_files(
     nginx_dir: &Path,
     port: Port,
     projects: &[Project],
+    extra: &[ExtraRoute],
 ) -> Result<(), ConfigError> {
     for folder in [
         folders.sites(),
@@ -152,6 +188,11 @@ pub fn write_proxy_files(
     for project in projects {
         let file = folders.site_file(project.name.as_str());
         write_file(&file, &site_conf(folders, project, port)?)?;
+        wanted.push(file);
+    }
+    for route in extra {
+        let file = folders.site_file(&route.name);
+        write_file(&file, &extra_route_conf(folders, route, port)?)?;
         wanted.push(file);
     }
     if let Ok(entries) = std::fs::read_dir(folders.sites()) {
@@ -274,7 +315,20 @@ mod tests {
             php_project("shop", 8080, 9100),
             php_project("blog", 8081, 9104),
         ];
-        write_proxy_files(&folders, &paths.bin(), Port(80), &projects).unwrap();
+        let adminer = ExtraRoute {
+            name: "adminer".to_owned(),
+            domain: "adminer.localhost".to_owned(),
+            backend_port: Port(49152),
+        };
+        write_proxy_files(&folders, &paths.bin(), Port(80), &projects, &[adminer]).unwrap();
+        let route = std::fs::read_to_string(folders.site_file("adminer")).unwrap();
+        assert!(route.contains("server_name adminer.localhost;"), "{route}");
+        assert!(
+            route.contains("proxy_pass http://127.0.0.1:49152;"),
+            "{route}"
+        );
+        write_proxy_files(&folders, &paths.bin(), Port(80), &projects, &[]).unwrap();
+        assert!(!folders.site_file("adminer").exists());
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());
         assert!(!folders.site_file("deleted-project").exists());

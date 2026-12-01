@@ -9,3 +9,4 @@ pub mod backup;
 pub mod import;
 pub mod instance;
 pub mod secret;
+pub mod tools;

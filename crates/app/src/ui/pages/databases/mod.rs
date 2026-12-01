@@ -412,7 +412,7 @@ fn instance_detail(
                 tables::redis_card(ui);
                 ui.add_space(12.0);
             }
-            tables::connection_box(ui, core, view);
+            tables::connection_box(ui, core, view, snapshot.heidisql.is_some());
             ui.add_space(24.0);
         });
 }

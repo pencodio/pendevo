@@ -459,6 +459,9 @@ impl Core {
         ports.push(self.settings.proxy.port);
         ports.push(ranges.mailpit_smtp);
         ports.push(ranges.mailpit_ui);
+        if let Some(port) = self.adminer.port_if_up() {
+            ports.push(port);
+        }
         ports
     }
 

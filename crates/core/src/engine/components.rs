@@ -188,6 +188,16 @@ impl Core {
             self.refresh_backups(&instance);
             self.read_databases(&instance);
         }
+        if let TaskKind::Install {
+            kind: ComponentKind::Adminer,
+            ..
+        } = &kind
+        {
+            let installed = state == TaskState::Done;
+            if state != TaskState::Running {
+                self.on_adminer_installed(installed);
+            }
+        }
         match state {
             TaskState::Done => {
                 self.rescan_installed();

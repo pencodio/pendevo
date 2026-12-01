@@ -357,7 +357,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | ✅ |
 | 7.7b1 | Database admin: database list, create and drop, users, access, passwords, root recovery, backups | ✅ |
 | 7.7b2 | Import and restore (dialog 2.7): `.sql`, `.sql.gz`, `.zip`, PenDevo backups, collation mapping, progress and cancel | ✅ |
-| 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | |
+| 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | ✅ |
 | 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
@@ -369,7 +369,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - 7.4 differences from the designs, on purpose: the real Projects page stays visible under the dimmed layer (the pictures show an empty page); Delete project's button stays disabled until the name is typed, as the spec says (the picture shows it red with an empty field); the Vite template adds a React | Vue switch beside the app port (no design); Stop… for a process started from a terminal has no design and uses the shared dialog frame. Escape and ✕ close a dialog; a click on the dimmed page does not, so a half-filled form is not lost. New project → Browse uses `rfd` (Stack: UI extras), the only Windows call the app crate makes itself.
 - 7.5 differences from the designs, on purpose:
   - Instances are shown as "MySQL 8.4"; the stored name (also the data folder) is folder-safe, "mysql-8.4", so Add database instance's Name field shows that form.
-  - Data the core does not keep is not shown: the date a password was set, the table count of a database, and whether HeidiSQL is installed (so there is no "Install HeidiSQL" label).
+  - Data the core does not keep is not shown: the date a password was set and the table count of a database.
   - Backup dates are shown in UTC until the core gives the local time zone (7.7).
   - The instance's Log button opens the Service log dialog (3.4), added in 7.6.
   - Edit access lists the real GRANT and REVOKE statements, one per host, with `_` escaped as MySQL needs (`old\_test`).
@@ -390,6 +390,13 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Unchanged, as the spec says: npm global packages in `bin\node\<version>\global` and the Xdebug DLL in `bin\php\<version>\ext`.
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
+- 7.7b3 notes:
+  - Adminer is a component (`bin\adminer\<version>\adminer.php`, the MySQL-only build `adminer-<v>-mysql.php` from GitHub releases with its SHA-256 digest). The first click installs it when it is missing and opens it once the install ends.
+  - It runs as `php -S 127.0.0.1:<port>` on the newest installed PHP, with its own `etc\adminer\php.ini` (mysqli, mbstring, openssl; sessions in `run\adminer\sessions`; errors in `logs\adminer`). The port is the first free one from the Web port range and counts as reserved while Adminer runs. `run\adminer\www\index.php` wraps Adminer so it accepts an empty password (a new instance's root has none); MySQL still checks every login.
+  - The proxy gets PenDevo's own routes next to the projects' (`ExtraRoute`): `adminer.localhost` while Adminer runs. The browser opens through the proxy after the route is reloaded, or on Adminer's own port when the proxy is off. The address names the server and the instance's first user and database (root when there is no user); the user types the password.
+  - Adminer stops with the app (after the proxy in the shutdown order).
+  - HeidiSQL is looked for in `%ProgramFiles%\HeidiSQL`, `%ProgramFiles(x86)%\HeidiSQL` and on `PATH` at start and whenever the window gets focus (`Snapshot.heidisql`). It is started with `--nettype=0 --host="127.0.0.1" --port=<port> --user="<user>"` and no password. When it is missing the button reads "Install HeidiSQL" and opens heidisql.com's download page.
+  - Checked with the real PHP 8.4 and Nginx: the login page loads with mysqli, an empty-password login reaches MySQL, and `adminer.localhost` answers through the proxy.
 - 7.7b2 notes:
   - The `mysql` client reads the dump from a pipe (`spawn_with_input`, `oneshot::run_with_input`): a feeder thread reads the file in 1 MB buffers, line by line, and writes it to the client's stdin, so the file is never loaded whole. Progress is bytes of the source file read (compressed bytes for `.sql.gz`). Cancel stops the client's job; the feeder's next write then fails and it ends.
   - `.sql.gz` (and PenDevo's backups) are decompressed on the fly; a `.zip` must hold exactly one `.sql`, which is unpacked to `run\` first (step "Unpacking") and deleted afterwards.

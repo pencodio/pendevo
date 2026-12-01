@@ -43,11 +43,12 @@ pub enum ComponentKind {
     Bun,
     Composer,
     CaBundle,
+    Adminer,
 }
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 10] = [
+    pub const ALL: [ComponentKind; 11] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
@@ -58,6 +59,7 @@ impl ComponentKind {
         ComponentKind::Bun,
         ComponentKind::Composer,
         ComponentKind::CaBundle,
+        ComponentKind::Adminer,
     ];
 
     /// Returns the folder name under `<data>\bin`.
@@ -73,6 +75,7 @@ impl ComponentKind {
             ComponentKind::Bun => "bun",
             ComponentKind::Composer => "composer",
             ComponentKind::CaBundle => "cacert",
+            ComponentKind::Adminer => "adminer",
         }
     }
 
@@ -89,6 +92,7 @@ impl ComponentKind {
             ComponentKind::Bun => "Bun",
             ComponentKind::Composer => "Composer",
             ComponentKind::CaBundle => "CA bundle",
+            ComponentKind::Adminer => "Adminer",
         }
     }
 }
@@ -105,7 +109,7 @@ impl fmt::Display for ComponentKind {
 pub enum ArchiveKind {
     /// A zip file, unpacked into the version folder.
     Zip,
-    /// A single file (`composer.phar`, `cacert.pem`), copied into the version folder.
+    /// A single file (`composer.phar`, `cacert.pem`, `adminer.php`), copied into the version folder.
     File,
 }
 

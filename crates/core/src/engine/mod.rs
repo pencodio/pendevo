@@ -11,6 +11,7 @@ mod instances;
 mod open;
 mod projects;
 mod shared;
+mod tools;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,6 +37,7 @@ use components::TaskEntry;
 use instances::InstanceEntry;
 use projects::ProjectEntry;
 use shared::{MailpitEntry, ProxyEntry};
+use tools::AdminerEntry;
 
 /// Asks the UI to draw again; called after each published snapshot.
 pub type Repaint = Arc<dyn Fn() + Send + Sync>;
@@ -105,6 +107,13 @@ enum Event {
     },
     MailpitDone {
         result: Result<(), String>,
+    },
+    AdminerDone {
+        result: Result<(), String>,
+    },
+    /// Open a web address once a worker is ready (Adminer after its proxy route).
+    OpenUrl {
+        url: String,
     },
     TaskProgress {
         id: u64,
@@ -205,6 +214,9 @@ struct Core {
     instances: Vec<InstanceEntry>,
     proxy: ProxyEntry,
     mailpit: MailpitEntry,
+    adminer: AdminerEntry,
+    /// Where HeidiSQL is installed, if it is.
+    heidisql: Option<PathBuf>,
     catalog: Catalog,
     installed: Vec<crate::api::InstalledComponent>,
     refreshing: bool,
@@ -266,6 +278,8 @@ impl Core {
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
+            adminer: AdminerEntry::new(),
+            heidisql: crate::databases::tools::find_heidisql(),
             instances: Vec::new(),
             projects: Vec::new(),
             paths,
@@ -430,6 +444,7 @@ impl Core {
                 for entry in &mut self.projects {
                     entry.read_folder();
                 }
+                self.rescan_heidisql();
             }
             Command::PowerSuspend => self.clock.suspend(),
             Command::PowerResume => {
@@ -439,6 +454,8 @@ impl Core {
                     clock.resume();
                 });
             }
+            Command::OpenAdminer(instance) => self.open_adminer(&instance),
+            Command::OpenHeidiSql(instance) => self.open_heidisql(&instance),
             Command::StopAllForExit => self.stop_all_for_exit(),
             other => self.not_built_yet(&other),
         }
@@ -486,6 +503,8 @@ impl Core {
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result } => self.on_proxy_reloaded(result),
             Event::MailpitDone { result } => self.on_mailpit_done(result),
+            Event::AdminerDone { result } => self.on_adminer_done(result),
+            Event::OpenUrl { url } => self.open(crate::api::OpenTarget::Url(url)),
             Event::TaskProgress {
                 id,
                 step,
@@ -689,6 +708,7 @@ impl Core {
             notices: self.notices.clone(),
             footer: self.notices.last().cloned(),
             auto_terminal: String::new(),
+            heidisql: self.heidisql.clone(),
             closing: self.closing.clone(),
         };
         match self.slot.write() {
