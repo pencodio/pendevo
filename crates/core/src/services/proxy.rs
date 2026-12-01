@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::Paths;
 use crate::ports::Port;
-use crate::project::Project;
+use crate::project::{Project, Runtime};
 use crate::services::{ConfigError, render, slashed, write_file};
 
 const MAIN_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-proxy.conf");
@@ -118,7 +118,63 @@ pub fn site_conf(
     values.insert("backend_port", project.backend_port().to_string());
     values.insert("read_timeout", project.proxy_read_timeout_secs.to_string());
     values.insert("html_dir", slashed(&folders.html()));
+    let dev_resources = match project.runtime {
+        Runtime::Js(_) => dev_resources_location(
+            &names,
+            project.backend_port(),
+            project.proxy_read_timeout_secs,
+        ),
+        Runtime::Php(_) => String::new(),
+    };
+    values.insert("dev_resources", dev_resources);
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the route for the dev server's own files of a Node project (Next.js hot reload under
+/// `/_next` and `/__nextjs`), or an empty string when every name ends in `.localhost`.
+///
+/// Next.js serves these only to pages opened on `localhost` or `*.localhost`. For a page
+/// opened on one of the project's own names with another suffix, such as `shop.test`, the
+/// route sends the `Origin` of its `.localhost` twin instead. Other origins pass unchanged,
+/// so Next.js still blocks other websites.
+///
+/// * `names` - the project's domain and aliases with their `.localhost` twins.
+/// * `backend_port` - the port of the dev server.
+/// * `read_timeout` - the proxy read timeout in seconds.
+///
+/// Returns the `location` block with a leading empty line.
+fn dev_resources_location(names: &[String], backend_port: Port, read_timeout: u32) -> String {
+    let mut rewrites = String::new();
+    for name in names {
+        let Some(twin) = crate::domains::localhost_twin(name) else {
+            continue;
+        };
+        let pattern = name.replace('.', "\\.");
+        rewrites.push_str(&format!(
+            "        if ($http_origin ~* \"^(https?://){pattern}(:[0-9]+)?$\") {{\n            set $pendevo_origin \"$1{twin}$2\";\n        }}\n"
+        ));
+    }
+    if rewrites.is_empty() {
+        return String::new();
+    }
+    format!(
+        "
+    # Next.js serves its dev files (hot reload) only to localhost pages: a page opened on
+    # one of this project's names sends the .localhost twin as its Origin here.
+    location ~ ^/(_next|__nextjs) {{
+        set $pendevo_origin $http_origin;
+{rewrites}        proxy_pass http://127.0.0.1:{backend_port};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header Origin $pendevo_origin;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout {read_timeout}s;
+    }}
+"
+    )
 }
 
 /// A route of PenDevo's own (Adminer) next to the projects' routes.
@@ -156,6 +212,7 @@ pub fn extra_route_conf(
     values.insert("backend_port", route.backend_port.to_string());
     values.insert("read_timeout", "600".to_owned());
     values.insert("html_dir", slashed(&folders.html()));
+    values.insert("dev_resources", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -331,6 +388,37 @@ mod tests {
                 .join("sites")
                 .join("shop-next.conf")
         );
+    }
+
+    #[test]
+    fn a_node_route_on_another_suffix_sends_the_localhost_origin_to_dev_files() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let mut node = php_project("shop-next", 1, 2);
+        node.domain = "shop-next.test".to_owned();
+        node.aliases.push("www.shop-next.test".to_owned());
+        node.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        let conf = site_conf(&folders, &node, Port(80), false).unwrap();
+        assert!(conf.contains("location ~ ^/(_next|__nextjs) {"));
+        assert!(conf.contains(
+            "if ($http_origin ~* \"^(https?://)shop-next\\.test(:[0-9]+)?$\") {\n            set $pendevo_origin \"$1shop-next.localhost$2\";"
+        ));
+        assert!(conf.contains("$1www.shop-next.localhost$2"));
+        assert!(conf.contains("proxy_set_header Origin $pendevo_origin;"));
+
+        // A PHP project and a Node project on .localhost get no such route.
+        let mut php = php_project("blog", 8081, 9104);
+        php.domain = "blog.test".to_owned();
+        let php_conf = site_conf(&folders, &php, Port(80), false).unwrap();
+        assert!(!php_conf.contains("_next"));
+        node.domain = "shop-next.localhost".to_owned();
+        node.aliases.clear();
+        let local_conf = site_conf(&folders, &node, Port(80), false).unwrap();
+        assert!(!local_conf.contains("_next"));
     }
 
     #[test]
