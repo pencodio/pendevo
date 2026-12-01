@@ -536,6 +536,7 @@ impl Core {
             } => self.import_database(&instance, &database, source, backup_first, drop_tables),
             Command::ReattachLeftovers => self.reattach_leftovers(),
             Command::StopLeftovers => self.stop_leftovers(),
+            Command::StopLeftoverProcess(pid) => self.stop_stray(pid),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(false),
@@ -677,6 +678,12 @@ impl Core {
     /// * `level` - how it is shown.
     /// * `text` - the message.
     fn notify(&mut self, level: NoticeLevel, text: String) {
+        if level == NoticeLevel::Error
+            && let Some((explained, action)) = self.explain_busy_port(&text)
+        {
+            self.notify_with_action(level, explained, Some(action));
+            return;
+        }
         self.notify_with_action(level, text, None);
     }
 

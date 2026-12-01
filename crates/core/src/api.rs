@@ -582,6 +582,9 @@ pub enum NoticeAction {
     },
     Proxy,
     Mailpit,
+    /// A process from `<data>\bin` left over from a previous session (PID): the toast has
+    /// a Stop button only.
+    StopLeftover(u32),
 }
 
 /// How a [`Notice`] is shown.
@@ -760,6 +763,8 @@ pub enum Command {
     ReattachLeftovers,
     /// Stop the services left from the last session.
     StopLeftovers,
+    /// Stop a process from `<data>\bin` that PenDevo does not supervise (PID).
+    StopLeftoverProcess(u32),
 
     StartProxy,
     StopProxy,

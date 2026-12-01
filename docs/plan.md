@@ -575,7 +575,7 @@ Objects for every service, and the single instance (7.8g).
 | 8.2 | `Service::adopt`: a stopped service takes over a running process (new `Adopt` event in the state machine) | ✅ |
 | 8.3 | Runtime record `run\processes.json`: each running service's owner, PID, creation time and program, rewritten when it changes | ✅ |
 | 8.4 | Launch check: recorded processes still alive (same creation time, program under `<data>\bin`) are offered as **Re-attach** or **Stop**; start-on-open waits for the choice | ✅ |
-| 8.5 | A start blocked by a port held by a program from `<data>\bin` says "left over from a previous PenDevo session" with **Stop** | |
+| 8.5 | A start blocked by a port held by a program from `<data>\bin` says "left over from a previous PenDevo session" with **Stop** | ✅ |
 | 8.6 | Settings → **Clean up orphans**: lists processes from `<data>\bin` that no PenDevo service holds, and stops them | |
 | 8.7 | Session end (`WM_QUERYENDSESSION` / `WM_ENDSESSION` on a hidden window of the core): stop everything, MySQL gracefully, before Windows logs off | |
 | 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | |

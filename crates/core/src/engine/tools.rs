@@ -36,6 +36,13 @@ pub(super) struct AdminerEntry {
 }
 
 impl AdminerEntry {
+    /// Returns the PID of Adminer's PHP server while it runs.
+    pub fn pid(&self) -> Option<u32> {
+        self.service.as_ref()?.status().pid
+    }
+}
+
+impl AdminerEntry {
     /// Creates the entry of an Adminer that was never started.
     pub fn new() -> AdminerEntry {
         AdminerEntry {

@@ -51,7 +51,7 @@ enum ToastClick {
 /// A View log or Restart click, for [`act`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToastAction {
-    /// Restart when true, View log when false.
+    /// Restart (or Stop on a left-over toast) when true, View log when false.
     restart: bool,
     action: NoticeAction,
 }
@@ -202,6 +202,7 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
             }
             NoticeAction::Proxy => Command::StartProxy,
             NoticeAction::Mailpit => Command::RestartMailpit,
+            NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
         };
         core.send(command);
         return;
@@ -213,6 +214,8 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
         NoticeAction::Process { project, process } => state.view_log(&project, &process),
         NoticeAction::Proxy => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy)),
         NoticeAction::Mailpit => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Mailpit)),
+        // This toast has no View log button.
+        NoticeAction::StopLeftover(_) => {}
     }
 }
 
@@ -248,10 +251,18 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                 ui.allocate_ui_with_layout(text_size, column, |ui| {
                     ui.set_width(text_width);
                     pen::wrapped(ui, text.as_str(), theme.body(13.0), theme.ink);
-                    if notice.action.is_some() {
+                    if let Some(action) = &notice.action {
                         ui.add_space(8.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 8.0;
+                            if let NoticeAction::StopLeftover(_) = action {
+                                // Stop takes the place of Restart: the click carries it out.
+                                let stop = PenButton::new("Stop").size(ButtonSize::Small);
+                                if ui.add(stop).clicked() {
+                                    click = ToastClick::Restart;
+                                }
+                                return;
+                            }
                             let view_log = PenButton::new("View log").size(ButtonSize::Small);
                             if ui.add(view_log).clicked() {
                                 click = ToastClick::ViewLog;
