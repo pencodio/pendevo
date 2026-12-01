@@ -624,7 +624,7 @@ another machine, a reboot or an outside service are done by the user; the plan m
 
 | Step | What | Status |
 |---|---|---|
-| 9.1 | `cargo fmt --check`, clippy `-D warnings` and every test pass; `panic = "abort"` in the release profile | |
+| 9.1 | `cargo fmt --check`, clippy `-D warnings` and every test pass; `panic = "abort"` in the release profile | ✅ |
 | 9.2 | Version info in `pendevo.exe` (company, product, version); the binary is not packed; static C runtime checked (no `vcruntime*.dll` import) | |
 | 9.3 | Catalog check: every fixed version downloads, SHA-256 verified where the source publishes it | |
 | 9.4 | `PHP_FCGI_CHILDREN` on the bundled PHP builds; multi-process fallback if it has no effect, tested with 4 parallel requests | |
