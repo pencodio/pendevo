@@ -365,7 +365,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7c4b | Run in a terminal window and Bring window to front | ✅ |
 | 7.7d1 | Single instance | ✅ |
 | 7.7d2 | Copy diagnostics and Check for updates | ✅ |
-| 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | |
+| 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | ✅ |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
 **Notes so far**
@@ -397,6 +397,9 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7d3 notes:
+  - Turning the switch on when `bin\php\<version>\ext\php_xdebug-*.dll` is missing starts an "Xdebug" task. It reads https://xdebug.org/download, picks the newest release (no alpha, beta or RC) of the NTS x86_64 DLL for the project's PHP series, and takes the SHA-256 from the link's title. If the page cannot be read, it uses a built-in table (3.5.3 for PHP 8.1 to 8.5, checked on 2026-12-01). It downloads over HTTPS into `downloads`, checks the hash, moves the DLL into `ext`, then saves the project with `xdebug = true`. A running project restarts as a whole (the same deviation as 7.7c1: the spec restarts only php-cgi). Turning it off just saves. `Installed::scan` now finds the DLL, so `php.ini` gets the Xdebug lines.
+  - The PHP tab shows no download progress yet; the switch turns on when the download ends, and a failure gives an error toast.
 - 7.7d2 notes:
   - Copy diagnostics sends `CopyDiagnostics` with the display scaling the window sees; the engine builds the report (`diagnostics::report`) from a fresh snapshot and puts it in `Snapshot::clipboard`, and the app copies each new id once. The report has the version and build, Windows (read from the registry, "Windows 11" from build 22000), the scaling, the folders with their warnings, installed components, projects with their processes (state, port, PID), instances, the proxy and Mailpit, the proxy routes, the error toasts still listed, and the last 50 error lines of `pendevo.log`. Nothing writes `pendevo.log` yet, so that part stays empty until the app log exists (7.8).
   - Check for updates asks `https://api.github.com/repos/pencodio/pendevo/releases/latest` on a worker thread. A newer tag gives a toast and opens the release page (only pages under `github.com/pencodio/pendevo/releases/`). No release (HTTP 404, the case today) counts as up to date. Nothing is downloaded.
@@ -459,7 +462,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - `delete_files` now also removes `run\projects\<name>` and takes `&Paths`.
   - The pictures of 1.3d, 1.3e, 2.1 and 2.2 show the new paths (`logs\projects\…`, `data\databases\mysql-8.4`); the design HTML still shows the old ones, on purpose.
 - 7.7a notes:
-  - Commands of 7.7b to 7.7d are not handled yet; the engine answers each with a warning toast ("… is not available in this build yet") instead of ignoring the click.
+  - Commands of 7.7b to 7.7d were not handled at first and got a warning toast; since 7.7d3 every command has a handler and that fallback is gone.
   - Not filled in yet: RAM and child processes of a process, Mailpit's message count, the detected framework, terminal windows, `Snapshot.auto_terminal`.
   - Settings gained `mailpit_start_on_open` (default on) for Services → Mailpit → Start on open.
   - An instance added before its version is installed (the first-run box) starts when the install ends.

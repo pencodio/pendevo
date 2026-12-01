@@ -295,7 +295,7 @@ impl Installed {
         Ok(Installed {
             php_extensions: names_in(&php_dir.join("ext"), "php_", ".dll"),
             ca_bundle: newest_ca_bundle(&bin.join("cacert")),
-            xdebug_dll: None,
+            xdebug_dll: crate::catalog::xdebug::installed_dll(&php_dir),
             apache_modules: names_in(&web_server_dir.join("modules"), "mod_", ".so"),
             has_rotatelogs: web_server_dir.join("bin").join("rotatelogs.exe").is_file(),
             php_dir,

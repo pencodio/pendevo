@@ -530,6 +530,10 @@ pub enum TaskKind {
         collation_changes: Vec<String>,
     },
     RefreshCatalog,
+    /// The Xdebug DLL for a PHP version.
+    Xdebug {
+        php: String,
+    },
 }
 
 /// Whether a [`Task`] still runs.

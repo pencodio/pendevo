@@ -13,6 +13,7 @@ pub mod download;
 pub mod install;
 pub mod refresh;
 pub mod verify;
+pub mod xdebug;
 
 use std::cmp::Ordering;
 use std::fmt;

@@ -16,6 +16,7 @@ mod shared;
 mod support;
 mod terminals;
 mod tools;
+mod xdebug;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -113,6 +114,12 @@ enum Event {
         result: Result<(), String>,
         /// A reload after a project change: only a failure is shown.
         quiet: bool,
+    },
+    /// The Xdebug download for a project's switch ended.
+    XdebugDownloaded {
+        id: u64,
+        project: ProjectId,
+        result: Result<(), TaskState>,
     },
     /// The update check ended: a newer release, none, or why it failed.
     UpdateChecked {
@@ -524,26 +531,9 @@ impl Core {
             Command::OpenHeidiSql(instance) => self.open_heidisql(&instance),
             Command::StopAllForExit => self.stop_all_for_exit(),
             Command::CheckForUpdates => self.check_for_updates(),
+            Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
-            other => self.not_built_yet(&other),
         }
-    }
-
-    /// Tells the user that a command has no engine support yet (spec milestone 7, steps
-    /// 7.7b to 7.7d), instead of ignoring the click.
-    ///
-    /// * `command` - the command.
-    fn not_built_yet(&mut self, command: &Command) {
-        let text = format!("{command:?}");
-        let name = text
-            .split(|character: char| !character.is_alphanumeric())
-            .next()
-            .unwrap_or("This action")
-            .to_owned();
-        self.notify(
-            NoticeLevel::Warning,
-            format!("{name} is not available in this build yet."),
-        );
     }
 
     /// Applies a worker's report.
@@ -572,6 +562,11 @@ impl Core {
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::UpdateChecked { result } => self.on_update_checked(result),
+            Event::XdebugDownloaded {
+                id,
+                project,
+                result,
+            } => self.on_xdebug_downloaded(id, &project, result),
             Event::ProjectCreated {
                 id,
                 result,
