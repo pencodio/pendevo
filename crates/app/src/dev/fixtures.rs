@@ -1036,6 +1036,8 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
         urls: Vec::new(),
         sha256: None,
         sha256_source: None,
+        sha1: None,
+        arch: Default::default(),
         size: Some(megabytes * 1_000_000),
         archive: ArchiveKind::Zip,
         root: None,

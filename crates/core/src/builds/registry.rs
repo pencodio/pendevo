@@ -87,6 +87,19 @@ impl Registry {
         std::fs::rename(&temporary, &path)
     }
 
+    /// Records a new build (after an install) and writes the registry.
+    ///
+    /// * `bin` - `<data>\bin`.
+    /// * `known` - the build id, component and folder name.
+    ///
+    /// Returns the error of the write, if any.
+    pub fn record(bin: &Path, known: KnownBuild) -> io::Result<()> {
+        let mut registry = Registry::load(bin);
+        registry.builds.retain(|existing| existing.id != known.id);
+        registry.builds.push(known);
+        registry.save(bin)
+    }
+
     /// Returns the folder name a build id was last seen under.
     ///
     /// * `id` - the build id.

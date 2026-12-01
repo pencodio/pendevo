@@ -11,6 +11,7 @@ pub mod names;
 pub mod output;
 pub mod pe;
 pub mod registry;
+pub mod resolve;
 pub mod scan;
 pub mod vcruntime;
 
@@ -20,6 +21,7 @@ use crate::catalog::ComponentKind;
 
 pub use manifest::{Arch, Manifest, Source, VersionSource};
 pub use registry::{find_build, find_build_folder};
+pub use resolve::{Build, id_for_pin, list_builds, newest_build, resolve, version_of_pin};
 
 /// The file a folder must contain to be a build of a component: the program PenDevo runs,
 /// relative to the build folder.

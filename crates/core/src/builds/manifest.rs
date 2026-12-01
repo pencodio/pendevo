@@ -12,9 +12,10 @@ use crate::catalog::ComponentKind;
 pub const MANIFEST_FILE: &str = "pendevo.json";
 
 /// The processor a build is made for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Arch {
+    #[default]
     X64,
     X86,
 }

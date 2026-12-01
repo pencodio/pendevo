@@ -394,6 +394,8 @@ mod tests {
             urls: Vec::new(),
             sha256: None,
             sha256_source: None,
+            sha1: None,
+            arch: Default::default(),
             size: Some(1_000_000),
             archive: pendevo_core::catalog::ArchiveKind::Zip,
             root: None,

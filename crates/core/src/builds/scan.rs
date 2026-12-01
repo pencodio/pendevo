@@ -122,8 +122,13 @@ fn fingerprint(kind: ComponentKind, folder: &Path) -> Fingerprint {
     }
 }
 
-/// Reads the build words of an old marker ("NTS x64 VS17") into build, toolset and arch.
-fn legacy_build_words(text: &str) -> (Option<String>, Option<String>, Arch) {
+/// Reads build words such as "NTS x64 VS17" (an old marker, or a catalog release).
+///
+/// * `text` - the words.
+///
+/// Returns the build ("nts" or "ts"), the toolset ("vs17") and the processor (x64 unless
+/// the words say x86).
+pub fn legacy_build_words(text: &str) -> (Option<String>, Option<String>, Arch) {
     let mut build = None;
     let mut toolset = None;
     let mut arch = Arch::X64;

@@ -1,26 +1,31 @@
 //! Installing and removing components (spec: "Components screen", "Downloads look like what
-//! they are").
+//! they are"; design updates D).
 //!
-//! An install goes download → verify SHA-256 → unpack into a staging folder → check that the
-//! program runs → move into `<data>\bin\<kind>\<version>`. A failed or cancelled install
-//! leaves nothing in the version folder, so a half-unpacked component can never be used.
+//! An install goes download → verify SHA-256 (SHA-1 for old releases that publish only that)
+//! → unpack into `<data>\bin\<kind>\.tmp-<name>` → check that the program runs → write
+//! `pendevo.json` with a new build id → rename to `<data>\bin\<kind>\<name>`, where
+//! `<name>` is the download's file name ("php-8.4.15-nts-Win32-vs17-x64"). A failed or
+//! cancelled install leaves only the `.tmp-` folder, which is deleted at once or at the next
+//! start, so a half-unpacked component can never be used.
 
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-
+use crate::builds::manifest::{
+    MANIFEST_FILE, Manifest, Source, VersionSource, new_id, write_manifest,
+};
+use crate::builds::registry::{KnownBuild, Registry};
+use crate::builds::scan::{TEMPORARY_PREFIX, legacy_build_words};
+use crate::builds::{Build, component_folder, list_builds, resolve};
 use crate::catalog::download::{DownloadError, Downloader};
 use crate::catalog::verify::sha256_file;
 use crate::catalog::{ArchiveKind, ComponentKind, Release, validate};
-use crate::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
+use crate::platform::windows::{CommandLine, Job, SpawnRequest, Window, sha1_file, spawn};
 
-/// Written into a version folder as the last step of an install. A folder without it is not
-/// a finished install.
-pub const MARKER_FILE: &str = ".pendevo-installed.json";
+pub use crate::builds::resolve::installed_versions;
 
 /// How long the "does it run" check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
@@ -49,10 +54,11 @@ pub enum InstallError {
         message: String,
     },
     #[error(
-        "The download {file} is damaged or not the expected file (SHA-256 {actual}, expected {expected}). Try again; if it keeps failing, check for new versions."
+        "The download {file} is damaged or not the expected file ({algorithm} {actual}, expected {expected}). Try again; if it keeps failing, check for new versions."
     )]
     ChecksumMismatch {
         file: PathBuf,
+        algorithm: &'static str,
         expected: String,
         actual: String,
     },
@@ -83,52 +89,102 @@ pub enum InstallError {
     Cancelled,
 }
 
-/// What the marker file records about an install.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledInfo {
-    pub kind: ComponentKind,
-    pub version: String,
-    pub build: String,
-    pub sha256: Option<String>,
-}
-
-/// Returns the folder a version is installed in: `<bin>\<kind>\<version>`.
+/// Returns the folder of the build a project or instance pins.
 ///
 /// * `bin` - `<data>\bin`.
 /// * `kind` - the component.
-/// * `version` - the version.
-pub fn component_dir(bin: &Path, kind: ComponentKind, version: &str) -> PathBuf {
-    bin.join(kind.folder_name()).join(version)
+/// * `pin` - a build id, or a version from an older project.
+///
+/// Returns the build folder, or `<bin>\<kind>\<pin>` (which does not exist) when the build
+/// is missing, so the error that follows names a path.
+pub fn component_dir(bin: &Path, kind: ComponentKind, pin: &str) -> PathBuf {
+    match resolve(bin, kind, pin) {
+        Some(build) => build.folder,
+        None => component_folder(bin, kind).join(pin),
+    }
 }
 
-/// Returns whether a version is fully installed (its marker file exists).
+/// Returns whether the build a pin names is there with its program.
 ///
 /// * `bin` - `<data>\bin`.
 /// * `kind` - the component.
-/// * `version` - the version.
-pub fn is_installed(bin: &Path, kind: ComponentKind, version: &str) -> bool {
-    component_dir(bin, kind, version)
-        .join(MARKER_FILE)
-        .is_file()
+/// * `pin` - a build id, or a version.
+pub fn is_installed(bin: &Path, kind: ComponentKind, pin: &str) -> bool {
+    match resolve(bin, kind, pin) {
+        Some(build) => build.main_file_exists(),
+        None => false,
+    }
 }
 
-/// Lists the installed versions of a component, in no particular order.
+/// Returns the build of a release that PenDevo installed before, if any: same version,
+/// processor and (for PHP) thread safety.
 ///
 /// * `bin` - `<data>\bin`.
-/// * `kind` - the component.
-pub fn installed_versions(bin: &Path, kind: ComponentKind) -> Vec<String> {
-    let mut versions = Vec::new();
-    let Ok(entries) = std::fs::read_dir(bin.join(kind.folder_name())) else {
-        return versions;
-    };
-    for entry in entries.flatten() {
-        if entry.path().join(MARKER_FILE).is_file()
-            && let Some(name) = entry.file_name().to_str()
+/// * `release` - the catalog release.
+pub fn find_installed(bin: &Path, release: &Release) -> Option<Build> {
+    let (build, _, _) = legacy_build_words(&release.build);
+    for found in list_builds(bin, release.kind) {
+        let manifest = &found.manifest;
+        let same_build = release.kind != ComponentKind::Php || manifest.build == build;
+        if manifest.source == Source::Install
+            && manifest.version == release.version
+            && manifest.arch == release.arch
+            && same_build
         {
-            versions.push(name.to_owned());
+            return Some(found);
         }
     }
-    versions
+    None
+}
+
+/// Returns the folder name an install uses: the download's file name without its extension
+/// ("php-8.4.15-nts-Win32-vs17-x64", "node-v24.11.1-win-x64"), with "-<version>" added when
+/// the name does not hold the version. A single-file download uses "<kind>-<version>".
+///
+/// * `release` - the catalog release.
+pub fn install_folder_name(release: &Release) -> String {
+    let plain = format!("{}-{}", release.kind.folder_name(), release.version);
+    if release.archive == ArchiveKind::File {
+        return plain;
+    }
+    let Some(url) = release.urls.first() else {
+        return plain;
+    };
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    let file_name = path.rsplit('/').next().unwrap_or(path);
+    let stem = match file_name.rsplit_once('.') {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case("zip") => stem,
+        _ => file_name,
+    };
+    let safe = !stem.is_empty()
+        && !stem.starts_with('.')
+        && stem.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_')
+        });
+    if !safe {
+        return plain;
+    }
+    if stem.contains(&release.version) {
+        stem.to_owned()
+    } else {
+        format!("{stem}-{}", release.version)
+    }
+}
+
+/// Returns a folder name that is free in `parent`: `name`, else "name-2", "name-3"…
+/// A folder the user put there under the same name is never replaced.
+fn free_folder_name(parent: &Path, name: &str) -> String {
+    if !parent.join(name).exists() {
+        return name.to_owned();
+    }
+    let mut number = 2;
+    loop {
+        let candidate = format!("{name}-{number}");
+        if !parent.join(&candidate).exists() {
+            return candidate;
+        }
+        number += 1;
+    }
 }
 
 /// Downloads and installs a release.
@@ -140,7 +196,7 @@ pub fn installed_versions(bin: &Path, kind: ComponentKind) -> Vec<String> {
 /// * `progress` - called at each step and while downloading.
 /// * `cancel` - set to `true` to stop; nothing is left behind.
 ///
-/// Returns the version folder.
+/// Returns the new build.
 pub fn install(
     downloader: &Downloader,
     release: &Release,
@@ -148,11 +204,10 @@ pub fn install(
     downloads: &Path,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
-) -> Result<PathBuf, InstallError> {
+) -> Result<Build, InstallError> {
     check_release(release)?;
-    let target = component_dir(bin, release.kind, &release.version);
-    if target.exists() && is_installed(bin, release.kind, &release.version) {
-        return Err(already_installed(release, &target));
+    if let Some(existing) = find_installed(bin, release) {
+        return Err(already_installed(release, &existing.folder));
     }
     create_dir(downloads)?;
     let archive = downloads.join(format!(
@@ -170,6 +225,36 @@ pub fn install(
     result
 }
 
+/// Checks a downloaded file against the release's SHA-256, or its SHA-1 when that is all
+/// the source publishes.
+///
+/// * `archive` - the downloaded file.
+/// * `release` - the release.
+///
+/// Returns the checksum to record ("sha256:<hex>"), or `None` when the release has none.
+fn verify_checksum(archive: &Path, release: &Release) -> Result<Option<String>, InstallError> {
+    let (algorithm, prefix, expected, actual) = if let Some(expected) = &release.sha256 {
+        ("SHA-256", "sha256", expected, sha256_file(archive))
+    } else if let Some(expected) = &release.sha1 {
+        ("SHA-1", "sha1", expected, sha1_file(archive))
+    } else {
+        return Ok(None);
+    };
+    let actual = match actual {
+        Ok(actual) => actual.to_ascii_lowercase(),
+        Err(source) => return Err(io_error("read", archive, source)),
+    };
+    if &actual != expected {
+        return Err(InstallError::ChecksumMismatch {
+            file: archive.to_path_buf(),
+            algorithm,
+            expected: expected.clone(),
+            actual,
+        });
+    }
+    Ok(Some(format!("{prefix}:{actual}")))
+}
+
 /// Installs a release from an already downloaded file: verify, unpack, check, move.
 ///
 /// * `archive` - the downloaded file.
@@ -178,71 +263,67 @@ pub fn install(
 /// * `progress` - called at each step.
 /// * `cancel` - set to `true` to stop; nothing is left behind.
 ///
-/// Returns the version folder.
+/// Returns the new build.
 pub fn install_from_file(
     archive: &Path,
     release: &Release,
     bin: &Path,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
-) -> Result<PathBuf, InstallError> {
+) -> Result<Build, InstallError> {
     check_release(release)?;
-    let target = component_dir(bin, release.kind, &release.version);
-    if target.exists() {
-        if is_installed(bin, release.kind, &release.version) {
-            return Err(already_installed(release, &target));
-        }
-        // A folder without the marker is left over from an install that did not finish.
-        remove_dir(&target)?;
+    if let Some(existing) = find_installed(bin, release) {
+        return Err(already_installed(release, &existing.folder));
     }
 
     progress(Step::Verifying);
-    if let Some(expected) = &release.sha256 {
-        let actual = match sha256_file(archive) {
-            Ok(actual) => actual,
-            Err(source) => return Err(io_error("read", archive, source)),
-        };
-        if &actual != expected {
-            return Err(InstallError::ChecksumMismatch {
-                file: archive.to_path_buf(),
-                expected: expected.clone(),
-                actual,
-            });
-        }
-    }
+    let checksum = verify_checksum(archive, release)?;
 
-    let staging = bin.join(".staging").join(format!(
-        "{}-{}",
-        release.kind.folder_name(),
-        release.version
-    ));
+    let parent = component_folder(bin, release.kind);
+    create_dir(&parent)?;
+    let wanted = install_folder_name(release);
+    let staging = parent.join(format!("{TEMPORARY_PREFIX}{wanted}"));
     if staging.exists() {
         remove_dir(&staging)?;
     }
     create_dir(&staging)?;
-    let result = fill_staging(archive, release, &staging, progress, cancel);
-    if let Err(error) = result {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(error);
-    }
+    let manifest = match fill_staging(archive, release, &staging, checksum, progress, cancel) {
+        Ok(manifest) => manifest,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
 
-    let parent = bin.join(release.kind.folder_name());
-    create_dir(&parent)?;
+    let name = free_folder_name(&parent, &wanted);
+    let target = parent.join(&name);
     if let Err(source) = std::fs::rename(&staging, &target) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(io_error("move the new install to", &target, source));
     }
-    Ok(target)
+    let known = KnownBuild {
+        id: manifest.id.clone(),
+        kind: release.kind,
+        folder: name,
+    };
+    // The manifest is the source of truth; a registry that cannot be written is rebuilt by
+    // the next scan.
+    let _ = Registry::record(bin, known);
+    Ok(Build {
+        folder: target,
+        manifest,
+    })
 }
 
-/// Unpacks, checks and marks the staging folder.
+/// Unpacks and checks the staging folder, then writes its manifest.
 fn fill_staging(
     archive: &Path,
     release: &Release,
     staging: &Path,
+    checksum: Option<String>,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
-) -> Result<(), InstallError> {
+) -> Result<Manifest, InstallError> {
     match release.archive {
         ArchiveKind::Zip => {
             unpack_zip(archive, release.root.as_deref(), staging, progress, cancel)?
@@ -261,42 +342,61 @@ fn fill_staging(
     }
     progress(Step::Checking);
     check_runs(release.kind, staging)?;
-    let info = InstalledInfo {
-        kind: release.kind,
+    let (build, toolset, _) = legacy_build_words(&release.build);
+    let is_php = release.kind == ComponentKind::Php;
+    let manifest = Manifest {
+        id: new_id(release.kind),
+        component: release.kind,
         version: release.version.clone(),
-        build: release.build.clone(),
-        sha256: release.sha256.clone(),
+        build: if is_php { build } else { None },
+        arch: release.arch,
+        toolset: if is_php { toolset } else { None },
+        source: Source::Install,
+        version_source: VersionSource::Run,
+        checksum,
+        added_at: now_seconds(),
     };
-    let marker = staging.join(MARKER_FILE);
-    let text = match serde_json::to_string_pretty(&info) {
-        Ok(text) => text,
-        Err(error) => return Err(io_error("write", &marker, io::Error::other(error))),
-    };
-    if let Err(source) = std::fs::write(&marker, text) {
-        return Err(io_error("write", &marker, source));
+    if let Err(source) = write_manifest(staging, &manifest) {
+        return Err(io_error("write", &staging.join(MANIFEST_FILE), source));
     }
-    Ok(())
+    Ok(manifest)
 }
 
-/// Removes an installed version. The caller makes sure no project or instance uses it.
+/// Returns the time in Unix seconds.
+fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0)
+}
+
+/// Removes a build folder. The caller makes sure no project, instance or the Web proxy uses
+/// it.
 ///
 /// * `bin` - `<data>\bin`.
 /// * `kind` - the component.
-/// * `version` - the version.
+/// * `pin` - the build id (or a version, for older callers).
 ///
 /// Returns nothing on success.
-pub fn remove(bin: &Path, kind: ComponentKind, version: &str) -> Result<(), InstallError> {
-    let target = component_dir(bin, kind, version);
-    if !target.exists() {
+pub fn remove(bin: &Path, kind: ComponentKind, pin: &str) -> Result<(), InstallError> {
+    let Some(build) = resolve(bin, kind, pin) else {
         return Err(InstallError::NotInstalled {
             kind,
-            version: version.to_owned(),
+            version: pin.to_owned(),
         });
-    }
-    // The marker goes first: if deleting the rest fails half way, the folder no longer
-    // counts as installed.
-    let _ = std::fs::remove_file(target.join(MARKER_FILE));
-    remove_dir(&target)
+    };
+    remove_folder(&build.folder)
+}
+
+/// Deletes a build folder. The manifest goes first: if deleting the rest fails half way,
+/// the folder is no longer a build projects can use.
+///
+/// * `folder` - the build folder.
+///
+/// Returns nothing on success.
+pub fn remove_folder(folder: &Path) -> Result<(), InstallError> {
+    let _ = std::fs::remove_file(folder.join(MANIFEST_FILE));
+    remove_dir(folder)
 }
 
 /// Unpacks a zip into `destination`. Every entry name is checked before anything is written,

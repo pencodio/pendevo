@@ -761,9 +761,7 @@ mod tests {
             (ComponentKind::Nginx, "1.30.8"),
             (ComponentKind::Node, "24.11.0"),
         ] {
-            let folder = crate::catalog::install::component_dir(&paths.bin(), kind, version);
-            std::fs::create_dir_all(&folder).unwrap();
-            std::fs::write(folder.join(crate::catalog::install::MARKER_FILE), "{}").unwrap();
+            crate::builds::resolve::fake_build(&paths.bin(), kind, version, version);
         }
         let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
             crate::api::Snapshot::default(),

@@ -136,6 +136,13 @@ pub struct Release {
     /// "pendevo" when the source publishes no SHA-256 and PenDevo computed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256_source: Option<String>,
+    /// SHA-1 of the download in lowercase hex, for old releases whose source publishes only
+    /// that (PHP 5.x and 7.x archives). Used when there is no SHA-256.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha1: Option<String>,
+    /// The processor the build is for; x64 unless the release says otherwise.
+    #[serde(default)]
+    pub arch: crate::builds::Arch,
     /// Download size in bytes, when known (approximate for PHP).
     #[serde(default)]
     pub size: Option<u64>,
@@ -394,6 +401,13 @@ pub fn validate(release: &Release) -> Result<(), String> {
             return Err("sha256 must be 64 lowercase hex characters".to_owned());
         }
     }
+    if let Some(sha1) = &release.sha1 {
+        let is_hex =
+            sha1.len() == 40 && sha1.chars().all(|character| character.is_ascii_hexdigit());
+        if !is_hex || sha1.to_ascii_lowercase() != *sha1 {
+            return Err("sha1 must be 40 lowercase hex characters".to_owned());
+        }
+    }
     if let Some(root) = &release.root
         && !is_safe_name(root)
     {
@@ -457,6 +471,8 @@ mod tests {
             urls: vec![format!("https://example.org/{version}.zip")],
             sha256: Some("a".repeat(64)),
             sha256_source: None,
+            sha1: None,
+            arch: Default::default(),
             size: None,
             archive: ArchiveKind::Zip,
             root: None,

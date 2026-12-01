@@ -8,10 +8,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use pendevo_core::builds::manifest::read_manifest;
+use pendevo_core::builds::{Build, Source};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::{
-    InstallError, Step, component_dir, install, install_from_file, installed_versions,
-    is_installed, remove,
+    InstallError, Step, component_dir, find_installed, install, install_folder_name,
+    install_from_file, installed_versions, is_installed, remove,
 };
 use pendevo_core::catalog::verify::sha256_file;
 use pendevo_core::catalog::{ArchiveKind, Catalog, ComponentKind, Release};
@@ -53,6 +55,8 @@ fn release(kind: ComponentKind, version: &str, archive: &Path) -> Release {
         urls: vec!["https://example.org/download.zip".to_owned()],
         sha256: Some(sha256_file(archive).unwrap()),
         sha256_source: None,
+        sha1: None,
+        arch: Default::default(),
         size: None,
         archive: ArchiveKind::Zip,
         root: None,
@@ -63,7 +67,7 @@ fn release(kind: ComponentKind, version: &str, archive: &Path) -> Release {
     }
 }
 
-fn run(archive: &Path, release: &Release, bin: &Path) -> Result<PathBuf, InstallError> {
+fn run(archive: &Path, release: &Release, bin: &Path) -> Result<Build, InstallError> {
     let cancel = AtomicBool::new(false);
     let mut steps = Vec::new();
     let result = install_from_file(archive, release, bin, &mut |step| steps.push(step), &cancel);
@@ -74,17 +78,17 @@ fn run(archive: &Path, release: &Release, bin: &Path) -> Result<PathBuf, Install
     result
 }
 
-/// Nothing may be left in the version folder or the staging folder after a failed install.
+/// Nothing may be left in the component folder after a failed install, not even the
+/// `.tmp-` staging folder.
 fn assert_nothing_left(bin: &Path, kind: ComponentKind, version: &str) {
-    assert!(!component_dir(bin, kind, version).exists());
     assert!(!is_installed(bin, kind, version));
-    let staging = bin.join(".staging");
-    if staging.exists() {
-        assert_eq!(
-            std::fs::read_dir(&staging).unwrap().count(),
-            0,
-            "staging not cleaned up"
-        );
+    let folder = bin.join(kind.folder_name());
+    if folder.exists() {
+        let left: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert!(left.is_empty(), "left behind: {left:?}");
     }
 }
 
@@ -101,13 +105,21 @@ fn a_single_top_folder_is_unwrapped() {
         ],
     );
     let bin = folder.join("bin");
-    let installed = run(
+    let build = run(
         &archive,
         &release(ComponentKind::Composer, "2.0", &archive),
         &bin,
     )
     .unwrap();
-    assert_eq!(installed, bin.join("composer").join("2.0"));
+    let installed = build.folder.clone();
+    assert_eq!(installed, bin.join("composer").join("download-2.0"));
+    assert_eq!(build.manifest.source, Source::Install);
+    assert_eq!(read_manifest(&installed), Some(build.manifest.clone()));
+    assert!(is_installed(
+        &bin,
+        ComponentKind::Composer,
+        &build.manifest.id
+    ));
     assert_eq!(
         std::fs::read(installed.join("composer.phar")).unwrap(),
         b"phar"
@@ -134,7 +146,8 @@ fn files_at_the_top_are_kept_in_place() {
         &release(ComponentKind::Composer, "2.1", &archive),
         &bin,
     )
-    .unwrap();
+    .unwrap()
+    .folder;
     assert!(installed.join("composer.phar").is_file());
     assert!(installed.join("LICENSE").is_file());
 }
@@ -154,7 +167,7 @@ fn an_explicit_root_skips_files_beside_it() {
     let mut entry = release(ComponentKind::Composer, "2.2", &archive);
     entry.root = Some("Apache24".to_owned());
     let bin = folder.join("bin");
-    let installed = run(&archive, &entry, &bin).unwrap();
+    let installed = run(&archive, &entry, &bin).unwrap().folder;
     assert!(installed.join("conf").join("a.conf").is_file());
     assert!(!installed.join("ReadMe.txt").exists());
 }
@@ -257,8 +270,13 @@ fn a_single_file_download_is_copied() {
     entry.archive = ArchiveKind::File;
     entry.file_name = Some("cacert.pem".to_owned());
     let bin = folder.join("bin");
-    let installed = run(&archive, &entry, &bin).unwrap();
+    let installed = run(&archive, &entry, &bin).unwrap().folder;
     assert!(installed.join("cacert.pem").is_file());
+    assert!(
+        installed.ends_with("cacert-2026-11-05"),
+        "{}",
+        installed.display()
+    );
 }
 
 #[test]
@@ -275,29 +293,103 @@ fn install_twice_is_refused_and_remove_works() {
         "{error}"
     );
 
-    remove(&bin, ComponentKind::Composer, "2.4").unwrap();
+    let id = find_installed(&bin, &entry).unwrap().manifest.id;
+    remove(&bin, ComponentKind::Composer, &id).unwrap();
     assert_nothing_left(&bin, ComponentKind::Composer, "2.4");
-    let error = remove(&bin, ComponentKind::Composer, "2.4").unwrap_err();
+    let error = remove(&bin, ComponentKind::Composer, &id).unwrap_err();
     assert!(matches!(error, InstallError::NotInstalled { .. }));
 }
 
 #[test]
-fn a_folder_left_by_an_unfinished_install_is_replaced() {
+fn a_users_folder_with_the_same_name_is_kept() {
+    let folder = temp_dir("same-name");
+    let archive = folder.join("composer.zip");
+    make_zip(&archive, &[("composer.phar", b"phar")]);
+    let bin = folder.join("bin");
+    let entry = release(ComponentKind::Composer, "2.5", &archive);
+    let users = bin.join("composer").join(install_folder_name(&entry));
+    std::fs::create_dir_all(&users).unwrap();
+    std::fs::write(users.join("mine.txt"), b"x").unwrap();
+    let build = run(&archive, &entry, &bin).unwrap();
+    assert!(
+        users.join("mine.txt").exists(),
+        "the user's folder is never touched"
+    );
+    assert_eq!(build.folder, bin.join("composer").join("download-2.5-2"));
+    assert!(is_installed(&bin, ComponentKind::Composer, "2.5"));
+    assert_eq!(
+        component_dir(&bin, ComponentKind::Composer, &build.manifest.id),
+        build.folder
+    );
+}
+
+#[test]
+fn a_leftover_staging_folder_is_replaced() {
     let folder = temp_dir("unfinished");
     let archive = folder.join("composer.zip");
     make_zip(&archive, &[("composer.phar", b"phar")]);
     let bin = folder.join("bin");
-    let leftover = component_dir(&bin, ComponentKind::Composer, "2.5");
+    let entry = release(ComponentKind::Composer, "2.7", &archive);
+    let leftover = bin
+        .join("composer")
+        .join(format!(".tmp-{}", install_folder_name(&entry)));
     std::fs::create_dir_all(&leftover).unwrap();
     std::fs::write(leftover.join("half.txt"), b"x").unwrap();
-    run(
-        &archive,
-        &release(ComponentKind::Composer, "2.5", &archive),
-        &bin,
-    )
-    .unwrap();
-    assert!(!leftover.join("half.txt").exists());
-    assert!(is_installed(&bin, ComponentKind::Composer, "2.5"));
+    run(&archive, &entry, &bin).unwrap();
+    assert!(!leftover.exists());
+    assert!(is_installed(&bin, ComponentKind::Composer, "2.7"));
+}
+
+#[test]
+fn folder_names_follow_the_download() {
+    let folder = temp_dir("names");
+    let archive_path = folder.join("any.zip");
+    std::fs::write(&archive_path, b"x").unwrap();
+    let archive = archive_path.as_path();
+    let mut php = release(ComponentKind::Php, "8.4.15", archive);
+    php.urls = vec![
+        "https://downloads.php.net/~windows/releases/php-8.4.15-nts-Win32-vs17-x64.zip".to_owned(),
+    ];
+    assert_eq!(install_folder_name(&php), "php-8.4.15-nts-Win32-vs17-x64");
+    let mut apache = release(ComponentKind::Apache, "2.4.65", archive);
+    apache.urls = vec![
+        "https://www.apachelounge.com/download/VS17/binaries/httpd-2.4.65-250724-Win64-VS17.zip"
+            .to_owned(),
+    ];
+    assert_eq!(
+        install_folder_name(&apache),
+        "httpd-2.4.65-250724-Win64-VS17"
+    );
+    let mut redis = release(ComponentKind::Redis, "8.2.3", archive);
+    redis.urls = vec![
+        "https://github.com/example/redis/releases/download/8.2.3/Redis-Windows-x64.zip".to_owned(),
+    ];
+    assert_eq!(install_folder_name(&redis), "Redis-Windows-x64-8.2.3");
+}
+
+#[test]
+fn a_sha1_checksum_is_checked_when_there_is_no_sha256() {
+    let folder = temp_dir("sha1");
+    let archive = folder.join("composer.zip");
+    make_zip(&archive, &[("composer.phar", b"phar")]);
+    let bin = folder.join("bin");
+    let mut entry = release(ComponentKind::Composer, "2.8", &archive);
+    entry.sha256 = None;
+    entry.sha1 = Some("0".repeat(40));
+    let error = run(&archive, &entry, &bin).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            InstallError::ChecksumMismatch {
+                algorithm: "SHA-1",
+                ..
+            }
+        ),
+        "{error}"
+    );
+    entry.sha1 = Some(pendevo_core::platform::windows::sha1_file(&archive).unwrap());
+    let build = run(&archive, &entry, &bin).unwrap();
+    assert!(build.manifest.checksum.unwrap().starts_with("sha1:"));
 }
 
 #[test]
@@ -351,7 +443,8 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
             },
             &cancel,
         )
-        .unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version));
+        .unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version))
+        .folder;
         assert!(is_installed(&bin, release.kind, &release.version));
         assert_eq!(
             Some(last_download.0),
@@ -366,21 +459,18 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
         );
     }
     assert!(
-        bin.join("php")
-            .join(&wanted[0].version)
+        component_dir(&bin, ComponentKind::Php, &wanted[0].version)
             .join("php-cgi.exe")
             .is_file()
     );
     assert!(
-        bin.join("apache")
-            .join(&wanted[1].version)
+        component_dir(&bin, ComponentKind::Apache, &wanted[1].version)
             .join("bin")
             .join("httpd.exe")
             .is_file()
     );
     assert!(
-        bin.join("mysql")
-            .join(&wanted[2].version)
+        component_dir(&bin, ComponentKind::Mysql, &wanted[2].version)
             .join("bin")
             .join("mysqld.exe")
             .is_file()
