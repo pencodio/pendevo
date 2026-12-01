@@ -18,6 +18,20 @@ use crate::ui::widgets::project_menu;
 /// Height of the header: the title line and the status line.
 const HEIGHT: f32 = 53.0;
 
+/// Draws the arrow of the Back button. The "←" glyph of the UI font is too small and
+/// thin at button size, so the arrow is drawn with lines.
+///
+/// * `painter` - where to draw.
+/// * `center` - the middle of the button.
+fn paint_back_arrow(painter: &egui::Painter, center: Pos2) {
+    let stroke = egui::Stroke::new(1.6, theme().ink);
+    let tip = Pos2::new(center.x - 6.0, center.y);
+    let tail = Pos2::new(center.x + 6.0, center.y);
+    painter.line_segment([tip, tail], stroke);
+    painter.line_segment([tip, Pos2::new(tip.x + 5.0, center.y - 5.0)], stroke);
+    painter.line_segment([tip, Pos2::new(tip.x + 5.0, center.y + 5.0)], stroke);
+}
+
 /// Draws the header.
 ///
 /// * `ui` - the page, inside its margins.
@@ -44,7 +58,11 @@ pub fn show(
             .max_rect(Rect::from_min_size(button_band.min, Vec2::new(32.0, 32.0)))
             .layout(Layout::left_to_right(Align::Center)),
     );
-    if back_ui.add(PenButton::new("←").min_width(32.0)).clicked() {
+    let back = back_ui
+        .add(PenButton::new("").min_width(32.0))
+        .on_hover_text("Back to Projects");
+    paint_back_arrow(ui.painter(), back.rect.center());
+    if back.clicked() {
         state.navigate(Page::Projects);
     }
     let mut actions_ui = ui.new_child(
