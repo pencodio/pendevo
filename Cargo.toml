@@ -72,6 +72,9 @@ egui-phosphor = "0.14.0"
 rfd = { version = "=0.18.0", default-features = false }
 egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] }
 
+# Release hardening (milestone 9): version info in pendevo.exe.
+winresource = "0.1.34"
+
 [workspace.lints.clippy]
 # Rust coding rules: no unwrap(), expect() or panic!() outside tests.
 unwrap_used = "deny"

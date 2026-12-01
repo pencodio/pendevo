@@ -17,6 +17,9 @@ eframe.workspace = true
 egui-phosphor.workspace = true
 rfd.workspace = true
 
+[build-dependencies]
+winresource.workspace = true
+
 [dev-dependencies]
 egui_kittest.workspace = true
 

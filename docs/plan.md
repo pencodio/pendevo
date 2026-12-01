@@ -625,7 +625,7 @@ another machine, a reboot or an outside service are done by the user; the plan m
 | Step | What | Status |
 |---|---|---|
 | 9.1 | `cargo fmt --check`, clippy `-D warnings` and every test pass; `panic = "abort"` in the release profile | ✅ |
-| 9.2 | Version info in `pendevo.exe` (company, product, version); the binary is not packed; static C runtime checked (no `vcruntime*.dll` import) | |
+| 9.2 | Version info in `pendevo.exe` (company, product, version); the binary is not packed; static C runtime checked (no `vcruntime*.dll` import). `crates/app/build.rs` (winresource) writes the version info; `scripts/check-release.ps1` checks all three on a release build | ✅ |
 | 9.3 | Catalog check: every fixed version downloads, SHA-256 verified where the source publishes it | |
 | 9.4 | `PHP_FCGI_CHILDREN` on the bundled PHP builds; multi-process fallback if it has no effect, tested with 4 parallel requests | |
 | 9.5 | Server-side `*.localhost` matrix (Node fetch, http.get, axios with and without the preload; Bun; PHP curl and `file_get_contents`; `curl.exe`) on this machine; results in the README; Hint and Copy internal URL cover what fails | |
