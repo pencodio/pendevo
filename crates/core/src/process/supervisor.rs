@@ -21,6 +21,7 @@ use crate::power::Clock;
 use crate::process::state::{
     Action, CrashReason, Event, Illegal, ServiceMachine, ServiceState, StateKind, Transition,
 };
+use crate::runtime::external::tree_to_stop;
 use crate::sync::lock;
 
 /// How many log lines are attached to a crash.
@@ -254,6 +255,48 @@ impl Service {
     /// Returns the status afterwards, or `Illegal` while the service is still Starting.
     pub fn restart(self: &Arc<Self>) -> Result<ServiceStatus, Illegal> {
         self.command(Event::Restart)
+    }
+
+    /// Takes over a running process left from an earlier PenDevo session (Re-attach): the
+    /// process and its children move into a new job, and the service watches its exit as if
+    /// it had started it. Logs keep working because the process writes to its log file.
+    ///
+    /// * `pid` - the main process; the caller has checked it is the one that was recorded.
+    ///
+    /// Returns the status afterwards (Running), or an error when the process has ended, cannot
+    /// be added to a job, or the service is not stopped.
+    pub fn adopt(self: &Arc<Self>, pid: u32) -> io::Result<ServiceStatus> {
+        let Some(child) = windows::open_process(pid)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("process {pid} has ended"),
+            ));
+        };
+        let job = Job::new()?;
+        // The main process first: children it starts from now on join the job by themselves.
+        job.add_process(pid)?;
+        let processes = windows::process_list().unwrap_or_default();
+        for descendant in tree_to_stop(pid, &processes) {
+            if descendant != pid {
+                // A child that ended in the meantime needs no job.
+                let _ = job.add_process(descendant);
+            }
+        }
+        let mut inner = lock(&self.inner);
+        let transition = inner
+            .machine
+            .apply(Event::Adopt, self.clock.now())
+            .map_err(|illegal| io::Error::other(illegal.to_string()))?;
+        log_transition(&self.spec.name, &inner, &transition);
+        let process = Arc::new(LiveProcess {
+            generation: inner.machine.generation(),
+            job,
+            child,
+        });
+        inner.process = Some(Arc::clone(&process));
+        drop(inner);
+        self.watch(process);
+        Ok(self.status())
     }
 
     /// Applies a user command and does the work it starts.

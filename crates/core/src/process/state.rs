@@ -136,6 +136,9 @@ pub enum Event {
     StopFinished { generation: u64 },
     /// After a crash: the leftovers are gone and the automatic restart may begin.
     AutoRestart { generation: u64 },
+    /// The user re-attached a process left from an earlier PenDevo session: it runs
+    /// already, so the service is Running with a new generation and nothing to spawn.
+    Adopt,
 }
 
 impl Event {
@@ -151,6 +154,7 @@ impl Event {
             Event::Exited { .. } => "exited",
             Event::StopFinished { .. } => "stop finished",
             Event::AutoRestart { .. } => "automatic restart",
+            Event::Adopt => "re-attach",
         }
     }
 }
@@ -267,6 +271,7 @@ impl ServiceMachine {
             } => self.on_exited(generation, exit_code, log_tail, now),
             Event::StopFinished { generation } => self.on_stop_finished(generation),
             Event::AutoRestart { generation } => self.on_auto_restart(generation, now),
+            Event::Adopt => self.on_adopt(event_name)?,
         };
         Ok(Transition {
             from,
@@ -288,6 +293,19 @@ impl ServiceMachine {
         self.state = ServiceState::Starting;
         Action::Spawn {
             generation: self.generation,
+        }
+    }
+
+    fn on_adopt(&mut self, event_name: &'static str) -> Result<Action, Illegal> {
+        match &self.state {
+            ServiceState::Stopped | ServiceState::Crashed { .. } => {
+                self.generation += 1;
+                self.state = ServiceState::Running;
+                Ok(Action::None)
+            }
+            ServiceState::Starting | ServiceState::Running | ServiceState::Stopping { .. } => {
+                Err(self.illegal(event_name))
+            }
         }
     }
 
@@ -948,6 +966,30 @@ mod tests {
                 Action::Spawn { generation: 2 },
             );
         }
+    }
+
+    #[test]
+    fn adopt_makes_a_stopped_or_crashed_service_running_without_a_spawn() {
+        let mut machine = ServiceMachine::new(false);
+        let transition = machine.apply(Event::Adopt, T0).unwrap();
+        assert_eq!(transition.to, StateKind::Running);
+        assert_eq!(transition.action, Action::None);
+        assert_eq!(machine.generation(), 1);
+        // The adopted process is watched like a spawned one: its exit is a crash.
+        machine
+            .apply(
+                Event::Exited {
+                    generation: 1,
+                    exit_code: Some(1),
+                    log_tail: Vec::new(),
+                },
+                T0,
+            )
+            .unwrap();
+        assert_eq!(machine.state().kind(), StateKind::Crashed);
+        machine.apply(Event::Adopt, T0).unwrap();
+        assert_eq!(machine.generation(), 2);
+        assert!(machine.apply(Event::Adopt, T0).is_err(), "already running");
     }
 
     #[test]

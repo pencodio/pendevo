@@ -480,3 +480,79 @@ fn a_failing_graceful_stop_falls_back_to_the_kill_at_once() {
     );
     assert!(ports::is_free(port));
 }
+
+#[test]
+fn adopt_takes_over_a_running_tree_and_stop_ends_it() {
+    let folder = temp_dir("adopt");
+    let port = free_port();
+    let pid_file = folder.join("pids.txt");
+    let flags = ["--children", "1", "--pid-file", pid_file.to_str().unwrap()];
+    let spec = spec(&folder, port, &flags, false);
+    // A process from an "earlier session": started outside any kill-on-close job.
+    let lasting = pendevo_core::platform::windows::Job::new_lasting().unwrap();
+    let request = pendevo_core::platform::windows::SpawnRequest {
+        program: spec.program.clone(),
+        command_line: spec.command_line.clone(),
+        working_dir: folder.clone(),
+        environment: spec.environment.clone(),
+        output_log: Some(spec.log_file.clone()),
+        job: &lasting,
+        window: pendevo_core::platform::windows::Window::Hidden,
+    };
+    std::fs::create_dir_all(spec.log_file.parent().unwrap()).unwrap();
+    let root = pendevo_core::platform::windows::spawn(&request).unwrap();
+    let pids = wait_for_pids(&pid_file, 2, Duration::from_secs(10));
+    assert!(ports::accepts_connections(port, Duration::from_secs(10)));
+    let processes = open_processes(&pids);
+    drop(lasting);
+
+    let service = service(spec);
+    let status = service.adopt(root.pid()).unwrap();
+    assert_eq!(status.state, ServiceState::Running);
+    assert_eq!(status.pid, Some(root.pid()));
+    assert_eq!(status.generation, 1);
+    // The child (and the console host Windows gives each console program) joined the job.
+    assert!(service.process_count().unwrap() >= 2);
+    assert!(service.adopt(root.pid()).is_err(), "already running");
+
+    let status = service.stop().unwrap();
+    assert_eq!(status.state, ServiceState::Stopped);
+    assert_all_exit(&processes, Duration::from_secs(5));
+    assert!(ports::is_free(port));
+}
+
+#[test]
+fn an_adopted_process_that_exits_is_a_crash() {
+    let folder = temp_dir("adopt-crash");
+    let port = free_port();
+    let spec = spec(&folder, port, &[], false);
+    let lasting = pendevo_core::platform::windows::Job::new_lasting().unwrap();
+    let request = pendevo_core::platform::windows::SpawnRequest {
+        program: spec.program.clone(),
+        command_line: spec.command_line.clone(),
+        working_dir: folder.clone(),
+        environment: spec.environment.clone(),
+        output_log: Some(folder.join("out.log")),
+        job: &lasting,
+        window: pendevo_core::platform::windows::Window::Hidden,
+    };
+    let root = pendevo_core::platform::windows::spawn(&request).unwrap();
+    assert!(ports::accepts_connections(port, Duration::from_secs(10)));
+    let service = service(spec);
+    service.adopt(root.pid()).unwrap();
+    lasting.terminate(5).unwrap();
+    let status = wait_for_status(&service, Duration::from_secs(5), |status| {
+        status.state.kind() == StateKind::Crashed
+    });
+    assert!(matches!(
+        status.state,
+        ServiceState::Crashed {
+            exit_code: Some(5),
+            ..
+        }
+    ));
+    assert!(
+        service.adopt(std::process::id() + 1_000_000).is_err(),
+        "no such process"
+    );
+}
