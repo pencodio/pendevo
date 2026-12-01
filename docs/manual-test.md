@@ -86,7 +86,8 @@ listed at the end.
       `npm ci` ("Step 1 of 2"); a mismatch with `.nvmrc` / `engines.node` warns before saving.
 - [ ] D10. Environment variables tab: a variable reaches PHP (`getenv`) and Node (`process.env`).
 - [ ] D11. PHP overrides (memory limit, upload size): visible in `phpinfo()`.
-- [ ] D12. Xdebug on: downloads if needed, `phpinfo()` shows it; off removes it.
+- [ ] D12. Xdebug on: downloads if needed, `phpinfo()` shows it; off removes it. Only php-cgi
+      (and PHP workers) restart: the web server's PID in the Services table stays the same.
 - [ ] D13. Reassign ports when a port is taken by another program.
 - [ ] D14. Delete a running project: stopped first; settings, config, route and logs removed; code
       folder and databases kept.
@@ -154,5 +155,4 @@ listed at the end.
 
 ## Known gaps before the run
 
-- Saving project settings or switching Xdebug restarts the whole project, not only the affected
-  processes.
+None known.

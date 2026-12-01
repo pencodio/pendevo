@@ -5,6 +5,7 @@
 //! and the like). A Node or Bun project runs its processes; the first one is the dev server
 //! whose port must answer. Dependency installs run before any of them.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -39,7 +40,14 @@ pub struct ProjectService {
     /// Shown in the UI: "php-cgi 8.4.28", "nginx 1.30.8", "app", "queue".
     pub name: String,
     pub service: Arc<Service>,
+    /// Files the process reads when it starts (`php.ini`, the web server's config, the
+    /// script of a terminal window). A change to one restarts it after a save.
+    inputs: Vec<PathBuf>,
 }
+
+/// The contents of the files the processes read at start, by path; `None` for a file that
+/// cannot be read. See [`ProjectRunner::read_inputs`].
+pub type InputContents = HashMap<PathBuf, Option<Vec<u8>>>;
 
 impl std::fmt::Debug for ProjectService {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -201,7 +209,12 @@ impl ProjectRunner {
             .push((cgi.log_file.clone(), WatchKind::CopyTruncate));
         self.watched
             .push((logs.join("php-error.log"), WatchKind::CopyTruncate));
-        self.push_service(format!("php-cgi {}", php.php), cgi, clock);
+        self.push_service(
+            format!("php-cgi {}", php.php),
+            cgi,
+            vec![php_ini.clone()],
+            clock,
+        );
 
         let mut server_environment = Environment::from_system();
         let server = match php.web_server.kind {
@@ -256,7 +269,8 @@ impl ProjectRunner {
             WebServerKind::Apache => format!("apache {}", php.web_server.version),
             WebServerKind::Nginx => format!("nginx {}", php.web_server.version),
         };
-        self.push_service(server_name, server, clock);
+        let server_inputs = files_in(&etc, &php_ini);
+        self.push_service(server_name, server, server_inputs, clock);
         self.prepare_processes(settings, php.backend_port, None, clock)?;
         Ok(())
     }
@@ -443,6 +457,11 @@ impl ProjectRunner {
                 }
                 _ => (Vec::new(), None, SERVER_START_TIMEOUT),
             };
+            // PHP commands read the project's php.ini through PHPRC.
+            let mut inputs = Vec::new();
+            if matches!(project.runtime, Runtime::Php(_)) {
+                inputs.push(self.folders.etc.join("php.ini"));
+            }
             let mut spec = ServiceSpec {
                 name: format!("{} ({})", command.name, project.name),
                 program: cmd_exe(),
@@ -480,6 +499,7 @@ impl ProjectRunner {
                         })?;
                     spec.program = shell.program.clone();
                     spec.auto_restart = false;
+                    inputs.push(script_file.clone());
                     spec.terminal = Some(TerminalRun {
                         exit_file,
                         keep_open: project.behaviour.keep_window_open,
@@ -492,16 +512,113 @@ impl ProjectRunner {
                         .push((spec.log_file.clone(), WatchKind::CopyTruncate));
                 }
             }
-            self.push_service(command.name.clone(), spec, clock);
+            self.push_service(command.name.clone(), spec, inputs, clock);
         }
         Ok(())
     }
 
-    fn push_service(&mut self, name: String, spec: ServiceSpec, clock: &Arc<dyn Clock>) {
+    /// Adds a process to start.
+    ///
+    /// * `name` - shown in the UI.
+    /// * `spec` - how to run it.
+    /// * `inputs` - files it reads when it starts.
+    /// * `clock` - the clock for start timeouts.
+    fn push_service(
+        &mut self,
+        name: String,
+        spec: ServiceSpec,
+        inputs: Vec<PathBuf>,
+        clock: &Arc<dyn Clock>,
+    ) {
         self.services.push(ProjectService {
             name,
             service: Service::new(spec, Arc::clone(clock)),
+            inputs,
         });
+    }
+
+    /// Reads the files the processes read when they start. Call it on the running runner
+    /// before a new one is prepared, which rewrites them, and pass the result to
+    /// [`ProjectRunner::take_over`].
+    pub fn read_inputs(&self) -> InputContents {
+        let mut contents = InputContents::new();
+        for part in &self.services {
+            for path in &part.inputs {
+                contents.insert(path.clone(), std::fs::read(path).ok());
+            }
+        }
+        contents
+    }
+
+    /// Takes over the running processes of `old` that a saved change does not affect, so
+    /// only the others restart (spec: "saving restarts only that project's affected
+    /// processes"). A process is affected when its command, environment, ports or one of
+    /// the files it reads at start changed.
+    ///
+    /// * `old` - the runner the project runs with now.
+    /// * `before` - `old.read_inputs()`, read before this runner was prepared.
+    ///
+    /// Returns the positions of the processes that must restart (empty when nothing that
+    /// runs changed), or `None` when the project must restart as a whole: installs are
+    /// due, processes were added, removed or renamed, or one of them is not running.
+    pub fn take_over(&mut self, old: &ProjectRunner, before: &InputContents) -> Option<Vec<usize>> {
+        if !self.installs.is_empty() || self.services.len() != old.services.len() {
+            return None;
+        }
+        for (new_part, old_part) in self.services.iter().zip(&old.services) {
+            if new_part.name != old_part.name {
+                return None;
+            }
+            if old_part.service.status().state.kind() != StateKind::Running {
+                return None;
+            }
+        }
+        let mut positions = Vec::new();
+        for (position, old_part) in old.services.iter().enumerate() {
+            let new_part = &self.services[position];
+            let spec_changed = new_part.service.spec() != old_part.service.spec();
+            let mut input_changed = false;
+            for path in &new_part.inputs {
+                let now = std::fs::read(path).ok();
+                let was = before.get(path).cloned().flatten();
+                if now != was {
+                    input_changed = true;
+                }
+            }
+            if spec_changed || input_changed {
+                positions.push(position);
+            } else {
+                self.services[position].service = Arc::clone(&old_part.service);
+            }
+        }
+        Some(positions)
+    }
+
+    /// Stops the old processes at `positions` and starts this runner's processes in their
+    /// place. The web server stops before php-cgi and starts after it.
+    ///
+    /// * `old` - the old processes at `positions`, in the same order.
+    /// * `positions` - from [`ProjectRunner::take_over`], in ascending order.
+    ///
+    /// Returns the first process that did not start, as an error.
+    pub fn restart_parts(&self, old: &[Arc<Service>], positions: &[usize]) -> Result<(), RunError> {
+        for service in old.iter().rev() {
+            let _ = service.stop();
+        }
+        for position in positions {
+            let Some(part) = self.services.get(*position) else {
+                continue;
+            };
+            let status = part.service.start().map_err(RunError::Illegal)?;
+            if status.state.kind() != StateKind::Running {
+                return Err(service_failed(
+                    &part.name,
+                    &status,
+                    &part.service.spec().log_file,
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Decides which installs the next start runs (spec: "install step when needed").
@@ -973,6 +1090,24 @@ fn is_stale(marker: &Path, sources: &[PathBuf]) -> bool {
         }
     }
     false
+}
+
+/// Lists the files of a folder, without one of them.
+///
+/// * `folder` - the folder, for example the project's `etc`.
+/// * `except` - a file to leave out.
+fn files_in(folder: &Path, except: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path != except {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// Returns the newest installed version folder of a component.

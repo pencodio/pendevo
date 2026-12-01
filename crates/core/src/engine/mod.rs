@@ -86,6 +86,11 @@ enum Event {
         name: ProjectId,
         then_start: bool,
     },
+    /// The changed processes of a project restarted after a save (`Err`: one did not start).
+    ProjectPartsRestarted {
+        name: ProjectId,
+        result: Result<(), String>,
+    },
     InstanceDone {
         name: String,
         result: Result<(), String>,
@@ -591,6 +596,9 @@ impl Core {
             Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
             Event::ProjectStopped { name, then_start } => {
                 self.on_project_stopped(&name, then_start);
+            }
+            Event::ProjectPartsRestarted { name, result } => {
+                self.on_project_parts_restarted(&name, result);
             }
             Event::InstanceDone {
                 name,

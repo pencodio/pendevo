@@ -42,6 +42,8 @@ enum Phase {
     Idle,
     Starting,
     Stopping,
+    /// Some processes restart after a saved change; the others keep running.
+    Restarting,
 }
 
 /// One project and its live state.
@@ -237,7 +239,7 @@ impl ProjectEntry {
     /// * `statuses` - its services' states.
     fn status(&self, statuses: &[ServiceStatus]) -> ProjectStatus {
         match self.phase {
-            Phase::Starting => return ProjectStatus::Starting,
+            Phase::Starting | Phase::Restarting => return ProjectStatus::Starting,
             Phase::Stopping => return ProjectStatus::Stopping,
             Phase::Idle => {}
         }
@@ -518,6 +520,98 @@ impl Core {
         } else {
             self.start_project(name);
         }
+    }
+
+    /// Restarts what a saved change affects: only the changed processes when the project
+    /// runs and can keep the others, or else the whole project.
+    ///
+    /// * `name` - the project, already saved with the change.
+    ///
+    /// Returns the text of the "saved" toast.
+    pub(super) fn restart_after_save(&mut self, name: &ProjectId) -> String {
+        let Some(index) = self.project_index(name) else {
+            return format!("{name} saved.");
+        };
+        let old = match &self.projects[index].runner {
+            Some(runner) if self.projects[index].phase == Phase::Idle => Arc::clone(runner),
+            _ => {
+                self.stop_project(name, true);
+                return format!("{name} saved and restarting.");
+            }
+        };
+        let before = old.read_inputs();
+        let prepared = ProjectRunner::prepare(
+            &self.paths,
+            &self.settings,
+            &self.projects[index].project,
+            self.clock(),
+        );
+        // A runner that cannot be prepared restarts as a whole; the start reports why.
+        let Ok(mut runner) = prepared else {
+            self.stop_project(name, true);
+            return format!("{name} saved and restarting.");
+        };
+        let Some(positions) = runner.take_over(&old, &before) else {
+            self.stop_project(name, true);
+            return format!("{name} saved and restarting.");
+        };
+        let mut old_parts = Vec::new();
+        let mut labels = Vec::new();
+        for position in &positions {
+            old_parts.push(Arc::clone(&old.services()[*position].service));
+            labels.push(runner.services()[*position].name.clone());
+        }
+        for (path, _) in old.watched_logs() {
+            self.log_watcher.unwatch(path);
+        }
+        for (path, kind) in runner.watched_logs() {
+            self.log_watcher.watch(path, runner.rotation_for(kind));
+        }
+        let runner = Arc::new(runner);
+        let entry = &mut self.projects[index];
+        entry.runner = Some(Arc::clone(&runner));
+        if positions.is_empty() {
+            return format!("{name} saved.");
+        }
+        let list = labels.join(", ");
+        entry.phase = Phase::Restarting;
+        entry.progress = Some(format!("Restarting {list}"));
+        entry.error = None;
+        let events = self.events.clone();
+        let id = name.clone();
+        std::thread::spawn(move || {
+            let result = runner
+                .restart_parts(&old_parts, &positions)
+                .map_err(|error| error.to_string());
+            let _ = events.send(Event::ProjectPartsRestarted { name: id, result });
+        });
+        format!("{name} saved; restarting {list}.")
+    }
+
+    /// Applies the end of a restart after a saved change.
+    ///
+    /// * `name` - the project.
+    /// * `result` - `Err` with the reason when a process did not start.
+    pub(super) fn on_project_parts_restarted(
+        &mut self,
+        name: &ProjectId,
+        result: Result<(), String>,
+    ) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = &mut self.projects[index];
+        if entry.phase == Phase::Restarting {
+            entry.phase = Phase::Idle;
+            entry.progress = None;
+        }
+        if let Err(message) = result {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{name} did not restart after the change. {message}"),
+            );
+        }
+        self.save_running();
     }
 
     /// Restarts one service of a running project.

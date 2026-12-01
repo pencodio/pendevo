@@ -462,11 +462,8 @@ impl Core {
         self.sync_folder_watch();
         self.rescan_installed();
         if restart {
-            self.stop_project(&name, true);
-            self.notify(
-                NoticeLevel::Success,
-                format!("{name} saved and restarting."),
-            );
+            let text = self.restart_after_save(&name);
+            self.notify(NoticeLevel::Success, text);
         } else {
             self.notify(NoticeLevel::Success, format!("{name} saved."));
         }

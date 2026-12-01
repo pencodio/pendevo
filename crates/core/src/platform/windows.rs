@@ -230,7 +230,7 @@ impl Job {
 }
 
 /// How the program and its arguments are put on the command line.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandLine {
     /// Each argument is quoted with the rules of the Microsoft C runtime, so the child
     /// sees exactly these strings in its `argv`.

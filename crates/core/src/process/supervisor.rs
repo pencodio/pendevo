@@ -43,7 +43,7 @@ const KILLED_EXIT_CODE: u32 = 1;
 const GRACEFUL_COMMAND_WAIT: Duration = Duration::from_secs(30);
 
 /// Everything needed to run one service.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceSpec {
     /// Shown in messages, for example "php-cgi 8.4 (shop-api)".
     pub name: String,
@@ -76,7 +76,7 @@ pub struct ServiceSpec {
 
 /// How a process runs in its own console window (spec: "Run in a terminal window"). The
 /// program is the shell; the log file is not written, the output goes to the window.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalRun {
     /// The file the shell writes the command's exit code to when the command ends.
     pub exit_file: PathBuf,
@@ -89,7 +89,7 @@ pub struct TerminalRun {
 }
 
 /// A command that asks a service to shut down cleanly (spec: "Graceful first, then kill").
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GracefulStop {
     pub program: PathBuf,
     pub command_line: CommandLine,

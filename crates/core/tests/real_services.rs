@@ -289,6 +289,82 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
 }
 
 #[test]
+#[ignore = "downloads PHP and Nginx once; run with --ignored"]
+fn a_saved_change_restarts_only_the_affected_processes() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[]);
+    let mut project = php_project(&setup, "real-partial", WebServerKind::Nginx, 18082, 19120);
+    std::fs::write(
+        project.folder.join("public").join("index.php"),
+        "<?php echo 'limit ' . ini_get('memory_limit');\n",
+    )
+    .unwrap();
+    project.commands.processes = vec![ProcessCommand {
+        name: "worker".to_owned(),
+        command: "ping -n 600 127.0.0.1 >nul".to_owned(),
+        auto_restart: false,
+    }];
+    project.php.memory_limit = Some("128M".to_owned());
+    let first = ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    start(&first);
+    let page = wait_for_page(Port(18082), "127.0.0.1", "limit", Duration::from_secs(10));
+    assert!(page.text.contains("limit 128M"), "{}", page.text);
+    let pids = |runner: &ProjectRunner| -> Vec<Option<u32>> {
+        runner
+            .services()
+            .iter()
+            .map(|part| part.service.status().pid)
+            .collect()
+    };
+    let before_pids = pids(&first);
+
+    // Saving without a change that runs keeps every process.
+    let before = first.read_inputs();
+    let mut same =
+        ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    assert_eq!(same.take_over(&first, &before), Some(Vec::new()));
+    assert_eq!(pids(&same), before_pids);
+
+    // A PHP override changes php.ini: php-cgi and the worker (PHPRC) restart, Nginx stays.
+    project.php.memory_limit = Some("256M".to_owned());
+    let before = same.read_inputs();
+    let mut changed =
+        ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    let positions = changed.take_over(&same, &before).unwrap();
+    assert_eq!(positions, vec![0, 2], "php-cgi and the worker");
+    let old_parts: Vec<_> = positions
+        .iter()
+        .map(|position| std::sync::Arc::clone(&same.services()[*position].service))
+        .collect();
+    changed.restart_parts(&old_parts, &positions).unwrap();
+    let after_pids = pids(&changed);
+    assert_eq!(after_pids[1], before_pids[1], "Nginx kept running");
+    assert_ne!(after_pids[0], before_pids[0], "php-cgi restarted");
+    assert_ne!(after_pids[2], before_pids[2], "the worker restarted");
+    for part in changed.services() {
+        assert_eq!(
+            part.service.status().state.kind(),
+            StateKind::Running,
+            "{}",
+            part.name
+        );
+    }
+    for part in &old_parts {
+        assert_eq!(part.status().state.kind(), StateKind::Stopped);
+    }
+    let page = wait_for_page(
+        Port(18082),
+        "127.0.0.1",
+        "limit 256M",
+        Duration::from_secs(10),
+    );
+    assert!(page.text.contains("limit 256M"), "{}", page.text);
+    changed.stop();
+}
+
+#[test]
 #[ignore = "downloads MySQL once; run with --ignored"]
 fn mysql_keeps_its_data_across_a_restart() {
     let _guard = ONE_AT_A_TIME

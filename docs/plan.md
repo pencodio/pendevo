@@ -378,6 +378,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8g | One PenDevo per Windows session, whatever its folder; a copy in another folder names the running one | ✅ |
 | 7.8h | Real test of the Node DNS preload through the project environment (Node 18 and 24) | ✅ |
 | 7.8i | Crash toasts with View log and Restart | ✅ |
+| 7.8j | Saving project settings restarts only the affected processes | ✅ |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
@@ -409,6 +410,11 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8j notes:
+  - On save of a running project the engine prepares a new runner and calls `ProjectRunner::take_over`: a process whose spec (command, environment, ports) and start-time files (`php.ini`, the web server's config in `etc`, a terminal window's script) are unchanged keeps running and moves to the new runner; the others restart with `restart_parts` (web server stopped before php-cgi, started after it).
+  - PHP commands list `php.ini` as an input (PHPRC), so a PHP override or Xdebug restarts php-cgi and the workers but not the web server. A save that changes nothing that runs restarts nothing.
+  - The whole project still restarts when installs are due, when processes were added, removed or renamed (a PHP or web server version change renames them), or when one of them is not running. New phase `Restarting` shows the project as Starting meanwhile; a process that fails to start gets an error toast.
+  - Real test: `a_saved_change_restarts_only_the_affected_processes`.
 - 7.8i notes:
   - `engine/crashes.rs` watches each snapshot: a project process (not an install step), an instance, the proxy or Mailpit that reached Running and then ends Crashed with no automatic restart gets one error toast ("X stopped unexpectedly (exit code N). Check its log, then restart it."). A failed start gets no crash toast; the start already reports it.
   - `Notice.action` names the service; the toast then shows View log (the project's Logs tab on that process, or the Service log dialog) and Restart (which also closes the toast). Restart of a crashed proxy sends Start.
