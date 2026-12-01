@@ -411,6 +411,9 @@ impl Core {
         if self.projects[index].phase != Phase::Idle || self.projects[index].is_up() {
             return;
         }
+        // A project with Xdebug on whose PHP build lost or never had the DLL gets it now; it
+        // restarts with Xdebug once the download is done.
+        self.ensure_xdebug_dll(name);
         if let Some(process) = &self.projects[index].terminal_process {
             let text = format!(
                 "{name} is already running in a terminal ({} PID {}). Stop it with Stop… first.",

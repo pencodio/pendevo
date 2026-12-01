@@ -34,6 +34,31 @@ impl Core {
         self.apply_xdebug(name, on);
     }
 
+    /// Starts the Xdebug download for a project that has Xdebug on while its PHP build has no
+    /// DLL yet, for example after the project was moved to another PHP version. Its
+    /// `php.ini` only gets the Xdebug lines once the DLL is there.
+    ///
+    /// * `name` - the project.
+    pub(super) fn ensure_xdebug_dll(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let project = &self.projects[index].project;
+        if !project.xdebug {
+            return;
+        }
+        let Runtime::Php(php) = &project.runtime else {
+            return;
+        };
+        let bin = self.paths.bin();
+        let php_dir = component_dir(&bin, ComponentKind::Php, &php.php);
+        if installed_dll(&php_dir).is_some() {
+            return;
+        }
+        let php_version = version_of_pin(&bin, ComponentKind::Php, &php.php);
+        self.download_xdebug(name, &php_version, php_dir);
+    }
+
     /// Saves the switch; a running project restarts with the new `php.ini`.
     fn apply_xdebug(&mut self, name: &ProjectId, on: bool) {
         let Some(index) = self.project_index(name) else {
@@ -123,7 +148,16 @@ impl Core {
             Ok(()) => {
                 self.finish_task_quietly(id, TaskState::Done);
                 self.rescan_installed();
-                self.apply_xdebug(name, true);
+                let Some(index) = self.project_index(name) else {
+                    return;
+                };
+                if !self.projects[index].project.xdebug {
+                    self.apply_xdebug(name, true);
+                } else if self.projects[index].is_up() {
+                    // The switch was already on (the PHP version changed): restart so the
+                    // new php.ini loads the DLL.
+                    self.restart_project(name);
+                }
             }
             Err(TaskState::Cancelled) => self.finish_task_quietly(id, TaskState::Cancelled),
             Err(state) => {

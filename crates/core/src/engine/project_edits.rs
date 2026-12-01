@@ -521,6 +521,7 @@ impl Core {
         if environment_changed {
             self.refresh_activate(&name);
         }
+        self.ensure_xdebug_dll(&name);
     }
 
     /// Adds a copy of a project that runs on another version and shares its code folder
