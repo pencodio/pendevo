@@ -8,6 +8,7 @@
 mod components;
 mod crashes;
 mod databases;
+mod dns_rule;
 mod folder_watch;
 mod instances;
 mod memory;
@@ -76,6 +77,11 @@ const RUNNING_FILE: &str = "running.json";
 /// What a worker thread reports to the command thread.
 #[derive(Debug)]
 enum Event {
+    /// The elevated command of the DNS rule's Set up or Remove ended.
+    DnsRuleDone {
+        set_up: bool,
+        result: Result<(), String>,
+    },
     ProjectProgress {
         name: ProjectId,
         step: crate::runtime::project::StartStep,
@@ -365,6 +371,10 @@ struct Core {
     dns_error: Option<String>,
     /// Where the DNS server listens: 127.0.0.1:53, or a free port in tests.
     dns_address: std::net::SocketAddr,
+    /// PenDevo's NRPT rule as last read from the registry.
+    dns_rule: crate::nrpt::RuleState,
+    /// Set up or Remove is waiting for its elevated command.
+    dns_rule_busy: bool,
 }
 
 impl Core {
@@ -454,6 +464,8 @@ impl Core {
             dns: None,
             dns_error: None,
             dns_address: crate::dns::LISTEN,
+            dns_rule: crate::nrpt::RuleState::Unknown,
+            dns_rule_busy: false,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -627,6 +639,8 @@ impl Core {
             Command::RemoveComponent { kind, version } => self.remove_component(kind, &version),
             Command::RefreshCatalog => self.refresh_catalog(),
             Command::SaveSettings(settings) => self.save_settings(*settings),
+            Command::SetUpDnsRule => self.change_dns_rule(true),
+            Command::RemoveDnsRule => self.change_dns_rule(false),
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
             Command::WindowFocused => {
@@ -634,6 +648,7 @@ impl Core {
                     entry.read_folder();
                 }
                 self.rescan_heidisql();
+                self.refresh_dns_rule();
                 self.rescan_shell();
                 self.scan_terminals();
                 self.sync_folder_watch();
@@ -665,6 +680,7 @@ impl Core {
     /// * `event` - the report.
     fn on_event(&mut self, event: Event) {
         match event {
+            Event::DnsRuleDone { set_up, result } => self.on_dns_rule_done(set_up, result),
             Event::ProjectProgress { name, step } => self.on_project_progress(&name, step),
             Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
             Event::ProjectStopped { name, then_start } => {
@@ -799,36 +815,6 @@ impl Core {
         if old_suffix != new_suffix {
             self.move_domains(&old_suffix, &new_suffix);
             self.sync_dns();
-        }
-    }
-
-    /// Starts, updates or stops the DNS server to match the domain suffix: it runs only for a
-    /// suffix other than `.localhost`, which Windows resolves on its own.
-    fn sync_dns(&mut self) {
-        let suffix = self.settings.proxy.domain_suffix.clone();
-        self.dirty = true;
-        if suffix == crate::domains::DEFAULT_SUFFIX {
-            self.dns = None;
-            self.dns_error = None;
-            return;
-        }
-        if let Some(server) = &self.dns {
-            server.set_suffix(&suffix);
-            return;
-        }
-        match crate::dns::DnsServer::start(self.dns_address, &suffix) {
-            Ok(server) => {
-                self.dns = Some(server);
-                self.dns_error = None;
-            }
-            Err(error) => {
-                let message = format!(
-                    "PenDevo's DNS server could not listen on {}: {error}. .{suffix} names will not resolve until it can.",
-                    self.dns_address
-                );
-                self.dns_error = Some(message.clone());
-                self.notify(NoticeLevel::Error, message);
-            }
         }
     }
 
@@ -982,6 +968,10 @@ impl Core {
             dns: crate::api::DnsView {
                 running: self.dns.is_some(),
                 error: self.dns_error.clone(),
+                rule: self.dns_rule.clone(),
+                rule_busy: self.dns_rule_busy,
+                setup_command: self.dns_setup_command(),
+                remove_command: crate::nrpt::remove_command(),
             },
             components,
             tasks,

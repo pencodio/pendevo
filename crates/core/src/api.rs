@@ -67,6 +67,14 @@ pub struct DnsView {
     pub running: bool,
     /// Why it could not start, such as "port 53 is taken".
     pub error: Option<String>,
+    /// PenDevo's NRPT rule in Windows.
+    pub rule: crate::nrpt::RuleState,
+    /// Set up or Remove waits for its elevated command.
+    pub rule_busy: bool,
+    /// The command Set up runs, for the user to read or run by hand as administrator.
+    pub setup_command: String,
+    /// The command Remove runs.
+    pub remove_command: String,
 }
 
 /// A service process left running by the last PenDevo session.
@@ -806,6 +814,10 @@ pub enum Command {
     RefreshCatalog,
 
     SaveSettings(Box<Settings>),
+    /// Set up the NRPT rule for the domain suffix (one UAC prompt).
+    SetUpDnsRule,
+    /// Remove the NRPT rule (one UAC prompt).
+    RemoveDnsRule,
     Open(OpenTarget),
     /// Empty the view of a log buffer (Clear). The file is not touched.
     ClearLog(LogHandle),

@@ -60,7 +60,7 @@ use windows_sys::Win32::System::Power::{
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -73,7 +73,10 @@ use windows_sys::Win32::System::Threading::{
     PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTF_USESTDHANDLES,
     STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
+use windows_sys::Win32::UI::Shell::{
+    SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOZONECHECKS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    ShellExecuteW,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ASFW_ANY, AllowSetForegroundWindow, DEVICE_NOTIFY_CALLBACK, EnumWindows, FLASHW_ALL,
     FLASHW_TIMERNOFG, FLASHWINFO, FlashWindowEx, GetWindowThreadProcessId, IDOK, IsIconic,
@@ -1310,6 +1313,127 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     }
     buffer.truncate(size as usize);
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+/// Reads a text value (`REG_SZ`) or a list (`REG_MULTI_SZ`) below `HKEY_LOCAL_MACHINE`.
+///
+/// * `key` - the key path, such as `SYSTEM\\CurrentControlSet\\...`.
+/// * `name` - the value name.
+/// * `list` - read a `REG_MULTI_SZ` instead of a `REG_SZ`.
+///
+/// Returns the strings (one for `REG_SZ`), `None` when the key or value does not exist, or the
+/// error of any other failure.
+pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Option<Vec<String>>> {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_MORE_DATA: u32 = 234;
+    let key_wide = to_wide_null(OsStr::new(key));
+    let name_wide = to_wide_null(OsStr::new(name));
+    let flags = if list {
+        RRF_RT_REG_MULTI_SZ
+    } else {
+        RRF_RT_REG_SZ
+    };
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+        // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds `size`
+        // bytes and Windows writes at most that many.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                key_wide.as_ptr(),
+                name_wide.as_ptr(),
+                flags,
+                std::ptr::null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &raw mut size,
+            )
+        };
+        if status == ERROR_MORE_DATA {
+            buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
+            continue;
+        }
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status as i32));
+        }
+        let used = (size as usize / 2).min(buffer.len());
+        let mut strings = Vec::new();
+        for part in buffer[..used].split(|unit| *unit == 0) {
+            if !part.is_empty() {
+                strings.push(String::from_utf16_lossy(part));
+            }
+        }
+        return Ok(Some(strings));
+    }
+}
+
+/// How an elevated command ended.
+#[derive(Debug)]
+pub enum ElevatedOutcome {
+    /// It ran; the program's exit code.
+    Exited(u32),
+    /// The user said No to the UAC prompt.
+    Cancelled,
+    /// It was still running after the timeout.
+    TimedOut,
+}
+
+/// Runs a program as administrator through the UAC prompt and waits for it. PenDevo itself
+/// stays unelevated; this is used only for the DNS rule, after the user clicks Set up or
+/// Remove (spec: "Custom domain suffix").
+///
+/// * `program` - the program, such as `cmd.exe`.
+/// * `parameters` - its parameters.
+/// * `timeout` - how long to wait for it after the prompt.
+///
+/// Returns how it ended, or the error of a start that failed for another reason.
+pub fn run_elevated(
+    program: &OsStr,
+    parameters: &OsStr,
+    timeout: Duration,
+) -> io::Result<ElevatedOutcome> {
+    const ERROR_CANCELLED: i32 = 1223;
+    const SW_HIDE: i32 = 0;
+    let verb = to_wide_null(OsStr::new("runas"));
+    let file = to_wide_null(program);
+    let arguments = to_wide_null(parameters);
+    // SAFETY: SHELLEXECUTEINFOW is a plain C struct; all-zero is a valid empty value.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of_u32::<SHELLEXECUTEINFOW>();
+    info.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOZONECHECKS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = arguments.as_ptr();
+    info.nShow = SW_HIDE;
+    // SAFETY: `info` and the strings it points to live until the call returns.
+    let ok = unsafe { ShellExecuteExW(&raw mut info) };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() == Some(ERROR_CANCELLED) {
+            return Ok(ElevatedOutcome::Cancelled);
+        }
+        return Err(error);
+    }
+    let process = OwnedHandle::from_raw(info.hProcess)?;
+    let milliseconds = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+    // SAFETY: the handle is valid and owned by `process`.
+    let waited = unsafe { WaitForSingleObject(process.raw(), milliseconds) };
+    if waited == WAIT_TIMEOUT {
+        return Ok(ElevatedOutcome::TimedOut);
+    }
+    if waited != WAIT_OBJECT_0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut code: u32 = 0;
+    // SAFETY: as above; `code` is a valid out pointer.
+    let read = unsafe { GetExitCodeProcess(process.raw(), &raw mut code) };
+    if read == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(ElevatedOutcome::Exited(code))
 }
 
 /// The registry key that describes the Windows version.

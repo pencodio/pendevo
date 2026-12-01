@@ -14,6 +14,7 @@ pub mod domains;
 pub mod engine;
 pub mod leftovers;
 pub mod logs;
+pub mod nrpt;
 pub mod paths;
 pub mod platform;
 pub mod ports;
