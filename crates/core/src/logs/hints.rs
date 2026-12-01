@@ -20,6 +20,9 @@ pub struct HintContext {
     pub node_preload: Option<String>,
     /// When the PC last woke up, milliseconds since 1970.
     pub resumed_ms: Option<u64>,
+    /// The project domain suffixes without their dot: `localhost` and the custom one, if any.
+    /// Empty means `localhost` only.
+    pub suffixes: Vec<String>,
     /// The process is a dependency install that failed.
     pub failed_install: bool,
 }
@@ -65,7 +68,7 @@ fn hint_for_line(line: &HintLine, context: &HintContext) -> Option<Hint> {
              in the project's .env (Databases › Copy .env gives the right lines)."
         )));
     }
-    if let Some(host) = unresolved_localhost(text) {
+    if let Some(host) = unresolved_local_name(text, &context.suffixes) {
         return Some(resolve_hint(&host, context));
     }
     if lost_after_resume(line, context) {
@@ -93,9 +96,13 @@ fn ipv6_mysql_port(text: &str, mysql_ports: &[u16]) -> Option<u16> {
     None
 }
 
-/// Returns the `.localhost` name a line failed to resolve: `ENOTFOUND <name>.localhost`,
-/// `getaddrinfo` with a `.localhost` name, or `Could not resolve host: <name>.localhost`.
-fn unresolved_localhost(text: &str) -> Option<String> {
+/// Returns the project name a line failed to resolve: `ENOTFOUND <name>.localhost`,
+/// `getaddrinfo` with a `.localhost` name, or `Could not resolve host: <name>.localhost`; the
+/// same for the custom suffix.
+///
+/// * `text` - the log line.
+/// * `suffixes` - the suffixes without their dot; empty means `localhost` only.
+fn unresolved_local_name(text: &str, suffixes: &[String]) -> Option<String> {
     let failed = text.contains("ENOTFOUND")
         || text.contains("getaddrinfo")
         || text.contains("Could not resolve host");
@@ -106,12 +113,32 @@ fn unresolved_localhost(text: &str) -> Option<String> {
         let host = word.trim_matches(|character: char| {
             !(character.is_ascii_alphanumeric() || character == '.' || character == '-')
         });
-        let host = host.split(':').next().unwrap_or_default();
-        if host.len() > ".localhost".len() && host.to_ascii_lowercase().ends_with(".localhost") {
-            return Some(host.to_ascii_lowercase());
+        let host = host
+            .split(':')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if is_local_name(&host, suffixes) {
+            return Some(host);
         }
     }
     None
+}
+
+/// Returns whether a name ends in one of the project suffixes, with a name in front.
+fn is_local_name(host: &str, suffixes: &[String]) -> bool {
+    if suffixes.is_empty() {
+        return ends_in_suffix(host, crate::domains::DEFAULT_SUFFIX);
+    }
+    suffixes.iter().any(|suffix| ends_in_suffix(host, suffix))
+}
+
+/// Returns whether `host` is `<something>.<suffix>`.
+fn ends_in_suffix(host: &str, suffix: &str) -> bool {
+    match host.strip_suffix(suffix) {
+        Some(front) => front.len() > 1 && front.ends_with('.'),
+        None => false,
+    }
 }
 
 /// Builds the hint for a `.localhost` name a process could not resolve.
@@ -124,6 +151,13 @@ fn resolve_hint(host: &str, context: &HintContext) -> Hint {
         "This process can't resolve {host}. Use {address} for calls between projects \
          (··· → Copy internal URL)."
     );
+    let custom = crate::domains::suffix_of(host);
+    if custom != crate::domains::DEFAULT_SUFFIX {
+        text.push_str(&format!(
+            " Windows resolves .{custom} only through PenDevo's DNS rule: check Settings › \
+             Domains."
+        ));
+    }
     let mut copy = None;
     if let Some(flag) = &context.node_preload {
         text.push_str(&format!(
@@ -252,5 +286,27 @@ mod tests {
         ];
         let hint = find_hint(&lines, &context()).unwrap();
         assert!(hint.text.contains("shop-api.localhost"));
+    }
+
+    #[test]
+    fn the_custom_suffix_is_recognised_too() {
+        let context = HintContext {
+            domains: vec![("shop-api.test".to_owned(), 8081)],
+            suffixes: vec!["localhost".to_owned(), "test".to_owned()],
+            ..HintContext::default()
+        };
+        let lines = [line("getaddrinfo ENOTFOUND shop-api.test")];
+        let hint = find_hint(&lines, &context).unwrap();
+        assert!(
+            hint.text.contains("can't resolve shop-api.test"),
+            "{}",
+            hint.text
+        );
+        assert!(hint.text.contains("http://127.0.0.1:8081"), "{}", hint.text);
+        assert!(hint.text.contains("Settings › Domains"), "{}", hint.text);
+        let localhost_only = HintContext::default();
+        assert!(find_hint(&lines, &localhost_only).is_none());
+        let real = [line("getaddrinfo ENOTFOUND example.com")];
+        assert!(find_hint(&real, &context).is_none());
     }
 }

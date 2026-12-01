@@ -1,9 +1,24 @@
 // Written by PenDevo. Loaded with --require in NODE_OPTIONS for every Node process of a
-// project, so server-side code resolves *.localhost to 127.0.0.1 without the hosts file
-// (spec: "Server-side calls to *.localhost"). Every other name goes to Node's own lookup.
+// project, so server-side code resolves *.localhost (and the custom suffix from Settings >
+// Domains, passed in PENDEVO_DNS_SUFFIXES) to 127.0.0.1 without the hosts file (spec:
+// "Server-side calls to *.localhost"). Every other name goes to Node's own lookup.
 'use strict';
 
 const dns = require('dns');
+
+function readSuffixes() {
+  const list = [];
+  const text = process.env.PENDEVO_DNS_SUFFIXES || 'localhost';
+  for (const part of text.split(',')) {
+    const suffix = part.trim().toLowerCase();
+    if (suffix !== '') {
+      list.push(suffix);
+    }
+  }
+  return list;
+}
+
+const suffixes = readSuffixes();
 
 function isLocalName(hostname) {
   if (typeof hostname !== 'string') {
@@ -13,7 +28,15 @@ function isLocalName(hostname) {
   if (name.endsWith('.')) {
     name = name.slice(0, -1);
   }
-  return name === 'localhost' || name.endsWith('.localhost');
+  if (name === 'localhost') {
+    return true;
+  }
+  for (const suffix of suffixes) {
+    if (name.endsWith('.' + suffix)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function wantsAll(options) {

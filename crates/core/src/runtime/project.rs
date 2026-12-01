@@ -102,6 +102,8 @@ pub struct ProjectRunner {
     services: Vec<ProjectService>,
     /// Log files the log watcher rotates while the project runs.
     watched: Vec<(PathBuf, WatchKind)>,
+    /// The domain suffix without its dot (Settings → Domains), for the Node DNS preload.
+    domain_suffix: String,
 }
 
 /// How a project log is rotated while it runs.
@@ -144,6 +146,7 @@ impl ProjectRunner {
             installs: Vec::new(),
             services: Vec::new(),
             watched: Vec::new(),
+            domain_suffix: settings.proxy.domain_suffix.clone(),
         };
         match &project.runtime {
             Runtime::Php(php) => runner.prepare_php(settings, php, &clock)?,
@@ -363,6 +366,7 @@ impl ProjectRunner {
             installs: Vec::new(),
             services: Vec::new(),
             watched: Vec::new(),
+            domain_suffix: settings.proxy.domain_suffix.clone(),
         };
         match &project.runtime {
             Runtime::Php(php) => {
@@ -409,6 +413,11 @@ impl ProjectRunner {
             // Node reads NODE_OPTIONS like a shell line: a backslash inside the quotes is
             // an escape, so the path is given with forward slashes.
             node_options = format!("--require \"{}\"", slashed(&preload));
+            // The preload answers these suffixes itself: .localhost and the custom one.
+            self.environment.set(
+                "PENDEVO_DNS_SUFFIXES",
+                dns_suffixes(&self.domain_suffix).as_str(),
+            );
         }
         let own = self.project.node.node_options.trim();
         if !own.is_empty() {
@@ -1171,6 +1180,18 @@ fn create_folder(folder: &Path) -> Result<(), RunError> {
         path: folder.to_path_buf(),
         source,
     })
+}
+
+/// The value of `PENDEVO_DNS_SUFFIXES` for the Node DNS preload: `localhost`, then the custom
+/// suffix when there is one, separated by commas.
+///
+/// * `suffix` - the domain suffix without its dot.
+pub fn dns_suffixes(suffix: &str) -> String {
+    if suffix == crate::domains::DEFAULT_SUFFIX {
+        crate::domains::DEFAULT_SUFFIX.to_owned()
+    } else {
+        format!("{},{suffix}", crate::domains::DEFAULT_SUFFIX)
+    }
 }
 
 #[cfg(test)]

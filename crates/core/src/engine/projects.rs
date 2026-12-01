@@ -1043,9 +1043,13 @@ impl Core {
         let mut domains = Vec::new();
         for entry in &self.projects {
             let port = entry.project.backend_port().0;
-            domains.push((entry.project.domain.to_ascii_lowercase(), port));
+            let mut names = vec![entry.project.domain.to_ascii_lowercase()];
             for alias in &entry.project.aliases {
-                domains.push((alias.to_ascii_lowercase(), port));
+                names.push(alias.to_ascii_lowercase());
+            }
+            // The proxy answers the .localhost twins too.
+            for name in crate::domains::names_with_twins(&names) {
+                domains.push((name, port));
             }
         }
         let is_node = matches!(
@@ -1069,6 +1073,10 @@ impl Core {
             domains,
             node_preload: None,
             resumed_ms: self.resumed_ms,
+            suffixes: crate::runtime::project::dns_suffixes(&self.settings.proxy.domain_suffix)
+                .split(',')
+                .map(str::to_owned)
+                .collect(),
             failed_install: false,
         };
         for process in processes.iter_mut() {
