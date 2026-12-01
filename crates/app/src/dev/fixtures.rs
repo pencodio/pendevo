@@ -1294,6 +1294,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);
         }
+        "quit" => state.dialog = Some(Dialog::ConfirmQuit),
         "dns" => state.navigate(Page::Settings),
         "suffix" => {
             state.navigate(Page::Settings);

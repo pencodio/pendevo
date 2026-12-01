@@ -237,6 +237,11 @@ fn clean_up_orphans() {
 }
 
 #[test]
+fn quit_while_services_run() {
+    check("quit");
+}
+
+#[test]
 fn custom_suffix_dns_rule() {
     check("dns");
 }

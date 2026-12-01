@@ -118,6 +118,8 @@ pub enum Dialog {
     Orphans,
     /// Settings → Save with a new domain suffix: the settings to save after the confirmation.
     ChangeSuffix(Box<pendevo_core::settings::Settings>),
+    /// The window was closed while projects or services still run.
+    ConfirmQuit,
 }
 
 /// What the user is looking at, kept for the session.
@@ -140,6 +142,8 @@ pub struct UiState {
     pub toasts: ToastState,
     /// The window is closing: the "Stopping services" view replaces every page.
     pub closing: bool,
+    /// The user answered Stop all and quit; the next frame starts closing.
+    pub quit_confirmed: bool,
     /// Ctrl+S was pressed this frame: the open settings tab saves, if it can.
     pub save_shortcut: bool,
     /// Re-attach or Stop was chosen; the dialog does not open again for this session.
@@ -159,6 +163,7 @@ impl Default for UiState {
             settings: SettingsState::default(),
             toasts: ToastState::default(),
             closing: false,
+            quit_confirmed: false,
             save_shortcut: false,
             leftovers_answered: false,
         }
@@ -336,9 +341,10 @@ impl PenDevoApp {
         }
     }
 
-    /// Keeps the window open while services stop (spec: UI rules 9). The first close request
-    /// is cancelled and starts the stop; once the snapshot says everything has stopped, the
-    /// window closes for real.
+    /// Keeps the window open while services stop (spec: UI rules 9). With nothing running
+    /// but the Web proxy, the window closes at once and the proxy stops after it. Otherwise
+    /// the close request is cancelled and Quit PenDevo? asks first; Stop all and quit starts
+    /// the stop, and once the snapshot says everything has stopped, the window closes.
     ///
     /// * `context` - the egui context.
     /// * `snapshot` - the core's latest snapshot.
@@ -348,12 +354,17 @@ impl PenDevoApp {
             .as_ref()
             .is_some_and(|closing| closing.done);
         let requested = context.input(|input| input.viewport().close_requested());
-        if requested && !done {
+        let nothing_runs = ui::dialogs::confirm_quit::running_items(snapshot).is_empty();
+        if requested && !done && !self.state.closing && !nothing_runs {
             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            if !self.state.closing {
-                self.state.closing = true;
-                self.core.send(Command::StopAllForExit);
-            }
+            self.state.dialog = Some(Dialog::ConfirmQuit);
+        } else if requested && !done && self.state.closing {
+            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        }
+        if self.state.quit_confirmed {
+            self.state.quit_confirmed = false;
+            self.state.closing = true;
+            self.core.send(Command::StopAllForExit);
         }
         if self.state.closing {
             if done {

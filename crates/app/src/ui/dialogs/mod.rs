@@ -7,6 +7,7 @@
 
 pub mod add_instance;
 pub mod change_suffix;
+pub mod confirm_quit;
 pub mod create_database;
 pub mod create_user;
 pub mod db_form;
@@ -126,6 +127,11 @@ pub fn show(
     match dialog {
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
         Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
+        Dialog::ConfirmQuit => {
+            if confirm_quit::show(ctx, page, state, snapshot) == Some(confirm_quit::Answer::Quit) {
+                state.quit_confirmed = true;
+            }
+        }
         Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
         Dialog::ChangeSuffix(settings) => {
             change_suffix::show(ctx, page, state, snapshot, core, &settings)
