@@ -98,6 +98,23 @@ impl Core {
             );
             return;
         }
+        // Read the registry again first: a rule that is already right (or already gone) needs
+        // no Windows prompt.
+        self.refresh_dns_rule();
+        if set_up && self.dns_rule == RuleState::Active {
+            self.notify(
+                NoticeLevel::Info,
+                format!("The DNS rule for .{suffix} is already set up."),
+            );
+            return;
+        }
+        if !set_up && self.dns_rule == RuleState::Missing {
+            self.notify(
+                NoticeLevel::Info,
+                "There is no DNS rule to remove.".to_owned(),
+            );
+            return;
+        }
         let command = if set_up {
             let file = self.dns_rule_file();
             let written = match file.parent() {

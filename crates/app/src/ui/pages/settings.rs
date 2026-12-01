@@ -784,7 +784,7 @@ fn dns_rule(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
             } else {
                 ButtonKind::Secondary
             })
-            .enabled(!busy);
+            .enabled(!busy && needs_setup);
         if ui.add(setup).clicked() {
             core.send(Command::SetUpDnsRule);
         }

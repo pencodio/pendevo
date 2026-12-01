@@ -1,7 +1,8 @@
-//! Real test of the custom domain suffix (step 10.6): the NRPT rule is set up through the UAC
-//! prompt, Windows resolves `<name>.test` through PenDevo's DNS server, and the rule is removed
-//! again. It changes the machine's DNS policy for a moment and shows two UAC prompts, so it runs
-//! only by hand: `cargo test -p pendevo-core --test real_dns_rule -- --ignored --nocapture`.
+//! Real test of the custom domain suffix (step 10.6): Windows resolves `<name>.test` through
+//! PenDevo's DNS server and the NRPT rule. When the rule is missing it is set up through one UAC
+//! prompt, like Settings › Set up, and kept afterwards (remove it in Settings when it is no longer
+//! wanted); when it is already there, nothing asks. Runs only by hand:
+//! `cargo test -p pendevo-core --test real_dns_rule -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -51,7 +52,7 @@ fn resolves_to_loopback(name: &str) -> bool {
 }
 
 #[test]
-#[ignore = "changes the DNS policy and shows two UAC prompts; run by hand"]
+#[ignore = "may set up the DNS rule through a UAC prompt; run by hand"]
 fn windows_resolves_the_custom_suffix_through_the_rule() {
     let suffix = "test";
     let _server = DnsServer::start(LISTEN, suffix).expect("127.0.0.1:53 is free");
@@ -62,12 +63,11 @@ fn windows_resolves_the_custom_suffix_through_the_rule() {
 
     let before = rule_state(suffix);
     println!("rule before: {before:?}");
-    assert!(
-        !resolves_to_loopback("pendevo-check.test"),
-        "pendevo-check.test already resolves before the rule"
-    );
-
-    run_as_admin(&nrpt::setup_command(&file));
+    if before == RuleState::Active {
+        println!("the rule is already set up: no prompt");
+    } else {
+        run_as_admin(&nrpt::setup_command(&file));
+    }
     assert_eq!(rule_state(suffix), RuleState::Active);
     let started = Instant::now();
     let mut resolved = false;
@@ -82,9 +82,6 @@ fn windows_resolves_the_custom_suffix_through_the_rule() {
         "resolved: {resolved} after {} ms",
         started.elapsed().as_millis()
     );
-
-    run_as_admin(&nrpt::remove_command());
-    assert_eq!(rule_state(suffix), RuleState::Missing);
     let _ = std::fs::remove_dir_all(&folder);
     assert!(
         resolved,
