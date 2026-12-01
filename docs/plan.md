@@ -86,7 +86,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
   - PHP 7.4 to 8.6 (NTS x64).
   - Apache 2.4.71 (Apache Lounge VS18).
   - Nginx 1.31.10 mainline, 1.30.8 stable and 1.28.3 legacy.
-  - MySQL 8.4.13 and 8.0.46.
+  - MySQL 8.4.13 and 8.0.46 (5.7.44 added later, see design updates J.1).
   - Redis 8.12.0, Mailpit 1.34.0, Bun 1.4.5, Node.js 26.13.1 and 24.22.3, Composer 2.11.3, CA bundle 2026-11-05.
 - `paths`: `PENDEVO_HOME`, else the exe folder if writable, else `%LOCALAPPDATA%\PenDevo`; `bin`, `etc`, `logs` and `run` under `<data>`.
 - `catalog`:

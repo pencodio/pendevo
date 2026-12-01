@@ -201,6 +201,21 @@
       "end_of_life": true
     },
     {
+      "kind": "mysql",
+      "version": "5.7.44",
+      "build": "winx64",
+      "urls": [
+        "https://cdn.mysql.com/Downloads/MySQL-5.7/mysql-5.7.44-winx64.zip",
+        "https://cdn.mysql.com/archives/mysql-5.7/mysql-5.7.44-winx64.zip"
+      ],
+      "sha256": "aed661fe8120254a1dc30f5a4d5de346681922f4847cf025e2d4084eca78e70e",
+      "size": 352891656,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": true
+    },
+    {
       "kind": "redis",
       "version": "8.12.0",
       "build": "x64 msys2 (redis-windows)",

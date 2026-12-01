@@ -157,3 +157,7 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    - Node and Bun project processes get `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` with the project's domain and aliases that do not end in `.localhost`. The project's own environment variables can override it.
    - The proxy route has an extra `location` for `/_next`, `/__nextjs` and `/__nuxt_dev__` that sends the `.localhost` twin as the `Host`, and as the `Origin` when the page was opened on one of the project's own names (`http://shop.test` → `http://shop.localhost`). Other origins pass unchanged, so Next.js still blocks other websites.
    - No project file (`next.config`, `vite.config`, `nuxt.config`) is changed.
+
+## J. Database versions
+
+1. **MySQL 5.7 is in the catalog** next to 8.4 and 8.0, for old projects. It is 5.7.44, the last 5.7 release, marked end of life. It works like the other versions, with one difference in the generated `my.ini`: 5.7 has no X Plugin and stops at an unknown `mysqlx` option, so `mysqlx=OFF` is written only for MySQL 8 and later. A 5.7 data folder stays on 5.7: moving to 8.0 means a new instance and an import, as for any series change.

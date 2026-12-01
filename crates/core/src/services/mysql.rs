@@ -43,15 +43,14 @@ pub fn my_ini(
     );
     let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
-    values.insert("instance", instance.name.clone());
-    values.insert(
-        "mysql_version",
-        crate::builds::version_of_pin(
-            &bin,
-            crate::catalog::ComponentKind::Mysql,
-            &instance.version,
-        ),
+    let version = crate::builds::version_of_pin(
+        &bin,
+        crate::catalog::ComponentKind::Mysql,
+        &instance.version,
     );
+    values.insert("instance", instance.name.clone());
+    values.insert("mysqlx", mysqlx_line(&version));
+    values.insert("mysql_version", version);
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));
     values.insert("port", instance.port.to_string());
@@ -89,6 +88,22 @@ pub fn write_my_ini(
     let path = my_ini_path(paths, instance);
     write_file(&path, &text)?;
     Ok(path)
+}
+
+/// Turns the X Plugin off on MySQL 8. MySQL 5.7 has no X Plugin loaded and stops at an
+/// unknown `mysqlx` option, so its line is only a comment.
+///
+/// * `version` - the exact MySQL version.
+///
+/// Returns the line for `my.ini`.
+fn mysqlx_line(version: &str) -> String {
+    let is_mysql_8_or_later =
+        crate::catalog::compare_versions(version, "8.0") != std::cmp::Ordering::Less;
+    if is_mysql_8_or_later {
+        "mysqlx=OFF".to_owned()
+    } else {
+        "# mysqlx: MySQL 5.7 has no X Plugin to turn off".to_owned()
+    }
 }
 
 /// An empty value or "default" keeps the server's own `sql_mode`.
@@ -146,6 +161,16 @@ mod tests {
             .unwrap();
             insta::assert_snapshot!(format!("my_ini_{}", release.version), text);
         }
+    }
+
+    #[test]
+    fn only_mysql_8_turns_the_x_plugin_off() {
+        let paths = fixture_paths();
+        let options = DatabaseSettings::default();
+        let mysql_8 = my_ini(&paths, &instance("8.0.46", 3307), &options).unwrap();
+        assert!(mysql_8.contains("\nmysqlx=OFF\n"));
+        let mysql_5 = my_ini(&paths, &instance("5.7.44", 3307), &options).unwrap();
+        assert!(!mysql_5.contains("\nmysqlx="));
     }
 
     #[test]
