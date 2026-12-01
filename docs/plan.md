@@ -14,7 +14,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 6 | Project templates | ✅ Done (2026-11-30) |
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
 | 8 | Crash safety and orphan recovery | ✅ Done |
-| 9 | Release hardening | |
+| 9 | Release hardening | ⏳ In progress |
 | 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | |
 
 ## Milestone 1: workspace and Windows process primitives
@@ -616,3 +616,20 @@ handle to as running; it now checks the exit time. The engine reads the records 
 first snapshot, which rewrites the file.
 
 Left: manual checks H5 to H8 (`docs/manual-test.md`).
+
+## Milestone 9: release hardening
+
+Spec: "Release checklist". Done when: every item in the checklist is ticked. Items that need
+another machine, a reboot or an outside service are done by the user; the plan marks them.
+
+| Step | What | Status |
+|---|---|---|
+| 9.1 | `cargo fmt --check`, clippy `-D warnings` and every test pass; `panic = "abort"` in the release profile | |
+| 9.2 | Version info in `pendevo.exe` (company, product, version); the binary is not packed; static C runtime checked (no `vcruntime*.dll` import) | |
+| 9.3 | Catalog check: every fixed version downloads, SHA-256 verified where the source publishes it | |
+| 9.4 | `PHP_FCGI_CHILDREN` on the bundled PHP builds; multi-process fallback if it has no effect, tested with 4 parallel requests | |
+| 9.5 | Server-side `*.localhost` matrix (Node fetch, http.get, axios with and without the preload; Bun; PHP curl and `file_get_contents`; `curl.exe`) on this machine; results in the README; Hint and Copy internal URL cover what fails | |
+| 9.6 | README: install, "Unknown publisher / SmartScreen", SHA-256 of release files, `OFL.txt` shipped | |
+| 9.7 | Build workflow: GitHub Actions builds the release from a tag and publishes the SHA-256 (written here; pushing and tagging wait for the user) | |
+| 9.8 | Soak test (10 projects, 2 hours, random kills, no orphans, no handle growth): written here, run after the user agrees | |
+| 9.9 | User checks: kill from Task Manager with 3 projects, reboot with MySQL, clean Windows 10 VM without the VC++ Redistributable, no OpenGL 2+ / VM, Windows 10 and 11 `*.localhost`, Unikey and EVKey, window sizes, VirusTotal | |
