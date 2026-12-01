@@ -355,7 +355,9 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.6 | Services, Components, Settings: 3.1 to 3.4, 4.1 | ✅ |
 | 7.7a | `core::engine`: the command thread, worker threads and `Snapshot` publishing; projects, database instances, Web proxy and Mailpit start, stop and restart; component install, removal and catalog refresh; Save settings, Open, Clear log, power events, the close sequence; `main.rs` runs the engine | ✅ |
 | 7.7a2 | Data folder layout cleanup (see "Data folder layout, agreed changes" below), before 7.7b | ✅ |
-| 7.7b | Database admin: databases, users, passwords, backup and import, Adminer, HeidiSQL | |
+| 7.7b1 | Database admin: database list, create and drop, users, access, passwords, root recovery, backups | ✅ |
+| 7.7b2 | Import and restore (dialog 2.7): `.sql`, `.sql.gz`, `.zip`, PenDevo backups, collation mapping, progress and cancel | |
+| 7.7b3 | Database tools: Adminer (component, PHP built-in server, `adminer.localhost`) and HeidiSQL | |
 | 7.7c | Projects: create, save, delete, reassign ports, reinstall, Use this; terminals and activate scripts, Running in terminal detection, the `package.json` watch | |
 | 7.7d | Diagnostics, update check, single instance, Xdebug download | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
@@ -388,6 +390,13 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Unchanged, as the spec says: npm global packages in `bin\node\<version>\global` and the Xdebug DLL in `bin\php\<version>\ext`.
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
+- 7.7b1 notes:
+  - The engine keeps each MySQL instance's database list (name and size from `information_schema`, with `information_schema_stats_expiry = 0` so sizes are current) and reads it again after a start and after every database or user command. A stopped instance shows no databases.
+  - Backups: `mysqldump --single-transaction --routines --triggers --default-character-set=utf8mb4 --result-file=…` into `run\`, then gzip (flate2) into `backups\<instance>\<db>-<yyyy-mm-dd-hhmm>.sql.gz` through a `.part` file. The date is local time (`GetLocalTime`); a second backup in the same minute gets `-2`, `-3`. The dump has no `CREATE DATABASE` or `USE`, so it can be restored into a database of another name. A backup is a task (Dumping, then Compressing with bytes) and can be cancelled.
+  - Drop always backs up first, as one task; when the backup fails or is cancelled the database is not dropped. After the drop, users that had access to it lose it (REVOKE, best effort) and it leaves their saved access list.
+  - Users, access, passwords and root: the statements from `databases::admin` run as `pendevo_admin` on a worker; `instances.json` changes only after the server accepted them. Only users created in PenDevo can be changed. Forgot root password restarts the instance once with the recovery init file.
+  - Database and user commands need the instance running and not busy; otherwise a toast says to start it first.
+  - Checked with the real server: `real_services` → `mysql_keeps_its_data_across_a_restart` now also lists databases, creates a user, changes its access and password, dumps, compresses and lists a backup, and drops the database.
 - 7.7a2 notes:
   - Every folder of the layout comes from one `Paths` method (`project_etc`, `project_logs`, `project_run`, `instance_etc`, `instance_logs`, `proxy`, `proxy_logs`, `proxy_run`, `mailpit`, `mailpit_logs`, `downloads`, `app_log`); `Instance::data_folder` gives `databases\<instance>`. The app gets the same layout from `Folders::paths()` and no longer spells out folder names.
   - Nginx (projects and the proxy) uses `run\…` as its prefix and gets its error log with `-e`, so the prefix needs no `logs` folder. Checked with the real servers: `real_config` and `real_services` (PHP through Apache, Nginx and the proxy; MySQL; Redis; Mailpit) pass. The Next.js test was not run (it downloads npm packages).
@@ -397,7 +406,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - The pictures of 1.3d, 1.3e, 2.1 and 2.2 show the new paths (`logs\projects\…`, `data\databases\mysql-8.4`); the design HTML still shows the old ones, on purpose.
 - 7.7a notes:
   - Commands of 7.7b to 7.7d are not handled yet; the engine answers each with a warning toast ("… is not available in this build yet") instead of ignoring the click.
-  - Not filled in yet: RAM and child processes of a process, Mailpit's message count, `InstanceView.databases` and `backups` (7.7b), the detected framework, terminal windows, `Snapshot.auto_terminal`.
+  - Not filled in yet: RAM and child processes of a process, Mailpit's message count, the detected framework, terminal windows, `Snapshot.auto_terminal`.
   - Settings gained `mailpit_start_on_open` (default on) for Services → Mailpit → Start on open.
   - An instance added before its version is installed (the first-run box) starts when the install ends.
   - Snapshots are published after each command or worker report, when a service changes state, and at least every 2 seconds.

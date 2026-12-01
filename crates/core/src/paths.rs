@@ -104,6 +104,18 @@ impl Paths {
         self.data.join("downloads")
     }
 
+    /// Returns `<data>\backups`, which holds a folder of `.sql.gz` backups per instance.
+    pub fn backups(&self) -> PathBuf {
+        self.data.join("backups")
+    }
+
+    /// Returns `<data>\backups\<instance>`.
+    ///
+    /// * `instance` - the instance name.
+    pub fn instance_backups(&self, instance: &str) -> PathBuf {
+        self.backups().join(instance)
+    }
+
     /// Returns `<data>\logs\pendevo.log`, PenDevo's own log.
     pub fn app_log(&self) -> PathBuf {
         self.logs().join("pendevo.log")
@@ -182,7 +194,7 @@ impl Paths {
             self.downloads(),
             self.data.join("projects"),
             self.data.join("databases"),
-            self.data.join("backups"),
+            self.backups(),
             self.proxy(),
             self.mailpit(),
             self.data.join("lib"),

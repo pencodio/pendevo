@@ -22,8 +22,8 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE,
-    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, SetHandleInformation,
-    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, LocalFree, NO_ERROR, SYSTEMTIME,
+    SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -46,6 +46,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
     TerminateJobObject,
 };
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
@@ -394,6 +395,32 @@ pub fn spawn(request: &SpawnRequest) -> io::Result<ChildProcess> {
         process,
         pid: info.dwProcessId,
     })
+}
+
+/// A local date and time, to the minute.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: u16,
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+}
+
+/// Returns the current date and time in the machine's time zone, for file names the user
+/// reads (backups).
+pub fn local_time_now() -> LocalTime {
+    // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+    let mut time: SYSTEMTIME = unsafe { std::mem::zeroed() };
+    // SAFETY: `time` is a valid, writable SYSTEMTIME that GetLocalTime fills in.
+    unsafe { GetLocalTime(&raw mut time) };
+    LocalTime {
+        year: time.wYear,
+        month: time.wMonth,
+        day: time.wDay,
+        hour: time.wHour,
+        minute: time.wMinute,
+    }
 }
 
 /// Keeps a crashed PenDevo from waiting on the Windows Error Reporting dialog, which would

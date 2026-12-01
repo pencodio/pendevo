@@ -4,16 +4,18 @@
 use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
-use crate::api::{InstanceView, NoticeLevel, ProcessState};
+use crate::api::{BackupInfo, DatabaseInfo, InstanceView, NoticeLevel, ProcessState};
 use crate::catalog::install::is_installed;
+use crate::databases::backup::list_backups;
 use crate::databases::instance::{
     Engine, Instance, new_instance_port, save_instances, validate_instance_name,
 };
 use crate::paths::Paths;
 use crate::ports::{Port, is_free};
 use crate::power::Clock;
+use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceStatus};
-use crate::runtime::mysql::{MysqlServer, error_log};
+use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::shared::{redis_log, redis_spec};
 use crate::sync::lock;
 
@@ -31,6 +33,10 @@ pub(super) struct InstanceEntry {
     started_ms: Option<u64>,
     /// The data folder size, read when the instance stops or starts.
     disk_bytes: Option<u64>,
+    /// The databases, read from the running server after each change.
+    pub databases: Vec<DatabaseSize>,
+    /// The backups in `<data>\backups\<instance>`, newest first.
+    pub backups: Vec<BackupInfo>,
 }
 
 impl InstanceEntry {
@@ -45,6 +51,7 @@ impl InstanceEntry {
             Engine::Redis => None,
         };
         let disk_bytes = Some(folder_size(&instance.data_folder(paths.data())));
+        let backups = list_backups(&paths.instance_backups(&instance.name));
         InstanceEntry {
             instance,
             mysql,
@@ -52,6 +59,8 @@ impl InstanceEntry {
             busy: None,
             started_ms: None,
             disk_bytes,
+            databases: Vec::new(),
+            backups,
         }
     }
 
@@ -91,6 +100,18 @@ impl InstanceEntry {
         self.mysql.clone()
     }
 
+    /// Returns whether the server is running and no start or stop is under way, so it can
+    /// take SQL.
+    pub fn is_running(&self) -> bool {
+        if self.busy.is_some() {
+            return false;
+        }
+        match self.status() {
+            Some(status) => status.state.kind() == StateKind::Running,
+            None => false,
+        }
+    }
+
     /// Returns whether the server is starting or running.
     pub fn is_up(&self) -> bool {
         match self.status() {
@@ -104,7 +125,7 @@ impl Core {
     /// Finds an instance.
     ///
     /// * `name` - its name.
-    fn instance_index(&self, name: &str) -> Option<usize> {
+    pub(super) fn instance_index(&self, name: &str) -> Option<usize> {
         self.instances
             .iter()
             .position(|entry| entry.instance.name == name)
@@ -285,10 +306,62 @@ impl Core {
                 format!("{name} did not start. {message}"),
             );
         }
+        if self.instances[index].is_running() {
+            self.read_databases(name);
+        } else {
+            self.instances[index].databases.clear();
+        }
+    }
+
+    /// Resets a forgotten root password: the instance restarts once with a one-time
+    /// `--init-file` that makes root's password empty (spec: "Root password").
+    ///
+    /// * `name` - the instance.
+    pub(super) fn recover_root(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &self.instances[index];
+        let Some(mysql) = entry.mysql.clone() else {
+            return;
+        };
+        if entry.busy.is_some() {
+            return;
+        }
+        if !entry.instance.initialized {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("Start {name} once first; it has no root password yet."),
+            );
+            return;
+        }
+        let events = self.events.clone();
+        let options = self.settings.databases.clone();
+        let mut instance = entry.instance.clone();
+        self.instances[index].busy = Some("Restarting".to_owned());
+        self.instances[index].started_ms = Some(now_ms());
+        let id = name.to_owned();
+        std::thread::spawn(move || {
+            let result = lock(&mysql).recover_root(&mut instance, &options);
+            let worked = result.is_ok();
+            let _ = events.send(Event::InstanceDone {
+                name: id.clone(),
+                result: result.map(|_| ()).map_err(|error| error.to_string()),
+                updated: Some(instance),
+            });
+            if worked {
+                let _ = events.send(Event::Notice {
+                    level: NoticeLevel::Success,
+                    text: format!(
+                        "Root on {id} has no password now. Set a new one with Root password."
+                    ),
+                });
+            }
+        });
     }
 
     /// Saves every instance to `instances.json`.
-    fn save_instances(&mut self) {
+    pub(super) fn save_instances(&mut self) {
         let mut list = Vec::new();
         for entry in &self.instances {
             list.push(entry.instance.clone());
@@ -416,15 +489,30 @@ impl Core {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         let logs = vec![self.log_file(&log, &label)];
+        let entry = &self.instances[index];
+        let mut databases = Vec::new();
+        for database in &entry.databases {
+            let last_backup_ms = entry
+                .backups
+                .iter()
+                .find(|backup| backup.database == database.name)
+                .map(|backup| backup.made_ms);
+            databases.push(DatabaseInfo {
+                name: database.name.clone(),
+                size_bytes: database.size_bytes,
+                last_backup_ms,
+            });
+        }
+        let backups = entry.backups.clone();
         InstanceView {
             instance,
             state,
             pid,
             disk_bytes,
-            databases: Vec::new(),
+            databases,
             busy,
             logs,
-            backups: Vec::new(),
+            backups,
             started_ms,
         }
     }

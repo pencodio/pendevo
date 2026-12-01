@@ -6,6 +6,7 @@
 //! Start it with [`start`]; the returned [`CoreHandle`] is the UI's only way in.
 
 mod components;
+mod databases;
 mod instances;
 mod open;
 mod projects;
@@ -77,6 +78,15 @@ enum Event {
         result: Result<(), String>,
         /// The instance after a MySQL start, which may have initialized it.
         updated: Option<crate::databases::instance::Instance>,
+    },
+    AdminDone(databases::AdminOutcome),
+    DatabasesRead {
+        instance: String,
+        result: Result<Vec<crate::runtime::mysql::DatabaseSize>, String>,
+    },
+    Notice {
+        level: NoticeLevel,
+        text: String,
     },
     ProxyDone {
         result: Result<(), String>,
@@ -348,6 +358,36 @@ impl Core {
             Command::SetInstanceStartOnOpen { instance, on } => {
                 self.set_instance_start_on_open(&instance, on);
             }
+            Command::CreateDatabase {
+                instance,
+                name,
+                charset,
+                collation,
+                user,
+            } => self.create_database(&instance, &name, &charset, &collation, user),
+            Command::DropDatabase { instance, name } => self.drop_database(&instance, &name),
+            Command::BackupDatabase { instance, name } => self.backup_database(&instance, &name),
+            Command::CreateUser {
+                instance,
+                name,
+                password,
+                access,
+            } => self.create_user(&instance, &name, &password, access),
+            Command::ChangeAccess {
+                instance,
+                user,
+                access,
+            } => self.change_access(&instance, &user, access),
+            Command::ResetPassword {
+                instance,
+                user,
+                password,
+            } => self.reset_password(&instance, &user, &password),
+            Command::DeleteUser { instance, user } => self.delete_user(&instance, &user),
+            Command::SetRootPassword { instance, password } => {
+                self.set_root_password(&instance, &password);
+            }
+            Command::RecoverRoot(instance) => self.recover_root(&instance),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),
             Command::ReloadProxy => self.reload_proxy(),
@@ -388,8 +428,8 @@ impl Core {
         }
     }
 
-    /// Tells the user that a command has no engine support yet (spec milestone 7, step 7.7b
-    /// to 7.7d), instead of ignoring the click.
+    /// Tells the user that a command has no engine support yet (spec milestone 7, steps
+    /// 7.7b to 7.7d), instead of ignoring the click.
     ///
     /// * `command` - the command.
     fn not_built_yet(&mut self, command: &Command) {
@@ -420,6 +460,11 @@ impl Core {
                 result,
                 updated,
             } => self.on_instance_done(&name, result, updated),
+            Event::AdminDone(outcome) => self.on_admin_done(outcome),
+            Event::DatabasesRead { instance, result } => {
+                self.on_databases_read(&instance, result);
+            }
+            Event::Notice { level, text } => self.notify(level, text),
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result } => self.on_proxy_reloaded(result),
             Event::MailpitDone { result } => self.on_mailpit_done(result),

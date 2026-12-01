@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::catalog::ComponentKind;
@@ -38,6 +38,8 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(20);
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// One SQL batch may take this long.
 const SQL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A dump of one database may take this long.
+const DUMP_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
 
 /// Makes the names of temporary SQL files unique within this run.
 static SQL_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -346,6 +348,120 @@ pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, 
     Ok(output)
 }
 
+/// One database of a running instance and the space its tables use.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DatabaseSize {
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+/// Lists the databases of a running instance, without MySQL's own system databases.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+///
+/// Returns the databases by name, with the size of their data and indexes.
+pub fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<DatabaseSize>, RunError> {
+    // MySQL caches table sizes for a day unless the expiry is turned off for the session.
+    let sql = "SET SESSION information_schema_stats_expiry = 0;
+SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0)
+FROM information_schema.SCHEMATA s
+LEFT JOIN information_schema.TABLES t ON t.TABLE_SCHEMA = s.SCHEMA_NAME
+WHERE s.SCHEMA_NAME NOT IN ('mysql', 'sys', 'information_schema', 'performance_schema')
+GROUP BY s.SCHEMA_NAME
+ORDER BY s.SCHEMA_NAME;
+";
+    let output = run_sql(paths, instance, sql)?;
+    Ok(parse_database_sizes(&output))
+}
+
+/// Reads the rows of the database list: a name and a size, separated by a tab.
+fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
+    let mut list = Vec::new();
+    for line in output.lines() {
+        let mut columns = line.split('\t');
+        let (Some(name), Some(size)) = (columns.next(), columns.next()) else {
+            continue;
+        };
+        if name.is_empty() {
+            continue;
+        }
+        list.push(DatabaseSize {
+            name: name.to_owned(),
+            size_bytes: size.trim().parse().unwrap_or(0),
+        });
+    }
+    list
+}
+
+/// Dumps one database with the instance's `mysqldump --single-transaction --routines
+/// --triggers` into a plain `.sql` file (spec: "Backups"). The dump has no `CREATE
+/// DATABASE` or `USE` line, so it can be imported into a database of any name.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+/// * `database` - the database to dump.
+/// * `target` - the `.sql` file to write.
+/// * `cancel` - set to `true` to stop `mysqldump`.
+pub fn dump_database(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    target: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), RunError> {
+    let number = SQL_COUNTER.fetch_add(1, Ordering::SeqCst);
+    let output_file = paths.run().join(format!(
+        "{}-dump-{}-{number}.out",
+        instance.name,
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&output_file);
+    let _ = std::fs::remove_file(target);
+    let mut environment = environment(paths, instance);
+    environment.set("MYSQL_PWD", admin_password(instance)?);
+    let result_file = format!("--result-file={}", target.display());
+    let command = OneShot {
+        program: mysql_bin(paths, instance).join("mysqldump.exe"),
+        command_line: arguments(&client_arguments(
+            instance,
+            &[
+                "--single-transaction",
+                "--routines",
+                "--triggers",
+                "--default-character-set=utf8mb4",
+                &result_file,
+                database,
+            ],
+        )),
+        working_dir: paths.run(),
+        environment: environment.to_list(),
+        log_file: output_file.clone(),
+        timeout: DUMP_TIMEOUT,
+    };
+    let result = oneshot::run(&command, Some(cancel));
+    let output = std::fs::read_to_string(&output_file).unwrap_or_default();
+    let _ = std::fs::remove_file(&output_file);
+    let code = match result {
+        Ok(code) => code,
+        Err(error) => {
+            let _ = std::fs::remove_file(target);
+            return Err(error.into());
+        }
+    };
+    if code != 0 {
+        let _ = std::fs::remove_file(target);
+        return Err(RunError::Database {
+            message: format!(
+                "mysqldump could not back up {database} on {}: {}",
+                instance.name,
+                output.trim()
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Deletes the one-time init file, retrying for a few seconds while MySQL still closes it.
 ///
 /// * `path` - the init file.
@@ -467,4 +583,31 @@ fn write(path: &Path, text: &str) -> Result<(), RunError> {
         path: path.to_path_buf(),
         source,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn database_sizes_are_read_from_tab_separated_rows() {
+        let output = "blog\t16384\nshop\t1048576\n\nempty\t0\n";
+        assert_eq!(
+            parse_database_sizes(output),
+            vec![
+                DatabaseSize {
+                    name: "blog".to_owned(),
+                    size_bytes: 16384,
+                },
+                DatabaseSize {
+                    name: "shop".to_owned(),
+                    size_bytes: 1_048_576,
+                },
+                DatabaseSize {
+                    name: "empty".to_owned(),
+                    size_bytes: 0,
+                },
+            ]
+        );
+    }
 }

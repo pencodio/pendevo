@@ -33,7 +33,9 @@ use pendevo_core::project::{
     ProcessCommand, Project, ProjectId, Runtime, Template, WebServer,
 };
 use pendevo_core::runtime::env::Environment;
-use pendevo_core::runtime::mysql::{MysqlServer, error_log, run_sql};
+use pendevo_core::runtime::mysql::{
+    MysqlServer, dump_database, error_log, list_databases, run_sql,
+};
 use pendevo_core::runtime::oneshot::{self, OneShot};
 use pendevo_core::runtime::project::{ProjectRunner, arguments};
 use pendevo_core::runtime::proxy::ProxyServer;
@@ -320,6 +322,65 @@ fn mysql_keeps_its_data_across_a_restart() {
     assert_eq!(rows.trim(), "1\tXin chào");
     let error = run_sql(&setup.paths, &instance, "SELECT * FROM no_such_db.items;").unwrap_err();
     assert!(error.to_string().contains("no_such_db"), "{error}");
+
+    // The database list, a user, a backup and a drop, as the Databases screen does them.
+    let databases = list_databases(&setup.paths, &instance).unwrap();
+    let shop = databases
+        .iter()
+        .find(|database| database.name == "shop_test")
+        .unwrap_or_else(|| panic!("shop_test is not listed: {databases:?}"));
+    assert!(shop.size_bytes > 0, "{shop:?}");
+    let access = admin::Access::Databases(vec!["shop_test".to_owned()]);
+    let mut statements = admin::create_user("shop_user", "Pass-123", &access).unwrap();
+    statements.extend(admin::change_access("shop_user", &access, &admin::Access::All).unwrap());
+    statements.extend(admin::reset_password("shop_user", "Pass-456").unwrap());
+    run_sql(&setup.paths, &instance, &statements.join("\n")).unwrap();
+    let dump = setup.paths.run().join("shop_test-dump.sql");
+    dump_database(
+        &setup.paths,
+        &instance,
+        "shop_test",
+        &dump,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(&dump).unwrap();
+    assert!(text.contains("CREATE TABLE `items`"), "{text}");
+    assert!(text.contains("Xin chào"));
+    assert!(!text.contains("CREATE DATABASE"));
+    let backup = setup
+        .paths
+        .instance_backups(&instance.name)
+        .join("shop_test-2026-12-01-0905.sql.gz");
+    pendevo_core::databases::backup::gzip_file(
+        &dump,
+        &backup,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |_| {},
+    )
+    .unwrap();
+    let listed = pendevo_core::databases::backup::list_backups(
+        &setup.paths.instance_backups(&instance.name),
+    );
+    assert!(listed.iter().any(|item| item.database == "shop_test"));
+    let _ = std::fs::remove_file(&dump);
+    run_sql(
+        &setup.paths,
+        &instance,
+        &format!(
+            "{}\n{}",
+            admin::drop_database("shop_test").unwrap(),
+            admin::delete_user("shop_user").unwrap()
+        ),
+    )
+    .unwrap();
+    let databases = list_databases(&setup.paths, &instance).unwrap();
+    assert!(
+        databases
+            .iter()
+            .all(|database| database.name != "shop_test")
+    );
+    let _ = std::fs::remove_dir_all(setup.paths.instance_backups(&instance.name));
 
     // A forgotten root password: one restart with the recovery init file.
     run_sql(

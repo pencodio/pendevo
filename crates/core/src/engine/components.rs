@@ -47,7 +47,7 @@ impl Core {
     ///
     /// * `kind` - what the task does.
     /// * `step` - its first step text.
-    fn add_task(&mut self, kind: TaskKind, step: &str) -> (u64, Arc<AtomicBool>) {
+    pub(super) fn add_task(&mut self, kind: TaskKind, step: &str) -> (u64, Arc<AtomicBool>) {
         let id = self.next_id;
         self.next_id += 1;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -179,8 +179,14 @@ impl Core {
         let kind = entry.task.kind.clone();
         let what = match &kind {
             TaskKind::Install { kind, version } => format!("{} {version}", kind.display_name()),
+            TaskKind::Backup { database, .. } => format!("The backup of {database}"),
+            TaskKind::Import { database, .. } => format!("The import into {database}"),
             _ => "The task".to_owned(),
         };
+        if let TaskKind::Backup { instance, .. } | TaskKind::Import { instance, .. } = &kind {
+            let instance = instance.clone();
+            self.refresh_backups(&instance);
+        }
         match state {
             TaskState::Done => {
                 self.rescan_installed();
