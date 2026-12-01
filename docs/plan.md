@@ -370,7 +370,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8b | Keyboard shortcuts (Ctrl+N, Ctrl+F, Ctrl+L, Esc, Ctrl+S) | ✅ |
 | 7.8c | Sleep and resume: pause start timeouts and health checks across sleep | ✅ |
 | 7.8c2 | Log hints in the Logs tab (node-gyp, `.localhost` resolve, MySQL connection lost after resume) | ✅ |
-| 7.8d | The app log `pendevo.log` | |
+| 7.8d | The app log `pendevo.log` | ✅ |
 | 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
@@ -403,6 +403,9 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8d notes:
+  - `applog::init` (called in `main.rs` right after the folders are resolved) sends `tracing` events to `<data>\logs\pendevo.log` through `tracing-subscriber`'s plain formatter (UTC time, level, message). `tracing-appender` from the Stack table is not used: it rotates by time, and PenDevo rotates by size; the file moves to `pendevo.1.log` at start when it is over 10 MB.
+  - Logged: every service state change (name, from, to, PID; a crash as ERROR with its reason), every toast at its level, sleep and resume, and a panic (a hook before the abort). Copy diagnostics picks the ERROR and panic lines.
 - 7.8c2 notes:
   - The Logs tab drew `ProcessView::hint`, but the engine never filled it. `logs::hints::find_hint` now reads the newest 300 lines of each process (all its log files, merged by time), newest first, and the first known problem wins: node-gyp in a failed install step; `::1:<MySQL port>` (the 1.3d design hint); `ENOTFOUND`, `getaddrinfo` or `Could not resolve host` with a `.localhost` name (with the target project's internal URL when the name is a known domain or alias, and for a Node app with the resolve switch on the cross-env sentence and a **Copy flag** button for the `--require` flag); a lost MySQL connection within 5 minutes after the last resume (`ECONNRESET` only with `127.0.0.1:<MySQL port>`).
 - 7.8c notes:
@@ -419,7 +422,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Turning the switch on when `bin\php\<version>\ext\php_xdebug-*.dll` is missing starts an "Xdebug" task. It reads https://xdebug.org/download, picks the newest release (no alpha, beta or RC) of the NTS x86_64 DLL for the project's PHP series, and takes the SHA-256 from the link's title. If the page cannot be read, it uses a built-in table (3.5.3 for PHP 8.1 to 8.5, checked on 2026-12-01). It downloads over HTTPS into `downloads`, checks the hash, moves the DLL into `ext`, then saves the project with `xdebug = true`. A running project restarts as a whole (the same deviation as 7.7c1: the spec restarts only php-cgi). Turning it off just saves. `Installed::scan` now finds the DLL, so `php.ini` gets the Xdebug lines.
   - The PHP tab shows no download progress yet; the switch turns on when the download ends, and a failure gives an error toast.
 - 7.7d2 notes:
-  - Copy diagnostics sends `CopyDiagnostics` with the display scaling the window sees; the engine builds the report (`diagnostics::report`) from a fresh snapshot and puts it in `Snapshot::clipboard`, and the app copies each new id once. The report has the version and build, Windows (read from the registry, "Windows 11" from build 22000), the scaling, the folders with their warnings, installed components, projects with their processes (state, port, PID), instances, the proxy and Mailpit, the proxy routes, the error toasts still listed, and the last 50 error lines of `pendevo.log`. Nothing writes `pendevo.log` yet, so that part stays empty until the app log exists (7.8).
+  - Copy diagnostics sends `CopyDiagnostics` with the display scaling the window sees; the engine builds the report (`diagnostics::report`) from a fresh snapshot and puts it in `Snapshot::clipboard`, and the app copies each new id once. The report has the version and build, Windows (read from the registry, "Windows 11" from build 22000), the scaling, the folders with their warnings, installed components, projects with their processes (state, port, PID), instances, the proxy and Mailpit, the proxy routes, the error toasts still listed, and the last 50 error lines of `pendevo.log`. Since 7.8d `pendevo.log` exists, so that part is filled.
   - Check for updates asks `https://api.github.com/repos/pencodio/pendevo/releases/latest` on a worker thread. A newer tag gives a toast and opens the release page (only pages under `github.com/pencodio/pendevo/releases/`). No release (HTTP 404, the case today) counts as up to date. Nothing is downloaded.
   - Toasts are not drawn yet (7.8), so the results only show once the toast layer exists.
 - 7.7d1 notes:

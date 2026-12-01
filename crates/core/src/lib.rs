@@ -5,6 +5,7 @@
 #![deny(unsafe_code)]
 
 pub mod api;
+pub mod applog;
 pub mod catalog;
 pub mod databases;
 pub mod diagnostics;

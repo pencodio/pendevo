@@ -46,6 +46,9 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    if let Err(error) = pendevo_core::applog::init(&paths) {
+        eprintln!("PenDevo cannot open its log: {error}");
+    }
     // One PenDevo per data folder: a second start shows the first window and ends. When the
     // lock cannot be created at all, PenDevo still runs.
     let instance_lock = match pendevo_core::single_instance::claim(&paths) {

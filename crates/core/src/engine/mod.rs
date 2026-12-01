@@ -200,7 +200,7 @@ fn watch_power(sender: mpsc::Sender<Command>) {
             let _ = sender.send(command);
         });
         if let Err(error) = crate::platform::windows::watch_power(callback) {
-            eprintln!("PenDevo cannot watch sleep and resume: {error}");
+            tracing::warn!("cannot watch sleep and resume: {error}");
         }
     }
     #[cfg(not(windows))]
@@ -546,8 +546,12 @@ impl Core {
                 self.scan_terminals();
                 self.sync_folder_watch();
             }
-            Command::PowerSuspend => self.clock.suspend(),
+            Command::PowerSuspend => {
+                tracing::info!("the PC is going to sleep");
+                self.clock.suspend();
+            }
             Command::PowerResume => {
+                tracing::info!("the PC woke up");
                 self.resumed_ms = Some(now_ms());
                 let clock = Arc::clone(&self.clock);
                 std::thread::spawn(move || {
@@ -634,6 +638,11 @@ impl Core {
     /// * `level` - how it is shown.
     /// * `text` - the message.
     fn notify(&mut self, level: NoticeLevel, text: String) {
+        match level {
+            NoticeLevel::Error => tracing::error!("{text}"),
+            NoticeLevel::Warning => tracing::warn!("{text}"),
+            NoticeLevel::Info | NoticeLevel::Success => tracing::info!("{text}"),
+        }
         let id = self.next_id;
         self.next_id += 1;
         self.notices.push(Notice {

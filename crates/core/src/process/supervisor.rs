@@ -131,6 +131,29 @@ struct Inner {
     process: Option<Arc<LiveProcess>>,
 }
 
+/// Writes a state change to PenDevo's log with the service, its PID and, for a crash, the
+/// reason.
+///
+/// * `name` - the service, such as "php-cgi 8.4 (shop-api)".
+/// * `inner` - the service's state after the transition.
+/// * `transition` - what changed.
+fn log_transition(name: &str, inner: &Inner, transition: &Transition) {
+    if transition.from == transition.to {
+        return;
+    }
+    let pid = match &inner.process {
+        Some(process) => process.child.pid().to_string(),
+        None => "-".to_owned(),
+    };
+    let (from, to) = (transition.from, transition.to);
+    match inner.machine.state() {
+        ServiceState::Crashed { reason, .. } => {
+            tracing::error!("{name}: {from:?} -> {to:?}, pid {pid}, error: {reason}");
+        }
+        _ => tracing::info!("{name}: {from:?} -> {to:?}, pid {pid}"),
+    }
+}
+
 /// Slow work that a transition asks for, done outside the lock.
 #[derive(Debug)]
 enum Work {
@@ -252,6 +275,7 @@ impl Service {
 
     /// Does the quick part of a transition under the lock and returns the slow part.
     fn carry_out(self: &Arc<Self>, inner: &mut Inner, transition: &Transition) -> Option<Work> {
+        log_transition(&self.spec.name, inner, transition);
         let crashed_now =
             transition.to == StateKind::Crashed && transition.from != StateKind::Crashed;
         let keeps_window = matches!(&self.spec.terminal, Some(terminal) if terminal.keep_open);
