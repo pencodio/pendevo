@@ -1,0 +1,77 @@
+# Builds the release (spec: "CI and release"). Runs when a tag v* is pushed, or by hand from the
+# Actions tab. It does not run fmt, clippy or tests; those run on the dev machine. A manual run can
+# tick "run_tests" to run cargo test once on CI.
+name: Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      run_tests:
+        description: "Also run cargo test (optional, off by default)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (from rust-toolchain.toml)
+        shell: pwsh
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Run tests (only when asked)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
+        run: cargo test --workspace --locked
+
+      - name: Build release
+        run: cargo build --release --locked -p pendevo
+
+      # Version info filled in, static C runtime, not packed (spec: Release checklist).
+      - name: Check the release build
+        shell: pwsh
+        run: ./scripts/check-release.ps1
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
+          $folder = "pendevo-$version-windows-x64"
+          New-Item -ItemType Directory -Path $folder | Out-Null
+          Copy-Item target/release/pendevo.exe $folder/
+          Copy-Item assets/fonts/OFL.txt $folder/
+          if (Test-Path LICENSE) { Copy-Item LICENSE $folder/ }
+          Compress-Archive -Path "$folder/*" -DestinationPath "$folder.zip"
+          $exeHash = (Get-FileHash "$folder/pendevo.exe" -Algorithm SHA256).Hash.ToLower()
+          $zipHash = (Get-FileHash "$folder.zip" -Algorithm SHA256).Hash.ToLower()
+          "$exeHash  pendevo.exe`n$zipHash  $folder.zip" | Out-File -Encoding ascii "$folder.sha256.txt"
+          "FOLDER=$folder" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.FOLDER }}
+          path: |
+            ${{ env.FOLDER }}.zip
+            ${{ env.FOLDER }}.sha256.txt
+
+      - name: Create draft release
+        if: ${{ github.ref_type == 'tag' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            ${{ env.FOLDER }}.zip
+            ${{ env.FOLDER }}.sha256.txt
