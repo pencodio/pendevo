@@ -10,7 +10,7 @@ use crate::builds::manifest::{Arch, VersionSource};
 use crate::builds::names::{composer_version_from_phar, guess_from_folder_name};
 use crate::builds::output::{RunInfo, parse, parse_node_arch};
 use crate::builds::pe::read_pe;
-use crate::builds::vcruntime::{VcRuntime, missing_runtime, runtime_of_toolset};
+use crate::builds::vcruntime::{VcRuntime, missing_runtime, runtime_of_dll, runtime_of_toolset};
 use crate::builds::{main_file, main_file_name};
 use crate::catalog::ComponentKind;
 
@@ -135,6 +135,38 @@ fn imports_one_level_down(folder: &Path, imports: &[String]) -> Vec<String> {
     all
 }
 
+/// Finds a DLL that comes with the build but is gone from its folder, such as php7.dll
+/// missing from a half-copied PHP. Windows DLLs and Visual C++ runtime DLLs do not count:
+/// those mean a runtime is missing, not a file of the build.
+///
+/// * `program_folder` - the folder of the program that failed to start.
+/// * `imports` - the DLLs that program imports.
+/// * `arch` - the program's processor, to look in the right Windows folder.
+/// * `dll_installed` - tells whether Windows has a DLL.
+///
+/// Returns the missing DLL, if any.
+fn missing_build_dll(
+    program_folder: &Path,
+    imports: &[String],
+    arch: Arch,
+    dll_installed: DllCheck,
+) -> Option<String> {
+    for dll in imports {
+        let lower = dll.to_ascii_lowercase();
+        if lower.starts_with("api-ms-") || lower.starts_with("ext-ms-") {
+            continue;
+        }
+        if runtime_of_dll(dll).is_some() {
+            continue;
+        }
+        if program_folder.join(dll).is_file() || dll_installed(dll, arch) {
+            continue;
+        }
+        return Some(dll.clone());
+    }
+    None
+}
+
 /// Returns the program and arguments that print a component's version (way a), or `None`
 /// when the component has no such command or it needs a PHP that is not there.
 ///
@@ -216,6 +248,7 @@ pub fn detect_with(
     let main_facts = read_pe(&main);
     let pe_arch = main_facts.as_ref().and_then(|facts| facts.arch);
     let mut cant_run: Option<(String, VcRuntime)> = None;
+    let mut missing_file: Option<String> = None;
     if let Some(facts) = &main_facts {
         let imports = imports_one_level_down(folder, &facts.imports);
         let arch = pe_arch.unwrap_or(Arch::X64);
@@ -237,6 +270,12 @@ pub fn detect_with(
         && let Some(output) = run(&program, &arguments)
     {
         if output.exit_code == Some(STATUS_DLL_NOT_FOUND) {
+            let program_folder = program.parent().unwrap_or(folder);
+            let arch = pe_arch.unwrap_or(Arch::X64);
+            if let Some(facts) = read_pe(&program) {
+                missing_file =
+                    missing_build_dll(program_folder, &facts.imports, arch, dll_installed);
+            }
             let runtime = guess
                 .as_ref()
                 .and_then(|guess| guess.toolset.as_deref())
@@ -294,7 +333,11 @@ pub fn detect_with(
         }
     }
 
-    if let Some((dll, runtime)) = cant_run {
+    if let Some(dll) = missing_file {
+        detection.health = Health::NotRecognised {
+            reason: format!("{dll} is missing from the folder"),
+        };
+    } else if let Some((dll, runtime)) = cant_run {
         detection.health = Health::CantRun {
             dll,
             runtime,
@@ -525,6 +568,33 @@ mod tests {
                 runtime: VcRuntime::Vc2012,
                 arch: Arch::X86
             }
+        );
+    }
+
+    #[test]
+    fn a_dll_of_the_build_itself_is_not_a_missing_runtime() {
+        let copy = folder("php-7.4.33-half-copied");
+        std::fs::write(copy.join("php7.dll"), "fake").unwrap();
+        let imports = vec![
+            "KERNEL32.dll".to_owned(),
+            "api-ms-win-crt-runtime-l1-1-0.dll".to_owned(),
+            "VCRUNTIME140.dll".to_owned(),
+            "php7.dll".to_owned(),
+            "php_extra.dll".to_owned(),
+        ];
+        let windows_has = |dll: &str, _arch: Arch| dll == "KERNEL32.dll";
+        assert_eq!(
+            missing_build_dll(&copy, &imports, Arch::X64, &windows_has),
+            Some("php_extra.dll".to_owned())
+        );
+        std::fs::remove_file(copy.join("php7.dll")).unwrap();
+        assert_eq!(
+            missing_build_dll(&copy, &imports[..4], Arch::X64, &windows_has),
+            Some("php7.dll".to_owned())
+        );
+        assert_eq!(
+            missing_build_dll(&copy, &imports[..3], Arch::X64, &windows_has),
+            None
         );
     }
 

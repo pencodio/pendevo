@@ -40,6 +40,13 @@ static TOOL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:bun|mailpit|composer|adminer)-v?(\d+\.\d+\.\d+)"));
 static CA_BUNDLE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^cacert-(\d{4}-\d{2}-\d{2})"));
+/// A short name a person gives a copied folder: "php-8.4.14", "PHP 8.4.14", "node22.11.0",
+/// "apache-2.4.62". The first word must be the component's own name.
+static SHORT: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    pattern(
+        r"(?i)^(php|node|mysql|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
+    )
+});
 /// A folder named after the bare version, as PenDevo installed before folder names were kept.
 static BARE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"^(\d+\.\d+\.\d+|\d{4}-\d{2}-\d{2})$"));
@@ -87,7 +94,9 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         | ComponentKind::Adminer => TOOL.as_ref()?,
         ComponentKind::CaBundle => CA_BUNDLE.as_ref()?,
     };
-    let captures = regex.captures(name)?;
+    let Some(captures) = regex.captures(name) else {
+        return guess_from_short_name(kind, name);
+    };
     let version = captures.get(1)?.as_str().to_owned();
     if kind == ComponentKind::Php {
         // A thread-safe build has no "ts" in its name: "php-8.4.15-Win32-vs17-x64".
@@ -115,6 +124,41 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         build: None,
         toolset: None,
         arch,
+    })
+}
+
+/// Guesses the version from a short name such as "php-8.4.14", used when the name is not
+/// the one the download had.
+///
+/// * `kind` - the component, from the `bin` subfolder.
+/// * `name` - the folder name.
+///
+/// Returns the version alone, or `None` when the name does not start with the component's
+/// name followed by a version.
+fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
+    let captures = SHORT.as_ref()?.captures(name)?;
+    let word = captures.get(1)?.as_str().to_ascii_lowercase();
+    let belongs = match kind {
+        ComponentKind::Php => word == "php",
+        ComponentKind::Node => word == "node",
+        ComponentKind::Mysql => word == "mysql",
+        ComponentKind::Apache => word == "apache" || word == "httpd",
+        ComponentKind::Nginx => word == "nginx",
+        ComponentKind::Redis => word == "redis",
+        ComponentKind::Bun => word == "bun",
+        ComponentKind::Mailpit => word == "mailpit",
+        ComponentKind::Composer => word == "composer",
+        ComponentKind::Adminer => word == "adminer",
+        ComponentKind::CaBundle => false,
+    };
+    if !belongs {
+        return None;
+    }
+    Some(NameGuess {
+        version: captures.get(2)?.as_str().to_owned(),
+        build: None,
+        toolset: None,
+        arch: None,
     })
 }
 
@@ -207,6 +251,39 @@ mod tests {
             "2026-11-04"
         );
         assert_eq!(guess(ComponentKind::Node, "my-node"), None);
+    }
+
+    #[test]
+    fn a_short_name_given_by_hand_still_says_the_version() {
+        for (kind, name, version) in [
+            (ComponentKind::Php, "php-8.4.14", "8.4.14"),
+            (ComponentKind::Php, "PHP 8.5.1", "8.5.1"),
+            (ComponentKind::Php, "php8.3.10-custom", "8.3.10"),
+            (ComponentKind::Node, "node22.11.0", "22.11.0"),
+            (ComponentKind::Node, "node-v24.1.0", "24.1.0"),
+            (ComponentKind::Apache, "apache-2.4.62", "2.4.62"),
+            (ComponentKind::Mysql, "mysql_8.0.40", "8.0.40"),
+        ] {
+            let guess = guess_from_folder_name(kind, name);
+            assert_eq!(
+                guess.map(|guess| guess.version).as_deref(),
+                Some(version),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            guess_from_folder_name(ComponentKind::Php, "php84-custom-pecl"),
+            None
+        );
+        assert_eq!(
+            guess_from_folder_name(ComponentKind::Node, "php-8.4.14"),
+            None
+        );
+        let full = guess_from_folder_name(ComponentKind::Php, "php-8.4.14-nts-Win32-vs17-x64");
+        assert_eq!(
+            full.and_then(|guess| guess.toolset).as_deref(),
+            Some("vs17")
+        );
     }
 
     #[test]
