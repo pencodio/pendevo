@@ -26,6 +26,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.4b | New project · Blank with Node.js | [`screens/1.4b-new-project-blank.html`](screens/1.4b-new-project-blank.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.5 | On start commands | [`screens/1.5-on-start-commands.html`](screens/1.5-on-start-commands.html) | 1100×640 | `crates/app/src/ui/dialogs/on_start.rs` |
 | 1.6 | Delete project | [`screens/1.6-delete-project.html`](screens/1.6-delete-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 1.7 | Duplicate with another version | [`screens/1.7-duplicate-project.html`](screens/1.7-duplicate-project.html) | 1100×640 | `crates/app/src/ui/dialogs/duplicate_project.rs` |
 | 2.1 | Databases | [`screens/2.1-databases.html`](screens/2.1-databases.html) | 1100×640 | `crates/app/src/ui/pages/databases.rs` |
 | 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.3 | Create database | [`screens/2.3-create-database.html`](screens/2.3-create-database.html) | 1100×640 | `crates/app/src/ui/dialogs/create_database.rs` |
@@ -34,9 +35,13 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
 | 2.7 | Import into a database | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
 | 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
-| 3.2 | Components | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
-| 3.3 | Install component | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
+| 3.2 | Components · installed builds, folder names, scan results | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
+| 3.3 | Install component · older versions and search | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
+| 3.3b | Install component · old build warning (PHP 5.6) | [`screens/3.3b-install-component-old-build.html`](screens/3.3b-install-component-old-build.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs`, `widgets/hint_box.rs` |
 | 3.4 | Service log dialog (Web proxy) | [`screens/3.4-service-log.html`](screens/3.4-service-log.html) | 1100×640 | `crates/app/src/ui/dialogs/service_log.rs` |
 | 4.1 | Settings | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
+
+
+Screens 1.7, 3.2, 3.3 and 3.3b changed after the spec was last updated: read `docs/design-updates-vi.md` for them. Add from folder (old 3.5) was removed.
