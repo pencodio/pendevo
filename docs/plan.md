@@ -15,7 +15,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
 | 8 | Crash safety and orphan recovery | ✅ Done |
 | 9 | Release hardening | ⏳ In progress |
-| 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | |
+| 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | ⏳ In progress |
 
 ## Milestone 1: workspace and Windows process primitives
 
@@ -633,3 +633,33 @@ another machine, a reboot or an outside service are done by the user; the plan m
 | 9.7 | Build workflow: GitHub Actions builds the release from a tag and publishes the SHA-256 (written here; pushing and tagging wait for the user). `.github/workflows/release.yml` follows the spec and adds a `scripts/check-release.ps1` step; the Package step was run locally with pwsh (zip holds `pendevo.exe` and `OFL.txt`, the SHA-256 file matches). Its first real run waits for the user to push a tag | ✅ |
 | 9.8 | Soak test (10 projects, 2 hours, random kills, no orphans, no handle growth): written here, run after the user agrees. `real_soak.rs` (`ten_projects_survive_random_kills`, length from `PENDEVO_SOAK_MINUTES`). A 3-minute trial found that a killed Apache or Nginx stayed Crashed; the owner chose automatic restart like php-cgi (spec updated, regression test `a_killed_web_server_restarts`). After the fix the trial passed: 17 kills, slowest recovery 0.9 s, handles 322 → 322, no orphans. The 2-hour run is still to do | ⏳ |
 | 9.9 | User checks: kill from Task Manager with 3 projects, reboot with MySQL, clean Windows 10 VM without the VC++ Redistributable, no OpenGL 2+ / VM, Windows 10 and 11 `*.localhost`, Unikey and EVKey, window sizes, VirusTotal | |
+
+## Milestone 10: custom domain suffix
+
+Not in the spec's MVP ("Out of scope": domain suffixes other than .localhost); the owner asked on
+2026-12-01 to build it last, from the spec's "After the MVP" idea. Done when: with the suffix set to
+`.test` and the rule set up, a browser, PHP curl and `curl.exe` reach `http://<name>.test`
+through the Web proxy, and `.localhost` still works.
+
+Decisions (owner, 2026-12-01):
+- The suffix is typed freely (`a-z 0-9 -`), `.test` suggested; refused: HSTS-preloaded suffixes
+  (`.dev`, `.app`, `.page` and the like), `.local` (mDNS) and common real TLDs. The default stays
+  `.localhost`.
+- Changing the suffix renames the domains and aliases of existing projects (`shop.localhost` →
+  `shop.test`) after a confirmation that lists the changes. The proxy keeps answering the
+  `.localhost` names too.
+- Admin rights: only when the user presses Set up or Remove, PenDevo starts `reg.exe` elevated
+  (one UAC prompt) to write or delete one NRPT rule. PenDevo itself never runs elevated, and the
+  screen shows the exact command so it can be run by hand instead. This is an exception to spec
+  rule 10 ("no self-elevating code"), written into the spec. If antivirus scans flag it, the
+  button is dropped and only the command is shown.
+
+| Step | What | Status |
+|---|---|---|
+| 10.1 | Settings: domain suffix with validation; renaming project domains and aliases; the proxy answers both `<name>.<suffix>` and `<name>.localhost` | |
+| 10.2 | DNS server in the core on 127.0.0.1:53 (UDP and TCP): A → 127.0.0.1 for the suffix, nothing else; unit tests with DNS packets | |
+| 10.3 | NRPT rule: read its state from the registry; Set up and Remove through an elevated `reg.exe` | |
+| 10.4 | The Node DNS preload and the log Hints know the suffix | |
+| 10.5 | UI: Settings (suffix, rule state, Set up / Remove, the command), New project and the Domain fields; snapshots | |
+| 10.6 | Real test: Windows resolves `<name>.test` through the rule (one UAC prompt by the owner); the server-side matrix again | |
+| 10.7 | Spec, README and milestone summary | |
