@@ -364,7 +364,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7c4a | The `package.json` folder watch (`notify`) | ✅ |
 | 7.7c4b | Run in a terminal window and Bring window to front | ✅ |
 | 7.7d1 | Single instance | ✅ |
-| 7.7d2 | Copy diagnostics and Check for updates | |
+| 7.7d2 | Copy diagnostics and Check for updates | ✅ |
 | 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
@@ -397,6 +397,10 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7d2 notes:
+  - Copy diagnostics sends `CopyDiagnostics` with the display scaling the window sees; the engine builds the report (`diagnostics::report`) from a fresh snapshot and puts it in `Snapshot::clipboard`, and the app copies each new id once. The report has the version and build, Windows (read from the registry, "Windows 11" from build 22000), the scaling, the folders with their warnings, installed components, projects with their processes (state, port, PID), instances, the proxy and Mailpit, the proxy routes, the error toasts still listed, and the last 50 error lines of `pendevo.log`. Nothing writes `pendevo.log` yet, so that part stays empty until the app log exists (7.8).
+  - Check for updates asks `https://api.github.com/repos/pencodio/pendevo/releases/latest` on a worker thread. A newer tag gives a toast and opens the release page (only pages under `github.com/pencodio/pendevo/releases/`). No release (HTTP 404, the case today) counts as up to date. Nothing is downloaded.
+  - Toasts are not drawn yet (7.8), so the results only show once the toast layer exists.
 - 7.7d1 notes:
   - `single_instance::claim` creates the named mutex `Local\PenDevo-<first 16 hex digits of SHA-256 of the lower-case root folder>` before the engine starts and writes the process ID to `<data>\run\pendevo.pid`. A second start for the same folder reads that file, brings the first window to the front (the same window search as Bring window to front) and exits without starting an engine. If the mutex cannot be created at all, PenDevo runs without the lock.
 - 7.7c4b notes:

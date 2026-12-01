@@ -865,9 +865,13 @@ fn network_and_logs(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Co
             core.send(Command::Open(OpenTarget::Folder(logs.clone())));
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
-        // Copy diagnostics needs the report from the core engine (step 7.7).
-        pen::text(ui, "Copy diagnostics", theme.body(12.0), theme.disabled)
-            .on_hover_text("Comes with the core engine.");
+        if pen::link(ui, "Copy diagnostics", 12.0).clicked() {
+            let native = ui
+                .ctx()
+                .input(|input| input.viewport().native_pixels_per_point);
+            let scaling_percent = native.map(|scale| (scale * 100.0).round() as u32);
+            core.send(Command::CopyDiagnostics { scaling_percent });
+        }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Check for updates", 12.0).clicked() {
             core.send(Command::CheckForUpdates);

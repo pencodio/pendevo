@@ -173,6 +173,8 @@ pub fn set_up_context(context: &egui::Context) {
 pub struct PenDevoApp {
     core: CoreHandle,
     pub state: UiState,
+    /// The id of the last clipboard text copied from the snapshot.
+    copied_clipboard: u64,
 }
 
 impl PenDevoApp {
@@ -192,6 +194,7 @@ impl PenDevoApp {
         PenDevoApp {
             core,
             state: UiState::default(),
+            copied_clipboard: 0,
         }
     }
 
@@ -237,6 +240,12 @@ impl PenDevoApp {
 impl eframe::App for PenDevoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let snapshot = self.core.snapshot();
+        if let Some(clipboard) = &snapshot.clipboard
+            && clipboard.id != self.copied_clipboard
+        {
+            ui.ctx().copy_text(clipboard.text.clone());
+            self.copied_clipboard = clipboard.id;
+        }
         self.draw(ui, &snapshot);
     }
 }

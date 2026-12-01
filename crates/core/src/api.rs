@@ -49,6 +49,15 @@ pub struct Snapshot {
     pub heidisql: Option<PathBuf>,
     /// Set while the app is closing and services are being stopped.
     pub closing: Option<Closing>,
+    /// Text for the UI to put on the clipboard (Copy diagnostics). The UI copies each id once.
+    pub clipboard: Option<ClipboardText>,
+}
+
+/// Text the engine prepared for the clipboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClipboardText {
+    pub id: u64,
+    pub text: String,
 }
 
 /// The app folders (spec: "Folders live next to the exe by default").
@@ -742,6 +751,11 @@ pub enum Command {
     /// Empty the view of a log buffer (Clear). The file is not touched.
     ClearLog(LogHandle),
     CheckForUpdates,
+    /// Build the diagnostics report and hand it to the UI through [`Snapshot::clipboard`].
+    CopyDiagnostics {
+        /// The display scaling the window sees, in percent.
+        scaling_percent: Option<u32>,
+    },
     /// The window got focus: re-check folders and terminal processes now.
     WindowFocused,
     /// The PC is going to sleep or woke up.

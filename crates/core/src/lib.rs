@@ -7,6 +7,7 @@
 pub mod api;
 pub mod catalog;
 pub mod databases;
+pub mod diagnostics;
 pub mod engine;
 pub mod logs;
 pub mod paths;

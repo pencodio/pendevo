@@ -13,6 +13,7 @@ mod open;
 mod project_edits;
 mod projects;
 mod shared;
+mod support;
 mod terminals;
 mod tools;
 
@@ -112,6 +113,10 @@ enum Event {
         result: Result<(), String>,
         /// A reload after a project change: only a failure is shown.
         quiet: bool,
+    },
+    /// The update check ended: a newer release, none, or why it failed.
+    UpdateChecked {
+        result: Result<Option<support::NewRelease>, String>,
     },
     /// A watched file changed in a project folder.
     FolderChanged {
@@ -259,6 +264,11 @@ struct Core {
     last_terminal_scan: Instant,
     /// Watches project folders for package.json.
     folder_watch: folder_watch::FolderWatch,
+    /// The latest text for the clipboard, and the id the next one gets.
+    clipboard: Option<crate::api::ClipboardText>,
+    clipboard_id: u64,
+    /// An update check is running.
+    checking_updates: bool,
 }
 
 impl Core {
@@ -335,6 +345,9 @@ impl Core {
             last_full: Instant::now(),
             last_terminal_scan: Instant::now(),
             folder_watch,
+            clipboard: None,
+            clipboard_id: 0,
+            checking_updates: false,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -510,6 +523,8 @@ impl Core {
             Command::OpenAdminer(instance) => self.open_adminer(&instance),
             Command::OpenHeidiSql(instance) => self.open_heidisql(&instance),
             Command::StopAllForExit => self.stop_all_for_exit(),
+            Command::CheckForUpdates => self.check_for_updates(),
+            Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
             other => self.not_built_yet(&other),
         }
     }
@@ -556,6 +571,7 @@ impl Core {
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
+            Event::UpdateChecked { result } => self.on_update_checked(result),
             Event::ProjectCreated {
                 id,
                 result,
@@ -769,6 +785,7 @@ impl Core {
             auto_terminal: self.auto_terminal.clone(),
             heidisql: self.heidisql.clone(),
             closing: self.closing.clone(),
+            clipboard: self.clipboard.clone(),
         };
         match self.slot.write() {
             Ok(mut guard) => *guard = Arc::new(snapshot),

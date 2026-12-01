@@ -51,6 +51,9 @@ use windows_sys::Win32::System::JobObjects::{
     TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
+use windows_sys::Win32::System::Registry::{
+    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
+};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
@@ -1158,6 +1161,83 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
 }
 
+/// The registry key that describes the Windows version.
+const VERSION_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
+
+/// Reads a text value of the Windows version key.
+fn version_text(name: &str) -> Option<String> {
+    let key = to_wide_null(OsStr::new(VERSION_KEY));
+    let value = to_wide_null(OsStr::new(name));
+    let mut buffer = vec![0u16; 256];
+    let mut size = (buffer.len() * 2) as u32;
+    // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds `size`
+    // bytes and Windows writes at most that many.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buffer.as_mut_ptr().cast(),
+            &raw mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    let length = buffer
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..length]))
+}
+
+/// Reads a number value of the Windows version key.
+fn version_number(name: &str) -> Option<u32> {
+    let key = to_wide_null(OsStr::new(VERSION_KEY));
+    let value = to_wide_null(OsStr::new(name));
+    let mut number = 0u32;
+    let mut size = size_of_u32::<u32>();
+    // SAFETY: as above, with a 4-byte buffer for a REG_DWORD.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            std::ptr::null_mut(),
+            (&raw mut number).cast(),
+            &raw mut size,
+        )
+    };
+    if status != 0 {
+        return None;
+    }
+    Some(number)
+}
+
+/// Returns the Windows version for a bug report, such as "Windows 11 Pro 24H2 (build
+/// 26100.4061)". Windows 11 still calls itself "Windows 10" in the registry; the build number
+/// tells them apart.
+pub fn windows_version() -> String {
+    let build = version_text("CurrentBuild").unwrap_or_default();
+    let mut product = version_text("ProductName").unwrap_or_else(|| "Windows".to_owned());
+    if build.parse::<u32>().unwrap_or(0) >= 22000 {
+        product = product.replace("Windows 10", "Windows 11");
+    }
+    let mut text = product;
+    if let Some(release) = version_text("DisplayVersion") {
+        text.push(' ');
+        text.push_str(&release);
+    }
+    match version_number("UBR") {
+        Some(revision) => text.push_str(&format!(" (build {build}.{revision})")),
+        None => text.push_str(&format!(" (build {build})")),
+    }
+    text
+}
+
 /// A named mutex held for as long as the value lives (the single-instance lock).
 #[derive(Debug)]
 pub struct NamedMutex {
@@ -1392,6 +1472,14 @@ mod tests {
             line.to_string_lossy(),
             r#""C:\Windows\System32\cmd.exe" /D /S /C "npm run dev -- -p 3000""#
         );
+    }
+
+    #[test]
+    fn the_windows_version_names_the_build() {
+        let text = windows_version();
+        println!("{text}");
+        assert!(text.starts_with("Windows"));
+        assert!(text.contains("(build "));
     }
 
     #[test]
