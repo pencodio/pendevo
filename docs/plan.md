@@ -13,7 +13,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 5 | Real services: PHP with Apache or Nginx, MySQL, Redis, Mailpit, Node/Bun, Web proxy, project commands, logs | ✅ Done (2026-11-30) |
 | 6 | Project templates | ✅ Done (2026-11-30) |
 | 7 | egui UI (every screen 1.1–4.1) | ⏳ In progress |
-| 8 | Crash safety and orphan recovery | |
+| 8 | Crash safety and orphan recovery | ⏳ In progress |
 | 9 | Release hardening | |
 | 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | |
 
@@ -549,8 +549,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
 **Not done yet**
 - The manual run (7.8f), including a real sleep of 10 minutes (spec: "Milestone test" under Sleep and resume).
 - `ProcessView::children` stays empty (no screen shows it). RAM, framework and the Mailpit count are filled since 7.8e2.
-- Toasts have no action buttons (View log, Restart on a MySQL crash): `Notice` carries text only.
-- Saving a project restarts the whole project; the spec restarts only what changed.
+- Toasts have no action buttons (View log, Restart on a MySQL crash): `Notice` carries text only. Done later in 7.8i.
+- Saving a project restarts the whole project; the spec restarts only what changed. Done later in 7.8j.
 
 **Wrong or unclear in the spec**
 - `egui-notify` (Stack table) is not used: the toasts need the theme's frames and colours and are a few lines of egui, drawn in `ui/notifications.rs`. One dependency fewer to keep in step with the pinned egui.
@@ -560,3 +560,22 @@ Too large for one step, so it is built in the order below. Each step ends with f
 - The exit file of a terminal window lives in `run\projects\<project>\` (with the other runtime files of the project), not in `run\`.
 - With Windows Terminal as the default terminal app, a console window is a tab that belongs to neither the shell nor `conhost.exe`, so **Bring window to front** cannot find it and says so.
 
+## Milestone 8: crash safety and orphan recovery
+
+Spec: "Crash safety and orphan recovery". Done when: the app killed from Task Manager leaves
+nothing running, and re-attach works.
+
+Already in place from earlier milestones: `panic = "abort"` in both profiles, the panic hook
+writing `logs\pendevo-crash.log`, `SetErrorMode(SEM_NOGPFAULTERRORBOX)`, kill-on-close Job
+Objects for every service, and the single instance (7.8g).
+
+| Step | What | Status |
+|---|---|---|
+| 8.1 | `platform::windows`: a process's identity (creation time and program path) and adding a running process tree to a new job | |
+| 8.2 | `Service::adopt`: a stopped service takes over a running process (new `Adopt` event in the state machine) | |
+| 8.3 | Runtime record `run\processes.json`: each running service's owner, PID, creation time and program, rewritten when it changes | |
+| 8.4 | Launch check: recorded processes still alive (same creation time, program under `<data>\bin`) are offered as **Re-attach** or **Stop**; start-on-open waits for the choice | |
+| 8.5 | A start blocked by a port held by a program from `<data>\bin` says "left over from a previous PenDevo session" with **Stop** | |
+| 8.6 | Settings → **Clean up orphans**: lists processes from `<data>\bin` that no PenDevo service holds, and stops them | |
+| 8.7 | Session end (`WM_QUERYENDSESSION` / `WM_ENDSESSION` on a hidden window of the core): stop everything, MySQL gracefully, before Windows logs off | |
+| 8.8 | Real tests: `pendevo.exe` killed from outside leaves nothing running; re-attach of a project and of MySQL | |
