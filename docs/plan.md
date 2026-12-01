@@ -363,7 +363,9 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.7c3 | Running in terminal detection, Stop… for a terminal process, the wrong-port warning | ✅ |
 | 7.7c4a | The `package.json` folder watch (`notify`) | ✅ |
 | 7.7c4b | Run in a terminal window and Bring window to front | ✅ |
-| 7.7d | Diagnostics, update check, single instance, Xdebug download | |
+| 7.7d1 | Single instance | ✅ |
+| 7.7d2 | Copy diagnostics and Check for updates | |
+| 7.7d3 | Xdebug download and the PHP tab's Xdebug switch | |
 | 7.8 | App plumbing: closing view, toasts, shortcuts, power events, window persistence; `egui_kittest` snapshots for each screen; manual run of every MVP feature; size and build time | |
 
 **Notes so far**
@@ -395,6 +397,8 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.7d1 notes:
+  - `single_instance::claim` creates the named mutex `Local\PenDevo-<first 16 hex digits of SHA-256 of the lower-case root folder>` before the engine starts and writes the process ID to `<data>\run\pendevo.pid`. A second start for the same folder reads that file, brings the first window to the front (the same window search as Bring window to front) and exits without starting an engine. If the mutex cannot be created at all, PenDevo runs without the lock.
 - 7.7c4b notes:
   - In the Terminal window mode each app process runs as the shell from Settings → Terminal, started with `CREATE_NEW_CONSOLE` inside the service's own Job Object (no log file, no automatic restart). PowerShell gets its script as `-EncodedCommand` (no quoting problems, and the execution policy does not apply); the command itself runs through `cmd.exe --% /D /S /C`, as in the Logs mode, so `npm` runs `npm.cmd`, not `npm.ps1`. cmd runs a small batch file `run\projects\<project>\<process>-window.cmd` (`chcp 65001`, `title`, `call <command>`, the exit code). Deviation: the exit file is `run\projects\<project>\<process>.exit`, not `run\<project>-<process>.exit`.
   - States: Running as before (port or no port). With "Keep the window open" a reader polls the exit file every 0.5 s; a code other than 0 makes the process Crashed while its window stays open on the error. When the shell exits, a failed exit code is a crash, anything else (the user closed the window, the command ended cleanly) is Stopped. Stop and Restart terminate the job, which closes the window, also a window kept open on a crash. A command that ended with code 0 in a kept window stays Running until the window is closed.

@@ -21,9 +21,10 @@ use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, GENERIC_READ, HANDLE,
-    HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM, LocalFree, NO_ERROR, SYSTEMTIME,
-    SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
+    GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE, LPARAM,
+    LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
+    WAIT_TIMEOUT,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -52,7 +53,7 @@ use windows_sys::Win32::System::JobObjects::{
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
-    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
     DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE,
     InitializeProcThreadAttributeList, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
@@ -1155,6 +1156,28 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     }
     buffer.truncate(size as usize);
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
+}
+
+/// A named mutex held for as long as the value lives (the single-instance lock).
+#[derive(Debug)]
+pub struct NamedMutex {
+    _handle: OwnedHandle,
+}
+
+/// Creates a named mutex, or opens it when another process already created it.
+///
+/// * `name` - the mutex name, such as `Local\\PenDevo-<hash>`.
+///
+/// Returns the mutex and whether this process created it, or the OS error.
+pub fn named_mutex(name: &str) -> io::Result<(NamedMutex, bool)> {
+    let wide = to_wide_null(OsStr::new(name));
+    // SAFETY: `wide` is a NUL-terminated UTF-16 string that lives for the call; no security
+    // attributes and no initial owner.
+    let raw = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+    // SAFETY: plain call, read right after CreateMutexW as its documentation asks.
+    let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
+    let handle = OwnedHandle::from_raw(raw)?;
+    Ok((NamedMutex { _handle: handle }, !already_exists))
 }
 
 /// What the window search collects.

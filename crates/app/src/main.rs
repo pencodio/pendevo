@@ -46,6 +46,19 @@ fn main() -> eframe::Result {
             std::process::exit(1);
         }
     };
+    // One PenDevo per data folder: a second start shows the first window and ends. When the
+    // lock cannot be created at all, PenDevo still runs.
+    let instance_lock = match pendevo_core::single_instance::claim(&paths) {
+        Ok(Some(lock)) => Some(lock),
+        Ok(None) => {
+            pendevo_core::single_instance::show_first(&paths);
+            return Ok(());
+        }
+        Err(error) => {
+            eprintln!("PenDevo cannot check for another running copy: {error}");
+            None
+        }
+    };
     // The engine asks for a repaint after each snapshot; the egui context exists only once
     // the window is up, so it is handed over when the app is created.
     let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
@@ -85,6 +98,7 @@ fn main() -> eframe::Result {
         }),
     );
     stop_services(&exit_handle);
+    drop(instance_lock);
     result
 }
 

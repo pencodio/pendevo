@@ -18,5 +18,6 @@ pub mod project;
 pub mod runtime;
 pub mod services;
 pub mod settings;
+pub mod single_instance;
 pub mod sync;
 pub mod templates;
