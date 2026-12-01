@@ -189,6 +189,7 @@ enum Event {
 pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
+    watch_session_end(sender.clone());
     let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
     let mut core = Core::load(paths, Arc::clone(&slot), repaint);
     core.publish();
@@ -215,6 +216,36 @@ fn watch_power(sender: mpsc::Sender<Command>) {
         });
         if let Err(error) = crate::platform::windows::watch_power(callback) {
             tracing::warn!("cannot watch sleep and resume: {error}");
+        }
+    }
+    #[cfg(not(windows))]
+    drop(sender);
+}
+
+/// How long Windows is asked to wait at log off or shutdown while the services stop.
+const SESSION_END_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stops every service when Windows logs off or shuts down (spec: "Handle
+/// `WM_QUERYENDSESSION` / session end: stop MySQL gracefully"). Windows waits until the
+/// engine reports that everything stopped, or [`SESSION_END_WAIT`] passed.
+///
+/// * `sender` - the engine's command channel.
+fn watch_session_end(sender: mpsc::Sender<Command>) {
+    #[cfg(windows)]
+    {
+        let sender = std::sync::Mutex::new(sender);
+        let callback = Box::new(move || {
+            let (done, stopped) = mpsc::channel::<()>();
+            let sent = match sender.lock() {
+                Ok(sender) => sender.send(Command::SessionEnding(done)).is_ok(),
+                Err(_) => false,
+            };
+            if sent {
+                let _ = stopped.recv_timeout(SESSION_END_WAIT);
+            }
+        });
+        if let Err(error) = crate::platform::windows::watch_session_end(callback) {
+            tracing::warn!("cannot watch for log off and shutdown: {error}");
         }
     }
     #[cfg(not(windows))]
@@ -477,6 +508,13 @@ impl Core {
     ///
     /// * `command` - what to do.
     fn handle(&mut self, command: Command) {
+        // Windows logs off or shuts down: stop everything, even while the window closes.
+        if let Command::SessionEnding(done) = command {
+            tracing::info!("Windows is ending the session: stopping every service");
+            self.stop_everything_now();
+            let _ = done.send(());
+            return;
+        }
         if self.closing.is_some() {
             return;
         }
@@ -541,6 +579,7 @@ impl Core {
             Command::StopLeftovers => self.stop_leftovers(),
             Command::StopLeftoverProcess(pid) => self.stop_stray(pid),
             Command::FindOrphans => self.find_orphans(),
+            Command::SessionEnding(_) => {}
             Command::StopOrphans => self.stop_orphans(),
             Command::StartProxy => self.start_proxy(),
             Command::StopProxy => self.stop_proxy(),

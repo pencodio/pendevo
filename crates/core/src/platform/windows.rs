@@ -26,8 +26,8 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
     FILETIME, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE,
-    LPARAM, LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED, WAIT_OBJECT_0,
-    WAIT_TIMEOUT,
+    LPARAM, LRESULT, LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -53,6 +53,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
     QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
@@ -61,6 +62,7 @@ use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS
 use windows_sys::Win32::System::Registry::{
     HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ, RegGetValueW,
 };
+use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
@@ -78,6 +80,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsWindowVisible, MB_ICONINFORMATION, MB_OK, MB_OKCANCEL, MB_SETFOREGROUND, MessageBoxW,
     PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND, SW_RESTORE, SW_SHOWNORMAL,
     SetForegroundWindow, ShowWindow,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
+    TranslateMessage, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
 };
 use windows_sys::core::BOOL;
 
@@ -1668,6 +1674,111 @@ fn table_entries(buffer: &[u32], header: usize, row_size: usize) -> io::Result<u
 fn port_from_network_order(field: u32) -> u16 {
     let low = (field & 0xFFFF) as u16;
     u16::from_be(low)
+}
+
+/// Called once when Windows logs off or shuts down; it returns when the services stopped.
+pub type SessionEndCallback = Box<dyn Fn() + Send + Sync>;
+
+/// The callback of the session-end window; set once by [`watch_session_end`].
+static SESSION_END: std::sync::OnceLock<SessionEndCallback> = std::sync::OnceLock::new();
+
+/// The session-end window's procedure. `WM_QUERYENDSESSION` asks Windows to wait with a
+/// reason the user sees; `WM_ENDSESSION` runs the callback before Windows goes on.
+unsafe extern "system" fn session_window(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match message {
+        WM_QUERYENDSESSION => {
+            let reason = to_wide_null(OsStr::new(
+                "PenDevo is stopping its services (MySQL shuts down cleanly).",
+            ));
+            // SAFETY: `window` is this thread's window and `reason` lives for the call.
+            unsafe { ShutdownBlockReasonCreate(window, reason.as_ptr()) };
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0
+                && let Some(callback) = SESSION_END.get()
+            {
+                callback();
+            }
+            // SAFETY: `window` is this thread's window.
+            unsafe { ShutdownBlockReasonDestroy(window) };
+            0
+        }
+        // SAFETY: the arguments are the ones Windows passed in.
+        _ => unsafe { DefWindowProcW(window, message, wparam, lparam) },
+    }
+}
+
+/// Calls `callback` when Windows logs off or shuts down (spec: "Handle `WM_QUERYENDSESSION`
+/// / session end: stop MySQL gracefully"). A hidden top-level window on its own thread
+/// receives the messages; message-only windows do not get them. Call it once.
+///
+/// * `callback` - stops the services; Windows waits until it returns.
+///
+/// Returns an error when the window cannot be created.
+pub fn watch_session_end(callback: SessionEndCallback) -> io::Result<()> {
+    if SESSION_END.set(callback).is_err() {
+        return Ok(());
+    }
+    let (ready, created) = std::sync::mpsc::channel::<io::Result<()>>();
+    std::thread::Builder::new()
+        .name("pendevo-session-end".to_owned())
+        .spawn(move || {
+            let class = to_wide_null(OsStr::new("PenDevoSessionEnd"));
+            // SAFETY: a null name returns this program's module handle.
+            let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
+            // SAFETY: WNDCLASSW is plain data for which all-zero bytes are a valid value.
+            let mut description: WNDCLASSW = unsafe { std::mem::zeroed() };
+            description.lpfnWndProc = Some(session_window);
+            description.hInstance = instance;
+            description.lpszClassName = class.as_ptr();
+            // SAFETY: `description` is filled and `class` outlives the window.
+            if unsafe { RegisterClassW(&raw const description) } == 0 {
+                let _ = ready.send(Err(io::Error::last_os_error()));
+                return;
+            }
+            // SAFETY: the class was registered above; no parent, menu or parameter.
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    class.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    instance,
+                    std::ptr::null(),
+                )
+            };
+            if window.is_null() {
+                let _ = ready.send(Err(io::Error::last_os_error()));
+                return;
+            }
+            let _ = ready.send(Ok(()));
+            // SAFETY: MSG is plain data for which all-zero bytes are a valid value.
+            let mut message: MSG = unsafe { std::mem::zeroed() };
+            // SAFETY: `message` is writable; the loop ends when GetMessageW returns 0 or -1.
+            while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+                // SAFETY: `message` came from GetMessageW.
+                unsafe {
+                    TranslateMessage(&raw const message);
+                    DispatchMessageW(&raw const message);
+                }
+            }
+        })?;
+    match created.recv() {
+        Ok(result) => result,
+        Err(_) => Err(io::Error::other("the session-end thread ended early")),
+    }
 }
 
 #[cfg(test)]

@@ -1114,7 +1114,8 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Services);
             state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
         }
-        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),        _ => {}
+        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
+        _ => {}
     }
     if screen == "1.1f" {
         for name in ["joomla-demo", "shop-api"] {

@@ -811,6 +811,8 @@ pub enum Command {
     PowerResume,
     /// Stop everything and report through [`Snapshot::closing`].
     StopAllForExit,
+    /// Windows logs off or shuts down: stop everything now, then send on the channel.
+    SessionEnding(std::sync::mpsc::Sender<()>),
 }
 
 impl PartialEq for LogFile {
