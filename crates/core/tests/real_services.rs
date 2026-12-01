@@ -146,6 +146,251 @@ fn every_php_build_serves_four_requests_in_parallel() {
     assert!(problems.is_empty(), "{}", problems.join("\n"));
 }
 
+/// Runs one client of the `*.localhost` matrix and returns what it printed on one line.
+///
+/// * `program` - the executable.
+/// * `args` - its arguments.
+/// * `environment` - its whole environment.
+/// * `folder` - the working folder.
+/// * `log` - the file its output goes to.
+///
+/// Returns the output, or the error when it could not run.
+fn matrix_client(
+    program: &Path,
+    args: &[&str],
+    environment: &Environment,
+    folder: &Path,
+    log: &Path,
+) -> String {
+    let _ = std::fs::remove_file(log);
+    let result = oneshot::run(
+        &OneShot {
+            program: program.to_path_buf(),
+            command_line: arguments(args),
+            working_dir: folder.to_path_buf(),
+            environment: environment.to_list(),
+            log_file: log.to_path_buf(),
+            timeout: Duration::from_secs(60),
+        },
+        None,
+    );
+    let text = std::fs::read_to_string(log).unwrap_or_default();
+    let mut line = String::new();
+    for part in text.lines() {
+        let part = part.trim();
+        if part.is_empty() || part.starts_with('[') && part.contains("PenDevo") {
+            continue;
+        }
+        if !line.is_empty() {
+            line.push_str(" | ");
+        }
+        line.push_str(part);
+    }
+    match result {
+        Ok(_) => line,
+        Err(error) => format!("could not run: {error} {line}"),
+    }
+}
+
+/// Release checklist: server-side resolution of `*.localhost` on this machine. A server
+/// listens on 127.0.0.1 only and each client asks for `shop-api.localhost`: Node `fetch`,
+/// `http.get` and axios with and without the DNS preload, Bun with and without it, PHP curl
+/// and `file_get_contents` on every bundled PHP build, and `curl.exe`. Prints the table that
+/// goes into the README. Only the cases PenDevo promises (Node with the preload) must pass;
+/// the rest are covered by the Hint and Copy internal URL.
+#[test]
+#[ignore = "downloads Node.js, Bun, every PHP build and axios; run with --ignored"]
+fn server_side_localhost_matrix() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Bun, "")]);
+    let catalog = Catalog::built_in().unwrap();
+    for php in catalog.releases(ComponentKind::Php) {
+        common::ensure_installed(&setup.paths, php);
+    }
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut stream = stream;
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 15\r\n\r\nhello from ipv4",
+            );
+        }
+    });
+    let url = format!("http://shop-api.localhost:{port}/");
+    let folder = root().join("www").join("real-localhost-matrix");
+    std::fs::create_dir_all(&folder).unwrap();
+    let log = setup.paths.run().join("localhost-matrix.log");
+    let mut rows: Vec<(String, String)> = Vec::new();
+
+    // Node: the project's environment has the preload; the plain one has only Node on PATH.
+    let node = release(&catalog, ComponentKind::Node, "24.");
+    let node_dir = component_dir(&setup.paths.bin(), ComponentKind::Node, &node.version);
+    let node_exe = node_dir.join("node.exe");
+    let mut node_project = base_project(
+        "real-localhost-matrix",
+        &folder,
+        Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: node.version.clone(),
+            app_port: Port(13007),
+        }),
+    );
+    let with_preload =
+        ProjectRunner::terminal_environment(&setup.paths, &setup.settings, &node_project).unwrap();
+    node_project.node.resolve_localhost = false;
+    let without_preload =
+        ProjectRunner::terminal_environment(&setup.paths, &setup.settings, &node_project).unwrap();
+    if !folder.join("node_modules").join("axios").is_dir() {
+        let npm = node_dir
+            .join("node_modules")
+            .join("npm")
+            .join("bin")
+            .join("npm-cli.js");
+        let npm_text = npm.to_string_lossy().into_owned();
+        std::fs::write(folder.join("package.json"), "{\"private\": true}\n").unwrap();
+        let output = matrix_client(
+            &node_exe,
+            &[&npm_text, "install", "axios", "--no-audit", "--no-fund"],
+            &without_preload,
+            &folder,
+            &log,
+        );
+        println!("npm install axios: {output}");
+    }
+    let node_scripts = [
+        (
+            "fetch",
+            format!(
+                "fetch('{url}').then(function (r) {{ return r.text(); }}).then(function (t) {{ console.log(t); }}).catch(function (e) {{ console.log('FAILED ' + (e.cause ? e.cause.code || e.cause.message : e.message)); }});"
+            ),
+        ),
+        (
+            "http.get",
+            format!(
+                "require('http').get('{url}', function (res) {{ let body = ''; res.on('data', function (c) {{ body += c; }}); res.on('end', function () {{ console.log(body); }}); }}).on('error', function (e) {{ console.log('FAILED ' + e.code); }});"
+            ),
+        ),
+        (
+            "axios",
+            format!(
+                "require('axios').get('{url}').then(function (r) {{ console.log(r.data); }}).catch(function (e) {{ console.log('FAILED ' + e.code); }});"
+            ),
+        ),
+    ];
+    for (name, script) in &node_scripts {
+        for (label, environment) in [
+            ("with the preload", &with_preload),
+            ("without the preload", &without_preload),
+        ] {
+            let output = matrix_client(&node_exe, &["-e", script], environment, &folder, &log);
+            rows.push((format!("Node {} {name}, {label}", node.version), output));
+        }
+    }
+
+    // Bun: its fetch with no preload, with --preload and with BUN_OPTIONS.
+    let bun = release(&catalog, ComponentKind::Bun, "");
+    let bun_exe =
+        component_dir(&setup.paths.bin(), ComponentKind::Bun, &bun.version).join("bun.exe");
+    let preload = write_dns_preload(&setup.paths).unwrap();
+    let preload_text = preload.to_string_lossy().into_owned();
+    let bun_fetch = node_scripts[0].1.clone();
+    let output = matrix_client(
+        &bun_exe,
+        &["-e", &bun_fetch],
+        &without_preload,
+        &folder,
+        &log,
+    );
+    rows.push((format!("Bun {} fetch, no preload", bun.version), output));
+    let output = matrix_client(
+        &bun_exe,
+        &["--preload", &preload_text, "-e", &bun_fetch],
+        &without_preload,
+        &folder,
+        &log,
+    );
+    rows.push((format!("Bun {} fetch, --preload", bun.version), output));
+    let mut bun_options = without_preload.clone();
+    bun_options.set("BUN_OPTIONS", format!("--preload \"{preload_text}\""));
+    let output = matrix_client(&bun_exe, &["-e", &bun_fetch], &bun_options, &folder, &log);
+    rows.push((
+        format!("Bun {} fetch, BUN_OPTIONS=--preload", bun.version),
+        output,
+    ));
+    let bun_http = node_scripts[1].1.clone();
+    let output = matrix_client(&bun_exe, &["-e", &bun_http], &bun_options, &folder, &log);
+    rows.push((
+        format!("Bun {} http.get, BUN_OPTIONS=--preload", bun.version),
+        output,
+    ));
+
+    // PHP: curl and file_get_contents on every bundled build, with only the curl extension.
+    let system = Environment::from_system();
+    for php in catalog.releases(ComponentKind::Php) {
+        let php_dir = component_dir(&setup.paths.bin(), ComponentKind::Php, &php.version);
+        let php_exe = php_dir.join("php.exe");
+        let extension_dir = format!("extension_dir={}", php_dir.join("ext").display());
+        let curl = format!(
+            "$c = curl_init('{url}'); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); curl_setopt($c, CURLOPT_CONNECTTIMEOUT, 5); $r = curl_exec($c); echo $r === false ? 'FAILED ' . curl_error($c) : $r;"
+        );
+        let streams = format!(
+            "$r = @file_get_contents('{url}'); echo $r === false ? 'FAILED ' . error_get_last()['message'] : $r;"
+        );
+        let base = [
+            "-n",
+            "-d",
+            &extension_dir,
+            "-d",
+            "extension=curl",
+            "-d",
+            "default_socket_timeout=5",
+            "-r",
+        ];
+        let mut curl_args: Vec<&str> = base.to_vec();
+        curl_args.push(&curl);
+        let output = matrix_client(&php_exe, &curl_args, &system, &folder, &log);
+        rows.push((format!("PHP {} curl", php.version), output));
+        let mut stream_args: Vec<&str> = base.to_vec();
+        stream_args.push(&streams);
+        let output = matrix_client(&php_exe, &stream_args, &system, &folder, &log);
+        rows.push((format!("PHP {} file_get_contents", php.version), output));
+    }
+
+    // curl.exe from Windows.
+    let curl_exe = Path::new(r"C:\Windows\System32\curl.exe");
+    let output = matrix_client(
+        curl_exe,
+        &["-s", "-S", "-m", "5", &url],
+        &system,
+        &folder,
+        &log,
+    );
+    rows.push(("curl.exe (Windows)".to_owned(), output));
+
+    println!("| Client | Result |");
+    println!("|---|---|");
+    let mut problems = Vec::new();
+    for (client, output) in &rows {
+        let works = output.contains("hello from ipv4");
+        let result = if works {
+            "works".to_owned()
+        } else {
+            format!("fails: {output}")
+        };
+        println!("| {client} | {result} |");
+        if client.starts_with("Node") && client.ends_with("with the preload") && !works {
+            problems.push(format!("{client}: {output}"));
+        }
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
 /// Opens a WebSocket like a browser on the page would, and returns the first answer.
 fn websocket_handshake(port: Port, host: &str, path: &str) -> String {
     let mut socket = TcpStream::connect(("127.0.0.1", port.0)).unwrap();

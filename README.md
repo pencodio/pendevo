@@ -29,6 +29,30 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+## Calls between projects (`*.localhost`)
+
+Browsers resolve `<name>.localhost` on their own. Server-side code (PHP, Node, Bun, Composer, curl) asks
+Windows instead, so PenDevo loads a small DNS preload into every Node process of a project (Node tab →
+"Resolve *.localhost to 127.0.0.1 inside this project"). When a call still fails, the Logs tab shows a
+Hint, and ··· → **Copy internal URL** gives `http://127.0.0.1:<port>`, which always works.
+
+Checked by the test `server_side_localhost_matrix` (`cargo test -p pendevo-core --test real_services
+server_side_localhost_matrix -- --ignored --nocapture`): a server listens on 127.0.0.1 only and each
+client requests `http://shop-api.localhost:<port>/`.
+
+| Client | Windows 11 (10.0.26300) | Windows 10 |
+| --- | --- | --- |
+| Node 24 `fetch`, `http.get`, axios, with the preload | works | not checked yet |
+| Node 24 `fetch`, `http.get`, axios, without the preload | works | not checked yet |
+| Bun 1.4 `fetch` and `http.get` (no preload; `--preload` and `BUN_OPTIONS` accepted) | works | not checked yet |
+| PHP 7.4 to 8.6 curl (Guzzle, Laravel HTTP client, Composer) | works | not checked yet |
+| PHP 7.4 to 8.6 `file_get_contents('http://…')` | works | not checked yet |
+| `curl.exe` from Windows | works | not checked yet |
+
+On this Windows 11 build the Windows resolver itself answers `shop-api.localhost` with `::1` and
+`127.0.0.1`, so every client works even without the preload. Older Windows builds may not; there
+the preload covers Node, and the Hint and Copy internal URL cover the rest.
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):
