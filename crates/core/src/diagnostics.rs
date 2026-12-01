@@ -11,6 +11,8 @@ use crate::project::Runtime;
 const ERROR_LINES: usize = 50;
 /// How much of the end of PenDevo's log is read for them.
 const LOG_BYTES: u64 = 512 * 1024;
+/// How much of the end of a log file [`tail_lines`] reads.
+const TAIL_BYTES: u64 = 64 * 1024;
 
 /// What the report needs besides the snapshot.
 #[derive(Debug, Clone)]
@@ -236,6 +238,73 @@ fn state_text(state: &ProcessState) -> String {
     }
 }
 
+/// Builds the report a toast's Copy button puts on the clipboard: the message, when it
+/// happened, the end of the related log and the full diagnostics report.
+///
+/// * `message` - the toast's message.
+/// * `when` - when it happened, as the UI shows it.
+/// * `log` - the related log file and its last lines, when there is one.
+/// * `diagnostics` - the report of [`report`].
+///
+/// Returns the text to paste into a bug report.
+pub fn notice_report(
+    message: &str,
+    when: &str,
+    log: Option<(&Path, &[String])>,
+    diagnostics: &str,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("PenDevo message".to_owned());
+    lines.push(format!("  {message}"));
+    lines.push(format!("  At: {when}"));
+    if let Some((path, tail)) = log {
+        lines.push(String::new());
+        lines.push(format!("Last {} lines of {}", tail.len(), path.display()));
+        if tail.is_empty() {
+            lines.push("  (empty)".to_owned());
+        }
+        for line in tail {
+            lines.push(format!("  {line}"));
+        }
+    }
+    lines.push(String::new());
+    lines.push(diagnostics.to_owned());
+    lines.join("\n")
+}
+
+/// Reads the last lines of a log file.
+///
+/// * `path` - the log file.
+/// * `count` - how many lines at most.
+///
+/// Returns the lines, oldest first; none when the file cannot be read.
+pub fn tail_lines(path: &Path, count: usize) -> Vec<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return Vec::new();
+    };
+    let length = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let start = length.saturating_sub(TAIL_BYTES);
+    if file.seek(SeekFrom::Start(start)).is_err() {
+        return Vec::new();
+    }
+    let mut bytes = Vec::new();
+    if file.read_to_end(&mut bytes).is_err() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let mut all: Vec<String> = text
+        .lines()
+        .map(|line| line.trim_end().to_owned())
+        .collect();
+    // Reading from the middle of the file can cut the first line.
+    if start > 0 && !all.is_empty() {
+        all.remove(0);
+    }
+    let skip = all.len().saturating_sub(count);
+    all.split_off(skip)
+}
+
 /// Reads the last error lines of PenDevo's log: lines that mention an error or a panic.
 ///
 /// * `path` - the log file.
@@ -270,6 +339,37 @@ pub fn log_errors(path: &Path) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_notice_report_holds_the_message_the_log_end_and_the_diagnostics() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-notice-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let log = folder.join("app.log");
+        let text: String = (1..=60)
+            .map(|number| format!("line {number}\r\n"))
+            .collect();
+        std::fs::write(&log, text).unwrap();
+
+        let tail = tail_lines(&log, 40);
+        assert_eq!(tail.len(), 40);
+        assert_eq!(tail.first().map(String::as_str), Some("line 21"));
+        assert_eq!(tail.last().map(String::as_str), Some("line 60"));
+        assert!(tail_lines(&folder.join("missing.log"), 40).is_empty());
+
+        let report = notice_report(
+            "vite exited during start",
+            "20:53 (2 minutes ago)",
+            Some((log.as_path(), tail.as_slice())),
+            "PenDevo 0.1.0 (release build)",
+        );
+        assert!(report.starts_with("PenDevo message\n  vite exited during start\n  At: 20:53"));
+        assert!(report.contains(&format!("Last 40 lines of {}", log.display())));
+        assert!(report.contains("  line 60\n"));
+        assert!(report.ends_with("PenDevo 0.1.0 (release build)"));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn the_report_lists_folders_and_leaves_out_secrets() {

@@ -931,6 +931,18 @@ pub enum Command {
         /// The display scaling the window sees, in percent.
         scaling_percent: Option<u32>,
     },
+    /// Build a report for one toast (its message, the end of the related log and the
+    /// diagnostics) and hand it to the UI through [`Snapshot::clipboard`].
+    CopyNotice {
+        /// The toast's message as shown.
+        text: String,
+        /// When it happened, as the UI shows it.
+        when: String,
+        /// The service or process it is about; its log goes into the report.
+        action: Option<NoticeAction>,
+        /// The display scaling the window sees, in percent.
+        scaling_percent: Option<u32>,
+    },
     /// The window got focus: re-check folders and terminal processes now.
     WindowFocused,
     /// The PC is going to sleep or woke up.

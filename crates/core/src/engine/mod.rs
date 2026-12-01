@@ -684,6 +684,12 @@ impl Core {
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
+            Command::CopyNotice {
+                text,
+                when,
+                action,
+                scaling_percent,
+            } => self.copy_notice(&text, &when, action.as_ref(), scaling_percent),
         }
     }
 

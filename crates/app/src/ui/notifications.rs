@@ -4,14 +4,16 @@
 //! snapshot is shown once, in the lower right corner above the page. Info, success and
 //! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
 //! arrives while the window is not in front, its taskbar button flashes. A crash toast has
-//! View log and Restart buttons; Restart also closes it.
+//! View log and Restart buttons; Restart also closes it. Warning and error toasts have a Copy
+//! button that puts the message, the end of the related log and the diagnostics on the
+//! clipboard, for a bug report.
 
 use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{Command, CoreHandle, Notice, NoticeAction, NoticeLevel, Snapshot};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::service_log::ServiceLog;
-use crate::ui::format::{ago, now_ms};
+use crate::ui::format::{ago, clock, now_ms};
 use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 
@@ -46,14 +48,22 @@ enum ToastClick {
     Close,
     ViewLog,
     Restart,
+    Copy,
 }
 
-/// A View log or Restart click, for [`act`].
+/// A button click on a toast, for [`act`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ToastAction {
-    /// Restart (or Stop on a left-over toast) when true, View log when false.
-    restart: bool,
-    action: NoticeAction,
+pub enum ToastAction {
+    ViewLog(NoticeAction),
+    /// Restart, or Stop on a left-over toast.
+    Restart(NoticeAction),
+    /// Copy the report of the toast.
+    Copy {
+        text: String,
+        when: String,
+        action: Option<NoticeAction>,
+        scaling_percent: Option<u32>,
+    },
 }
 
 /// Returns how long a toast of a level stays, or `None` when it stays until dismissed.
@@ -141,6 +151,8 @@ pub fn show(
     let mut dismissed: Option<u64> = None;
     let mut clicked: Option<ToastAction> = None;
     let mut hovered: Vec<u64> = Vec::new();
+    let native = context.input(|input| input.viewport().native_pixels_per_point);
+    let scaling_percent = native.map(|scale| (scale * 100.0).round() as u32);
     // The newest toast is lowest; older ones stack above it.
     for toast in state.open[start..].iter().rev() {
         let id = toast.notice.id;
@@ -153,14 +165,22 @@ pub fn show(
                 if click == ToastClick::Close || click == ToastClick::Restart {
                     dismissed = Some(id);
                 }
-                if (click == ToastClick::ViewLog || click == ToastClick::Restart)
-                    && let Some(action) = &toast.notice.action
-                {
-                    clicked = Some(ToastAction {
-                        restart: click == ToastClick::Restart,
-                        action: action.clone(),
-                    });
-                }
+                let action = toast.notice.action.clone();
+                clicked = match (click, action) {
+                    (ToastClick::ViewLog, Some(action)) => Some(ToastAction::ViewLog(action)),
+                    (ToastClick::Restart, Some(action)) => Some(ToastAction::Restart(action)),
+                    (ToastClick::Copy, action) => Some(ToastAction::Copy {
+                        text: shown_text(&toast.notice),
+                        when: format!(
+                            "{} ({})",
+                            clock(toast.notice.at_ms),
+                            ago(toast.notice.at_ms, now_ms())
+                        ),
+                        action,
+                        scaling_percent,
+                    }),
+                    _ => clicked.take(),
+                };
             })
             .response;
         if response.contains_pointer() {
@@ -188,35 +208,56 @@ pub fn show(
     clicked
 }
 
-/// Carries out a View log or Restart click on a crash toast.
+/// Carries out a View log, Restart or Copy click on a toast.
 ///
 /// * `clicked` - the click [`show`] returned.
 /// * `state` - the UI state, for the page or dialog View log opens.
-/// * `core` - where Restart is sent.
+/// * `core` - where Restart and Copy are sent.
 pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
-    if clicked.restart {
-        let command = match clicked.action {
-            NoticeAction::Instance(name) => Command::RestartInstance(name),
-            NoticeAction::Process { project, process } => {
-                Command::RestartProcess { project, process }
-            }
-            NoticeAction::Proxy => Command::StartProxy,
-            NoticeAction::Mailpit => Command::RestartMailpit,
-            NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
-        };
-        core.send(command);
-        return;
-    }
-    match clicked.action {
-        NoticeAction::Instance(name) => {
-            state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name)));
+    match clicked {
+        ToastAction::Copy {
+            text,
+            when,
+            action,
+            scaling_percent,
+        } => core.send(Command::CopyNotice {
+            text,
+            when,
+            action,
+            scaling_percent,
+        }),
+        ToastAction::Restart(action) => {
+            let command = match action {
+                NoticeAction::Instance(name) => Command::RestartInstance(name),
+                NoticeAction::Process { project, process } => {
+                    Command::RestartProcess { project, process }
+                }
+                NoticeAction::Proxy => Command::StartProxy,
+                NoticeAction::Mailpit => Command::RestartMailpit,
+                NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
+            };
+            core.send(command);
         }
-        NoticeAction::Process { project, process } => state.view_log(&project, &process),
-        NoticeAction::Proxy => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy)),
-        NoticeAction::Mailpit => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Mailpit)),
-        // This toast has no View log button.
-        NoticeAction::StopLeftover(_) => {}
+        ToastAction::ViewLog(action) => match action {
+            NoticeAction::Instance(name) => {
+                state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name)));
+            }
+            NoticeAction::Process { project, process } => state.view_log(&project, &process),
+            NoticeAction::Proxy => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy)),
+            NoticeAction::Mailpit => {
+                state.dialog = Some(Dialog::ServiceLog(ServiceLog::Mailpit));
+            }
+            // This toast has no View log button.
+            NoticeAction::StopLeftover(_) => {}
+        },
     }
+}
+
+/// Returns a toast's message as it is shown, with `{ago}` filled in.
+///
+/// * `notice` - the toast's notice.
+fn shown_text(notice: &Notice) -> String {
+    notice.text.replace("{ago}", &ago(notice.at_ms, now_ms()))
 }
 
 /// Draws one toast: a dot in the level's colour, the text and a close button, and for a
@@ -234,7 +275,8 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
         NoticeLevel::Warning => (theme.warn, theme.surface),
         NoticeLevel::Error => (theme.error_dot, theme.error_row),
     };
-    let text = notice.text.replace("{ago}", &ago(notice.at_ms, now_ms()));
+    let text = shown_text(notice);
+    let copyable = matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error);
     let mut click = ToastClick::Nothing;
     pen::popup_frame(Margin::symmetric(14, 11))
         .fill(fill)
@@ -245,7 +287,8 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                 let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 18.0), Sense::hover());
                 pen::paint_dot(ui.painter(), dot_rect.center(), 8.0, dot, DotStyle::Filled);
                 let close_width = 18.0;
-                let text_width = ui.available_width() - close_width - 10.0;
+                let copy_width = if copyable { 18.0 + 6.0 } else { 0.0 };
+                let text_width = ui.available_width() - close_width - copy_width - 10.0;
                 let text_size = Vec2::new(text_width, 0.0);
                 let column = egui::Layout::top_down(egui::Align::Min);
                 ui.allocate_ui_with_layout(text_size, column, |ui| {
@@ -274,6 +317,24 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                         });
                     }
                 });
+                if copyable {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let copy = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new(egui_phosphor::regular::COPY)
+                                .font(theme.body(13.0))
+                                .color(theme.muted),
+                        )
+                        .frame(false)
+                        .min_size(Vec2::new(18.0, 18.0)),
+                    );
+                    if copy
+                        .on_hover_text("Copy the message, its log and diagnostics for a bug report")
+                        .clicked()
+                    {
+                        click = ToastClick::Copy;
+                    }
+                }
                 let close = ui.add(
                     egui::Button::new(
                         egui::RichText::new(egui_phosphor::regular::X)
