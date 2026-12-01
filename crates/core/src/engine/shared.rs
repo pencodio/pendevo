@@ -2,7 +2,7 @@
 //! everything when the app closes (spec: "Shutdown order").
 
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::{Core, Event, now_ms, service_result};
 use crate::api::{NoticeLevel, ProcessState, SharedService};
@@ -78,6 +78,11 @@ pub(super) struct MailpitEntry {
     built_for: Option<String>,
     busy: bool,
     started_ms: Option<u64>,
+    /// The number of messages, read from Mailpit's API while it runs.
+    count: Option<u64>,
+    /// A count request is on its way.
+    counting: bool,
+    last_count: Option<Instant>,
 }
 
 impl MailpitEntry {
@@ -88,6 +93,9 @@ impl MailpitEntry {
             built_for: None,
             busy: false,
             started_ms: None,
+            count: None,
+            counting: false,
+            last_count: None,
         }
     }
 
@@ -470,6 +478,44 @@ impl Core {
         }
     }
 
+    /// Asks Mailpit how many messages it holds, at most every [`MAIL_COUNT_EVERY`], on a
+    /// worker thread. The answer arrives as [`Event::MailpitCount`].
+    pub(super) fn count_mail(&mut self) {
+        let running = match &self.mailpit.service {
+            Some(service) => process_state(&service.status().state).is_up(),
+            None => false,
+        };
+        if !running {
+            self.mailpit.count = None;
+            return;
+        }
+        let due = match self.mailpit.last_count {
+            Some(at) => at.elapsed() >= MAIL_COUNT_EVERY,
+            None => true,
+        };
+        if !due || self.mailpit.counting {
+            return;
+        }
+        self.mailpit.counting = true;
+        self.mailpit.last_count = Some(Instant::now());
+        let port = self.settings.ports.mailpit_ui.0;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let count = read_message_total(port);
+            let _ = events.send(Event::MailpitCount { count });
+        });
+    }
+
+    /// Keeps the message count that a worker read.
+    ///
+    /// * `count` - the count, or `None` when Mailpit did not answer.
+    pub(super) fn on_mailpit_count(&mut self, count: Option<u64>) {
+        self.mailpit.counting = false;
+        if count.is_some() {
+            self.mailpit.count = count;
+        }
+    }
+
     /// Builds Mailpit's view.
     pub(super) fn mailpit_view(&mut self) -> SharedService {
         let (state, pid) = match &self.mailpit.service {
@@ -479,6 +525,7 @@ impl Core {
             }
             None => (ProcessState::Stopped, None),
         };
+        let up = state.is_up();
         let log = self.paths.mailpit_logs().join("mailpit.log");
         let logs = vec![self.log_file(&log, "mailpit.log")];
         SharedService {
@@ -492,7 +539,7 @@ impl Core {
             port: Some(self.settings.ports.mailpit_smtp),
             ui_port: Some(self.settings.ports.mailpit_ui),
             version: self.mailpit_version(),
-            count: None,
+            count: if up { self.mailpit.count } else { None },
             last_reload_ms: None,
             start_on_open: self.settings.mailpit_start_on_open,
             logs,
@@ -578,5 +625,53 @@ impl Core {
             entry.cancel_start();
         }
         self.shutdown_plan().run(&|_| {});
+    }
+}
+
+/// How often the Mailpit message count is read.
+const MAIL_COUNT_EVERY: Duration = Duration::from_secs(5);
+
+/// Reads the message total from Mailpit's API on 127.0.0.1 (plain HTTP, no proxy).
+///
+/// * `port` - Mailpit's web UI port.
+///
+/// Returns the total, or `None` when Mailpit did not answer.
+fn read_message_total(port: u16) -> Option<u64> {
+    use std::io::{Read, Write};
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+    let mut stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+    let request = format!(
+        "GET /api/v1/messages?limit=1 HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nAccept: application/json\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).ok()?;
+    let mut response = Vec::new();
+    stream.read_to_end(&mut response).ok()?;
+    parse_message_total(&String::from_utf8_lossy(&response))
+}
+
+/// Reads `total` from the JSON body of an HTTP response.
+///
+/// * `response` - the whole response, headers first.
+fn parse_message_total(response: &str) -> Option<u64> {
+    let (head, body) = response.split_once("\r\n\r\n")?;
+    if !head.starts_with("HTTP/1.") || !head.lines().next()?.contains(" 200") {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value["total"].as_u64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_mailpit_total_is_read_from_a_200_answer() {
+        let ok =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"total\":12,\"unread\":3}";
+        assert_eq!(parse_message_total(ok), Some(12));
+        let error = "HTTP/1.1 404 Not Found\r\n\r\n{\"total\":1}";
+        assert_eq!(parse_message_total(error), None);
     }
 }

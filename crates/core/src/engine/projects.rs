@@ -26,7 +26,7 @@ use crate::runtime::project::{
     PlannedInstall, ProjectRunner, StartOutcome, StartStep, safe_file_name,
 };
 use crate::settings::WebServerKind;
-use crate::templates::detect::{PackageManager, detect, suggest_command};
+use crate::templates::detect::{PackageManager, detect, framework_name, suggest_command};
 
 /// Why a start failed, for the project's error line.
 #[derive(Debug)]
@@ -70,6 +70,8 @@ pub(super) struct ProjectEntry {
     pub terminal_process: Option<TerminalProcess>,
     /// A process from the project's terminal that listens on another port.
     pub wrong_port: Option<Port>,
+    /// The framework read from `package.json` ("Next.js"), for Node and Bun projects.
+    framework: Option<String>,
 }
 
 impl ProjectEntry {
@@ -95,6 +97,7 @@ impl ProjectEntry {
             terminal_pids: Vec::new(),
             terminal_process: None,
             wrong_port: None,
+            framework: None,
         }
     }
 
@@ -146,13 +149,14 @@ impl ProjectEntry {
             scripts,
             engines_node,
         };
+        self.framework = framework_name(&detected.dependencies).map(str::to_owned);
         self.suggestion = None;
         if let Runtime::Js(js) = &self.project.runtime
             && self.project.commands.processes.is_empty()
             && let Some(found) = suggest_command(&detected, js.engine == JsEngine::Bun)
         {
             self.suggestion = Some(SuggestionView {
-                framework: None,
+                framework: self.framework.clone(),
                 display_command: found.command.replace("{port}", &js.app_port.to_string()),
                 command: found.command,
             });
@@ -814,6 +818,11 @@ impl Core {
             previous_label = definition.label.clone();
         }
         self.add_hints(index, &mut processes);
+        for process in processes.iter_mut() {
+            if let Some(pid) = process.pid {
+                process.ram_bytes = self.memory.tree_bytes(pid);
+            }
+        }
         let entry = &self.projects[index];
         ProjectView {
             project: entry.project.clone(),
@@ -833,7 +842,10 @@ impl Core {
             last_started_ms: entry.last_started_ms,
             busy: entry.phase != Phase::Idle,
             log_folder,
-            framework: None,
+            framework: match &entry.project.runtime {
+                Runtime::Js(_) => entry.framework.clone(),
+                Runtime::Php(_) => None,
+            },
             folder_info: entry.folder.clone(),
             newer_installed,
             has_htaccess: entry.has_htaccess,

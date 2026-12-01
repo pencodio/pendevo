@@ -9,6 +9,7 @@ mod components;
 mod databases;
 mod folder_watch;
 mod instances;
+mod memory;
 mod open;
 mod project_edits;
 mod projects;
@@ -114,6 +115,10 @@ enum Event {
         result: Result<(), String>,
         /// A reload after a project change: only a failure is shown.
         quiet: bool,
+    },
+    /// Mailpit's message count was read.
+    MailpitCount {
+        count: Option<u64>,
     },
     /// The Xdebug download for a project's switch ended.
     XdebugDownloaded {
@@ -262,6 +267,8 @@ struct Core {
     clock: Arc<SleepAwareClock>,
     /// When the PC last woke up, milliseconds since 1970, for the lost-connection hint.
     resumed_ms: Option<u64>,
+    /// Memory of the running process trees.
+    memory: memory::MemoryCache,
     events: Sender<Event>,
     events_in: Receiver<Event>,
     downloader: Downloader,
@@ -359,6 +366,7 @@ impl Core {
             repaint,
             clock,
             resumed_ms: None,
+            memory: memory::MemoryCache::default(),
             events,
             events_in,
             downloader: Downloader::new(),
@@ -429,6 +437,7 @@ impl Core {
                 self.dirty = true;
             }
             self.forget_old_tasks();
+            self.count_mail();
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
                 self.last_terminal_scan = Instant::now();
@@ -594,6 +603,7 @@ impl Core {
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::UpdateChecked { result } => self.on_update_checked(result),
+            Event::MailpitCount { count } => self.on_mailpit_count(count),
             Event::XdebugDownloaded {
                 id,
                 project,

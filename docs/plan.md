@@ -372,6 +372,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 | 7.8c2 | Log hints in the Logs tab (node-gyp, `.localhost` resolve, MySQL connection lost after resume) | ✅ |
 | 7.8d | The app log `pendevo.log` | ✅ |
 | 7.8e | `egui_kittest` snapshots for each screen, size and build time, milestone summary | ✅ |
+| 7.8e2 | Fill the empty snapshot fields: framework, RAM of each process tree, Mailpit message count | ✅ |
 | 7.8f | Manual run of every MVP feature (with the user) | |
 
 **Notes so far**
@@ -403,6 +404,11 @@ Too large for one step, so it is built in the order below. Each step ends with f
   - Update `Paths::create_folders`, the code that builds these paths, the tests and fixtures. No migration code: nothing has shipped; move any existing local data by hand.
   - Also fix in the engine: `AddInstance` must call `validate_instance_name` (an empty name now reports "already exists").
 - Font change (after 7.7b3, from the new designs and `design/tokens.json`): Noto Sans Regular and SemiBold replace Nunito and Patrick Hand everywhere. Screen titles 24 SemiBold, dialog titles and the app name 20, section titles 17, service names 17, project names 14, instance titles 20, sidebar items 14 Regular, buttons 13 (small and tiny buttons 12). The `hand` font family is gone; `theme.bold` is SemiBold. All snapshot pictures were accepted again.
+- 7.8e2 notes:
+  - Framework: `detect::framework_name` reads the dependencies of `package.json` when the folder is read (Next.js, Nuxt, Astro, SvelteKit, Remix, Angular, NestJS, Vite, Hono, Elysia, Fastify, Koa, Express, in that order); the project page, the Server column and the suggestion bar show it for Node and Bun projects.
+  - RAM: the working set of each running process and everything below it (Toolhelp parent links, `K32GetProcessMemoryInfo`), read at most every 2 s, for the Services table.
+  - Mailpit: every 5 s while it runs, a worker asks `GET /api/v1/messages?limit=1` on 127.0.0.1 over plain HTTP (no proxy) and keeps `total`.
+  - `ProcessView::children` stays empty: no screen shows it.
 - 7.8d notes:
   - `applog::init` (called in `main.rs` right after the folders are resolved) sends `tracing` events to `<data>\logs\pendevo.log` through `tracing-subscriber`'s plain formatter (UTC time, level, message). `tracing-appender` from the Stack table is not used: it rotates by time, and PenDevo rotates by size; the file moves to `pendevo.1.log` at start when it is over 10 MB.
   - Logged: every service state change (name, from, to, PID; a crash as ERROR with its reason), every toast at its level, sleep and resume, and a panic (a hook before the abort). Copy diagnostics picks the ERROR and panic lines.
@@ -513,7 +519,7 @@ Too large for one step, so it is built in the order below. Each step ends with f
 
 **Not done yet**
 - The manual run (7.8f), including a real sleep of 10 minutes (spec: "Milestone test" under Sleep and resume).
-- Fields the snapshot still leaves empty: RAM and child processes of a process, the detected framework in the Server column of Node and Bun projects, and Mailpit's message count.
+- `ProcessView::children` stays empty (no screen shows it). RAM, framework and the Mailpit count are filled since 7.8e2.
 - Toasts have no action buttons (View log, Restart on a MySQL crash): `Notice` carries text only.
 - Saving a project restarts the whole project; the spec restarts only what changed.
 

@@ -171,6 +171,36 @@ pub fn suggest_command(detected: &Detected, bun: bool) -> Option<Suggestion> {
     })
 }
 
+/// Returns the framework a Node or Bun folder uses, for the Server column ("Next.js",
+/// "Hono"), from its dependencies. Meta-frameworks come before the tools they build on.
+///
+/// * `dependencies` - `dependencies` and `devDependencies` of `package.json`.
+///
+/// Returns `None` when none is known.
+pub fn framework_name(dependencies: &BTreeSet<String>) -> Option<&'static str> {
+    const KNOWN: [(&str, &str); 13] = [
+        ("next", "Next.js"),
+        ("nuxt", "Nuxt"),
+        ("astro", "Astro"),
+        ("@sveltejs/kit", "SvelteKit"),
+        ("@remix-run/dev", "Remix"),
+        ("@angular/cli", "Angular"),
+        ("@nestjs/core", "NestJS"),
+        ("vite", "Vite"),
+        ("hono", "Hono"),
+        ("elysia", "Elysia"),
+        ("fastify", "Fastify"),
+        ("koa", "Koa"),
+        ("express", "Express"),
+    ];
+    for (package, name) in KNOWN {
+        if dependencies.contains(package) {
+            return Some(name);
+        }
+    }
+    None
+}
+
 /// Reads `package.json`, or `None` when it is missing or not valid JSON.
 fn read_package_json(folder: &Path) -> Option<Value> {
     let text = std::fs::read_to_string(folder.join("package.json")).ok()?;
@@ -231,6 +261,17 @@ mod tests {
         assert_eq!(detected.web_root, "public");
         assert!(detected.has_package_json);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_framework_name_prefers_the_meta_framework() {
+        let names = |list: &[&str]| -> BTreeSet<String> {
+            list.iter().map(|name| (*name).to_owned()).collect()
+        };
+        assert_eq!(framework_name(&names(&["vite", "nuxt"])), Some("Nuxt"));
+        assert_eq!(framework_name(&names(&["vite", "vue"])), Some("Vite"));
+        assert_eq!(framework_name(&names(&["hono"])), Some("Hono"));
+        assert_eq!(framework_name(&names(&["lodash"])), None);
     }
 
     #[test]
