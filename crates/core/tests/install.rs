@@ -411,3 +411,75 @@ fn the_official_version_lists_can_be_read() {
         );
     }
 }
+
+/// Release checklist: every built-in release still downloads from its official source and
+/// matches the SHA-256 and size in the catalog. Where the source publishes a SHA-256 (PHP
+/// releases.json, Node SHASUMS256.txt, Composer .sha256sum, GitHub asset digests), the catalog
+/// value is also compared with the published one. Downloads about 1 GB.
+#[test]
+#[ignore = "downloads about 1 GB; run with --ignored"]
+fn every_built_in_release_downloads_and_matches_its_checksum() {
+    let folder = temp_dir("catalog");
+    let catalog = Catalog::built_in().unwrap();
+    let downloader = Downloader::new();
+    let cancel = AtomicBool::new(false);
+    let mut problems: Vec<String> = Vec::new();
+
+    let published = pendevo_core::catalog::refresh::refresh(&downloader, 1_796_083_200);
+    for release in catalog.all() {
+        let name = format!("{} {}", release.kind, release.version);
+        let source = published
+            .releases
+            .iter()
+            .find(|found| found.kind == release.kind && found.version == release.version);
+        match (
+            source.and_then(|found| found.sha256.as_ref()),
+            &release.sha256,
+        ) {
+            (Some(official), Some(ours)) if official != ours => {
+                problems.push(format!(
+                    "{name}: catalog SHA-256 {ours}, published {official}"
+                ));
+            }
+            (Some(_), Some(_)) => println!("{name}: SHA-256 matches the published one"),
+            _ => println!("{name}: no published SHA-256 found to compare"),
+        }
+    }
+
+    for release in catalog.all() {
+        let name = format!("{} {}", release.kind, release.version);
+        let file = folder.join(format!(
+            "{}-{}.download",
+            release.kind.folder_name(),
+            release.version
+        ));
+        let downloaded = downloader.download(&release.urls, &file, &mut |_, _| {}, &cancel);
+        if let Err(error) = downloaded {
+            problems.push(format!("{name}: {error}"));
+            continue;
+        }
+        let actual = sha256_file(&file).unwrap();
+        match &release.sha256 {
+            Some(expected) if *expected != actual => {
+                problems.push(format!(
+                    "{name}: downloaded SHA-256 {actual}, catalog {expected}"
+                ));
+            }
+            Some(_) => {}
+            None => problems.push(format!("{name}: the catalog has no SHA-256")),
+        }
+        let size = std::fs::metadata(&file).unwrap().len();
+        if let Some(expected) = release.size
+            && expected != size
+        {
+            problems.push(format!(
+                "{name}: downloaded {size} bytes, catalog {expected}"
+            ));
+        }
+        println!("{name}: downloaded {size} bytes, checked");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}

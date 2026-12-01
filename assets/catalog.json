@@ -11,7 +11,7 @@
         "https://windows.php.net/downloads/releases/archives/php-7.4.33-nts-Win32-vc15-x64.zip"
       ],
       "sha256": "14ae3250d4447c8ccfc4c45a70d90adfbcd61e728d85f0be56a7ddf8f9c8aace",
-      "size": 26130514,
+      "size": 26132214,
       "archive": "zip",
       "lts": false,
       "end_of_life": true
@@ -25,7 +25,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.0.30-nts-Win32-vs16-x64.zip"
       ],
       "sha256": "dfb70498ffa2c617f2f655a155564697e3c9cca41709938fd1a5997d1d5b0785",
-      "size": 26770145,
+      "size": 26766957,
       "archive": "zip",
       "lts": false,
       "end_of_life": true
@@ -39,7 +39,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.1.34-nts-Win32-vs16-x64.zip"
       ],
       "sha256": "9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc",
-      "size": 30817649,
+      "size": 30822368,
       "archive": "zip",
       "lts": false,
       "end_of_life": true
@@ -53,7 +53,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip"
       ],
       "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
-      "size": 33785119,
+      "size": 33785611,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -67,7 +67,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.3.37-nts-Win32-vs16-x64.zip"
       ],
       "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6",
-      "size": 34183578,
+      "size": 34185054,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -81,7 +81,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.4.28-nts-Win32-vs17-x64.zip"
       ],
       "sha256": "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed",
-      "size": 35378954,
+      "size": 35384096,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -95,7 +95,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.5.13-nts-Win32-vs17-x64.zip"
       ],
       "sha256": "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97",
-      "size": 36396073,
+      "size": 36399949,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -109,7 +109,7 @@
         "https://windows.php.net/downloads/releases/archives/php-8.6.0-nts-Win32-vs18-x64.zip"
       ],
       "sha256": "d4783fffe1f4ab072600daff1622a7a2df936957a787a338c59e3dbd4d846d98",
-      "size": 39657144,
+      "size": 39660643,
       "archive": "zip",
       "lts": false,
       "end_of_life": false

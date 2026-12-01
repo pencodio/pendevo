@@ -626,7 +626,7 @@ another machine, a reboot or an outside service are done by the user; the plan m
 |---|---|---|
 | 9.1 | `cargo fmt --check`, clippy `-D warnings` and every test pass; `panic = "abort"` in the release profile | ✅ |
 | 9.2 | Version info in `pendevo.exe` (company, product, version); the binary is not packed; static C runtime checked (no `vcruntime*.dll` import). `crates/app/build.rs` (winresource) writes the version info; `scripts/check-release.ps1` checks all three on a release build | ✅ |
-| 9.3 | Catalog check: every fixed version downloads, SHA-256 verified where the source publishes it | |
+| 9.3 | Catalog check: every fixed version downloads, SHA-256 verified where the source publishes it. Ignored test `every_built_in_release_downloads_and_matches_its_checksum` (about 1 GB): all 22 releases download and match the catalog SHA-256; PHP, Redis, Mailpit, Bun, Composer and Adminer also match the published SHA-256 (Apache, Nginx, MySQL publish none; Node and the CA bundle are not in the current lists). The PHP sizes in the catalog were rounded from releases.json and are now exact | ✅ |
 | 9.4 | `PHP_FCGI_CHILDREN` on the bundled PHP builds; multi-process fallback if it has no effect, tested with 4 parallel requests | |
 | 9.5 | Server-side `*.localhost` matrix (Node fetch, http.get, axios with and without the preload; Bun; PHP curl and `file_get_contents`; `curl.exe`) on this machine; results in the README; Hint and Copy internal URL cover what fails | |
 | 9.6 | README: install, "Unknown publisher / SmartScreen", SHA-256 of release files, `OFL.txt` shipped | |
