@@ -90,6 +90,10 @@ fn main() -> eframe::Result {
         // the next start.
         persist_window: true,
         persistence_path: Some(paths.data().join("window.ron")),
+        // OpenGL, not wgpu: on Windows a wgpu surface can stop showing new frames after a
+        // fast window resize while the app keeps drawing (gfx-rs/wgpu#10781), which looks
+        // like a hung window.
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     let result = eframe::run_native(

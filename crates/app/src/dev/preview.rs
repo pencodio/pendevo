@@ -69,6 +69,8 @@ pub fn run(arguments: PreviewArgs) -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport,
         persist_window: false,
+        // The same renderer as the app (see main.rs).
+        renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
     eframe::run_native(
