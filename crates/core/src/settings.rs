@@ -177,6 +177,9 @@ pub struct ProxySettings {
     /// The proxy's own Nginx version; `None` means the newest installed stable one.
     pub nginx: Option<String>,
     pub start_on_open: bool,
+    /// The domain suffix of projects without its dot: `localhost` (the default) or one served
+    /// by PenDevo's DNS server, such as `test` (milestone 10).
+    pub domain_suffix: String,
 }
 
 impl Default for ProxySettings {
@@ -185,6 +188,7 @@ impl Default for ProxySettings {
             port: Port(80),
             nginx: None,
             start_on_open: true,
+            domain_suffix: crate::domains::DEFAULT_SUFFIX.to_owned(),
         }
     }
 }
@@ -293,10 +297,13 @@ impl Settings {
     /// Returns the settings.
     pub fn load(data_dir: &Path) -> Result<Settings, SettingsError> {
         let path = data_dir.join(SETTINGS_FILE);
-        match read_json(&path)? {
-            Some(settings) => Ok(settings),
-            None => Ok(Settings::default()),
+        let mut settings: Settings = read_json(&path)?.unwrap_or_default();
+        // A suffix edited by hand into something unsafe falls back to .localhost.
+        match crate::domains::normalize_suffix(&settings.proxy.domain_suffix) {
+            Ok(suffix) => settings.proxy.domain_suffix = suffix,
+            Err(_) => settings.proxy.domain_suffix = crate::domains::DEFAULT_SUFFIX.to_owned(),
         }
+        Ok(settings)
     }
 
     /// Saves the settings to `<data>\settings.json`.

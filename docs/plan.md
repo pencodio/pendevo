@@ -656,7 +656,7 @@ Decisions (owner, 2026-12-01):
 
 | Step | What | Status |
 |---|---|---|
-| 10.1 | Settings: domain suffix with validation; renaming project domains and aliases; the proxy answers both `<name>.<suffix>` and `<name>.localhost` | |
+| 10.1 | Settings: domain suffix with validation; renaming project domains and aliases; the proxy answers both `<name>.<suffix>` and `<name>.localhost` | ✅ `domains.rs` (normalize, refuse HSTS-preloaded, real and special TLDs); `proxy.domain_suffix`; changing it moves every project's domain and aliases, Adminer follows; each route also answers the `.localhost` twin. The confirmation list is drawn in 10.5 |
 | 10.2 | DNS server in the core on 127.0.0.1:53 (UDP and TCP): A → 127.0.0.1 for the suffix, nothing else; unit tests with DNS packets | |
 | 10.3 | NRPT rule: read its state from the registry; Set up and Remove through an elevated `reg.exe` | |
 | 10.4 | The Node DNS preload and the log Hints know the suffix | |

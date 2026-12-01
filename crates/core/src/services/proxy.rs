@@ -109,6 +109,7 @@ pub fn site_conf(
 ) -> Result<String, ConfigError> {
     let mut names = vec![project.domain.clone()];
     names.extend(project.aliases.iter().cloned());
+    let names = crate::domains::names_with_twins(&names);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", project.name.to_string());
     values.insert("port", port.to_string());
@@ -150,7 +151,8 @@ pub fn extra_route_conf(
     values.insert("project", route.name.clone());
     values.insert("port", port.to_string());
     values.insert("ipv6_listen", ipv6_listen(port, ipv6, ""));
-    values.insert("server_names", route.domain.clone());
+    let names = crate::domains::names_with_twins(std::slice::from_ref(&route.domain));
+    values.insert("server_names", names.join(" "));
     values.insert("backend_port", route.backend_port.to_string());
     values.insert("read_timeout", "600".to_owned());
     values.insert("html_dir", slashed(&folders.html()));
@@ -354,11 +356,20 @@ mod tests {
             Port(80),
             true,
             &projects,
-            &[adminer],
+            std::slice::from_ref(&adminer),
         )
         .unwrap();
         let route = std::fs::read_to_string(folders.site_file("adminer")).unwrap();
         assert!(route.contains("server_name adminer.localhost;"), "{route}");
+        let on_test = ExtraRoute {
+            domain: "adminer.test".to_owned(),
+            ..adminer
+        };
+        let test_route = extra_route_conf(&folders, &on_test, Port(80), false).unwrap();
+        assert!(
+            test_route.contains("server_name adminer.test adminer.localhost;"),
+            "{test_route}"
+        );
         assert!(
             route.contains("proxy_pass http://127.0.0.1:49152;"),
             "{route}"

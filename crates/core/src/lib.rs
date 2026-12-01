@@ -9,6 +9,7 @@ pub mod applog;
 pub mod catalog;
 pub mod databases;
 pub mod diagnostics;
+pub mod domains;
 pub mod engine;
 pub mod leftovers;
 pub mod logs;

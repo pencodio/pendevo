@@ -10,8 +10,8 @@ use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
 use crate::databases::instance::Engine;
 use crate::databases::tools::{
-    ADMINER_DOMAIN, adminer_direct_url, adminer_proxy_url, adminer_query, find_heidisql,
-    heidisql_arguments, login_of,
+    adminer_direct_url, adminer_proxy_url, adminer_query, find_heidisql, heidisql_arguments,
+    login_of,
 };
 use crate::platform::windows::shell_open;
 use crate::ports::{Port, allocate, is_free};
@@ -76,7 +76,8 @@ impl Core {
         match self.adminer.port_if_up() {
             Some(port) => vec![ExtraRoute {
                 name: "adminer".to_owned(),
-                domain: ADMINER_DOMAIN.to_owned(),
+                // adminer.<suffix>; the route also answers adminer.localhost.
+                domain: format!("adminer.{}", self.settings.proxy.domain_suffix),
                 backend_port: port,
             }],
             None => Vec::new(),

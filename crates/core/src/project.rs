@@ -11,15 +11,13 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::ComponentKind;
+use crate::domains;
 use crate::paths::Paths;
 use crate::ports::{NoFreePort, Port, allocate};
 use crate::settings::{PortRanges, SettingsError, WebServerKind, read_json, write_json};
 
 /// Name of the project file inside `<data>\projects\<name>`.
 pub const PROJECT_FILE: &str = "project.json";
-
-/// The domain suffix (fixed in the MVP).
-pub const DOMAIN_SUFFIX: &str = ".localhost";
 
 /// Names that are taken by PenDevo's own folders and routes (`logs\proxy`,
 /// `adminer.localhost`) or that Windows does not allow as folder names.
@@ -130,18 +128,30 @@ impl fmt::Display for ProjectId {
     }
 }
 
-/// Checks a domain or alias: one or more labels of `a-z`, `0-9` and `-`, ending in
-/// `.localhost`.
+/// Checks a domain or alias: one or more labels of `a-z`, `0-9` and `-`, then a suffix that
+/// [`domains::normalize_suffix`] allows (`.localhost`, `.test` and the like).
 ///
 /// * `domain` - the domain to check.
 ///
 /// Returns a message for the user when the domain is not allowed.
 pub fn validate_domain(domain: &str) -> Result<(), String> {
-    let Some(host) = domain.strip_suffix(DOMAIN_SUFFIX) else {
-        return Err(format!("{domain} must end in {DOMAIN_SUFFIX}."));
+    let Some((host, suffix)) = domain.rsplit_once('.') else {
+        return Err(format!(
+            "{domain} needs a suffix, for example {domain}.{}.",
+            domains::DEFAULT_SUFFIX
+        ));
     };
     if host.is_empty() {
-        return Err("Add a name in front of .localhost.".to_owned());
+        return Err(format!("Add a name in front of .{suffix}."));
+    }
+    match domains::normalize_suffix(suffix) {
+        Ok(tidy) if tidy == suffix => {}
+        Ok(_) => {
+            return Err(format!(
+                "{domain}: use lowercase letters a-z, digits and '-' between the dots."
+            ));
+        }
+        Err(message) => return Err(format!("{domain}: {message}")),
     }
     for label in host.split('.') {
         let valid_characters = label.chars().all(|character| {
@@ -159,7 +169,7 @@ pub fn validate_domain(domain: &str) -> Result<(), String> {
         }
     }
     if host == "adminer" {
-        return Err("adminer.localhost is used by PenDevo's Adminer.".to_owned());
+        return Err(format!("{domain} is used by PenDevo's Adminer."));
     }
     Ok(())
 }
@@ -884,11 +894,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn domains_end_in_localhost() {
+    fn domains_end_in_an_allowed_suffix() {
         assert!(validate_domain("shop.localhost").is_ok());
         assert!(validate_domain("api.shop.localhost").is_ok());
+        assert!(validate_domain("shop.test").is_ok());
         for bad in [
-            "shop.test",
+            "shop.dev",
+            "shop.com",
+            "shop.Test",
+            "adminer.test",
             ".localhost",
             "Shop.localhost",
             "shop..localhost",

@@ -769,13 +769,26 @@ impl Core {
     ///
     /// * `settings` - the new settings.
     fn save_settings(&mut self, settings: Settings) {
+        let mut settings = settings;
+        match crate::domains::normalize_suffix(&settings.proxy.domain_suffix) {
+            Ok(suffix) => settings.proxy.domain_suffix = suffix,
+            Err(message) => {
+                self.notify(NoticeLevel::Error, message);
+                return;
+            }
+        }
         if let Err(error) = settings.save(self.paths.data()) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;
         }
         self.log_watcher
             .set_limit(u64::from(settings.max_log_size_mb) * 1024 * 1024);
+        let old_suffix = self.settings.proxy.domain_suffix.clone();
+        let new_suffix = settings.proxy.domain_suffix.clone();
         self.settings = settings;
+        if old_suffix != new_suffix {
+            self.move_domains(&old_suffix, &new_suffix);
+        }
     }
 
     /// Returns a log file for the snapshot, following the file from now on.

@@ -416,6 +416,44 @@ impl Core {
         None
     }
 
+    /// Moves every project's domain and aliases to a new suffix (`shop.localhost` →
+    /// `shop.test`) after the suffix changed in Settings, then rewrites the proxy routes. No
+    /// project restarts: only the proxy uses the names.
+    ///
+    /// * `old` - the previous suffix, without its dot.
+    /// * `new` - the new suffix, without its dot.
+    pub(super) fn move_domains(&mut self, old: &str, new: &str) {
+        let mut moved = 0;
+        let mut failures = Vec::new();
+        for index in 0..self.projects.len() {
+            let Some(changed) =
+                crate::domains::project_with_suffix(&self.projects[index].project, old, new)
+            else {
+                continue;
+            };
+            match project::save(self.paths.data(), &changed) {
+                Ok(()) => {
+                    self.projects[index].project = changed;
+                    moved += 1;
+                }
+                Err(error) => failures.push(error.to_string()),
+            }
+        }
+        for failure in failures {
+            self.notify(NoticeLevel::Error, failure);
+        }
+        if moved > 0 {
+            self.reload_proxy(true);
+        }
+        self.notify(
+            NoticeLevel::Success,
+            format!(
+                "Domain suffix is now .{new}; {moved} project(s) moved. The .{} names keep working through the proxy.",
+                crate::domains::DEFAULT_SUFFIX
+            ),
+        );
+    }
+
     /// Saves changed project settings. A running project restarts when something it runs
     /// changed; the proxy reloads when the route changed.
     ///
@@ -775,6 +813,52 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn a_new_suffix_moves_every_project_domain() {
+        let root = test_root("suffix");
+        let mut core = test_core(&root);
+        let folder = root.join("www").join("shop");
+        let php_request = RuntimeRequest::Php {
+            php: "8.4.15".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: None,
+        };
+        let mut create = request("shop", &folder, php_request);
+        create.aliases = vec!["www.shop.localhost".to_owned()];
+        core.create_project(create);
+        wait_for_creation(&mut core);
+
+        // An unsafe suffix is refused and nothing changes.
+        let mut settings = core.settings.clone();
+        settings.proxy.domain_suffix = "dev".to_owned();
+        core.save_settings(settings);
+        assert_eq!(core.settings.proxy.domain_suffix, "localhost");
+
+        let mut settings = core.settings.clone();
+        settings.proxy.domain_suffix = ".Test".to_owned();
+        core.save_settings(settings);
+        assert_eq!(core.settings.proxy.domain_suffix, "test");
+        let name = ProjectId::new("shop").unwrap();
+        let saved = project::load_all(core.paths.data())
+            .0
+            .into_iter()
+            .find(|project| project.name == name)
+            .unwrap();
+        assert_eq!(saved.domain, "shop.test");
+        assert_eq!(saved.aliases, vec!["www.shop.test".to_owned()]);
+        let reloaded = crate::settings::Settings::load(core.paths.data()).unwrap();
+        assert_eq!(reloaded.proxy.domain_suffix, "test");
+
+        // And back.
+        let mut settings = core.settings.clone();
+        settings.proxy.domain_suffix = "localhost".to_owned();
+        core.save_settings(settings);
+        let index = core.project_index(&name).unwrap();
+        assert_eq!(core.projects[index].project.domain, "shop.localhost");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
