@@ -7,6 +7,45 @@ each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe
 - Progress: [docs/plan.md](docs/plan.md)
 - Design screens: [design/INDEX.md](design/INDEX.md)
 
+## Install
+
+1. Download `pendevo-<version>-windows-x64.zip` and `pendevo-<version>-windows-x64.sha256.txt` from the
+   [Releases](https://github.com/pencodio/pendevo/releases) page.
+2. Check the SHA-256 (see below), then unzip into a folder you own, for example `D:\PenDevo\`.
+   Avoid `Program Files`: PenDevo keeps its data next to the exe.
+3. Run `pendevo.exe`. No installer, no admin rights, no Visual C++ Redistributable needed for
+   PenDevo itself. Apache, PHP, MySQL and Redis need the Microsoft Visual C++ Redistributable
+   (x64); PenDevo tells you when it is missing.
+
+Everything PenDevo creates stays in that folder: `data\` (components, config, logs, databases,
+settings) and `www\` (new projects). Copy the whole folder to move it to another machine. If the
+folder is not writable, PenDevo uses `%LOCALAPPDATA%\PenDevo\` instead and says so.
+
+The zip holds `pendevo.exe` and `OFL.txt`, the SIL Open Font License of the Noto Sans and Noto Sans
+Mono fonts built into the app.
+
+### "Windows protected your PC" (Unknown publisher)
+
+PenDevo is not code-signed yet, so Windows SmartScreen may show **"Windows protected your PC"** and
+"Unknown publisher" the first time you run it. This is normal for unsigned apps. Check the
+SHA-256 first, then choose **More info → Run anyway**. Windows remembers the choice for that file.
+
+PenDevo never edits other programs, never asks for admin rights and downloads components only when
+you press Install, over HTTPS from their official sites, checked against their SHA-256.
+
+### Checking the SHA-256
+
+The `.sha256.txt` file of each release (also in the release notes) lists the SHA-256 of
+`pendevo.exe` and of the zip. Compare them in PowerShell:
+
+```
+Get-FileHash .\pendevo-<version>-windows-x64.zip -Algorithm SHA256
+Get-FileHash .\pendevo.exe -Algorithm SHA256
+```
+
+The `Hash` shown must equal the value in the file (upper or lower case does not matter). If it does
+not, delete the download and get it again from the Releases page.
+
 ## Building
 
 Needs Windows 10/11 x64, Rust (the toolchain is pinned in `rust-toolchain.toml`) and Visual Studio
