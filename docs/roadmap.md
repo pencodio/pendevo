@@ -142,8 +142,10 @@ design screens) agreed with the owner before work starts; the notes below are on
 
 ### Milestone 19: Caddy and FrankenPHP
 - Caddy as a third web server choice next to Apache and Nginx (a generated Caddyfile per
-  project). Open: whether Caddy could also replace the Nginx Web proxy and serve local HTTPS
-  (milestone 12) with its own CA.
+  project), and the base of FrankenPHP.
+- The Web proxy stays on Nginx (owner, 2026-12-02): it is tested with websockets, hot reload
+  and the custom suffix, and local HTTPS (milestone 12) uses PenDevo's own CA with Nginx, so
+  PenDevo keeps control of the CA (DPAPI, asking before it is trusted, a clean removal).
 - FrankenPHP as a PHP runtime (PHP built into Caddy, worker mode for Laravel Octane and
   Symfony). Open: the state of its Windows builds and which PHP versions they carry.
 
