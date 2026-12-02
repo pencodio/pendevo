@@ -20,8 +20,8 @@ How work is done here:
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI | Scope only |
 | 16 | MongoDB as a database engine | Scope only |
-| 17 | Search engines: Meilisearch and Typesense | Scope only |
-| 18 | Memcached and RabbitMQ | Scope only |
+| 17 | Meilisearch as a search engine | Scope only |
+| 18 | RabbitMQ | Scope only |
 | 19 | Caddy as a web server, and FrankenPHP | Scope only |
 | 20 | CLI, done last: one `pendevo.exe` that is both the app and the command line | Scope only |
 
@@ -128,19 +128,17 @@ design screens) agreed with the owner before work starts; the notes below are on
 - Open: auth on or off by default, a GUI (Compass is a separate install), the connection
   string for templates.
 
-### Milestone 17: Meilisearch and Typesense
-- Search engines as instances: their own port, data folder and master key (a `Secret`, like
-  the Redis password), a connection box with the URL and key.
-- Meilisearch ships a Windows binary. Open: Typesense publishes no native Windows build, so it
-  needs another way (WSL, a community build) or is left out; decide before the plan.
-- Open: dashboards (Meilisearch has its own mini dashboard), dumps and snapshots as backups.
+### Milestone 17: Meilisearch
+- A search engine as an instance: its own port, data folder and master key (a `Secret`, like
+  the Redis password), a connection box with the URL and key. Meilisearch ships a Windows binary.
+- Open: its mini dashboard, dumps and snapshots as backups.
+- Typesense was left out by the owner on 2026-12-02 (no native Windows build).
 
-### Milestone 18: Memcached and RabbitMQ
-- Memcached: a cache instance like Redis (port, memory limit). Open: there is no official
-  Windows build; pick a maintained build with a published checksum or leave it out.
-- RabbitMQ: a queue instance with the management UI. Open: it needs an Erlang/OTP runtime
-  (a second component), the Windows zip layout, a graceful stop with `rabbitmqctl`, and its
-  ports (AMQP, management).
+### Milestone 18: RabbitMQ
+- A queue instance with the management UI. Open: it needs an Erlang/OTP runtime (a second
+  component), the Windows zip layout, a graceful stop with `rabbitmqctl`, and its ports (AMQP,
+  management).
+- Memcached was left out by the owner on 2026-12-02 (no official Windows build).
 
 ### Milestone 19: Caddy and FrankenPHP
 - Caddy as a third web server choice next to Apache and Nginx (a generated Caddyfile per
