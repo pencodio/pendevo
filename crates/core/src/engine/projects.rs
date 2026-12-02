@@ -449,7 +449,9 @@ impl Core {
         let entry = &mut self.projects[index];
         entry.runner = Some(Arc::clone(&runner));
         entry.phase = Phase::Starting;
-        entry.progress = Some("Starting".to_owned());
+        // The status word and the process chips already say it starts; only install steps get a
+        // progress line.
+        entry.progress = None;
         entry.install_step = None;
         entry.installs_finished_ms = None;
         entry.install_failed = None;
@@ -580,7 +582,7 @@ impl Core {
         }
         let list = labels.join(", ");
         entry.phase = Phase::Restarting;
-        entry.progress = Some(format!("Restarting {list}"));
+        entry.progress = None;
         entry.error = None;
         let events = self.events.clone();
         let id = name.clone();
@@ -690,7 +692,7 @@ impl Core {
                 labels.push(runner.services()[*position].name.clone());
             }
             entry.phase = Phase::Restarting;
-            entry.progress = Some(format!("Starting {}", labels.join(", ")));
+            entry.progress = None;
             let events = self.events.clone();
             let id = name.clone();
             std::thread::spawn(move || {
@@ -784,12 +786,12 @@ impl Core {
                 entry.install_step = Some(step);
                 entry.progress = Some(format!("Step {step} of {total} · {label}"));
             }
-            StartStep::Starting { name } => {
+            StartStep::Starting { .. } => {
                 if entry.install_step.is_some() && entry.installs_finished_ms.is_none() {
                     entry.installs_finished_ms = Some(now_ms());
                 }
                 entry.install_step = None;
-                entry.progress = Some(format!("Starting {name}"));
+                entry.progress = None;
             }
         }
     }
