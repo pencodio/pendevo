@@ -1,7 +1,7 @@
 // 1.2, 1.2b: the project ··· menu.
 
 //! The ··· menu of a project row: open and copy actions, Share on the internet (or Stop
-//! sharing), On start commands, the Start when PenDevo opens checkbox, settings, Duplicate with another version, and Delete. It is an egui
+//! sharing), settings, Duplicate with another version, and Delete. It is an egui
 //! popup on the foreground layer, so the list never clips it; it opens below its button and
 //! flips above when there is no room (spec: UI rules 18).
 
@@ -28,7 +28,6 @@ enum Item {
     ViewLogs,
     Share,
     OnStart,
-    StartOnOpen,
     Reinstall,
     Settings,
     Duplicate,
@@ -102,7 +101,6 @@ pub fn show(
                 ],
                 &[
                     (Item::OnStart, "On start commands…", String::new()),
-                    (Item::StartOnOpen, "Start when PenDevo opens", String::new()),
                     (Item::Reinstall, "Reinstall dependencies", String::new()),
                     (Item::Settings, "Project settings…", String::new()),
                     (
@@ -119,17 +117,6 @@ pub fn show(
                     separator(ui);
                 }
                 for (item, label, hint) in group.iter() {
-                    if let Item::StartOnOpen = item {
-                        // A checkbox: it saves at once and the menu stays open.
-                        let checked = project.project.behaviour.start_on_open;
-                        if menu_checkbox(ui, label, checked) {
-                            core.send(Command::SetProjectStartOnOpen {
-                                project: id.clone(),
-                                on: !checked,
-                            });
-                        }
-                        continue;
-                    }
                     let danger = matches!(item, Item::Delete);
                     if menu_item(ui, label, hint, danger) {
                         picked = Some(index * 10 + item_index(item));
@@ -153,8 +140,6 @@ fn item_index(item: &Item) -> usize {
         Item::OpenTerminal | Item::OpenByPort | Item::Settings => 2,
         Item::CopyActivate | Item::ViewLogs | Item::Duplicate => 3,
         Item::ReassignPorts | Item::Share => 4,
-        // Not picked through a code: the checkbox acts as it is drawn.
-        Item::StartOnOpen => 9,
     }
 }
 
@@ -276,38 +261,6 @@ pub fn menu_item(ui: &mut Ui, label: &str, hint: &str, danger: bool) -> bool {
             theme.disabled,
         );
     }
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
-
-/// One 25-point menu item with a checkbox on the right.
-///
-/// * `ui` - the menu.
-/// * `label` - the text.
-/// * `checked` - whether the box is ticked.
-///
-/// Returns whether it was clicked.
-fn menu_checkbox(ui: &mut Ui, label: &str, checked: bool) -> bool {
-    let theme = theme();
-    let (rect, response) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 25.0), Sense::click());
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, CornerRadius::same(6), theme.chip);
-    }
-    painter.text(
-        Pos2::new(rect.left() + 10.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        theme.body(13.0),
-        theme.ink,
-    );
-    let box_rect = egui::Rect::from_center_size(
-        Pos2::new(rect.right() - 17.0, rect.center().y),
-        Vec2::splat(14.0),
-    );
-    pen::paint_checkbox(painter, box_rect, checked, true);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked()

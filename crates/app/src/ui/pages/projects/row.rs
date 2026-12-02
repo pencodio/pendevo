@@ -543,6 +543,20 @@ fn show_details(
             }
         });
     }
+    let mut start_on_open = project.project.behaviour.start_on_open;
+    if pen::checkbox(
+        &mut details,
+        &mut start_on_open,
+        "Start when PenDevo opens",
+        true,
+    )
+    .changed()
+    {
+        core.send(Command::SetProjectStartOnOpen {
+            project: id.clone(),
+            on: start_on_open,
+        });
+    }
     if project.project.xdebug
         && matches!(project.project.runtime, Runtime::Php(_))
         && project.status.filter_group() == pendevo_core::api::StatusGroup::Running
