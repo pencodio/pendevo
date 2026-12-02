@@ -1,6 +1,7 @@
 //! Components in the engine (spec: "Components"): installs and the catalog refresh run as
 //! tasks on worker threads; removal is quick and runs on the command thread.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -445,6 +446,64 @@ impl Core {
         }
         self.vc_runtimes = runtimes;
         self.dirty = true;
+        self.count_folder_sizes();
+    }
+
+    /// Returns the size counted last time for a component folder, or 0 before the first count.
+    ///
+    /// * `folder` - the component's folder.
+    fn known_size(&self, folder: &Path) -> u64 {
+        self.installed
+            .iter()
+            .find(|row| row.folder == folder)
+            .map_or(0, |row| row.size_bytes)
+    }
+
+    /// Counts the sizes of the component folders and the database data folders on a worker
+    /// thread. Walking gigabytes of files can take seconds, so PenDevo opens without waiting
+    /// for it; the sizes arrive as [`Event::FolderSizes`].
+    pub(super) fn count_folder_sizes(&self) {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for row in &self.installed {
+            folders.push(row.folder.clone());
+        }
+        for entry in &self.instances {
+            folders.push(entry.instance.data_folder(self.paths.data()));
+        }
+        let events = self.events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pendevo-folder-sizes".to_owned())
+            .spawn(move || {
+                let mut sizes = Vec::new();
+                for folder in folders {
+                    let size = folder_size(&folder);
+                    sizes.push((folder, size));
+                }
+                let _ = events.send(Event::FolderSizes { sizes });
+            });
+        if let Err(error) = spawned {
+            tracing::warn!("cannot count folder sizes: {error}");
+        }
+    }
+
+    /// Puts counted folder sizes on the Components and Databases screens.
+    ///
+    /// * `sizes` - each folder with its size in bytes.
+    pub(super) fn on_folder_sizes(&mut self, sizes: &[(PathBuf, u64)]) {
+        for (folder, size) in sizes {
+            for row in &mut self.installed {
+                if row.folder == *folder {
+                    row.size_bytes = *size;
+                }
+            }
+            let data = self.paths.data().to_path_buf();
+            for entry in &mut self.instances {
+                if entry.instance.data_folder(&data) == *folder {
+                    entry.set_disk_bytes(*size);
+                }
+            }
+        }
+        self.dirty = true;
     }
 
     /// Runs at start: removes unfinished installs, then scans `bin`.
@@ -579,7 +638,7 @@ impl Core {
                 xdebug,
                 php_extensions,
                 pecl_offers,
-                size_bytes: folder_size(&found.folder),
+                size_bytes: self.known_size(&found.folder),
                 used_by_projects,
                 used_by_instances,
             });

@@ -197,6 +197,10 @@ enum Event {
     ClosingProgress {
         finished: String,
     },
+    /// The sizes of component and database folders were counted, by folder.
+    FolderSizes {
+        sizes: Vec<(PathBuf, u64)>,
+    },
     ClosingDone,
     /// A tunnel printed its public address, or failed to.
     ShareAddress {
@@ -439,6 +443,7 @@ impl Core {
     /// * `slot` - where snapshots are published.
     /// * `repaint` - asks the UI to draw again.
     fn load(paths: Paths, slot: Arc<RwLock<Arc<Snapshot>>>, repaint: Repaint) -> Core {
+        let load_started = Instant::now();
         let (events, events_in) = mpsc::channel();
         let mut problems: Vec<String> = Vec::new();
         if let Err(error) = paths.create_folders() {
@@ -552,7 +557,13 @@ impl Core {
         // Read before anything publishes: publishing rewrites the record file.
         core.find_leftovers();
         core.sync_folder_watch();
+        let scan_started = Instant::now();
         core.scan_at_start();
+        tracing::info!(
+            "engine loaded in {} ms (bin scan {} ms)",
+            load_started.elapsed().as_millis(),
+            scan_started.elapsed().as_millis()
+        );
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
@@ -809,6 +820,7 @@ impl Core {
                 updated,
             } => self.on_instance_done(&name, result, updated),
             Event::AdminDone(outcome) => self.on_admin_done(outcome),
+            Event::FolderSizes { sizes } => self.on_folder_sizes(&sizes),
             Event::DatabasesRead { instance, result } => {
                 self.on_databases_read(&instance, result);
             }

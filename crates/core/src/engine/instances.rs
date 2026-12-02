@@ -100,6 +100,13 @@ pub(super) struct InstanceEntry {
 }
 
 impl InstanceEntry {
+    /// Records the size of the instance's data folder.
+    ///
+    /// * `bytes` - the size in bytes.
+    pub(super) fn set_disk_bytes(&mut self, bytes: u64) {
+        self.disk_bytes = Some(bytes);
+    }
+
     /// Creates the entry of a stopped instance.
     ///
     /// * `instance` - the saved instance.
@@ -115,7 +122,8 @@ impl InstanceEntry {
             )))),
             Engine::Redis => None,
         };
-        let disk_bytes = Some(folder_size(&instance.data_folder(paths.data())));
+        // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
+        let disk_bytes = None;
         let backups = list_backups(&paths.instance_backups(&instance.name));
         InstanceEntry {
             instance,
