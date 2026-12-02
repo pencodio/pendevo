@@ -1,8 +1,8 @@
 // 2.2: Add database instance.
 
 //! Add database instance (spec: 2.2): engine, name, installed version, port and Start when
-//! PenDevo opens. PostgreSQL and MongoDB come after the MVP and are shown disabled; MariaDB was
-//! added later (design updates J.2).
+//! PenDevo opens. MongoDB comes after the MVP and is shown disabled; MariaDB (design updates
+//! J.2) and PostgreSQL (design updates N) were added later.
 
 use eframe::egui::{self, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
@@ -186,7 +186,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     let segments = [
         Segment::new("MySQL"),
         Segment::new("MariaDB"),
-        Segment::new("PostgreSQL · later").enabled(false),
+        Segment::new("PostgreSQL"),
         Segment::new("MongoDB · later").enabled(false),
         Segment::new("Redis"),
     ];
@@ -199,6 +199,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
         form.engine = match selected {
             1 => Engine::Mariadb,
+            2 => Engine::Postgresql,
             4 => Engine::Redis,
             _ => Engine::Mysql,
         };

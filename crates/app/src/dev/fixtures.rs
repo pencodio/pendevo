@@ -347,6 +347,9 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Adminer, "5.4.1"),
     ];
     snapshot.components.installed = simple_builds(&installed);
+    if screen == "2.1p" || screen == "2.8c" {
+        add_postgresql(snapshot, now);
+    }
     if screen == "2.2" {
         // The design adds the MySQL 8.0 instance, so it does not exist yet.
         snapshot
@@ -444,6 +447,35 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     }
 }
 
+/// Adds the running PostgreSQL 18 instance of 2.1p and 2.8c, with the database shop and its
+/// user.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn add_postgresql(snapshot: &mut Snapshot, now: u64) {
+    let day = 86_400_000;
+    let mut installed = simple_builds(&[(ComponentKind::Postgresql, "18.7")]);
+    snapshot.components.installed.append(&mut installed);
+    let mut instance = instance("postgresql-18", Engine::Postgresql, "18.7", 5433);
+    instance.config.shared_buffers = "256MB".to_owned();
+    instance.config.work_mem = "16MB".to_owned();
+    instance.config.log_min_duration_statement = 500;
+    if let Ok(password) = Secret::protect("fixture-password") {
+        instance.users.push(DbUser {
+            name: "shop".to_owned(),
+            password,
+            access: Access::Databases(vec!["shop".to_owned()]),
+        });
+    }
+    let mut view = instance_view(instance, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(47_000_000);
+    view.databases = vec![
+        database("shop", 12, Some(now - day)),
+        database("analytics", 31, None),
+    ];
+    snapshot.instances.push(view);
+}
+
 /// Opens the Databases page and the dialog of a 2.x screen, with the passwords of the
 /// designs instead of random ones.
 ///
@@ -506,6 +538,14 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             Some(Dialog::RootPassword(instance.to_owned()))
         }
         "2.8" => Some(Dialog::InstanceConfig(instance.to_owned())),
+        "2.1p" => {
+            state.databases.selected = Some("postgresql-18".to_owned());
+            None
+        }
+        "2.8c" => {
+            state.databases.selected = Some("postgresql-18".to_owned());
+            Some(Dialog::InstanceConfig("postgresql-18".to_owned()))
+        }
         "2.8b" => {
             state.databases.selected = Some("redis".to_owned());
             Some(Dialog::InstanceConfig("redis".to_owned()))
@@ -1834,10 +1874,10 @@ fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
 }
 
 fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64>) -> InstanceView {
-    let override_name = if instance.engine == Engine::Redis {
-        "redis.override.conf"
-    } else {
-        "my.override.ini"
+    let override_name = match instance.engine {
+        Engine::Redis => "redis.override.conf",
+        Engine::Postgresql => "postgresql.override.conf",
+        Engine::Mysql | Engine::Mariadb => "my.override.ini",
     };
     let override_file = std::path::PathBuf::from(format!(
         "D:\\PenDevo\\data\\etc\\instances\\{}\\{override_name}",

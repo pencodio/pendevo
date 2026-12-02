@@ -202,6 +202,16 @@ fn screen_2_8b_instance_config_redis() {
 }
 
 #[test]
+fn screen_2_1p_databases_postgresql() {
+    check("2.1p");
+}
+
+#[test]
+fn screen_2_8c_instance_config_postgresql() {
+    check("2.8c");
+}
+
+#[test]
 fn screen_3_1_services() {
     check("3.1");
 }

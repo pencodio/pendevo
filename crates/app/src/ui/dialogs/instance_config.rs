@@ -366,9 +366,9 @@ fn postgres_fields(ui: &mut Ui, form: &mut Form) {
     });
     ui.add_space(6.0);
     let theme = theme();
-    pen::text(
+    pen::wrapped(
         ui,
-        "Sizes take kB, MB or GB. log_min_duration_statement logs statements slower than that many milliseconds.",
+        "Sizes take kB, MB or GB. log_min_duration_statement logs statements slower than this many milliseconds; -1 logs none.",
         theme.body(12.0),
         theme.muted,
     );

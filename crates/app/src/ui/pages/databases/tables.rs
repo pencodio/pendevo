@@ -13,6 +13,8 @@ use pendevo_core::api::{
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::{ADMIN_USER, Access};
+use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::postgres::SUPERUSER;
 use pendevo_core::databases::tools::HEIDISQL_DOWNLOAD;
 
 use crate::app::{Dialog, UiState};
@@ -165,7 +167,8 @@ fn backup_running(snapshot: &Snapshot, instance: &str, database: &str) -> bool {
     })
 }
 
-/// Draws the Users card: root, the users PenDevo made, and `pendevo_admin`.
+/// Draws the Users card: root, the users PenDevo made, and `pendevo_admin`; on PostgreSQL
+/// `postgres` and the users PenDevo made.
 ///
 /// * `ui` - the detail area.
 /// * `state` - the UI state; buttons open dialogs.
@@ -182,20 +185,26 @@ pub fn users_card(ui: &mut Ui, state: &mut UiState, view: &InstanceView) {
         });
         column_header(ui, &[("User", 16.0), ("Access", SECOND_COLUMN)]);
 
-        let root_access = if view.instance.root_password.is_some() {
-            "all databases · password set"
+        let is_postgres = view.instance.engine == Engine::Postgresql;
+        if is_postgres {
+            let rect = user_row(ui, SUPERUSER, "superuser · no password from this PC");
+            fixed_note(ui, rect, "Used by PenDevo too");
         } else {
-            "all databases · no password"
-        };
-        let rect = user_row(ui, "root", root_access);
-        row_buttons(ui, rect, |ui| {
-            let set = PenButton::new("Set password")
-                .size(ButtonSize::Row)
-                .enabled(running);
-            if ui.add(set).clicked() {
-                state.dialog = Some(Dialog::RootPassword(name.clone()));
-            }
-        });
+            let root_access = if view.instance.root_password.is_some() {
+                "all databases · password set"
+            } else {
+                "all databases · no password"
+            };
+            let rect = user_row(ui, "root", root_access);
+            row_buttons(ui, rect, |ui| {
+                let set = PenButton::new("Set password")
+                    .size(ButtonSize::Row)
+                    .enabled(running);
+                if ui.add(set).clicked() {
+                    state.dialog = Some(Dialog::RootPassword(name.clone()));
+                }
+            });
+        }
 
         for user in &view.instance.users {
             let rect = user_row(ui, &user.name, &access_text(&user.access));
@@ -221,16 +230,27 @@ pub fn users_card(ui: &mut Ui, state: &mut UiState, view: &InstanceView) {
             });
         }
 
-        let rect = user_row(ui, ADMIN_USER, "all · used by PenDevo itself");
-        let theme = theme();
-        ui.painter().text(
-            Pos2::new(rect.right() - 16.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            "Can't be changed",
-            theme.body(11.0),
-            theme.muted,
-        );
+        if !is_postgres {
+            let rect = user_row(ui, ADMIN_USER, "all · used by PenDevo itself");
+            fixed_note(ui, rect, "Can't be changed");
+        }
     });
+}
+
+/// Draws a muted note at the right end of a user row that has no buttons.
+///
+/// * `ui` - the card.
+/// * `rect` - the row.
+/// * `text` - the note.
+fn fixed_note(ui: &mut Ui, rect: Rect, text: &str) {
+    let theme = theme();
+    ui.painter().text(
+        Pos2::new(rect.right() - 16.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        text,
+        theme.body(11.0),
+        theme.muted,
+    );
 }
 
 /// Returns a user's access as the Users table shows it: "shop only", "shop, crm" or

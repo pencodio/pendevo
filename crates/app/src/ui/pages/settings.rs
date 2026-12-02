@@ -57,6 +57,7 @@ pub struct Form {
     pub node: String,
     pub fastcgi: String,
     pub mysql: String,
+    pub postgresql: String,
     pub redis: String,
     /// "1025 / 8025".
     pub mailpit: String,
@@ -90,6 +91,7 @@ impl Form {
             node: settings.ports.node.0.to_string(),
             fastcgi: settings.ports.fastcgi.0.to_string(),
             mysql: settings.ports.mysql.0.to_string(),
+            postgresql: settings.ports.postgresql.0.to_string(),
             redis: settings.ports.redis.0.to_string(),
             mailpit: format!(
                 "{} / {}",
@@ -131,6 +133,7 @@ impl Form {
         settings.ports.node = port("Node apps", &self.node)?;
         settings.ports.fastcgi = port("PHP FastCGI", &self.fastcgi)?;
         settings.ports.mysql = port("MySQL", &self.mysql)?;
+        settings.ports.postgresql = port("PostgreSQL", &self.postgresql)?;
         settings.ports.redis = port("Redis", &self.redis)?;
         let Some((smtp, inbox)) = self.mailpit.split_once('/') else {
             return Err(
@@ -661,26 +664,37 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Cor
             ),
         ],
     );
-    let (mysql, redis, mailpit) = (&mut form.mysql, &mut form.redis, &mut form.mailpit);
+    let (mysql, postgresql, redis) = (&mut form.mysql, &mut form.postgresql, &mut form.redis);
     field_row(
         ui,
         3,
         vec![
             (
-                "MySQL",
+                "MySQL and MariaDB",
                 Box::new(|ui: &mut Ui, width: f32| text_field(ui, "MySQL", mysql, width, false)),
+            ),
+            (
+                "PostgreSQL",
+                Box::new(|ui: &mut Ui, width: f32| {
+                    text_field(ui, "PostgreSQL", postgresql, width, false)
+                }),
             ),
             (
                 "Redis",
                 Box::new(|ui: &mut Ui, width: f32| text_field(ui, "Redis", redis, width, false)),
             ),
-            (
-                "Mailpit SMTP / inbox",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "Mailpit SMTP / inbox", mailpit, width, false)
-                }),
-            ),
         ],
+    );
+    let mailpit = &mut form.mailpit;
+    field_row(
+        ui,
+        3,
+        vec![(
+            "Mailpit SMTP / inbox",
+            Box::new(|ui: &mut Ui, width: f32| {
+                text_field(ui, "Mailpit SMTP / inbox", mailpit, width, false)
+            }),
+        )],
     );
     local_https(ui, form, snapshot, core);
     if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {

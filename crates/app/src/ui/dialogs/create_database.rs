@@ -9,6 +9,8 @@ use pendevo_core::databases::admin::{
     ADMIN_USER, DEFAULT_CHARSET, DEFAULT_COLLATION, validate_database_name, validate_password,
     validate_user_name,
 };
+use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::postgres;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -79,15 +81,26 @@ impl Form {
         if name.is_empty() {
             return Err(String::new());
         }
-        validate_database_name(name).map_err(|error| error.0)?;
+        let is_postgres = view.instance.engine == Engine::Postgresql;
+        let valid_name = if is_postgres {
+            postgres::validate_database_name(name)
+        } else {
+            validate_database_name(name)
+        };
+        valid_name.map_err(|error| error.0)?;
         if view.databases.iter().any(|database| database.name == name) {
             return Err(format!("{name} already exists on this instance."));
         }
         let user = if self.with_user {
             let user = self.user.trim();
-            validate_user_name(user).map_err(|error| error.0)?;
-            let taken = user == "root"
-                || user == ADMIN_USER
+            let valid_user = if is_postgres {
+                postgres::validate_user_name(user)
+            } else {
+                validate_user_name(user)
+            };
+            valid_user.map_err(|error| error.0)?;
+            let reserved = !is_postgres && (user == "root" || user == ADMIN_USER);
+            let taken = reserved
                 || view
                     .instance
                     .users
@@ -198,6 +211,36 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
     ui.add_space(12.0);
 
+    let is_postgres = db_form::instance(snapshot, &form.instance)
+        .is_some_and(|view| view.instance.engine == Engine::Postgresql);
+    if is_postgres {
+        // PostgreSQL databases take the instance's UTF8 encoding and C locale.
+        dialogs::paragraph(
+            ui,
+            &[
+                ("Encoding ", Part::Plain),
+                ("UTF8", Part::Code),
+                (", locale ", Part::Plain),
+                ("C", Part::Code),
+                (", like every database on this instance.", Part::Plain),
+            ],
+            12.0,
+            theme.muted,
+            theme.ink2,
+        );
+    } else {
+        charset_fields(ui, form, width);
+    }
+    ui.add_space(16.0);
+    user_box(ui, form, is_postgres);
+}
+
+/// Draws the character set and collation selects of MySQL and MariaDB.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `width` - the body width.
+fn charset_fields(ui: &mut Ui, form: &mut Form, width: f32) {
     let column = ((width - 12.0) / 2.0).floor();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -242,8 +285,16 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             }
         });
     });
-    ui.add_space(16.0);
+}
 
+/// Draws the "Create a user for this database" box.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `is_postgres` - the instance is PostgreSQL, whose users sign in with a password from
+///   127.0.0.1 only.
+fn user_box(ui: &mut Ui, form: &mut Form, is_postgres: bool) {
+    let theme = theme();
     let (fill, stroke) = if form.with_user {
         (
             theme.primary_tint,
@@ -299,7 +350,11 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
                     ("Gets all privileges on ", Part::Plain),
                     (name.as_str(), Part::Code),
                     (
-                        " only, from 127.0.0.1 and localhost. The password is stored encrypted for your Windows account.",
+                        if is_postgres {
+                            " only and owns what it creates there. The password is stored encrypted for your Windows account."
+                        } else {
+                            " only, from 127.0.0.1 and localhost. The password is stored encrypted for your Windows account."
+                        },
                         Part::Plain,
                     ),
                 ],

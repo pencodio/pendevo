@@ -1,4 +1,4 @@
-// 2.1: Databases.
+// 2.1, 2.1p: Databases.
 
 //! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
 //! selected instance on the right with its databases, users and connection details.
@@ -135,6 +135,7 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
             for (group, engine) in [
                 ("MYSQL", Engine::Mysql),
                 ("MARIADB", Engine::Mariadb),
+                ("POSTGRESQL", Engine::Postgresql),
                 ("CACHE", Engine::Redis),
             ] {
                 let views: Vec<&InstanceView> = snapshot
@@ -343,7 +344,7 @@ fn instance_detail(
             if ui.add(PenButton::new("Config").enabled(!busy)).clicked() {
                 state.dialog = Some(Dialog::InstanceConfig(name.clone()));
             }
-            if is_mysql {
+            if view.instance.engine.is_mysql_family() {
                 let root = PenButton::new("Root password").enabled(running && !busy);
                 if ui.add(root).clicked() {
                     state.dialog = Some(Dialog::RootPassword(name.clone()));

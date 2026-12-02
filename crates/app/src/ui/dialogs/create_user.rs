@@ -5,6 +5,8 @@
 use eframe::egui::{self, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::databases::admin::{ADMIN_USER, Access, validate_password, validate_user_name};
+use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::postgres;
 
 use crate::app::UiState;
 use crate::ui::dialogs::db_form::Ticks;
@@ -47,10 +49,15 @@ impl Form {
         if name.is_empty() {
             return Err(String::new());
         }
-        validate_user_name(name).map_err(|error| error.0)?;
-        let taken = name == "root"
-            || name == ADMIN_USER
-            || view.instance.users.iter().any(|user| user.name == name);
+        let is_postgres = view.instance.engine == Engine::Postgresql;
+        let valid_name = if is_postgres {
+            postgres::validate_user_name(name)
+        } else {
+            validate_user_name(name)
+        };
+        valid_name.map_err(|error| error.0)?;
+        let reserved = !is_postgres && (name == "root" || name == ADMIN_USER);
+        let taken = reserved || view.instance.users.iter().any(|user| user.name == name);
         if taken {
             return Err(format!("The user {name} already exists."));
         }
