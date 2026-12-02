@@ -17,6 +17,10 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 9 | Release hardening | ⏳ In progress |
 | 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | ✅ Done (see the summary; Windows 10 and antivirus checks left) |
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | Planned |
+| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy. Agreed on 2026-12-02 | Planned |
+| 13 | PostgreSQL as a database engine | Planned |
+| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Planned |
+| 15 | Turn PHP extensions on and off in the UI | Planned |
 
 ## Milestone 1: workspace and Windows process primitives
 
@@ -739,3 +743,37 @@ Decisions (owner, 2026-12-02):
 | 11.4 | UI: remove the Settings card and close the gap in 4.1; Config button on 2.1; dialog 2.8. Design: `design/screens/2.8-instance-config.html` (MySQL and Redis variants), `design/INDEX.md`, the 4.1 HTML without the card; preview screenshots compared with the renders | |
 | 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | |
 | 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | |
+
+## Milestones 12 to 15: planned after milestone 11
+
+Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
+design screens) agreed with the owner before work starts; the notes below are only the scope.
+
+### Milestone 12: local HTTPS
+- PenDevo creates its own root CA once (key kept in `<data>`, protected with DPAPI) and adds it
+  to the current user's Trusted Root store after the user agrees (Windows shows its own prompt).
+- A certificate per project domain (and its aliases), signed by that CA, made when needed.
+- The Web proxy listens on 443 as well and serves each project over HTTPS; HTTP stays.
+- Open: Firefox (its own store), Node's own CA list (`NODE_EXTRA_CA_CERTS`), removing the CA,
+  works with the custom domain suffix of milestone 10.
+
+### Milestone 13: PostgreSQL
+- A new engine next to MySQL, MariaDB and Redis: catalog entries (EDB zip builds, SHA-256),
+  `initdb` on first start, graceful stop with `pg_ctl stop -m fast`.
+- Databases, users, backups (`pg_dump`) and import (`psql`) like the SQL engines; the instance
+  config of milestone 11 (`postgresql.conf` with an override include).
+- Open: an admin role like `pendevo_admin`, the Adminer driver, connection strings for
+  templates (Laravel `DB_CONNECTION=pgsql`).
+
+### Milestone 14: share over cloudflared
+- `cloudflared` as a component (download on user action, HTTPS, SHA-256).
+- Share on a running project starts a quick tunnel (`trycloudflare.com`) to its proxy site and
+  shows the public URL with Copy and Stop; the tunnel stops with the project and with PenDevo.
+- Open: the Host header and absolute URLs (WordPress siteurl, Laravel APP_URL), named tunnels
+  with the user's own Cloudflare account, a warning that the project is public.
+
+### Milestone 15: PHP extensions in the UI
+- A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
+  the PHP tab, written into the generated `php.ini`.
+- Open: defaults for new projects in Settings, extensions that need extra DLLs, PECL builds
+  (like the Xdebug download) for extensions PHP does not ship.
