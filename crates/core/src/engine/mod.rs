@@ -589,6 +589,7 @@ impl Core {
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
         self.sync_dns();
+        self.refresh_terminal_path();
         // Services left from the last session wait for Re-attach or Stop first.
         if self.leftovers.is_empty() {
             self.start_on_open();

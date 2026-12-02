@@ -227,6 +227,7 @@ impl Core {
     /// Runs after every scan of `bin`.
     pub(super) fn check_path_slots(&mut self) {
         if self.settings.terminal_path.is_empty() {
+            self.refresh_terminal_path();
             return;
         }
         let mut choices = self.settings.terminal_path.clone();

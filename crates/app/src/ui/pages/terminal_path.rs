@@ -32,7 +32,7 @@ const ROW_PADDING_Y: i8 = 7;
 
 /// Height of the header row and of a slot row (without its box below).
 const HEADER_HEIGHT: f32 = 30.0;
-const ROW_HEIGHT: f32 = 48.0;
+const ROW_HEIGHT: f32 = 56.0;
 
 /// Height of the build dropdown.
 const SELECT_HEIGHT: f32 = 30.0;
@@ -393,7 +393,8 @@ fn build_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView, core: &CoreHandle) {
     }
 }
 
-/// Draws what a new terminal runs for the slot.
+/// Draws what a new terminal runs for the slot: a label on the first line (PenDevo, Not from
+/// PenDevo, or why the chosen build loses) and the program's path below it.
 ///
 /// * `ui` - the card.
 /// * `cell` - the New terminals run cell.
@@ -402,44 +403,42 @@ fn build_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView, core: &CoreHandle) {
 /// Returns the problem to explain below the row, if the chosen build does not win.
 fn runs_cell<'a>(ui: &mut Ui, cell: Rect, row: &'a PathSlotView) -> Option<Problem<'a>> {
     let theme = theme();
-    let mut child = ui.new_child(
-        UiBuilder::new()
-            .max_rect(cell)
-            .layout(Layout::left_to_right(Align::Center)),
-    );
-    let ui = &mut child;
-    ui.spacing_mut().item_spacing.x = 8.0;
     let Some(found) = &row.found else {
+        let mut line = ui.new_child(
+            UiBuilder::new()
+                .max_rect(cell)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
         pen::text(
-            ui,
+            &mut line,
             "Not found in new terminals",
             theme.body(12.0),
             theme.disabled,
         );
         return None;
     };
-    if found.winner == PathWinner::PenDevo {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(cell)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    let ui = &mut child;
+    ui.spacing_mut().item_spacing.y = 3.0;
+    let (problem, path_color) = if found.winner == PathWinner::PenDevo {
         pen::colored_chip(ui, "PenDevo", theme.ok_tint, theme.ok);
-        path_label(ui, &found.file, theme.ink2);
-        return None;
-    }
-    if row.chosen.is_none() {
-        pen::text(ui, "Not from PenDevo:", theme.body(12.0), theme.muted);
-        path_label(ui, &found.file, theme.muted);
-        return None;
-    }
-    match found.winner {
-        PathWinner::System => {
-            pen::colored_chip(ui, "System PATH wins", theme.error_box, theme.error_text);
-            path_label(ui, &found.file, theme.error_text);
-            Some(Problem::System(found))
-        }
-        _ => {
-            pen::colored_chip(ui, "Another folder wins", theme.warn_box, theme.warn_text);
-            path_label(ui, &found.file, theme.warn_text);
-            Some(Problem::User(found))
-        }
-    }
+        (None, theme.ink2)
+    } else if row.chosen.is_none() {
+        pen::text(ui, "Not from PenDevo", theme.body(12.0), theme.muted);
+        (None, theme.muted)
+    } else if found.winner == PathWinner::System {
+        pen::colored_chip(ui, "System PATH wins", theme.error_box, theme.error_text);
+        (Some(Problem::System(found)), theme.error_text)
+    } else {
+        pen::colored_chip(ui, "Another folder wins", theme.warn_box, theme.warn_text);
+        (Some(Problem::User(found)), theme.warn_text)
+    };
+    ui.horizontal(|ui| path_label(ui, &found.file, path_color));
+    problem
 }
 
 /// Draws a path in mono 12 on one line. A path too long for the space left is shortened from
