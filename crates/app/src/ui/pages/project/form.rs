@@ -314,6 +314,29 @@ pub fn select_sized(
     width: f32,
     height: f32,
 ) -> bool {
+    select_colored(ui, name, selected, choices, width, height, theme().ink)
+}
+
+/// Draws a dropdown whose picked text has its own colour (grey for "None").
+///
+/// * `ui` - where to draw.
+/// * `name` - what the dropdown picks, unique on the page; also read by screen readers.
+/// * `selected` - the index of the picked choice.
+/// * `choices` - the labels.
+/// * `width` - the dropdown's width.
+/// * `height` - the dropdown's height.
+/// * `text_color` - the colour of the picked text.
+///
+/// Returns whether the choice changed.
+pub fn select_colored(
+    ui: &mut Ui,
+    name: &str,
+    selected: &mut usize,
+    choices: &[String],
+    width: f32,
+    height: f32,
+    text_color: egui::Color32,
+) -> bool {
     let theme = theme();
     let before = *selected;
     let text = choices.get(*selected).cloned().unwrap_or_default();
@@ -338,7 +361,7 @@ pub fn select_sized(
             .selected_text(
                 egui::RichText::new(text)
                     .font(theme.body(13.0))
-                    .color(theme.ink),
+                    .color(text_color),
             )
             .width(width)
             .wrap_mode(egui::TextWrapMode::Truncate)

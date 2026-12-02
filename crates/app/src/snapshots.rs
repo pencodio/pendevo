@@ -262,6 +262,11 @@ fn screen_4_1_settings() {
 }
 
 #[test]
+fn screen_5_1_terminal_path() {
+    check("5.1");
+}
+
+#[test]
 fn settings_with_local_https_on() {
     check("https");
 }

@@ -368,6 +368,31 @@ pub fn chip_with_dot(ui: &mut Ui, dot: Option<Color32>, text: &str) -> Response 
     response
 }
 
+/// Draws a chip in its own colours, such as the green "PenDevo" or the red "System PATH wins":
+/// 22 points high, radius 5, 12 pt text.
+///
+/// * `ui` - where to draw.
+/// * `text` - the label.
+/// * `fill` - the background.
+/// * `color` - the text colour.
+///
+/// Returns the chip's response.
+pub fn colored_chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
+    let theme = theme();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_owned(), theme.body(12.0), color);
+    let size = Vec2::new((galley.size().x + 16.0).round(), 22.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(theme.radius_chip), fill);
+        let y = rect.center().y - galley.size().y / 2.0;
+        painter.galley(Pos2::new(rect.left() + 8.0, y), galley, color);
+    }
+    response
+}
+
 /// Draws a small tag such as "changed" or "auto": 18 points high, 11 pt text.
 ///
 /// * `ui` - where to draw.
@@ -572,7 +597,6 @@ pub fn warn_box(padding: Margin) -> Frame {
 /// Returns the frame of a red error box.
 ///
 /// * `padding` - the inner margin.
-#[expect(dead_code, reason = "used by the screens of steps 7.3 to 7.6")]
 pub fn error_box(padding: Margin) -> Frame {
     let theme = theme();
     Frame::new()

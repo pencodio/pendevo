@@ -14,6 +14,7 @@ use pendevo_core::api::{
     ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
     SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
+use pendevo_core::api::{FoundCommand, PathChoice, PathSlotView, PathWinner, TerminalPathView};
 use pendevo_core::builds::Arch;
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::VcRuntime;
@@ -31,6 +32,7 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, WebServerKind};
 use pendevo_core::templates::detect::PackageManager;
+use pendevo_core::terminal_path::PathSlot;
 
 use crate::app::{Dialog, Page, ProjectTab, UiState};
 use crate::ui::dialogs::db_form::Ticks;
@@ -168,6 +170,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             connect_cloudflare(&mut snapshot);
         }
         "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
+        "5.1" => terminal_path_page(&mut snapshot),
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
         "https" => {
@@ -1500,6 +1503,140 @@ fn share_screens(snapshot: &mut Snapshot, screen: &str) {
     }
 }
 
+/// Screen 5.1: PHP 8.4.15 chosen but XAMPP's PHP wins on the system PATH, Composer, Node.js
+/// and MariaDB from PenDevo, Bun not found, PostgreSQL from its own installer.
+///
+/// * `snapshot` - the snapshot to change.
+fn terminal_path_page(snapshot: &mut Snapshot) {
+    let folder = snapshot.folders.paths().terminal_path();
+    let choice = |id: &str, kind: ComponentKind, version: &str, folder_name: &str| PathChoice {
+        id: id.to_owned(),
+        kind,
+        version: version.to_owned(),
+        folder_name: folder_name.to_owned(),
+    };
+    let pendevo = |file: PathBuf| {
+        let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+        Some(FoundCommand {
+            file,
+            folder,
+            winner: PathWinner::PenDevo,
+        })
+    };
+    let slot = |slot: PathSlot,
+                chosen: Option<&str>,
+                choices: Vec<PathChoice>,
+                found: Option<FoundCommand>| PathSlotView {
+        slot,
+        chosen: chosen.map(str::to_owned),
+        choices,
+        found,
+        own_php_ini: false,
+    };
+    snapshot.terminal_path = TerminalPathView {
+        slots: vec![
+            slot(
+                PathSlot::Php,
+                Some("php-8415a1c2"),
+                vec![
+                    choice(
+                        "php-8415a1c2",
+                        ComponentKind::Php,
+                        "8.4.15",
+                        "php-8.4.15-nts-Win32-vs17-x64",
+                    ),
+                    choice(
+                        "php-8328b7d0",
+                        ComponentKind::Php,
+                        "8.3.28",
+                        "php-8.3.28-nts-Win32-vs16-x64",
+                    ),
+                ],
+                Some(FoundCommand {
+                    file: PathBuf::from(r"C:\xampp\php\php.exe"),
+                    folder: PathBuf::from(r"C:\xampp\php"),
+                    winner: PathWinner::System,
+                }),
+            ),
+            slot(
+                PathSlot::Composer,
+                Some("composer-29e4f001"),
+                vec![choice(
+                    "composer-29e4f001",
+                    ComponentKind::Composer,
+                    "2.9.2",
+                    "composer-2.9.2",
+                )],
+                pendevo(folder.join(r"shims\composer.cmd")),
+            ),
+            slot(
+                PathSlot::Node,
+                Some("node-24c3d2e1"),
+                vec![
+                    choice(
+                        "node-24c3d2e1",
+                        ComponentKind::Node,
+                        "24.23.0",
+                        "node-v24.23.0-win-x64",
+                    ),
+                    choice(
+                        "node-22a0b1c4",
+                        ComponentKind::Node,
+                        "22.21.1",
+                        "node-v22.21.1-win-x64",
+                    ),
+                ],
+                pendevo(folder.join(r"node\node.exe")),
+            ),
+            slot(
+                PathSlot::Bun,
+                None,
+                vec![choice(
+                    "bun-13f0e2a9",
+                    ComponentKind::Bun,
+                    "1.3.4",
+                    "bun-windows-x64",
+                )],
+                None,
+            ),
+            slot(
+                PathSlot::Mysql,
+                Some("mariadb-12d4c7b3"),
+                vec![
+                    choice(
+                        "mariadb-12d4c7b3",
+                        ComponentKind::Mariadb,
+                        "12.3.1",
+                        "mariadb-12.3.1-winx64",
+                    ),
+                    choice(
+                        "mysql-84b2a6e0",
+                        ComponentKind::Mysql,
+                        "8.4.7",
+                        "mysql-8.4.7-winx64",
+                    ),
+                ],
+                pendevo(folder.join(r"mysql\mysql.exe")),
+            ),
+            slot(
+                PathSlot::Postgresql,
+                None,
+                Vec::new(),
+                Some(FoundCommand {
+                    file: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin\psql.exe"),
+                    folder: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin"),
+                    winner: PathWinner::System,
+                }),
+            ),
+            slot(PathSlot::Redis, None, Vec::new(), None),
+            slot(PathSlot::Cloudflared, None, Vec::new(), None),
+        ],
+        first_on_user_path: true,
+        busy: false,
+        folder,
+    };
+}
+
 /// Returns the window size of a screen in points: 1600 × 900 for the maximised screen,
 /// otherwise the default window size.
 ///
@@ -1604,6 +1741,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.components.tab = Some(ComponentKind::Adminer);
         }
         "4.1" | "https" | "sharing" => state.navigate(Page::Settings),
+        "5.1" => state.navigate(Page::TerminalPath),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
         "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),

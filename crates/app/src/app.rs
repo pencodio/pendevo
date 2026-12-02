@@ -45,6 +45,8 @@ pub enum Page {
     Databases,
     Services,
     Components,
+    /// The builds the user's own terminals find (5.1).
+    TerminalPath,
     Settings,
 }
 
@@ -55,6 +57,7 @@ pub enum NavItem {
     Databases,
     Services,
     Components,
+    TerminalPath,
     Settings,
 }
 
@@ -66,6 +69,7 @@ impl NavItem {
             NavItem::Databases => Page::Databases,
             NavItem::Services => Page::Services,
             NavItem::Components => Page::Components,
+            NavItem::TerminalPath => Page::TerminalPath,
             NavItem::Settings => Page::Settings,
         }
     }
@@ -79,6 +83,7 @@ impl Page {
             Page::Databases => NavItem::Databases,
             Page::Services => NavItem::Services,
             Page::Components => NavItem::Components,
+            Page::TerminalPath => NavItem::TerminalPath,
             Page::Settings => NavItem::Settings,
         }
     }

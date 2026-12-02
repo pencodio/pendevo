@@ -48,6 +48,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 3.3b | Install component · old build warning (PHP 5.6) | [`screens/3.3b-install-component-old-build.html`](screens/3.3b-install-component-old-build.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs`, `widgets/hint_box.rs` |
 | 3.4 | Service log dialog (Web proxy) | [`screens/3.4-service-log.html`](screens/3.4-service-log.html) | 1100×640 | `crates/app/src/ui/dialogs/service_log.rs` |
 | 4.1 | Settings | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+| 5.1 | Terminal PATH · XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 

@@ -1,4 +1,4 @@
-// Every screen: the left navigation panel (1.1 to 4.1).
+// Every screen: the left navigation panel (1.1 to 5.1).
 
 //! The sidebar: the app name and one item per page (spec: UI rules 8 and 15). It stays 200
 //! points wide at any window size.
@@ -52,6 +52,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
         (NavItem::Databases, icon::DATABASE, "Databases"),
         (NavItem::Services, icon::ENVELOPE_SIMPLE, "Services"),
         (NavItem::Components, icon::CUBE, "Components"),
+        (
+            NavItem::TerminalPath,
+            icon::TERMINAL_WINDOW,
+            "Terminal PATH",
+        ),
         (NavItem::Settings, icon::SLIDERS_HORIZONTAL, "Settings"),
     ];
     for (item, glyph, label) in items {
