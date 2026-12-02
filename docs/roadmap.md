@@ -254,9 +254,11 @@ Technical choices (Claude, to confirm while building):
   then the usual kill after the wait.
 - PostgreSQL refuses to run with administrator rights; when PenDevo runs elevated the start
   fails with a clear message instead of the raw log line.
-- Access of a user: "all databases" gives `CREATEDB` and membership of `pg_read_all_data` and
-  `pg_write_all_data` (PostgreSQL 14 and newer); "one database" gives `ALL` on that database and
-  its `public` schema. The exact SQL is settled and tested in 13.2.
+- Access of a user: "all databases" makes the user a superuser (settled in 13.2:
+  `pg_write_all_data` cannot create tables in another owner's `public` schema from PostgreSQL 15
+  on, so Laravel migrations would fail); "these databases" gives `ALL` on each database, its
+  `public` schema and the tables and sequences already in it. Deleting a user hands what it
+  owns to `postgres` first in every database.
 - Backups stay `.sql.gz` (plain `pg_dump`, compressed by PenDevo); import reads `.sql`,
   `.sql.gz` and `.zip` through `psql -v ON_ERROR_STOP=1`. The MySQL collation rewriter is not
   used for PostgreSQL.
@@ -266,8 +268,8 @@ Technical choices (Claude, to confirm while building):
 | Step | What | Status |
 |---|---|---|
 | 13.1 | Catalog and install: `ComponentKind::Postgresql`, the five releases with SHA-256, unpack without pgAdmin 4, StackBuilder and docs, required files and the `postgres --version` check; the Components row. Unit tests; a real install of one release | ✅ Done: `Release::skip` leaves folders out of the zip (an installed series takes 130 to 165 MB instead of about 1 GB); `real_postgres.rs` installs all five series |
-| 13.2 | Core model: `Engine::Postgresql` (old `instances.json` files still load), the four config fields with validation, the PostgreSQL SQL (databases, users, access, password, drop), connection strings. Unit tests | |
-| 13.3 | Config generation: `postgresql.conf` with the include in the middle, `pg_hba.conf`, the override file created once with its header. Snapshot tests for every catalog series, with and without an override | |
+| 13.2 | Core model: `Engine::Postgresql` (old `instances.json` files still load), the four config fields with validation, the PostgreSQL SQL (databases, users, access, password, drop), connection strings. Unit tests | ✅ Done: `databases::postgres` (SQL with `\connect` lines for `psql`), `Engine::is_mysql_family` for the MySQL-only paths, `PortRanges::postgresql` (5433; its Settings field comes with 13.6), the PostgreSQL fields in dialog 2.8, Add instance and the connection box (URL, `DB_CONNECTION=pgsql`) |
+| 13.3 | Config generation: `postgresql.conf` with the include in the middle, `pg_hba.conf`, the override file created once with its header. Snapshot tests for every catalog series, with and without an override | ✅ Done: `services::postgres`; the generated file first includes initdb's own `postgresql.conf` from the data folder (time zone, locale) |
 | 13.4 | Runtime: `initdb` on the first start, start under the supervisor, `pg_isready`, graceful stop with `pg_ctl`, adopt after a PenDevo restart, the elevated check; `psql` for SQL, database sizes, `pg_dump` backups and import | |
 | 13.5 | Engine: the instance, database, user, backup and import commands for PostgreSQL; the full Adminer build with `pgsql` (an installed MySQL-only Adminer is replaced on the next Open); HeidiSQL arguments | |
 | 13.6 | UI and design: PostgreSQL in Add instance (2.2), the instance page (2.1) and dialog 2.8 (a PostgreSQL variant); `design/INDEX.md`; preview screenshots compared with the renders | |

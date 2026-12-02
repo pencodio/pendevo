@@ -193,6 +193,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     let mut selected = match form.engine {
         Engine::Mysql => 0,
         Engine::Mariadb => 1,
+        Engine::Postgresql => 2,
         Engine::Redis => 4,
     };
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
@@ -278,6 +279,19 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ("pendevo_admin", Part::Code),
             (
                 " user. Listens on 127.0.0.1 only. Install more versions in Components.",
+                Part::Plain,
+            ),
+        ],
+        Engine::Postgresql => vec![
+            (
+                "The first start creates an empty data folder in ",
+                Part::Plain,
+            ),
+            (folder.as_str(), Part::Code),
+            (" (a few seconds) with the superuser ", Part::Plain),
+            ("postgres", Part::Code),
+            (
+                ", which needs no password from this PC. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],

@@ -70,7 +70,7 @@ impl Core {
     fn ready_mysql(&mut self, name: &str) -> Option<Instance> {
         let index = self.instance_index(name)?;
         let entry = &self.instances[index];
-        if !entry.instance.engine.is_sql() {
+        if !entry.instance.engine.is_mysql_family() {
             self.notify(
                 NoticeLevel::Error,
                 format!("{name} is not a MySQL or MariaDB instance."),
@@ -145,7 +145,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index];
-        if !entry.instance.engine.is_sql() || !entry.is_running() {
+        if !entry.instance.engine.is_mysql_family() || !entry.is_running() {
             return;
         }
         let instance = entry.instance.clone();

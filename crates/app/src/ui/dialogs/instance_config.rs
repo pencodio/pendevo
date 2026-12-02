@@ -1,4 +1,4 @@
-// 2.8, 2.8b: Instance config.
+// 2.8, 2.8b, 2.8c: Instance config.
 
 //! Instance config (milestone 11): the few options of one database instance, each with a
 //! "changed" chip and Reset, the Redis password, and the button that opens the instance's
@@ -41,6 +41,10 @@ pub struct Form {
     pub password: String,
     /// The stored Redis password when the dialog opened, to tell whether it changed.
     pub stored_password: String,
+    pub shared_buffers: String,
+    pub work_mem: String,
+    pub pg_max_connections: String,
+    pub log_min_duration: String,
 }
 
 impl Form {
@@ -69,14 +73,41 @@ impl Form {
             persistence: config.persistence,
             password: stored_password.clone(),
             stored_password,
+            shared_buffers: config.shared_buffers.clone(),
+            work_mem: config.work_mem.clone(),
+            pg_max_connections: config.pg_max_connections.to_string(),
+            log_min_duration: config.log_min_duration_statement.to_string(),
         }
     }
 
     /// Returns the config the draft makes, or why it cannot be saved.
     fn config(&self) -> Result<InstanceConfig, String> {
-        let Ok(max_connections) = self.max_connections.trim().parse::<u32>() else {
-            return Err("max_connections is a whole number, such as 151.".to_owned());
-        };
+        let defaults = InstanceConfig::default();
+        let mut max_connections = defaults.max_connections;
+        let mut pg_max_connections = defaults.pg_max_connections;
+        let mut log_min_duration_statement = defaults.log_min_duration_statement;
+        match self.engine {
+            Engine::Mysql | Engine::Mariadb => {
+                let Ok(number) = self.max_connections.trim().parse::<u32>() else {
+                    return Err("max_connections is a whole number, such as 151.".to_owned());
+                };
+                max_connections = number;
+            }
+            Engine::Postgresql => {
+                let Ok(number) = self.pg_max_connections.trim().parse::<u32>() else {
+                    return Err("max_connections is a whole number, such as 100.".to_owned());
+                };
+                pg_max_connections = number;
+                let Ok(milliseconds) = self.log_min_duration.trim().parse::<i32>() else {
+                    return Err(
+                        "log_min_duration_statement is -1 (off) or a number of milliseconds."
+                            .to_owned(),
+                    );
+                };
+                log_min_duration_statement = milliseconds;
+            }
+            Engine::Redis => {}
+        }
         let config = InstanceConfig {
             innodb_buffer_pool_size: self.buffer_pool.trim().to_owned(),
             sql_mode: self.sql_mode.trim().to_owned(),
@@ -90,6 +121,10 @@ impl Form {
                 .to_owned(),
             persistence: self.persistence,
             password: None,
+            shared_buffers: self.shared_buffers.trim().to_owned(),
+            work_mem: self.work_mem.trim().to_owned(),
+            pg_max_connections,
+            log_min_duration_statement,
         };
         config.validate(self.engine)?;
         Ok(config)
@@ -229,6 +264,7 @@ fn body(ui: &mut Ui, form: &mut Form, instance_label: &str, override_name: &str)
     match form.engine {
         Engine::Mysql | Engine::Mariadb => sql_fields(ui, form),
         Engine::Redis => redis_fields(ui, form),
+        Engine::Postgresql => postgres_fields(ui, form),
     }
     ui.add_space(16.0);
     override_box(ui, override_name)
@@ -280,6 +316,62 @@ fn sql_fields(ui: &mut Ui, form: &mut Form) {
             "Server default",
         );
     });
+}
+
+/// Draws the PostgreSQL fields.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+fn postgres_fields(ui: &mut Ui, form: &mut Form) {
+    let defaults = InstanceConfig::default();
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "shared_buffers",
+            &mut form.shared_buffers,
+            &defaults.shared_buffers,
+            column,
+            "",
+        );
+        text_cell(
+            ui,
+            "work_mem",
+            &mut form.work_mem,
+            &defaults.work_mem,
+            column,
+            "",
+        );
+    });
+    ui.add_space(12.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "max_connections",
+            &mut form.pg_max_connections,
+            &defaults.pg_max_connections.to_string(),
+            column,
+            "",
+        );
+        text_cell(
+            ui,
+            "log_min_duration_statement",
+            &mut form.log_min_duration,
+            &defaults.log_min_duration_statement.to_string(),
+            column,
+            "-1 = off",
+        );
+    });
+    ui.add_space(6.0);
+    let theme = theme();
+    pen::text(
+        ui,
+        "Sizes take kB, MB or GB. log_min_duration_statement logs statements slower than that many milliseconds.",
+        theme.body(12.0),
+        theme.muted,
+    );
 }
 
 /// Draws the Redis fields.

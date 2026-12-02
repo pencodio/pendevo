@@ -18,6 +18,14 @@ const MIN_PACKET: u64 = 1024;
 const MAX_PACKET: u64 = 1024 * 1024 * 1024;
 /// The range of `max_connections` the dialog accepts.
 pub const MAX_CONNECTIONS_RANGE: std::ops::RangeInclusive<u32> = 1..=100_000;
+/// The range of `log_min_duration_statement` in milliseconds; -1 turns it off.
+pub const LOG_MIN_DURATION_RANGE: std::ops::RangeInclusive<i32> = -1..=i32::MAX;
+/// The range of PostgreSQL's `shared_buffers`: 128 kB to 1 TB.
+const MIN_SHARED_BUFFERS: u64 = 128 * 1024;
+const MAX_SHARED_BUFFERS: u64 = 1024 * 1024 * 1024 * 1024;
+/// The range of PostgreSQL's `work_mem`: 64 kB to 2 GB (the limit on Windows).
+const MIN_WORK_MEM: u64 = 64 * 1024;
+const MAX_WORK_MEM: u64 = 2_097_151 * 1024;
 /// The longest Redis password the dialog accepts.
 const MAX_PASSWORD_LENGTH: usize = 128;
 
@@ -57,8 +65,8 @@ impl Persistence {
     }
 }
 
-/// The options of one instance. MySQL and MariaDB use the first four, Redis the rest; a
-/// field of the other engine keeps its default. Every field has a default, so an
+/// The options of one instance. MySQL and MariaDB use the first four, Redis the next four
+/// and PostgreSQL the last four; a field of another engine keeps its default. Every field has a default, so an
 /// `instances.json` from before milestone 11 still loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,6 +83,13 @@ pub struct InstanceConfig {
     /// The Redis password (`requirepass`); `None` means no password.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub password: Option<Secret>,
+    /// PostgreSQL sizes, typed like 128M or 128MB.
+    pub shared_buffers: String,
+    pub work_mem: String,
+    /// PostgreSQL's `max_connections`; its default differs from MySQL's.
+    pub pg_max_connections: u32,
+    /// Statements slower than this many milliseconds are logged; -1 logs none.
+    pub log_min_duration_statement: i32,
 }
 
 impl Default for InstanceConfig {
@@ -88,6 +103,10 @@ impl Default for InstanceConfig {
             maxmemory_policy: "noeviction".to_owned(),
             persistence: Persistence::Rdb,
             password: None,
+            shared_buffers: "128MB".to_owned(),
+            work_mem: "4MB".to_owned(),
+            pg_max_connections: 100,
+            log_min_duration_statement: -1,
         }
     }
 }
@@ -119,6 +138,29 @@ impl InstanceConfig {
                         MAX_CONNECTIONS_RANGE.start(),
                         MAX_CONNECTIONS_RANGE.end()
                     ));
+                }
+                Ok(())
+            }
+            Engine::Postgresql => {
+                check_postgres_size(
+                    "shared_buffers",
+                    &self.shared_buffers,
+                    MIN_SHARED_BUFFERS,
+                    MAX_SHARED_BUFFERS,
+                )?;
+                check_postgres_size("work_mem", &self.work_mem, MIN_WORK_MEM, MAX_WORK_MEM)?;
+                if !MAX_CONNECTIONS_RANGE.contains(&self.pg_max_connections) {
+                    return Err(format!(
+                        "max_connections must be between {} and {}.",
+                        MAX_CONNECTIONS_RANGE.start(),
+                        MAX_CONNECTIONS_RANGE.end()
+                    ));
+                }
+                if !LOG_MIN_DURATION_RANGE.contains(&self.log_min_duration_statement) {
+                    return Err(
+                        "log_min_duration_statement must be -1 (off) or a number of milliseconds."
+                            .to_owned(),
+                    );
                 }
                 Ok(())
             }
@@ -159,6 +201,77 @@ fn check_size(setting: &str, value: &str, min: u64, max: u64) -> Result<(), Stri
     }
     if bytes > max {
         return Err(format!("{setting} must be at most {}.", size_text(max)));
+    }
+    Ok(())
+}
+
+/// Reads a PostgreSQL size the way the dialog takes it: a number with an optional unit
+/// kB, MB, GB or TB, written in any case, with or without the B ("128M", "128MB",
+/// "4096kb"). A number alone is kilobytes, which PostgreSQL itself would read as pages for
+/// `shared_buffers`, so the dialog asks for a unit.
+///
+/// * `text` - what the user typed.
+///
+/// Returns the size in bytes, or `None` when the text is not a size with a unit.
+pub fn parse_postgres_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits_end = text
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(digits_end);
+    let value: u64 = number.parse().ok()?;
+    let multiplier: u64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "k" | "kb" => 1024,
+        "m" | "mb" => 1024 * 1024,
+        "g" | "gb" => 1024 * 1024 * 1024,
+        "t" | "tb" => 1024 * 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    value.checked_mul(multiplier)
+}
+
+/// Writes a size in bytes the way `postgresql.conf` takes it: 128MB, 1GB or 4096kB.
+///
+/// * `bytes` - the size, a whole number of kilobytes.
+pub fn postgres_size_text(bytes: u64) -> String {
+    const KILO: u64 = 1024;
+    const MEGA: u64 = 1024 * 1024;
+    const GIGA: u64 = 1024 * 1024 * 1024;
+    const TERA: u64 = 1024 * 1024 * 1024 * 1024;
+    if bytes >= TERA && bytes.is_multiple_of(TERA) {
+        format!("{}TB", bytes / TERA)
+    } else if bytes >= GIGA && bytes.is_multiple_of(GIGA) {
+        format!("{}GB", bytes / GIGA)
+    } else if bytes >= MEGA && bytes.is_multiple_of(MEGA) {
+        format!("{}MB", bytes / MEGA)
+    } else {
+        format!("{}kB", bytes / KILO)
+    }
+}
+
+/// Checks a PostgreSQL size field such as 128MB.
+///
+/// * `setting` - the option name, shown in the message.
+/// * `value` - what the user typed.
+/// * `min` - the smallest size in bytes.
+/// * `max` - the largest size in bytes.
+fn check_postgres_size(setting: &str, value: &str, min: u64, max: u64) -> Result<(), String> {
+    let Some(bytes) = parse_postgres_size(value) else {
+        return Err(format!(
+            "{setting} = {value:?} is not a valid size. Use a number with kB, MB or GB, such as 128MB."
+        ));
+    };
+    if bytes < min {
+        return Err(format!(
+            "{setting} must be at least {}.",
+            postgres_size_text(min)
+        ));
+    }
+    if bytes > max {
+        return Err(format!(
+            "{setting} must be at most {}.",
+            postgres_size_text(max)
+        ));
     }
     Ok(())
 }
@@ -260,7 +373,7 @@ pub fn apply_legacy_options(instances: &mut [Instance], legacy: &LegacyDatabaseO
     }
     let mut changed = false;
     for instance in instances.iter_mut() {
-        if !instance.engine.is_sql() {
+        if !instance.engine.is_mysql_family() {
             continue;
         }
         if let Some(value) = &pool
@@ -317,7 +430,12 @@ mod tests {
     #[test]
     fn the_defaults_are_valid_for_every_engine() {
         let config = InstanceConfig::default();
-        for engine in [Engine::Mysql, Engine::Mariadb, Engine::Redis] {
+        for engine in [
+            Engine::Mysql,
+            Engine::Mariadb,
+            Engine::Redis,
+            Engine::Postgresql,
+        ] {
             assert!(config.validate(engine).is_ok(), "{engine:?}");
         }
         assert_eq!(config.maxmemory_bytes(), 0);
@@ -381,6 +499,42 @@ mod tests {
                 .unwrap_err()
                 .contains("maxmemory")
         );
+    }
+
+    #[test]
+    fn postgresql_fields_are_checked() {
+        let mut config = InstanceConfig::default();
+        assert!(config.validate(Engine::Postgresql).is_ok());
+        config.shared_buffers = "256m".to_owned();
+        config.work_mem = "16 MB".to_owned();
+        assert!(config.validate(Engine::Postgresql).is_ok());
+        config.shared_buffers = "256".to_owned();
+        let error = config.validate(Engine::Postgresql).unwrap_err();
+        assert!(error.contains("shared_buffers"), "{error}");
+        config.shared_buffers = "64kB".to_owned();
+        assert!(config.validate(Engine::Postgresql).is_err());
+        config.shared_buffers = "128MB".to_owned();
+        config.work_mem = "3GB".to_owned();
+        let error = config.validate(Engine::Postgresql).unwrap_err();
+        assert!(error.contains("work_mem must be at most"), "{error}");
+        config.work_mem = "4MB".to_owned();
+        config.log_min_duration_statement = -2;
+        assert!(config.validate(Engine::Postgresql).is_err());
+        config.log_min_duration_statement = 250;
+        config.pg_max_connections = 0;
+        assert!(config.validate(Engine::Postgresql).is_err());
+    }
+
+    #[test]
+    fn postgresql_sizes_are_written_with_their_unit() {
+        assert_eq!(parse_postgres_size("128M"), Some(128 * 1024 * 1024));
+        assert_eq!(parse_postgres_size("4096kb"), Some(4096 * 1024));
+        assert_eq!(parse_postgres_size("1 GB"), Some(1024 * 1024 * 1024));
+        assert_eq!(parse_postgres_size("12"), None);
+        assert_eq!(parse_postgres_size("MB"), None);
+        assert_eq!(postgres_size_text(128 * 1024 * 1024), "128MB");
+        assert_eq!(postgres_size_text(2 * 1024 * 1024 * 1024), "2GB");
+        assert_eq!(postgres_size_text(1536 * 1024), "1536kB");
     }
 
     #[test]

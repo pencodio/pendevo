@@ -9,5 +9,6 @@ pub mod backup;
 pub mod config;
 pub mod import;
 pub mod instance;
+pub mod postgres;
 pub mod secret;
 pub mod tools;

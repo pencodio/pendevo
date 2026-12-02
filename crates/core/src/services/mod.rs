@@ -7,6 +7,7 @@ pub mod apache;
 pub mod mysql;
 pub mod nginx;
 pub mod php_cgi;
+pub mod postgres;
 pub mod proxy;
 
 use std::collections::BTreeMap;

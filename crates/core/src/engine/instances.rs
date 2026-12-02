@@ -23,6 +23,7 @@ use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
 use crate::services::create_if_missing;
 use crate::services::mysql::{my_override_path, my_override_text};
+use crate::services::postgres::{postgres_log, postgres_override_path, postgres_override_text};
 use crate::sync::lock;
 
 use super::projects::process_state;
@@ -56,7 +57,7 @@ impl InstanceEntry {
             Engine::Mysql | Engine::Mariadb => {
                 Some(Arc::new(Mutex::new(MysqlServer::new(paths, clock))))
             }
-            Engine::Redis => None,
+            Engine::Redis | Engine::Postgresql => None,
         };
         let disk_bytes = Some(folder_size(&instance.data_folder(paths.data())));
         let backups = list_backups(&paths.instance_backups(&instance.name));
@@ -633,6 +634,7 @@ impl Core {
         let text = match instance.engine {
             Engine::Mysql | Engine::Mariadb => my_override_text(&instance),
             Engine::Redis => redis_override_text(&instance),
+            Engine::Postgresql => postgres_override_text(&instance),
         };
         if let Err(error) = create_if_missing(&path, &text) {
             self.notify(NoticeLevel::Error, error.to_string());
@@ -681,6 +683,7 @@ impl Core {
         let log = match instance.engine {
             Engine::Mysql | Engine::Mariadb => error_log(&self.paths, &instance),
             Engine::Redis => redis_log(&self.paths, &instance),
+            Engine::Postgresql => postgres_log(&self.paths, &instance),
         };
         let label = log
             .file_name()
@@ -718,7 +721,8 @@ impl Core {
     }
 }
 
-/// Returns the override file of an instance: `my.override.ini` or `redis.override.conf`.
+/// Returns the override file of an instance: `my.override.ini`, `redis.override.conf` or
+/// `postgresql.override.conf`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
@@ -726,6 +730,7 @@ fn instance_override_path(paths: &Paths, instance: &Instance) -> std::path::Path
     match instance.engine {
         Engine::Mysql | Engine::Mariadb => my_override_path(paths, instance),
         Engine::Redis => redis_override_path(paths, instance),
+        Engine::Postgresql => postgres_override_path(paths, instance),
     }
 }
 

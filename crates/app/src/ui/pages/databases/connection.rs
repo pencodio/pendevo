@@ -29,7 +29,7 @@ pub fn covers(access: &Access, database: &str) -> bool {
 }
 
 /// Returns the user a project should connect as: the first PenDevo user that can use the
-/// database, else root. The password is read only when `reveal` is true, so drawing never
+/// database, else root (`postgres` on PostgreSQL). The password is read only when `reveal` is true, so drawing never
 /// decrypts anything.
 ///
 /// * `instance` - the instance.
@@ -54,6 +54,7 @@ pub fn login_for(instance: &Instance, database: Option<&str>, reveal: bool) -> L
     });
     let (name, secret) = match user {
         Some(user) => (user.name.clone(), Some(&user.password)),
+        None if instance.engine == Engine::Postgresql => ("postgres".to_owned(), None),
         None => ("root".to_owned(), instance.root_password.as_ref()),
     };
     let password = match secret {
@@ -78,8 +79,8 @@ fn password_part(password: &str) -> String {
     }
 }
 
-/// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop` or
-/// `redis://:secret@127.0.0.1:6380`.
+/// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop`,
+/// `postgresql://shop:secret@127.0.0.1:5433/shop` or `redis://:secret@127.0.0.1:6380`.
 ///
 /// * `instance` - the instance.
 /// * `login` - who connects.
@@ -98,27 +99,38 @@ pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String
             }
         }
         // MariaDB speaks the MySQL protocol, and its drivers read mysql:// URLs too.
-        Engine::Mysql | Engine::Mariadb => {
+        Engine::Mysql | Engine::Mariadb | Engine::Postgresql => {
             let credentials = if login.password.is_empty() {
                 encode(&login.user)
             } else {
                 format!("{}:{}", encode(&login.user), password_part(&login.password))
             };
             let path = database.map(encode).unwrap_or_default();
-            format!("mysql://{credentials}@127.0.0.1:{port}/{path}")
+            let scheme = if instance.engine == Engine::Postgresql {
+                "postgresql"
+            } else {
+                "mysql"
+            };
+            format!("{scheme}://{credentials}@127.0.0.1:{port}/{path}")
         }
     }
 }
 
 /// Returns the `.env` lines of a database: `DB_HOST`, `DB_PORT`, `DB_USER`,
-/// `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`.
+/// `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`. PostgreSQL adds `DB_CONNECTION=pgsql` first,
+/// as Laravel needs it.
 ///
 /// * `instance` - the instance.
 /// * `login` - who connects.
 /// * `database` - the database.
 pub fn env_lines(instance: &Instance, login: &Login, database: &str) -> String {
+    let connection = if instance.engine == Engine::Postgresql {
+        "DB_CONNECTION=pgsql\n"
+    } else {
+        ""
+    };
     format!(
-        "DB_HOST=127.0.0.1\nDB_PORT={}\nDB_USER={}\nDB_PASSWORD={}\nDB_NAME={}\nDATABASE_URL={}\n",
+        "{connection}DB_HOST=127.0.0.1\nDB_PORT={}\nDB_USER={}\nDB_PASSWORD={}\nDB_NAME={}\nDATABASE_URL={}\n",
         instance.port.0,
         login.user,
         login.password,
@@ -194,6 +206,20 @@ mod tests {
             url(&redis, &masked, None),
             format!("redis://:{MASK}@127.0.0.1:6380")
         );
+    }
+
+    #[test]
+    fn postgresql_connects_as_postgres_without_a_password() {
+        let mut postgres = mysql();
+        postgres.engine = Engine::Postgresql;
+        postgres.port = Port(5433);
+        let login = login_for(&postgres, Some("shop"), true);
+        assert_eq!(login.user, "postgres");
+        assert_eq!(
+            url(&postgres, &login, Some("shop")),
+            "postgresql://postgres@127.0.0.1:5433/shop"
+        );
+        assert!(env_lines(&postgres, &login, "shop").starts_with("DB_CONNECTION=pgsql\nDB_HOST="));
     }
 
     #[test]

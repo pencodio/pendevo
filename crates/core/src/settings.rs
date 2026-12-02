@@ -192,6 +192,8 @@ pub struct PortRanges {
     pub fastcgi: Port,
     pub mysql: Port,
     pub redis: Port,
+    /// The first port of new PostgreSQL instances.
+    pub postgresql: Port,
     pub mailpit_smtp: Port,
     pub mailpit_ui: Port,
 }
@@ -204,6 +206,7 @@ impl Default for PortRanges {
             fastcgi: Port(9100),
             mysql: Port(3307),
             redis: Port(6380),
+            postgresql: Port(5433),
             mailpit_smtp: Port(1025),
             mailpit_ui: Port(8025),
         }

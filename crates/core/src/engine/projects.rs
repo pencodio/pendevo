@@ -1072,7 +1072,7 @@ impl Core {
             mysql_ports: self
                 .instances
                 .iter()
-                .filter(|entry| entry.instance.engine.is_sql())
+                .filter(|entry| entry.instance.engine.is_mysql_family())
                 .map(|entry| entry.instance.port.0)
                 .collect(),
             domains,

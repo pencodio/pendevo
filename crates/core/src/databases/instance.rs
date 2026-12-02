@@ -20,13 +20,14 @@ use crate::settings::{PortRanges, SettingsError, read_json, write_json};
 /// Name of the instance list in `<data>`.
 pub const INSTANCES_FILE: &str = "instances.json";
 
-/// A database engine. PostgreSQL and MongoDB come later.
+/// A database engine. MongoDB comes later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
     Mysql,
     Mariadb,
     Redis,
+    Postgresql,
 }
 
 impl Engine {
@@ -36,15 +37,25 @@ impl Engine {
             Engine::Mysql => ComponentKind::Mysql,
             Engine::Mariadb => ComponentKind::Mariadb,
             Engine::Redis => ComponentKind::Redis,
+            Engine::Postgresql => ComponentKind::Postgresql,
         }
     }
 
-    /// Returns whether the engine is a SQL server that PenDevo manages through
-    /// `pendevo_admin` (databases, users, backups, import): MySQL and MariaDB.
+    /// Returns whether the engine is a SQL server with databases, users, backups and
+    /// import in PenDevo: MySQL, MariaDB and PostgreSQL.
     pub fn is_sql(self) -> bool {
         match self {
-            Engine::Mysql | Engine::Mariadb => true,
+            Engine::Mysql | Engine::Mariadb | Engine::Postgresql => true,
             Engine::Redis => false,
+        }
+    }
+
+    /// Returns whether the engine is MySQL or MariaDB, managed through `pendevo_admin` with
+    /// the `mysql` client.
+    pub fn is_mysql_family(self) -> bool {
+        match self {
+            Engine::Mysql | Engine::Mariadb => true,
+            Engine::Redis | Engine::Postgresql => false,
         }
     }
 
@@ -54,6 +65,7 @@ impl Engine {
             Engine::Mysql => "MySQL",
             Engine::Mariadb => "MariaDB",
             Engine::Redis => "Redis",
+            Engine::Postgresql => "PostgreSQL",
         }
     }
 }
@@ -112,7 +124,8 @@ impl Instance {
     }
 
     /// Checks whether the instance may switch to another version of its engine. MySQL and
-    /// MariaDB keep their data only within one release series.
+    /// MariaDB keep their data only within one release series, PostgreSQL only within one
+    /// major version.
     ///
     /// * `new_version` - the version to switch to.
     ///
@@ -131,9 +144,27 @@ impl Instance {
                 }
                 Ok(())
             }
+            Engine::Postgresql => {
+                if self.initialized && major(&self.version) != major(new_version) {
+                    return Err(format!(
+                        "{} holds PostgreSQL {} data. PostgreSQL {} cannot open it; add a new instance instead.",
+                        self.name,
+                        major(&self.version),
+                        major(new_version)
+                    ));
+                }
+                Ok(())
+            }
             Engine::Redis => Ok(()),
         }
     }
+}
+
+/// Returns the major version: "18.7" gives "18".
+///
+/// * `version` - an exact version.
+pub fn major(version: &str) -> &str {
+    version.split('.').next().unwrap_or(version)
 }
 
 /// Returns the release series of a version: "8.4.13" gives "8.4".
@@ -157,7 +188,8 @@ pub fn suggest_name(engine: Engine, version: &str, taken: &[String]) -> String {
     let base = match engine {
         Engine::Mysql => format!("mysql-{}", series(version)),
         Engine::Mariadb => format!("mariadb-{}", series(version)),
-        Engine::Redis => format!("redis-{}", version.split('.').next().unwrap_or("0")),
+        Engine::Redis => format!("redis-{}", major(version)),
+        Engine::Postgresql => format!("postgresql-{}", major(version)),
     };
     if !taken.contains(&base) {
         return base;
@@ -186,7 +218,8 @@ pub fn validate_instance_name(name: &str) -> Result<(), String> {
 
 /// Picks the port of a new instance.
 ///
-/// * `engine` - MySQL starts at Settings' MySQL port, Redis at the Redis port.
+/// * `engine` - MySQL starts at Settings' MySQL port, Redis at the Redis port, PostgreSQL
+///   at the PostgreSQL port.
 /// * `ranges` - the port ranges.
 /// * `reserved` - every port saved anywhere.
 /// * `is_free` - the bind check.
@@ -199,6 +232,7 @@ pub fn new_instance_port(
     let start = match engine {
         Engine::Mysql | Engine::Mariadb => ranges.mysql,
         Engine::Redis => ranges.redis,
+        Engine::Postgresql => ranges.postgresql,
     };
     allocate(start, 1, reserved, is_free)
 }
@@ -274,6 +308,10 @@ mod tests {
         let taken = vec!["mysql-8.4".to_owned(), "mysql-8.4-2".to_owned()];
         assert_eq!(suggest_name(Engine::Mysql, "8.4.13", &taken), "mysql-8.4-3");
         assert_eq!(suggest_name(Engine::Redis, "8.12.0", &[]), "redis-8");
+        assert_eq!(
+            suggest_name(Engine::Postgresql, "18.7", &[]),
+            "postgresql-18"
+        );
         assert!(validate_instance_name("mysql-8.4").is_ok());
         for bad in ["mysql..8", ".mysql", "MySQL", "proxy", "a/b"] {
             assert!(validate_instance_name(bad).is_err(), "{bad:?}");
@@ -295,6 +333,18 @@ mod tests {
     }
 
     #[test]
+    fn a_postgresql_instance_keeps_its_major_version() {
+        let mut instance = mysql("postgresql-17", "17.12", 5433);
+        instance.engine = Engine::Postgresql;
+        assert!(instance.can_switch_to("17.13").is_ok());
+        let error = instance.can_switch_to("18.7").unwrap_err();
+        assert!(error.contains("PostgreSQL 17 data"), "{error}");
+        assert_eq!(Engine::Postgresql.component(), ComponentKind::Postgresql);
+        assert!(Engine::Postgresql.is_sql());
+        assert!(!Engine::Postgresql.is_mysql_family());
+    }
+
+    #[test]
     fn instance_ports_skip_reserved_ones() {
         let ranges = PortRanges::default();
         let port = new_instance_port(Engine::Mysql, &ranges, &[Port(3307)], &|_| true).unwrap();
@@ -302,6 +352,10 @@ mod tests {
         assert_eq!(
             new_instance_port(Engine::Redis, &ranges, &[], &|_| true).unwrap(),
             Port(6380)
+        );
+        assert_eq!(
+            new_instance_port(Engine::Postgresql, &ranges, &[], &|_| true).unwrap(),
+            Port(5433)
         );
     }
 

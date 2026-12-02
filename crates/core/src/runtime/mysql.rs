@@ -76,8 +76,9 @@ fn programs(engine: Engine) -> Programs {
             dump: "mariadb-dump.exe",
             admin: "mariadb-admin.exe",
         },
-        // Redis never reaches this file; it is listed only to keep the match complete.
-        Engine::Mysql | Engine::Redis => Programs {
+        // Redis and PostgreSQL never reach this file; they are listed only to keep the
+        // match complete.
+        Engine::Mysql | Engine::Redis | Engine::Postgresql => Programs {
             server: "mysqld.exe",
             client: "mysql.exe",
             dump: "mysqldump.exe",
@@ -287,7 +288,7 @@ impl MysqlServer {
                     arguments(&[format!("--datadir={}", slashed(&data_folder))]),
                 )
             }
-            Engine::Mysql | Engine::Redis => {
+            Engine::Mysql | Engine::Redis | Engine::Postgresql => {
                 write_heading(&log, "mysqld --initialize-insecure");
                 (
                     "mysqld.exe",
@@ -445,7 +446,7 @@ pub fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<Database
     // MariaDB has no such cache and no such variable.
     let expiry = match instance.engine {
         Engine::Mysql => "SET SESSION information_schema_stats_expiry = 0;\n",
-        Engine::Mariadb | Engine::Redis => "",
+        Engine::Mariadb | Engine::Redis | Engine::Postgresql => "",
     };
     let list = "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0)
 FROM information_schema.SCHEMATA s

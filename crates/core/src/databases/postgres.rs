@@ -1,0 +1,411 @@
+//! The SQL PenDevo runs on a PostgreSQL instance as the superuser `postgres` (milestone 13).
+//! Every statement is built here from checked names, so no user text reaches the server
+//! unquoted. The statements run through `psql`, so a list may hold `\connect` lines: the
+//! statements after one run in that database.
+//!
+//! Access works like on MySQL, mapped to PostgreSQL:
+//! - "All databases" makes the user a superuser, the only role that can create tables in
+//!   every database, including ones created later.
+//! - "These databases" gives `ALL` on each database, on its `public` schema and on the
+//!   tables and sequences already in it. Tables a user creates belong to that user.
+
+use crate::databases::admin::{Access, InvalidInput, validate_password};
+
+/// The superuser PenDevo signs in as. It needs no password from 127.0.0.1 and ::1.
+pub const SUPERUSER: &str = "postgres";
+
+/// The database `psql` connects to first.
+pub const MAINTENANCE_DATABASE: &str = "postgres";
+
+/// Checks a database name: lowercase letters, digits and underscores, at most 63.
+///
+/// * `name` - the database name.
+pub fn validate_database_name(name: &str) -> Result<(), InvalidInput> {
+    check_simple_name(name, 63, "database")?;
+    if matches!(name, "postgres" | "template0" | "template1") {
+        return Err(InvalidInput(format!(
+            "{name} is a system database of PostgreSQL."
+        )));
+    }
+    Ok(())
+}
+
+/// Checks a user name: lowercase letters, digits and underscores, at most 63. The names
+/// PostgreSQL keeps for itself (`postgres`, `pg_…`, `public`) are refused.
+///
+/// * `name` - the user name.
+pub fn validate_user_name(name: &str) -> Result<(), InvalidInput> {
+    check_simple_name(name, 63, "user")?;
+    if name == SUPERUSER || name == "public" || name.starts_with("pg_") {
+        return Err(InvalidInput(format!(
+            "{name} is reserved; pick another user name."
+        )));
+    }
+    Ok(())
+}
+
+fn check_simple_name(name: &str, max_length: usize, what: &str) -> Result<(), InvalidInput> {
+    if name.is_empty() || name.len() > max_length {
+        return Err(InvalidInput(format!(
+            "A {what} name needs 1 to {max_length} characters."
+        )));
+    }
+    let allowed = name.chars().all(|character| {
+        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
+    });
+    if !allowed {
+        return Err(InvalidInput(format!(
+            "Use only lowercase letters, digits and underscores in the {what} name."
+        )));
+    }
+    Ok(())
+}
+
+/// Quotes a checked name as a SQL identifier.
+fn identifier(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Quotes text as a SQL string. Callers check passwords with [`validate_password`] first,
+/// which refuses backslashes.
+fn string_literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// The `psql` line that switches to another database.
+fn connect(database: &str) -> String {
+    format!("\\connect {}", identifier(database))
+}
+
+/// Builds CREATE DATABASE. The database uses the instance's UTF8 encoding and C locale.
+///
+/// * `name` - the database name.
+///
+/// Returns the statement.
+pub fn create_database(name: &str) -> Result<String, InvalidInput> {
+    validate_database_name(name)?;
+    Ok(format!("CREATE DATABASE {};", identifier(name)))
+}
+
+/// Builds DROP DATABASE. Open connections to it are closed first. The caller makes the
+/// backup first.
+///
+/// * `name` - the database name.
+pub fn drop_database(name: &str) -> Result<String, InvalidInput> {
+    validate_database_name(name)?;
+    Ok(format!(
+        "DROP DATABASE IF EXISTS {} WITH (FORCE);",
+        identifier(name)
+    ))
+}
+
+/// Builds the statements that empty a database before an import: the database is dropped
+/// and created again. PostgreSQL keeps grants with the database itself, so the users that
+/// had access to it get it back.
+///
+/// * `name` - the database name.
+/// * `users` - the users whose access lists this database by name.
+///
+/// Returns the statements in order.
+pub fn recreate_database(name: &str, users: &[&str]) -> Result<Vec<String>, InvalidInput> {
+    let mut statements = vec![drop_database(name)?, create_database(name)?];
+    for user in users {
+        statements.extend(grant_database(user, name)?);
+    }
+    if !users.is_empty() {
+        statements.push(connect(MAINTENANCE_DATABASE));
+    }
+    Ok(statements)
+}
+
+/// Builds the statements that create a user and give its access.
+///
+/// * `user` - the user name.
+/// * `password` - its password.
+/// * `access` - the databases it may use.
+///
+/// Returns the statements in order.
+pub fn create_user(
+    user: &str,
+    password: &str,
+    access: &Access,
+) -> Result<Vec<String>, InvalidInput> {
+    validate_user_name(user)?;
+    validate_password(password)?;
+    if password.is_empty() {
+        return Err(InvalidInput("A user needs a password.".to_owned()));
+    }
+    let mut statements = vec![format!(
+        "CREATE ROLE {} LOGIN PASSWORD {};",
+        identifier(user),
+        string_literal(password)
+    )];
+    statements.extend(change_access(user, &Access::Databases(Vec::new()), access)?);
+    Ok(statements)
+}
+
+/// The statements that give a user everything in one database.
+fn grant_database(user: &str, database: &str) -> Result<Vec<String>, InvalidInput> {
+    validate_database_name(database)?;
+    let role = identifier(user);
+    Ok(vec![
+        format!("GRANT ALL ON DATABASE {} TO {role};", identifier(database)),
+        connect(database),
+        format!("GRANT ALL ON SCHEMA public TO {role};"),
+        format!("GRANT ALL ON ALL TABLES IN SCHEMA public TO {role};"),
+        format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {role};"),
+    ])
+}
+
+/// The statements that take back what [`grant_database`] gave.
+fn revoke_database(user: &str, database: &str) -> Result<Vec<String>, InvalidInput> {
+    validate_database_name(database)?;
+    let role = identifier(user);
+    Ok(vec![
+        format!(
+            "REVOKE ALL ON DATABASE {} FROM {role};",
+            identifier(database)
+        ),
+        connect(database),
+        format!("REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM {role};"),
+        format!("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM {role};"),
+        format!("REVOKE ALL ON SCHEMA public FROM {role};"),
+    ])
+}
+
+/// Builds the statements that change a user's access from `old` to `new` (screen 2.5,
+/// "On save"). Open connections keep their old rights until they reconnect.
+///
+/// * `user` - the user name.
+/// * `old` - the current access.
+/// * `new` - the wanted access.
+///
+/// Returns the statements; empty when nothing changes.
+pub fn change_access(user: &str, old: &Access, new: &Access) -> Result<Vec<String>, InvalidInput> {
+    validate_user_name(user)?;
+    let role = identifier(user);
+    let mut statements = Vec::new();
+    match (old, new) {
+        (Access::All, Access::All) => {}
+        (Access::All, Access::Databases(names)) => {
+            statements.push(format!("ALTER ROLE {role} NOSUPERUSER;"));
+            for name in names {
+                statements.extend(grant_database(user, name)?);
+            }
+        }
+        (Access::Databases(names), Access::All) => {
+            for name in names {
+                statements.extend(revoke_database(user, name)?);
+            }
+            statements.push(format!("ALTER ROLE {role} SUPERUSER;"));
+        }
+        (Access::Databases(old_names), Access::Databases(new_names)) => {
+            for name in old_names {
+                if !new_names.contains(name) {
+                    statements.extend(revoke_database(user, name)?);
+                }
+            }
+            for name in new_names {
+                if !old_names.contains(name) {
+                    statements.extend(grant_database(user, name)?);
+                }
+            }
+        }
+    }
+    let switches_database = statements
+        .iter()
+        .any(|statement| statement.starts_with('\\'));
+    if switches_database {
+        statements.push(connect(MAINTENANCE_DATABASE));
+    }
+    Ok(statements)
+}
+
+/// Builds the statement that sets a user's password. The server stores it as
+/// `scram-sha-256`.
+///
+/// * `user` - the user name.
+/// * `password` - the new password.
+pub fn reset_password(user: &str, password: &str) -> Result<Vec<String>, InvalidInput> {
+    validate_user_name(user)?;
+    validate_password(password)?;
+    if password.is_empty() {
+        return Err(InvalidInput("A user needs a password.".to_owned()));
+    }
+    Ok(vec![format!(
+        "ALTER ROLE {} PASSWORD {};",
+        identifier(user),
+        string_literal(password)
+    )])
+}
+
+/// Builds the statements that delete a user. What it owns in each database is handed to
+/// `postgres` first and its grants are removed, because PostgreSQL refuses to drop a role
+/// that still owns or may use something.
+///
+/// * `user` - the user name.
+/// * `databases` - every database of the instance.
+///
+/// Returns the statements in order.
+pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<String>, InvalidInput> {
+    validate_user_name(user)?;
+    let role = identifier(user);
+    let mut statements = Vec::new();
+    for database in databases {
+        validate_database_name(database)?;
+        statements.push(connect(database));
+        statements.push(format!(
+            "REASSIGN OWNED BY {role} TO {};",
+            identifier(SUPERUSER)
+        ));
+        statements.push(format!("DROP OWNED BY {role};"));
+    }
+    statements.push(connect(MAINTENANCE_DATABASE));
+    statements.push(format!(
+        "REASSIGN OWNED BY {role} TO {};",
+        identifier(SUPERUSER)
+    ));
+    statements.push(format!("DROP OWNED BY {role};"));
+    statements.push(format!("DROP ROLE IF EXISTS {role};"));
+    Ok(statements)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_checked() {
+        assert!(validate_database_name("shop_db").is_ok());
+        for bad in [
+            "",
+            "Shop",
+            "shop-db",
+            "postgres",
+            "template1",
+            "a\"b",
+            &"d".repeat(64),
+        ] {
+            assert!(validate_database_name(bad).is_err(), "{bad:?}");
+        }
+        assert!(validate_user_name("shop").is_ok());
+        for bad in ["postgres", "pg_monitor", "public", "Shop", "a b"] {
+            assert!(validate_user_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn databases_are_created_and_dropped_with_quoted_names() {
+        assert_eq!(
+            create_database("shop").unwrap(),
+            "CREATE DATABASE \"shop\";"
+        );
+        assert_eq!(
+            drop_database("shop").unwrap(),
+            "DROP DATABASE IF EXISTS \"shop\" WITH (FORCE);"
+        );
+        assert!(create_database("shop; DROP").is_err());
+    }
+
+    #[test]
+    fn a_user_for_one_database_gets_the_database_and_its_public_schema() {
+        let statements = create_user(
+            "shop",
+            "it's",
+            &Access::Databases(vec!["shop_db".to_owned()]),
+        )
+        .unwrap();
+        assert_eq!(
+            statements,
+            vec![
+                "CREATE ROLE \"shop\" LOGIN PASSWORD 'it''s';",
+                "GRANT ALL ON DATABASE \"shop_db\" TO \"shop\";",
+                "\\connect \"shop_db\"",
+                "GRANT ALL ON SCHEMA public TO \"shop\";",
+                "GRANT ALL ON ALL TABLES IN SCHEMA public TO \"shop\";",
+                "GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"shop\";",
+                "\\connect \"postgres\"",
+            ]
+        );
+        assert!(create_user("shop", "", &Access::All).is_err());
+        assert!(create_user("shop", "back\\slash", &Access::All).is_err());
+    }
+
+    #[test]
+    fn a_user_for_all_databases_is_a_superuser() {
+        assert_eq!(
+            create_user("dev", "pw", &Access::All).unwrap(),
+            vec![
+                "CREATE ROLE \"dev\" LOGIN PASSWORD 'pw';",
+                "ALTER ROLE \"dev\" SUPERUSER;",
+            ]
+        );
+        let back = change_access(
+            "dev",
+            &Access::All,
+            &Access::Databases(vec!["a".to_owned()]),
+        )
+        .unwrap();
+        assert_eq!(back[0], "ALTER ROLE \"dev\" NOSUPERUSER;");
+        assert_eq!(back[1], "GRANT ALL ON DATABASE \"a\" TO \"dev\";");
+        assert!(
+            change_access("dev", &Access::All, &Access::All)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn change_access_revokes_and_grants_only_the_difference() {
+        let old = Access::Databases(vec!["a".to_owned(), "b".to_owned()]);
+        let new = Access::Databases(vec!["b".to_owned(), "c".to_owned()]);
+        let statements = change_access("dev", &old, &new).unwrap();
+        assert_eq!(statements[0], "REVOKE ALL ON DATABASE \"a\" FROM \"dev\";");
+        assert_eq!(statements[1], "\\connect \"a\"");
+        assert_eq!(statements[5], "GRANT ALL ON DATABASE \"c\" TO \"dev\";");
+        assert_eq!(statements.last().unwrap(), "\\connect \"postgres\"");
+        assert!(
+            statements
+                .iter()
+                .all(|statement| !statement.contains("\"b\""))
+        );
+        assert!(change_access("dev", &new, &new).unwrap().is_empty());
+    }
+
+    #[test]
+    fn recreating_a_database_gives_its_users_their_access_back() {
+        let statements = recreate_database("shop", &["shop_user"]).unwrap();
+        assert_eq!(
+            statements[0],
+            "DROP DATABASE IF EXISTS \"shop\" WITH (FORCE);"
+        );
+        assert_eq!(statements[1], "CREATE DATABASE \"shop\";");
+        assert_eq!(
+            statements[2],
+            "GRANT ALL ON DATABASE \"shop\" TO \"shop_user\";"
+        );
+        assert_eq!(statements.last().unwrap(), "\\connect \"postgres\"");
+        assert_eq!(recreate_database("shop", &[]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn passwords_and_deleting_users() {
+        assert_eq!(
+            reset_password("dev", "x").unwrap(),
+            vec!["ALTER ROLE \"dev\" PASSWORD 'x';"]
+        );
+        let statements = delete_user("dev", &["shop".to_owned()]).unwrap();
+        assert_eq!(
+            statements,
+            vec![
+                "\\connect \"shop\"",
+                "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
+                "DROP OWNED BY \"dev\";",
+                "\\connect \"postgres\"",
+                "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
+                "DROP OWNED BY \"dev\";",
+                "DROP ROLE IF EXISTS \"dev\";",
+            ]
+        );
+    }
+}

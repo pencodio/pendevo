@@ -285,7 +285,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index].instance;
-        if !entry.engine.is_sql() {
+        if !entry.engine.is_mysql_family() {
             return;
         }
         self.heidisql = find_heidisql();
