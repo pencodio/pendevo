@@ -117,7 +117,7 @@ design screens) agreed with the owner before work starts; the notes below are on
 
 ### Milestone 12: local HTTPS
 
-Plan written on 2026-12-02; the decisions marked "to agree" wait for the owner. Done when: after
+Plan written and agreed on 2026-12-02. Done when: after
 one Set up, `https://<project>.localhost` (and a custom suffix such as `.test`) opens in Edge
 and Chrome with no warning for PHP and Node projects, hot reload works over `wss://`, PHP curl
 and Node fetch on the server side reach another project over HTTPS, and Remove takes the CA out
@@ -130,7 +130,7 @@ What the code has today (checked on 2026-12-02):
 - PHP's `curl.cainfo` and `openssl.cafile` point at the bundled `cacert.pem`.
 - `ring` is already in `Cargo.lock` (through `rustls` and `ureq`).
 
-Decisions (to agree):
+Decisions (owner, 2026-12-02):
 1. **Certificates are made in Rust with `rcgen` on its `ring` backend**: no new native build
    step and no `openssl.exe`. (Alternative: the Windows CNG certificate APIs, with no new crate
    but much more `unsafe` code.)
@@ -146,13 +146,17 @@ Decisions (to agree):
    turns it on) and Remove. While it is on, every project answers on both HTTP and HTTPS; the
    Open buttons and links use `https://`. HTTPS port 443 by default, changeable; a port taken by
    something else shows the error and the owner can pick another (the URLs then carry the port).
-5. **No HTTP to HTTPS redirect by default**; a per-project "Redirect HTTP to HTTPS" in Behaviour,
-   off by default.
+5. **No HTTP to HTTPS redirect** (owner, 2026-12-02): both work; apps that need HTTPS redirect
+   themselves. A global switch can come later if it is missed.
 6. **Server side trusts the CA too**: PHP gets a `cacert.pem` with the PenDevo CA appended;
    Node and Bun processes and PenDevo terminals get `NODE_EXTRA_CA_CERTS`.
 7. **Firefox** reads the Windows store through `security.enterprise_roots.enabled` (on by default
    on Windows); PenDevo does not write Firefox's own store. Check by hand; the README says what
    to do if it is off.
+8. **No mixed content.** The proxy sends `X-Forwarded-Proto: https`, and the project's own web
+   server turns it into `HTTPS=on` for PHP (FastCGI param on Nginx, `SetEnvIf` on Apache), so
+   WordPress, Laravel and plain PHP see HTTPS without trusting proxies. Node and Bun dev servers
+   build their hot reload address from the page, so it becomes `wss://`.
 
 Steps:
 
@@ -160,10 +164,10 @@ Steps:
 |---|---|---|
 | 12.1 | Core `certs` module: make the CA and project certificates (`rcgen`), DPAPI for the CA key, renew rules. Unit tests: names in the SAN, validity, renew, a damaged key file | |
 | 12.2 | Windows store: add, find and remove the PenDevo CA in the current user's Root store (`platform::windows`); its state in the Snapshot (none, made, trusted). Real test that adds and removes a throwaway CA | |
-| 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; the optional redirect; snapshot tests with HTTPS on and off | |
+| 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; `HTTPS=on` in the project web servers for PHP; snapshot tests with HTTPS on and off | |
 | 12.4 | Server-side trust: the combined `cacert.pem` for PHP, `NODE_EXTRA_CA_CERTS` for Node, Bun and terminals | |
-| 12.5 | Engine and UI: Settings (Set up HTTPS, Remove, HTTPS port, state), `https://` links on projects, the Behaviour redirect; design screens and `design/INDEX.md` | |
-| 12.6 | Real tests: Nginx serves each project over HTTPS with a certificate the CA signed (checked with a TLS client), a PHP and a Next.js project, PHP curl and Node fetch between projects, Remove | |
+| 12.5 | Engine and UI: Settings (Set up HTTPS, Remove, HTTPS port, state), `https://` links on projects; design screens and `design/INDEX.md` | |
+| 12.6 | Real tests: Nginx serves each project over HTTPS with a certificate the CA signed (checked with a TLS client); PHP curl and Node fetch between projects; Remove. Mixed content (owner asked): PHP (plain, WordPress, Laravel), Node (Next.js, Vite) and Bun (Vite on Bun, a `Bun.serve` app) pages opened over HTTPS in headless Edge with its console logged: no "Mixed Content" message, every asset URL https or relative, hot reload upgrades over `wss://`, PHP sees `$_SERVER['HTTPS']` | |
 | 12.7 | Docs: design updates M, README (HTTPS, Firefox), this roadmap and the summary | |
 
 ### Milestone 13: PostgreSQL
