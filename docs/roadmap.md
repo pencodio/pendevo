@@ -16,7 +16,7 @@ How work is done here:
 |---|---|---|
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | ✅ Done (2026-12-02) |
-| 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | In progress |
+| 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
 | 16 | MongoDB as a database engine | Scope only |
@@ -274,7 +274,43 @@ Technical choices (Claude, to confirm while building):
 | 13.5 | Engine: the instance, database, user, backup and import commands for PostgreSQL; the full Adminer build with `pgsql` (an installed MySQL-only Adminer is replaced on the next Open); HeidiSQL arguments | ✅ Done: `SqlServer` holds a MySQL or PostgreSQL server in the instance entry; database commands pick the SQL builder by engine; imports into PostgreSQL run as the database's first user and skip owner and grant lines; HeidiSQL uses network type 8 |
 | 13.6 | UI and design: PostgreSQL in Add instance (2.2), the instance page (2.1) and dialog 2.8 (a PostgreSQL variant); `design/INDEX.md`; preview screenshots compared with the renders | ✅ Done: new screens 2.1p and 2.8c; 2.2 and 4.1 updated (PostgreSQL segment, PostgreSQL port range); the Users card shows `postgres` instead of root and `pendevo_admin`; Create database hides character set and collation on PostgreSQL |
 | 13.7 | Real tests (`tests/real_postgres.rs`): every series starts and stops gracefully and keeps a row written just before the stop; database, user and access; `postgres` without a password and a user with one; fields and override (`SHOW`), an override that sets `port` or `data_directory` changes nothing; backup and import round trip; Adminer signs in | ✅ Done: all five series pass in about 3 minutes; also the engine path, Adminer's `pgsql` sign-in and a re-attach after a PenDevo restart |
-| 13.8 | Docs: design updates N, the spec texts on databases, README, this plan and the summary | |
+| 13.8 | Docs: design updates N, the spec texts on databases, README, this plan and the summary | ✅ Done |
+
+### Milestone 13 summary
+
+**Built**
+- PostgreSQL 18, 17, 16, 15 and 14 in the catalog (EDB zips, SHA-256 computed by PenDevo),
+  installed without pgAdmin, StackBuilder and docs; their own Components tab and Install group.
+- `runtime::postgres`: `initdb` on the first start, `postgres.exe` under the supervisor with
+  PenDevo's `postgresql.conf` and `pg_hba.conf` (`postgres` trusted on loopback, other users
+  with scram-sha-256), `pg_isready` readiness, a graceful `pg_ctl stop -m fast`, SQL through
+  `psql`, backups with `pg_dump`, imports through `psql` as the database's user with
+  database switches, owners and grants skipped.
+- The engine routes every instance, database, user, backup and import command to MySQL,
+  MariaDB or PostgreSQL. Re-attach after a PenDevo restart works for PostgreSQL too.
+- Config fields (`shared_buffers`, `work_mem`, `max_connections`,
+  `log_min_duration_statement`) plus `postgresql.override.conf`.
+- Adminer is now the build with every driver and loads `pgsql`; a MySQL-only Adminer is
+  replaced the first time it opens a PostgreSQL instance. HeidiSQL opens PostgreSQL too.
+- UI: the PostgreSQL segment in 2.2, a POSTGRESQL group and a `postgres` row on the
+  Databases screen (2.1p), Create database without charsets, the config dialog 2.8c and a
+  PostgreSQL port range in Settings (4.1).
+
+**Tests:** unit tests (config files, name validation, SQL builders, the import filter with
+`COPY` data), UI snapshots 2.1p and 2.8c, and `real_postgres.rs`: all five series (data kept
+across a graceful stop, fields and override, an override that cannot move the port or data,
+password sign-in, backup and import), the engine path on 17, Adminer's `pgsql` sign-in and a
+re-attach.
+
+**Found along the way**
+- PostgreSQL refuses to run with administrator rights; the start error and the README say so.
+- From PostgreSQL 15 on only the owner may create tables in another user's `public` schema,
+  so a user with access to a database gets rights on its `public` schema, and "All databases"
+  means superuser.
+- EDB publishes no checksums for its zips.
+
+**Left:** MongoDB; moving an instance to a new major version (`pg_upgrade`) stays manual: a
+new instance and an import.
 
 ### Milestone 14: share over cloudflared
 - `cloudflared` as a component (download on user action, HTTPS, SHA-256).

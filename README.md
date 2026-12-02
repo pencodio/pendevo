@@ -1,7 +1,7 @@
 # PenDevo
 
-A local dev environment for Windows: PHP, Apache, Nginx, MySQL, Redis, Mailpit, Node.js and Bun,
-each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
+A local dev environment for Windows: PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL, Redis, Mailpit,
+Node.js and Bun, each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
 
 - Spec: [docs/pendevo-mvp-spec.md](docs/pendevo-mvp-spec.md)
 - Progress: [docs/plan.md](docs/plan.md) (the MVP, closed) and [docs/roadmap.md](docs/roadmap.md) (after the MVP)
@@ -15,7 +15,8 @@ each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe
    Avoid `Program Files`: PenDevo keeps its data next to the exe.
 3. Run `pendevo.exe`. No installer, no admin rights, no Visual C++ Redistributable needed for
    PenDevo itself. Apache, PHP, MySQL and Redis need the Microsoft Visual C++ Redistributable
-   (x64); PenDevo tells you when it is missing.
+   (x64); PenDevo tells you when it is missing. Do not use "Run as administrator": PostgreSQL
+   refuses to start with administrator rights.
 
 Everything PenDevo creates stays in that folder: `data\` (components, config, logs, databases,
 settings) and `www\` (new projects). Copy the whole folder to move it to another machine. If the
