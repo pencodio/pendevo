@@ -44,6 +44,21 @@ pub enum CertError {
     Damaged(PathBuf),
     #[error("could not read the CA key with this Windows account: {0}")]
     Key(std::io::Error),
+    #[error("the Windows certificate store refused: {0}")]
+    Store(std::io::Error),
+    #[error("Windows did not get permission to change the trusted certificates")]
+    Cancelled,
+}
+
+/// Where the PenDevo CA stands, for Settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrustState {
+    /// No CA was made yet.
+    None,
+    /// The CA exists but Windows does not trust it (the user said No, or removed it).
+    Made,
+    /// The CA is in the current user's trusted root store.
+    Trusted,
 }
 
 /// What `ca.json` holds next to `ca.pem`.
@@ -105,6 +120,14 @@ impl Authority {
     /// Returns the CA certificate in PEM, for the Windows store and the trust bundles.
     pub fn cert_pem(&self) -> &str {
         &self.cert_pem
+    }
+
+    /// Returns the CA certificate in DER, as the Windows store holds it.
+    pub fn cert_der(&self) -> Result<Vec<u8>, CertError> {
+        match pem::parse(&self.cert_pem) {
+            Ok(parsed) => Ok(parsed.into_contents()),
+            Err(_) => Err(CertError::Damaged(PathBuf::from("ca.pem"))),
+        }
     }
 
     /// Returns the end of the CA's validity.
@@ -312,6 +335,64 @@ impl Authority {
     }
 }
 
+/// Error code Windows gives when the user answers No in its Security Warning dialog.
+#[cfg(windows)]
+const ERROR_CANCELLED: i32 = 1223;
+
+/// Turns a store error into [`CertError::Cancelled`] when the user said No.
+///
+/// * `error` - the error from the store.
+#[cfg(windows)]
+fn store_error(error: std::io::Error) -> CertError {
+    if error.raw_os_error() == Some(ERROR_CANCELLED) {
+        CertError::Cancelled
+    } else {
+        CertError::Store(error)
+    }
+}
+
+#[cfg(windows)]
+impl Authority {
+    /// Tells whether Windows trusts this CA for the current user.
+    ///
+    /// Returns the answer, or an error when the store cannot be read.
+    pub fn is_trusted(&self) -> Result<bool, CertError> {
+        crate::platform::windows::is_trusted_root(&self.cert_der()?).map_err(store_error)
+    }
+
+    /// Adds this CA to the current user's trusted root store. Windows asks the user first;
+    /// this waits for the answer, so call it off the UI thread.
+    ///
+    /// Returns [`CertError::Cancelled`] when the user says No.
+    pub fn trust(&self) -> Result<(), CertError> {
+        crate::platform::windows::add_trusted_root(&self.cert_der()?).map_err(store_error)
+    }
+
+    /// Takes this CA out of the current user's trusted root store. Windows asks the user first.
+    ///
+    /// Returns true when it was there and is gone, false when it was not there.
+    pub fn untrust(&self) -> Result<bool, CertError> {
+        crate::platform::windows::remove_trusted_root(&self.cert_der()?).map_err(store_error)
+    }
+}
+
+/// Reads where the PenDevo CA of this data folder stands.
+///
+/// * `paths` - the PenDevo folders.
+///
+/// Returns the state, or an error when the files or the store cannot be read.
+#[cfg(windows)]
+pub fn trust_state(paths: &Paths) -> Result<TrustState, CertError> {
+    let Some(authority) = Authority::load(paths)? else {
+        return Ok(TrustState::None);
+    };
+    if authority.is_trusted()? {
+        Ok(TrustState::Trusted)
+    } else {
+        Ok(TrustState::Made)
+    }
+}
+
 /// Removes the saved CA files. Missing files are not an error.
 ///
 /// * `paths` - the PenDevo folders.
@@ -488,32 +569,7 @@ mod tests {
     }
 
     fn der(pem_text: &str) -> CertificateDer<'static> {
-        let start = pem_text.find("-----BEGIN CERTIFICATE-----").unwrap();
-        let body: String = pem_text[start..]
-            .lines()
-            .filter(|line| !line.starts_with("-----"))
-            .collect();
-        CertificateDer::from(decode_base64(&body))
-    }
-
-    fn decode_base64(text: &str) -> Vec<u8> {
-        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = Vec::new();
-        let mut buffer = 0u32;
-        let mut bits = 0;
-        for byte in text.bytes() {
-            if byte == b'=' {
-                break;
-            }
-            let value = ALPHABET.iter().position(|c| *c == byte).unwrap() as u32;
-            buffer = (buffer << 6) | value;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((buffer >> bits) as u8);
-            }
-        }
-        out
+        CertificateDer::from(pem::parse(pem_text).unwrap().into_contents())
     }
 
     /// Checks a project certificate the way a TLS client does: chain to the CA, server use,
@@ -555,6 +611,10 @@ mod tests {
         assert!(cert.key_pem.contains("PRIVATE KEY"));
         assert_eq!(cert.info.names, list);
         assert_eq!(cert.info.ca, authority.id());
+        assert_eq!(
+            authority.cert_der().unwrap(),
+            der(authority.cert_pem()).to_vec()
+        );
     }
 
     #[test]

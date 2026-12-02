@@ -80,6 +80,8 @@ egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] 
 # Local HTTPS (roadmap milestone 12): the PenDevo CA and project certificates. The ring
 # backend is already built for rustls, so no new native build step.
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# PEM to DER for the Windows certificate store; already built for rcgen.
+pem = "4.0.0"
 # Certificate dates; already built for rcgen.
 time = { version = "0.3.55", default-features = false, features = ["std"] }
 # Tests check the made certificates the way a TLS client does; already built for rustls.

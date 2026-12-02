@@ -2884,6 +2884,7 @@ dependencies = [
  "insta",
  "notify",
  "pelite",
+ "pem",
  "rcgen",
  "regex",
  "rustls-pki-types",
