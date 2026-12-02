@@ -640,7 +640,7 @@ PostgreSQL (`psql`, `pg_dump`, `pg_restore`), Redis (`redis-cli`), cloudflared
 | Step | What | Status |
 |---|---|---|
 | 21.1 | Core: `terminal_path` module: the slots and their commands, saved choices in settings, the junctions, the CLI `php.ini`, the Composer shim. Unit tests | ✅ Done: `terminal_path` module, `platform::windows::create_junction`, `Settings::terminal_path`; Node builds get `node_modules\npm\npmrc` so `npm -g` goes to the version's `global` folder |
-| 21.2 | Core, Windows: read and write the user PATH (type kept), read the system PATH, `WM_SETTINGCHANGE`; which folder answers each command; the elevated Remove from system PATH. Unit tests on PATH strings | |
+| 21.2 | Core, Windows: read and write the user PATH (type kept), read the system PATH, `WM_SETTINGCHANGE`; which folder answers each command; the elevated Remove from system PATH. Unit tests on PATH strings | ✅ Done: `path_variable` (PATH text, which folder answers a command, the `.reg` file and `reg.exe import` command for the system PATH), `platform::windows` (`read_path_value`, `write_user_path`, `expand_environment`, `broadcast_environment_change`); the elevated run itself is wired in 21.3 |
 | 21.3 | Engine: `Command::SetPathSlot`, `Command::RemoveFromSystemPath`, moving PenDevo's folder in front, a removed build clears its slot, the check at start; the Terminal PATH view in the Snapshot | |
 | 21.4 | UI: the sidebar item and page 5.1 (design `design/screens/5.1-terminal-path.html`, `design/INDEX.md`), preview compared with the render | |
 | 21.5 | Real tests: junction switching, the user PATH written and restored, a new `cmd.exe` with the environment from the registry runs `php -v`, `node -v`, `composer -V` | |

@@ -55,6 +55,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -69,7 +70,9 @@ use windows_sys::Win32::System::Power::{
 };
 use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{
-    HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegGetValueW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
+    RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -96,6 +99,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, RegisterClassW,
     TranslateMessage, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
 };
 use windows_sys::core::BOOL;
 
@@ -1481,6 +1487,190 @@ pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Opt
             }
         }
         return Ok(Some(strings));
+    }
+}
+
+/// The key of the system environment below `HKEY_LOCAL_MACHINE`.
+pub const SYSTEM_ENVIRONMENT_KEY: &str =
+    "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment";
+
+/// The key of the user's own environment below `HKEY_CURRENT_USER`.
+const USER_ENVIRONMENT_KEY: &str = "Environment";
+
+/// A `Path` value as the registry keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathValue {
+    /// The text, with `%VARIABLES%` not expanded.
+    pub text: String,
+    /// The value is a `REG_EXPAND_SZ` (the usual type), not a `REG_SZ`.
+    pub expandable: bool,
+}
+
+/// Which `Path` value to read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathScope {
+    /// The system PATH, for every user; changing it needs administrator rights.
+    System,
+    /// The current user's own PATH.
+    User,
+}
+
+/// Reads the system or the user `Path` value without expanding it.
+///
+/// * `scope` - which one.
+///
+/// Returns the value, `None` when there is none, or the error of any other failure.
+pub fn read_path_value(scope: PathScope) -> io::Result<Option<PathValue>> {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_MORE_DATA: u32 = 234;
+    let (root, key) = match scope {
+        PathScope::System => (HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT_KEY),
+        PathScope::User => (HKEY_CURRENT_USER, USER_ENVIRONMENT_KEY),
+    };
+    let key_wide = to_wide_null(OsStr::new(key));
+    let name_wide = to_wide_null(OsStr::new("Path"));
+    let mut buffer = vec![0u16; 2048];
+    loop {
+        let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+        let mut kind: u32 = 0;
+        // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds
+        // `size` bytes and Windows writes at most that many; `kind` is a valid out pointer.
+        let status = unsafe {
+            RegGetValueW(
+                root,
+                key_wide.as_ptr(),
+                name_wide.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
+                &raw mut kind,
+                buffer.as_mut_ptr().cast(),
+                &raw mut size,
+            )
+        };
+        if status == ERROR_MORE_DATA {
+            buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
+            continue;
+        }
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != 0 {
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
+        }
+        let used = (size as usize / 2).min(buffer.len());
+        let length = buffer[..used]
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(used);
+        return Ok(Some(PathValue {
+            text: String::from_utf16_lossy(&buffer[..length]),
+            expandable: kind == REG_EXPAND_SZ,
+        }));
+    }
+}
+
+/// Writes the user's own `Path` value; an empty text deletes the value. Call
+/// [`broadcast_environment_change`] afterwards so new terminals see it.
+///
+/// * `value` - the new value, with its type.
+pub fn write_user_path(value: &PathValue) -> io::Result<()> {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    let key_wide = to_wide_null(OsStr::new(USER_ENVIRONMENT_KEY));
+    let mut key: HKEY = null_mut();
+    // SAFETY: the key name is NUL-terminated; `key` is a valid out pointer.
+    let status = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            key_wide.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &raw mut key,
+        )
+    };
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    let name_wide = to_wide_null(OsStr::new("Path"));
+    let status = if value.text.is_empty() {
+        // SAFETY: `key` is open; the name is NUL-terminated.
+        let deleted = unsafe { RegDeleteValueW(key, name_wide.as_ptr()) };
+        if deleted == ERROR_FILE_NOT_FOUND {
+            0
+        } else {
+            deleted
+        }
+    } else {
+        let data = to_wide_null(OsStr::new(&value.text));
+        let bytes = u32::try_from(data.len() * 2).unwrap_or(u32::MAX);
+        let kind = if value.expandable {
+            REG_EXPAND_SZ
+        } else {
+            REG_SZ
+        };
+        // SAFETY: `key` is open; the name and data are NUL-terminated and `bytes` long.
+        unsafe {
+            RegSetValueExW(
+                key,
+                name_wide.as_ptr(),
+                0,
+                kind,
+                data.as_ptr().cast(),
+                bytes,
+            )
+        }
+    };
+    // SAFETY: `key` was opened above and is closed once.
+    unsafe {
+        RegCloseKey(key);
+    }
+    if status != 0 {
+        return Err(io::Error::from_raw_os_error(status.cast_signed()));
+    }
+    Ok(())
+}
+
+/// Expands `%VARIABLES%` in a text with PenDevo's own environment, as Windows does for a
+/// `REG_EXPAND_SZ` PATH. A variable that is not set stays as written.
+///
+/// * `text` - the text.
+pub fn expand_environment(text: &str) -> String {
+    let source = to_wide_null(OsStr::new(text));
+    let mut buffer = vec![0u16; text.len() + 256];
+    loop {
+        let room = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: `source` is NUL-terminated; the buffer holds `room` UTF-16 units.
+        let needed =
+            unsafe { ExpandEnvironmentStringsW(source.as_ptr(), buffer.as_mut_ptr(), room) };
+        if needed == 0 {
+            return text.to_owned();
+        }
+        if needed as usize > buffer.len() {
+            buffer = vec![0u16; needed as usize];
+            continue;
+        }
+        let length = buffer
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(buffer.len());
+        return String::from_utf16_lossy(&buffer[..length]);
+    }
+}
+
+/// Tells Explorer and other programs that the environment changed, so terminals opened
+/// afterwards get the new PATH. Programs that do not answer within five seconds are skipped.
+pub fn broadcast_environment_change() {
+    let area = to_wide_null(OsStr::new("Environment"));
+    let mut result: usize = 0;
+    // SAFETY: `area` is NUL-terminated and lives for the call; `result` is a valid out pointer.
+    unsafe {
+        SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            0,
+            area.as_ptr() as LPARAM,
+            SMTO_ABORTIFHUNG,
+            5000,
+            &raw mut result,
+        );
     }
 }
 
@@ -2888,6 +3078,18 @@ mod tests {
         println!("{text}");
         assert!(text.starts_with("Windows"));
         assert!(text.contains("(build "));
+    }
+
+    #[test]
+    fn the_system_path_is_read_and_expanded() {
+        let value = read_path_value(PathScope::System)
+            .expect("read")
+            .expect("Windows always has a system PATH");
+        let expanded = expand_environment(&value.text);
+        assert!(expanded.to_lowercase().contains("system32"), "{expanded}");
+        assert!(!expanded.contains("%SystemRoot%"));
+        // The user PATH may be missing; reading it must not fail.
+        read_path_value(PathScope::User).expect("read the user PATH");
     }
 
     #[test]
