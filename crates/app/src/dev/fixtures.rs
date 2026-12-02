@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
     BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
-    Leftover, LogFile, Notice, NoticeAction, NoticeLevel, ProcessKind, ProcessState, ProcessView,
-    ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, SuggestionView, Task,
-    TaskKind, TaskState, TerminalProcess, TerminalWindow,
+    Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer, PhpExtension, ProcessKind,
+    ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
+    SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::builds::Arch;
 use pendevo_core::builds::detect::Health;
@@ -271,6 +271,20 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Bun, "1.3.2"),
     ];
     snapshot.components.installed = simple_builds(&installed);
+    let php_83 = php_extensions_of(&mut snapshot.components.installed, "8.3.28");
+    if screen == "1.3h" {
+        snapshot.tasks.push(Task {
+            id: 9,
+            kind: TaskKind::PeclExtension {
+                php: php_83,
+                extension: "imagick".to_owned(),
+            },
+            step: "Downloading imagick 3.8.1".to_owned(),
+            done_bytes: 12_000_000,
+            total_bytes: Some(30_753_338),
+            state: TaskState::Running,
+        });
+    }
     snapshot.components.catalog = vec![
         release(ComponentKind::Nginx, "1.30.8", "stable", 2, false),
         release(ComponentKind::Node, "24.11.0", "", 31, true),
@@ -292,6 +306,81 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             _ => {}
         }
     }
+}
+
+/// Gives a PHP build the extension DLLs of the official build, with redis installed, and apcu
+/// and imagick to install.
+///
+/// * `installed` - the builds; the first PHP build of the version is changed.
+/// * `version` - the PHP version.
+///
+/// Returns the id of that build.
+fn php_extensions_of(installed: &mut [InstalledComponent], version: &str) -> String {
+    let names = [
+        "bz2",
+        "com_dotnet",
+        "curl",
+        "dba",
+        "enchant",
+        "exif",
+        "ffi",
+        "fileinfo",
+        "ftp",
+        "gd",
+        "gettext",
+        "gmp",
+        "intl",
+        "ldap",
+        "mbstring",
+        "mysqli",
+        "odbc",
+        "openssl",
+        "pdo_firebird",
+        "pdo_mysql",
+        "pdo_odbc",
+        "pdo_pgsql",
+        "pdo_sqlite",
+        "pgsql",
+        "redis",
+        "shmop",
+        "snmp",
+        "soap",
+        "sockets",
+        "sodium",
+        "sqlite3",
+        "sysvshm",
+        "tidy",
+        "xsl",
+        "zip",
+    ];
+    let Some(row) = installed
+        .iter_mut()
+        .find(|row| row.kind == ComponentKind::Php && row.version == version)
+    else {
+        return String::new();
+    };
+    for name in names {
+        row.php_extensions.push(PhpExtension {
+            name: name.to_owned(),
+            on_by_default: pendevo_core::services::php_cgi::extension_on_by_default(name),
+            pecl: name == "redis",
+        });
+    }
+    row.pecl_offers = vec![
+        PeclOffer {
+            name: "apcu".to_owned(),
+            version: "5.1.28".to_owned(),
+            description: "In-memory cache for PHP values".to_owned(),
+            size_bytes: 233_673,
+        },
+        PeclOffer {
+            name: "imagick".to_owned(),
+            version: "3.8.1".to_owned(),
+            description: "ImageMagick for images, with its own libraries".to_owned(),
+            size_bytes: 30_753_338,
+        },
+    ];
+    row.id.clone().unwrap_or_default()
 }
 
 /// The components and folder contents behind the dialogs: PHP 8.4 and 8.3, Apache 2.4.71 and
@@ -1420,6 +1509,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1600.0, 900.0]
     } else if screen == "sharing" {
         [1100.0, 1300.0]
+    } else if screen == "1.3h" {
+        // The PHP tab down to the Extensions card.
+        [1100.0, 1250.0]
     } else if screen == "dns" {
         // Tall enough to show the DNS part at the bottom of the Web proxy card.
         [1100.0, 1100.0]
@@ -1567,7 +1659,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
 /// * `state` - the UI state to change.
 fn set_up_project_page(screen: &str, state: &mut UiState) {
     let (name, tab) = match screen {
-        "1.3" | "1.3x" => ("joomla-demo", ProjectTab::Php),
+        "1.3" | "1.3x" | "1.3h" => ("joomla-demo", ProjectTab::Php),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
         "1.3d" => ("shop-next", ProjectTab::Logs),
@@ -1604,6 +1696,13 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
             }
         }
         "1.3f" => draft.behaviour.run_in = RunIn::TerminalWindow,
+        "1.3h" => {
+            draft.php.upload_max_filesize = Some("256M".to_owned());
+            draft.php.max_input_vars = Some(5000);
+            draft.php.date_timezone = Some("Asia/Ho_Chi_Minh".to_owned());
+            draft.php.extensions.insert("redis".to_owned(), true);
+            draft.php.extensions.insert("ftp".to_owned(), false);
+        }
         _ => {}
     }
 }

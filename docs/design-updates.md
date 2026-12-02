@@ -253,3 +253,21 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
 
 - **Start when PenDevo opens in an open row.** The detail area of an open project row has a "Start when PenDevo opens" checkbox under the process chips. It saves at once (no Save button); it is the same setting as Behaviour › When PenDevo opens.
 - **Share button next to Stop.** A running project has a share icon button next to Stop in its row, and a "Share" button in the project page header. It opens Share project; while the project is shared it is drawn blue (blue outline) and stops the sharing ("Stop sharing" in the header).
+
+## P. PHP extensions (1.3h; roadmap milestone 15)
+
+- **Extensions card in the PHP tab**, under "Kept in step for you": a tick box for every
+  `ext\php_<name>.dll` of the project's PHP build, four to a line, in name order. OPcache (always
+  on) and Xdebug (its own switch) are not listed. Ticks are part of the tab's draft: they count
+  as unsaved changes and Save restarts php-cgi. A project stores only what differs from the
+  default (PenDevo's usual list on, every other extension off).
+- **Missing extensions.** An extension the project turned on that the PHP build does not have
+  (after a PHP switch) is named in an amber line under the grid, with **Turn off**;
+  `php.ini` leaves it out.
+- **PECL extensions PHP does not ship**: redis, apcu and imagick, from a list pinned in PenDevo
+  with a SHA-256 for each build (PHP 7.4 to 8.5). A row shows **Install · <size>** when the build
+  lacks it, a disabled **Installing…** with the percentage while it downloads, and **Remove** once
+  installed. Install only puts it into the build; the user ticks it in each project. Remove
+  refuses while a running project has it loaded, and turns it off in the projects that had it on.
+- The line under the settings table now says "Any other setting goes in this project's
+  php.override.ini", since extensions have their own card.

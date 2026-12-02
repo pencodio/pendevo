@@ -172,6 +172,11 @@ fn screen_1_8b_share_project_quick() {
 }
 
 #[test]
+fn screen_1_3h_project_php_extensions() {
+    check("1.3h");
+}
+
+#[test]
 fn screen_2_1_databases() {
     check("2.1");
 }

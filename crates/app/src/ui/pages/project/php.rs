@@ -7,8 +7,10 @@
 use eframe::egui::{self, Align2, CornerRadius, Margin, Pos2, Rect, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, OpenTarget, ProjectView, Snapshot, Task, TaskKind, TaskState,
+    Command, CoreHandle, OpenTarget, PeclOffer, PhpExtension, ProjectView, Snapshot, Task,
+    TaskKind, TaskState,
 };
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::{PhpOverrides, Runtime};
 use pendevo_core::settings::{PhpSettings, WebServerKind};
 
@@ -56,6 +58,7 @@ pub fn overrides_set(php: &PhpOverrides) -> usize {
     .iter()
     .filter(|set| **set)
     .count()
+        + php.extensions.len()
 }
 
 /// The PHP settings the table edits.
@@ -203,6 +206,7 @@ pub fn show(
     if let Some(draft) = &state.project.draft {
         kept_in_step(ui, draft, defaults);
     }
+    extensions_card(ui, state, &runtime.php, snapshot, core);
     let override_file = snapshot
         .folders
         .paths()
@@ -221,7 +225,7 @@ pub fn show(
                 ui,
                 &[
                     (
-                        "Anything else, such as extensions, goes in this project's ",
+                        "Any other setting goes in this project's ",
                         theme.body(12.0),
                         theme.muted,
                     ),
@@ -234,6 +238,252 @@ pub fn show(
                 ],
             );
         },
+    );
+}
+
+/// Width of one extension in the grid of the Extensions card.
+const EXTENSION_WIDTH: f32 = 150.0;
+
+/// Draws the Extensions card: a tick box for each extension of the project's PHP build, saved
+/// with the tab, then the PECL extensions PenDevo can install into that build or remove.
+///
+/// * `ui` - where to draw.
+/// * `state` - the UI state with the draft.
+/// * `php` - the PHP build id the saved project pins.
+/// * `snapshot` - the PHP builds and the running installs.
+/// * `core` - for Install and Remove.
+fn extensions_card(
+    ui: &mut Ui,
+    state: &mut UiState,
+    php: &str,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let theme = theme();
+    let build = snapshot.components.installed.iter().find(|row| {
+        row.kind == ComponentKind::Php && (row.id.as_deref() == Some(php) || row.version == php)
+    });
+    let Some(build) = build else {
+        return;
+    };
+    let Some(draft) = state.project.draft.as_mut() else {
+        return;
+    };
+    ui.add_space(6.0);
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        pen::text(ui, "Extensions", theme.bold(14.0), theme.ink);
+        pen::text(
+            ui,
+            format!(
+                "In PHP {} · ticked ones load in this project; saving restarts php-cgi",
+                build.version
+            ),
+            theme.body(12.0),
+            theme.muted,
+        );
+    });
+    form::card(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                let width = ui.available_width();
+                let per_line = ((width / EXTENSION_WIDTH).floor() as usize).max(1);
+                for line in build.php_extensions.chunks(per_line) {
+                    let (row, _) = ui.allocate_exact_size(Vec2::new(width, 23.0), Sense::hover());
+                    for (column, extension) in line.iter().enumerate() {
+                        let cell = Rect::from_min_size(
+                            Pos2::new(row.left() + column as f32 * EXTENSION_WIDTH, row.top()),
+                            Vec2::new(EXTENSION_WIDTH - 8.0, row.height()),
+                        );
+                        let mut cell_ui = ui.new_child(
+                            egui::UiBuilder::new()
+                                .max_rect(cell)
+                                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                        );
+                        extension_box(&mut cell_ui, extension, &mut draft.php);
+                    }
+                }
+                let missing: Vec<String> = draft
+                    .php
+                    .extensions
+                    .iter()
+                    .filter(|(name, on)| {
+                        **on && !build
+                            .php_extensions
+                            .iter()
+                            .any(|extension| &extension.name == *name)
+                    })
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                if !missing.is_empty() {
+                    ui.add_space(6.0);
+                    let mut turn_off = false;
+                    pen::text_and_buttons(
+                        ui,
+                        |ui| {
+                            let button = PenButton::new("Turn off").size(ButtonSize::Row);
+                            turn_off = ui.add(button).clicked();
+                        },
+                        |ui| {
+                            pen::wrapped(
+                                ui,
+                                format!(
+                                    "Turned on but not in this PHP build, so it does not load: {}.",
+                                    missing.join(", ")
+                                ),
+                                theme.body(12.0),
+                                theme.warn_text,
+                            );
+                        },
+                    );
+                    if turn_off {
+                        for name in &missing {
+                            draft.php.extensions.remove(name);
+                        }
+                    }
+                }
+                let installed_pecl: Vec<&PhpExtension> = build
+                    .php_extensions
+                    .iter()
+                    .filter(|extension| extension.pecl)
+                    .collect();
+                if installed_pecl.is_empty() && build.pecl_offers.is_empty() {
+                    return;
+                }
+                ui.add_space(10.0);
+                let (line, _) = ui.allocate_exact_size(Vec2::new(width, 1.0), Sense::hover());
+                ui.painter()
+                    .rect_filled(line, CornerRadius::ZERO, theme.divider);
+                ui.add_space(8.0);
+                pen::text(
+                    ui,
+                    "PECL extensions PHP does not ship",
+                    theme.bold(12.0),
+                    theme.ink2,
+                );
+                ui.add_space(2.0);
+                let build_id = build.id.clone().unwrap_or_default();
+                for offer in &build.pecl_offers {
+                    pecl_row(ui, &build_id, &offer.name, Some(offer), snapshot, core);
+                }
+                for extension in installed_pecl {
+                    pecl_row(ui, &build_id, &extension.name, None, snapshot, core);
+                }
+            });
+    });
+}
+
+/// Draws the tick box of one extension in the draft.
+///
+/// * `ui` - the grid cell.
+/// * `extension` - the extension of the PHP build.
+/// * `php` - the draft's PHP settings.
+fn extension_box(ui: &mut Ui, extension: &PhpExtension, php: &mut PhpOverrides) {
+    let theme = theme();
+    let mut on = match php.extensions.get(&extension.name) {
+        Some(on) => *on,
+        None => extension.on_by_default,
+    };
+    let label = egui::RichText::new(&extension.name)
+        .font(theme.mono(12.0))
+        .color(theme.ink);
+    let response = pen::checkbox(ui, &mut on, label, true);
+    if response.changed() {
+        if on == extension.on_by_default {
+            php.extensions.remove(&extension.name);
+        } else {
+            php.extensions.insert(extension.name.clone(), on);
+        }
+    }
+    let tip = if extension.on_by_default {
+        "On by default"
+    } else {
+        "Off by default"
+    };
+    response.on_hover_text(tip);
+}
+
+/// Draws one PECL extension: Install with its size when the build lacks it, a progress line
+/// while it downloads, or Remove when it is installed.
+///
+/// * `ui` - where to draw.
+/// * `php` - the PHP build id.
+/// * `name` - the extension.
+/// * `offer` - what can be installed, or `None` when it is installed.
+/// * `snapshot` - for the running install.
+/// * `core` - for Install and Remove.
+fn pecl_row(
+    ui: &mut Ui,
+    php: &str,
+    name: &str,
+    offer: Option<&PeclOffer>,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
+    let theme = theme();
+    let task = snapshot.tasks.iter().find(|task| {
+        task.state == TaskState::Running
+            && matches!(&task.kind, TaskKind::PeclExtension { php: build, extension } if build == php && extension == name)
+    });
+    let width = ui.available_width();
+    let (row, _) = ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::hover());
+    let mut button_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(row)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+    );
+    if task.is_some() {
+        button_ui.add(
+            PenButton::new("Installing…")
+                .size(ButtonSize::Row)
+                .enabled(false),
+        );
+    } else {
+        match offer {
+            Some(offer) => {
+                let label = format!("Install · {}", format::file_size(offer.size_bytes));
+                let button = PenButton::new(label).size(ButtonSize::Row);
+                if button_ui.add(button).clicked() {
+                    core.send(Command::InstallPeclExtension {
+                        php: php.to_owned(),
+                        extension: name.to_owned(),
+                    });
+                }
+            }
+            None => {
+                let button = PenButton::new("Remove").size(ButtonSize::Row);
+                if button_ui.add(button).clicked() {
+                    core.send(Command::RemovePeclExtension {
+                        php: php.to_owned(),
+                        extension: name.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    let detail = match (task, offer) {
+        (Some(task), _) => match task.fraction() {
+            Some(part) => format!("downloading · {}%", (part * 100.0).round() as u32),
+            None => "downloading…".to_owned(),
+        },
+        (None, Some(offer)) => format!("{} · {}", offer.version, offer.description),
+        (None, None) => "installed in this PHP build · tick it above to load it".to_owned(),
+    };
+    let painter = ui.painter();
+    let name_rect = painter.text(
+        Pos2::new(row.left(), row.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        theme.mono(12.0),
+        theme.ink,
+    );
+    painter.text(
+        Pos2::new(name_rect.right() + 10.0, row.center().y),
+        Align2::LEFT_CENTER,
+        detail,
+        theme.body(12.0),
+        theme.muted,
     );
 }
 

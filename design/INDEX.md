@@ -17,6 +17,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
+| 1.3h | Project page · PHP tab with Extensions (PECL install running) | [`screens/1.3h-project-php-extensions.html`](screens/1.3h-project-php-extensions.html) | 1100×1250 | `crates/app/src/ui/pages/project/php.rs` |
 | 1.3b | Project page · Runtime, switching web server | [`screens/1.3b-project-runtime.html`](screens/1.3b-project-runtime.html) | 1100×640 | `crates/app/src/ui/pages/project/runtime.rs` |
 | 1.3c | Project page · Runtime of a Node project | [`screens/1.3c-project-runtime-node.html`](screens/1.3c-project-runtime-node.html) | 1100×640 | `crates/app/src/ui/pages/project/runtime.rs` |
 | 1.3d | Project page · Logs tab (shop-next crashed) | [`screens/1.3d-project-logs.html`](screens/1.3d-project-logs.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/log_view.rs`, `widgets/hint_box.rs` |

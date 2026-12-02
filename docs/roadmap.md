@@ -456,7 +456,7 @@ Steps:
 |---|---|---|
 | 15.1 | Core: `php.extensions` per project, the extension list of each PHP build in the snapshot, `php.ini` lines from both | ✅ |
 | 15.2 | Core: the pinned PECL table, Install and Remove tasks, imagick's folder on PATH | ✅ |
-| 15.3 | UI: Extensions in the PHP tab (design 1.3h), Install and Remove, design updates | ⏳ |
+| 15.3 | UI: Extensions in the PHP tab (design 1.3h), Install and Remove, design updates | ✅ |
 | 15.4 | Real tests: redis, apcu and imagick on PHP 7.4 and 8.4 in a real project; docs and summary | ⏳ |
 
 ### Milestone 16: MongoDB

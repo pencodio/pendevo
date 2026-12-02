@@ -220,6 +220,17 @@ pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
         ProjectTab::Php,
         "date_timezone",
     );
+    let mut names: Vec<&String> = old_php.extensions.keys().collect();
+    names.extend(new_php.extensions.keys());
+    names.sort();
+    names.dedup();
+    for name in names {
+        add(
+            old_php.extensions.get(name) != new_php.extensions.get(name),
+            ProjectTab::Php,
+            "php_extensions",
+        );
+    }
     add(saved.node != draft.node, ProjectTab::Node, "node_options");
     add(
         saved.environment != draft.environment,
