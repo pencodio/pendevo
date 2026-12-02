@@ -5,11 +5,13 @@
 //! what the user is looking at.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{self, CentralPanel, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::ProjectId;
+use pendevo_core::settings::CloseAction;
 
 use crate::ui;
 use crate::ui::dialogs::DialogForms;
@@ -152,6 +154,12 @@ pub struct UiState {
     pub save_shortcut: bool,
     /// Re-attach or Stop was chosen; the dialog does not open again for this session.
     pub leftovers_answered: bool,
+    /// The tray icon is there, so the window can close to the tray.
+    pub tray_available: bool,
+    /// The user answered Keep running in tray; the next frame hides the window.
+    pub hide_requested: bool,
+    /// "Don't ask again" in Quit PenDevo?.
+    pub quit_dont_ask: bool,
 }
 
 impl Default for UiState {
@@ -170,6 +178,9 @@ impl Default for UiState {
             quit_confirmed: false,
             save_shortcut: false,
             leftovers_answered: false,
+            tray_available: false,
+            hide_requested: false,
+            quit_dont_ask: false,
         }
     }
 }
@@ -265,6 +276,11 @@ pub struct PenDevoApp {
     /// Whether closing the window stops services first. Off in the design preview, which
     /// closes itself after its screenshot.
     pub stops_services_on_close: bool,
+    /// The tray icon, when Windows accepted it.
+    #[cfg(windows)]
+    tray: Option<Arc<pendevo_core::tray::TrayService>>,
+    /// Set by the tray's Quit PenDevo; the next frame starts closing.
+    tray_quit: Arc<AtomicBool>,
 }
 
 impl PenDevoApp {
@@ -286,6 +302,46 @@ impl PenDevoApp {
             state: UiState::default(),
             copied_clipboard: 0,
             stops_services_on_close: true,
+            #[cfg(windows)]
+            tray: None,
+            tray_quit: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// Hands the app the tray icon, so the window can close to the tray.
+    ///
+    /// * `tray` - the tray icon.
+    /// * `quit` - set by the tray's Quit PenDevo.
+    ///
+    /// Returns the app.
+    #[cfg(windows)]
+    pub fn with_tray(
+        mut self,
+        tray: Arc<pendevo_core::tray::TrayService>,
+        quit: Arc<AtomicBool>,
+    ) -> PenDevoApp {
+        self.tray = Some(tray);
+        self.tray_quit = quit;
+        self
+    }
+
+    /// Returns whether the tray icon is there.
+    fn has_tray(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.tray.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    }
+
+    /// Hides the window; PenDevo keeps running in the tray.
+    fn hide_to_tray(&self) {
+        #[cfg(windows)]
+        if let Some(tray) = &self.tray {
+            tray.hide_window();
         }
     }
 
@@ -345,10 +401,12 @@ impl PenDevoApp {
         }
     }
 
-    /// Keeps the window open while services stop (spec: UI rules 9). With nothing running
-    /// but the Web proxy, the window closes at once and the proxy stops after it. Otherwise
-    /// the close request is cancelled and Quit PenDevo? asks first; Stop all and quit starts
-    /// the stop, and once the snapshot says everything has stopped, the window closes.
+    /// Handles closing the window (spec: UI rules 9, design updates R). Settings › General ›
+    /// When the window is closed decides: Keep running in the tray hides the window; Stop
+    /// everything and quit stops at once; Ask shows Quit PenDevo? while projects or services
+    /// run. With nothing running but the Web proxy, Ask and Quit close the window at once and
+    /// the proxy stops after it. Once the snapshot says everything has stopped, the window
+    /// closes. The tray's Quit PenDevo starts the stop without asking.
     ///
     /// * `context` - the egui context.
     /// * `snapshot` - the core's latest snapshot.
@@ -359,11 +417,38 @@ impl PenDevoApp {
             .is_some_and(|closing| closing.done);
         let requested = context.input(|input| input.viewport().close_requested());
         let nothing_runs = ui::dialogs::confirm_quit::running_items(snapshot).is_empty();
-        if requested && !done && !self.state.closing && !nothing_runs {
-            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.state.dialog = Some(Dialog::ConfirmQuit);
-        } else if requested && !done && self.state.closing {
-            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        self.state.tray_available = self.has_tray();
+        if self.tray_quit.swap(false, Ordering::SeqCst) && !self.state.closing {
+            self.state.dialog = None;
+            self.state.quit_confirmed = true;
+        }
+        if self.state.hide_requested {
+            self.state.hide_requested = false;
+            self.hide_to_tray();
+        }
+        if requested && !done {
+            if self.state.closing {
+                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            } else {
+                match snapshot.settings.close_action {
+                    CloseAction::KeepInTray if self.has_tray() => {
+                        context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                        self.hide_to_tray();
+                    }
+                    CloseAction::Quit => {
+                        if !nothing_runs {
+                            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            self.state.quit_confirmed = true;
+                        }
+                    }
+                    CloseAction::Ask | CloseAction::KeepInTray => {
+                        if !nothing_runs {
+                            context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                            self.state.dialog = Some(Dialog::ConfirmQuit);
+                        }
+                    }
+                }
+            }
         }
         if self.state.quit_confirmed {
             self.state.quit_confirmed = false;

@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 
 use crate::paths::Paths;
-use crate::platform::windows::{NamedMutex, ask_ok_cancel, bring_window_to_front, named_mutex};
+use crate::platform::windows::{
+    NamedMutex, ask_ok_cancel, bring_window_to_front, find_app_window, named_mutex,
+};
 
 /// The mutex every PenDevo of this Windows session shares.
 const MUTEX_NAME: &str = "Local\\PenDevo";
@@ -99,7 +101,7 @@ pub fn handle_second_start(paths: &Paths, running: Option<&Running>) {
         return;
     };
     if same_folder(&running.root, paths.root()) {
-        bring_window_to_front(&[running.pid]);
+        show_running(running.pid);
         return;
     }
     let text = format!(
@@ -109,7 +111,19 @@ pub fn handle_second_start(paths: &Paths, running: Option<&Running>) {
         paths.root().display()
     );
     if ask_ok_cancel("PenDevo", &text, true) {
-        bring_window_to_front(&[running.pid]);
+        show_running(running.pid);
+    }
+}
+
+/// Shows the running PenDevo's window, also when it is hidden in the tray.
+///
+/// * `pid` - the running PenDevo.
+fn show_running(pid: u32) {
+    match find_app_window(pid, "PenDevo") {
+        Some(window) => window.show(),
+        None => {
+            bring_window_to_front(&[pid]);
+        }
     }
 }
 

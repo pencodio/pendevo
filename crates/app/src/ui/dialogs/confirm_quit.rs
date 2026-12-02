@@ -1,16 +1,20 @@
-// The Quit PenDevo question when projects or services still run (no design screen).
+// The Quit PenDevo question when projects or services still run (no design screen; design
+// updates R).
 
-//! Asked when the window is closed while projects or services other than the Web proxy run.
-//! Stop all and quit stops them (MySQL gracefully) and then closes PenDevo; Cancel keeps
-//! everything running and the window open. With nothing running PenDevo closes at once.
+//! Asked when the window is closed while projects or services other than the Web proxy run
+//! and Settings › General › When the window is closed is Ask each time. Stop all and quit
+//! stops them (MySQL gracefully) and then closes PenDevo; Keep running in tray hides the
+//! window and leaves everything running; Cancel keeps the window open. "Don't ask again"
+//! saves the choice as the setting. With nothing running PenDevo closes at once.
 
 use eframe::egui::{self, Rect};
-use pendevo_core::api::{ProjectStatus, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, ProjectStatus, Snapshot};
+use pendevo_core::settings::CloseAction;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
 use crate::ui::format;
-use crate::ui::pen::{ButtonKind, PenButton};
+use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
 /// The height the dialog needs around the list: title, text, buttons and margins.
@@ -25,8 +29,30 @@ const LIST_MAX_HEIGHT: f32 = 240.0;
 pub enum Answer {
     /// Stop everything and close PenDevo.
     Quit,
+    /// Hide the window and keep everything running in the tray.
+    Tray,
     /// Keep PenDevo open.
     Stay,
+}
+
+/// Saves the answer as the setting when "Don't ask again" is ticked.
+///
+/// * `state` - the UI state with the tick and the Settings draft.
+/// * `snapshot` - the saved settings.
+/// * `core` - for saving.
+/// * `action` - what the answer stands for.
+pub fn remember(state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle, action: CloseAction) {
+    if !state.quit_dont_ask {
+        return;
+    }
+    state.quit_dont_ask = false;
+    let mut settings = snapshot.settings.clone();
+    settings.close_action = action;
+    core.send(Command::SaveSettings(Box::new(settings)));
+    // An open Settings draft would otherwise put the old choice back on its next Save.
+    if let Some(form) = &mut state.settings.form {
+        form.settings.close_action = action;
+    }
 }
 
 /// Returns what closing PenDevo would stop: running projects first, then database
@@ -83,25 +109,24 @@ pub fn show(
         return Some(Answer::Quit);
     }
     let mut answer = None;
+    let tray = state.tray_available;
+    let mut dont_ask = state.quit_dont_ask;
+    let text = if tray {
+        "These are still running. Quitting stops them first; MySQL may take a few seconds to \
+         shut down. In the tray they keep running."
+    } else {
+        "These are still running. Quitting stops them first; MySQL may take a few seconds to \
+         shut down."
+    };
     let closed = dialogs::frame(
         ctx,
         page,
         "confirm-quit",
         "Quit PenDevo?",
-        500.0,
-        &mut (),
-        |ui, _| {
-            dialogs::paragraph(
-                ui,
-                &[(
-                    "These are still running. Quitting stops them first; MySQL may take a few \
-                     seconds to shut down.",
-                    Part::Plain,
-                )],
-                13.0,
-                theme.ink,
-                theme.ink,
-            );
+        540.0,
+        &mut dont_ask,
+        |ui, dont_ask| {
+            dialogs::paragraph(ui, &[(text, Part::Plain)], 13.0, theme.ink, theme.ink);
             ui.add_space(8.0);
             // A long list scrolls, so the dialog and its buttons stay inside the window.
             let list_height = (page.height() - LIST_ROOM).clamp(LIST_MIN_HEIGHT, LIST_MAX_HEIGHT);
@@ -120,6 +145,17 @@ pub fn show(
                         );
                     }
                 });
+            if tray {
+                ui.add_space(10.0);
+                pen::checkbox(
+                    ui,
+                    dont_ask,
+                    egui::RichText::new("Don't ask again (change it in Settings › General)")
+                        .font(theme.body(13.0))
+                        .color(theme.ink),
+                    true,
+                );
+            }
         },
         |ui, _| {
             if ui
@@ -128,11 +164,15 @@ pub fn show(
             {
                 answer = Some(Answer::Quit);
             }
+            if tray && ui.add(PenButton::new("Keep running in tray")).clicked() {
+                answer = Some(Answer::Tray);
+            }
             if ui.add(PenButton::new("Cancel")).clicked() {
                 answer = Some(Answer::Stay);
             }
         },
     );
+    state.quit_dont_ask = dont_ask;
     if closed && answer.is_none() {
         answer = Some(Answer::Stay);
     }

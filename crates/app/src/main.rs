@@ -12,6 +12,7 @@ mod dev;
 mod snapshots;
 mod ui;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -19,6 +20,8 @@ use eframe::egui;
 use pendevo_core::api::{Command, CoreHandle};
 use pendevo_core::engine::{self, Repaint};
 use pendevo_core::paths::Paths;
+#[cfg(windows)]
+use pendevo_core::tray::TrayService;
 
 /// Minimum and default window size in logical points (UI rules 14).
 pub const WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
@@ -71,9 +74,19 @@ fn main() -> eframe::Result {
     // the window is up, so it is handed over when the app is created.
     let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
     let repaint_context = Arc::clone(&context);
+    // The tray icon follows every snapshot too (tooltip, crash notifications); it is made once
+    // the engine runs.
+    #[cfg(windows)]
+    let tray_slot: Arc<OnceLock<Arc<TrayService>>> = Arc::new(OnceLock::new());
+    #[cfg(windows)]
+    let repaint_tray = Arc::clone(&tray_slot);
     let repaint: Repaint = Arc::new(move || {
         if let Some(context) = repaint_context.get() {
             context.request_repaint();
+        }
+        #[cfg(windows)]
+        if let Some(tray) = repaint_tray.get() {
+            tray.snapshot_changed();
         }
     });
     let core = match engine::start(paths.clone(), repaint) {
@@ -84,6 +97,31 @@ fn main() -> eframe::Result {
         }
     };
     let exit_handle = core.clone();
+
+    // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
+    let tray_quit = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    let tray = {
+        let quit_flag = Arc::clone(&tray_quit);
+        let quit_context = Arc::clone(&context);
+        let on_quit = Box::new(move || {
+            quit_flag.store(true, Ordering::SeqCst);
+            if let Some(context) = quit_context.get() {
+                context.request_repaint();
+            }
+        });
+        match TrayService::start(core.clone(), on_quit) {
+            Ok(tray) => {
+                let tray = Arc::new(tray);
+                let _ = tray_slot.set(Arc::clone(&tray));
+                Some(tray)
+            }
+            Err(error) => {
+                eprintln!("PenDevo cannot add its tray icon: {error}");
+                None
+            }
+        }
+    };
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PenDevo")
@@ -111,10 +149,15 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             let _ = context.set(creation_context.egui_ctx.clone());
-            Ok(Box::new(app::PenDevoApp::new(
-                &creation_context.egui_ctx,
-                core,
-            )))
+            let app = app::PenDevoApp::new(&creation_context.egui_ctx, core);
+            #[cfg(windows)]
+            let app = match tray {
+                Some(tray) => app.with_tray(tray, tray_quit),
+                None => app,
+            };
+            #[cfg(not(windows))]
+            drop(tray_quit);
+            Ok(Box::new(app))
         }),
     );
     stop_services(&exit_handle);

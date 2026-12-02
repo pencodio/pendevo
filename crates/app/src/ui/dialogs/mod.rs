@@ -33,6 +33,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::settings::CloseAction;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::pen::{self, PenButton};
@@ -135,11 +136,17 @@ pub fn show(
     match dialog {
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
         Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
-        Dialog::ConfirmQuit => {
-            if confirm_quit::show(ctx, page, state, snapshot) == Some(confirm_quit::Answer::Quit) {
+        Dialog::ConfirmQuit => match confirm_quit::show(ctx, page, state, snapshot) {
+            Some(confirm_quit::Answer::Quit) => {
+                confirm_quit::remember(state, snapshot, core, CloseAction::Quit);
                 state.quit_confirmed = true;
             }
-        }
+            Some(confirm_quit::Answer::Tray) => {
+                confirm_quit::remember(state, snapshot, core, CloseAction::KeepInTray);
+                state.hide_requested = true;
+            }
+            Some(confirm_quit::Answer::Stay) | None => {}
+        },
         Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
         Dialog::ChangeSuffix(settings) => {
             change_suffix::show(ctx, page, state, snapshot, core, &settings)
