@@ -370,11 +370,47 @@ Technical choices (Claude, to confirm while building):
 |---|---|---|
 | 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | ✅ Done: 2026.11.2 built in, the exe saved as `cloudflared.exe`; `real_share.rs` installs it and runs `--version` |
 | 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | ✅ Done: `<project>.share.conf` per shared project; hostnames checked before they are written; `real_config.rs` runs `nginx -t` on PHP and Node share routes |
-| 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | Code done: a real quick tunnel passes the visitor's `Host`; the engine test (`a_php_project_is_shared_through_the_engine_and_stops_with_it`) still has to pass, as Cloudflare answered 429 to new quick tunnels from this network on 2026-12-02 |
+| 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | ✅ Done: a real quick tunnel passes the visitor's `Host`; `real_share.rs` shares a PHP project through the engine at a `trycloudflare.com` address with HTTPS on, and the tunnel ends when the project stops |
 | 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | ✅ Done: the login runs without `cmd.exe` on its PATH so it cannot start a browser inside its job, and PenDevo opens the page itself; the domain comes from Cloudflare's zone API with the login token, or is typed in Settings; the runner starts again with a new ingress config when a named share starts or stops. `real_share.rs` connects the owner's account (`pendevo-mpc`, `xiutaku.com`) and serves a PHP project at `https://share-php.xiutaku.com` with HTTPS on and the public host; the share ends when the project stops |
 | 14.5 | UI and design: Share in the ··· menu and the project header, Share dialog (1.8, 1.8b), the shared state in the row and header, Settings › Sharing (4.1); `design/INDEX.md`; previews compared with the renders | ✅ Done: Share in the ··· menu (row and project page), 1.8 and 1.8b, the Shared tag and bar in 1.1i, the Sharing card in 4.1; design updates O |
-| 14.6 | Real tests (`tests/real_share.rs`): plain PHP, WordPress, Laravel, Next.js and Vite through a quick tunnel; the same with a named tunnel on the owner's account | |
-| 14.7 | Docs: design updates O, the spec, README, this plan and the summary | |
+| 14.6 | Real tests (`tests/real_share.rs`): plain PHP, WordPress, Laravel, Next.js and Vite through a quick tunnel; the same with a named tunnel on the owner's account | ✅ Done: plain PHP through a quick tunnel and a named tunnel; WordPress, Laravel (built assets), Next.js and Vite on `*.xiutaku.com` opened in Edge with no loads from this computer, no plain `http://` and hot reload over `wss://` on the public host. The other kinds were not repeated on a quick tunnel: Cloudflare limits new quick tunnels per network (429), and both kinds go through the same proxy route |
+| 14.7 | Docs: design updates O, the spec, README, this plan and the summary | ✅ Done |
+
+### Milestone 14 summary
+
+**Built**
+- `cloudflared` as a component (GitHub releases, SHA-256 from the release digest), with its
+  own Components tab and Install group.
+- Proxy share routes: `<project>.share.conf` per shared project, one server block per public
+  hostname with `X-Forwarded-Proto: https`, so PHP sees `HTTPS=on` and the public host;
+  Node dev servers get the `.localhost` name as `Host` and `Origin`.
+- Quick tunnels: one `cloudflared` per share, the `trycloudflare.com` address read from its
+  log, the route added once it is known.
+- Named tunnels: Connect Cloudflare (login, one tunnel `pendevo-<computer>`, the domain read
+  from Cloudflare's zone API), a DNS record per hostname that never overwrites another record,
+  one runner with an ingress rule per share, started again when shares change, and Disconnect.
+- Shares end with Stop sharing, when the project stops and when PenDevo closes.
+- UI: Share on the internet in the ··· menu, Share project (1.8, 1.8b) with the public warning
+  on every share, the Vite dev server and old WordPress hints, the Shared tag and bar (1.1i),
+  and Settings › Sharing (4.1).
+
+**Tests:** unit tests (address and login URL parsing, the certificate token, the ingress
+config, the tunnel name, the account file, share route snapshots), UI snapshots 1.1i, 1.8 and
+1.8b, and `real_share.rs`: install, a quick tunnel that keeps the `Host`, a PHP project
+through the engine on a quick tunnel and on the owner's domain, and WordPress, Laravel,
+Next.js and Vite on the owner's domain in Edge.
+
+**Found along the way**
+- Cloudflare limits new quick tunnels per network (HTTP 429); the error now says to wait a few
+  minutes.
+- `cloudflared tunnel login` starts the browser itself; inside PenDevo's job that browser
+  would close with the login, so the login runs without `cmd.exe` on its PATH and PenDevo
+  opens the page.
+- Laravel with Vite's dev server cannot be shared (its assets come from this computer); the
+  dialog says to run `npm run build` and stop Vite.
+
+**Left:** Disconnect cannot delete the DNS records (cloudflared has no command for it); a share
+is not restored after a PenDevo restart.
 
 ### Milestone 15: PHP extensions in the UI
 - A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in

@@ -12,14 +12,21 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use pendevo_core::catalog::download::Downloader;
+use pendevo_core::catalog::download::Downloader as PageDownloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
+use pendevo_core::ports;
 use pendevo_core::ports::Port;
 use pendevo_core::power::{Clock, SleepAwareClock};
+use pendevo_core::project::Template;
+use pendevo_core::project::{Project, Runtime};
 use pendevo_core::runtime::project::{ProjectRunner, StartStep};
-use pendevo_core::settings::Settings;
+use pendevo_core::settings::{PortRanges, Settings};
+use pendevo_core::templates::{
+    CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
+};
 
 pub fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-config")
@@ -229,4 +236,167 @@ pub fn run_program(
     .unwrap();
     let code = child.wait(Some(timeout)).unwrap().unwrap_or(u32::MAX);
     (code, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// Creates a project from a template, as New project does, and returns it.
+///
+/// * `setup` - the installed components.
+/// * `new` - what New project asks for.
+/// * `vite` - the Vite flavour of a Vite project.
+/// * `reserved` - ports already taken by other test projects; the new ones are added.
+pub fn create(
+    setup: &Setup,
+    new: &NewProject,
+    vite: ViteFlavour,
+    reserved: &mut Vec<Port>,
+) -> Project {
+    let _ = std::fs::remove_dir_all(&new.folder);
+    let project = build_project(new, &PortRanges::default(), reserved, &ports::is_free).unwrap();
+    reserved.push(project.backend_port());
+    match &project.runtime {
+        Runtime::Php(php) => {
+            for offset in 0..php.workers.max(1) {
+                reserved.push(Port(php.fastcgi_port.0 + offset));
+            }
+        }
+        Runtime::Js(js) => reserved.push(js.app_port),
+    }
+    let downloader = PageDownloader::new();
+    let creator = Creator {
+        paths: &setup.paths,
+        settings: &setup.settings,
+        downloader: &downloader,
+        clock: clock(),
+    };
+    let started = Instant::now();
+    let mut last = String::new();
+    let result = creator.create(
+        &project,
+        vite,
+        &mut |step| {
+            let line = match step {
+                CreateStep::Checking => "checking the latest release".to_owned(),
+                CreateStep::Package(step) => format!("{step:?}")
+                    .split([' ', '{'])
+                    .next()
+                    .unwrap_or("")
+                    .to_owned(),
+                CreateStep::Running { label } => label,
+            };
+            if line != last {
+                println!(
+                    "[{:>5.1}s] {} {line}",
+                    started.elapsed().as_secs_f32(),
+                    new.name
+                );
+                last = line;
+            }
+        },
+        &AtomicBool::new(false),
+    );
+    if let Err(error) = result {
+        panic!("creating {} failed: {error}", new.name);
+    }
+    project
+}
+
+/// Returns what New project asks for, with the folder in the test data folder.
+///
+/// * `name` - the project name.
+/// * `template` - the template.
+/// * `runtime` - PHP or JavaScript with versions.
+pub fn new_project(name: &str, template: Template, runtime: RuntimeChoice) -> NewProject {
+    NewProject {
+        name: name.to_owned(),
+        folder: root().join("www").join(name),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template,
+        runtime,
+    }
+}
+
+/// What Edge loaded for one page.
+#[derive(Debug, Default)]
+pub struct BrowserReport {
+    pub requests: Vec<String>,
+    pub mixed: Vec<String>,
+    pub websockets: Vec<String>,
+    pub logs: Vec<String>,
+    pub console: Vec<String>,
+    pub responses: Vec<String>,
+    pub failed: Vec<String>,
+}
+
+pub fn strings(value: &serde_json::Value, key: &str) -> Vec<String> {
+    let mut list = Vec::new();
+    if let Some(items) = value[key].as_array() {
+        for item in items {
+            list.push(item.as_str().unwrap_or_default().to_owned());
+        }
+    }
+    list
+}
+
+pub fn edge() -> PathBuf {
+    for folder in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = std::env::var_os(folder) {
+            let exe = PathBuf::from(base)
+                .join("Microsoft")
+                .join("Edge")
+                .join("Application")
+                .join("msedge.exe");
+            if exe.is_file() {
+                return exe;
+            }
+        }
+    }
+    panic!("Microsoft Edge is not installed");
+}
+
+/// Opens a page in headless Edge and reports what it loaded.
+///
+/// * `node` - `node.exe` that runs the browser check script.
+/// * `url` - the page.
+/// * `seconds` - how long to watch the page.
+pub fn open_in_edge(node: &Path, url: &str, seconds: u32) -> BrowserReport {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("assets")
+        .join("browser-check.js");
+    let work = root().join("https-browser");
+    let profile = work.join("profile");
+    let seconds_text = seconds.to_string();
+    let (_, output) = run_program(
+        node,
+        &[
+            script.to_str().unwrap(),
+            edge().to_str().unwrap(),
+            url,
+            &seconds_text,
+            profile.to_str().unwrap(),
+        ],
+        &work,
+        &[],
+        Duration::from_secs(u64::from(seconds) + 90),
+    );
+    let Some(line) = output.lines().find(|line| line.starts_with("RESULT ")) else {
+        panic!("{url}: the browser check failed:\n{output}");
+    };
+    let value: serde_json::Value = serde_json::from_str(&line["RESULT ".len()..]).unwrap();
+    BrowserReport {
+        requests: strings(&value, "requests"),
+        mixed: strings(&value, "mixed"),
+        websockets: strings(&value, "websockets"),
+        logs: strings(&value, "logs"),
+        console: strings(&value, "console"),
+        responses: strings(&value, "responses"),
+        failed: strings(&value, "failed"),
+    }
+}
+
+/// Tells whether a URL points at 127.0.0.1, [::1] or localhost.
+pub fn is_loopback(url: &str) -> bool {
+    let rest = url.split("://").nth(1).unwrap_or("");
+    rest.starts_with("127.0.0.1") || rest.starts_with("[::1]") || rest.starts_with("localhost")
 }

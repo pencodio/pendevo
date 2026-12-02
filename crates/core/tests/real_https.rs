@@ -16,13 +16,14 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{Setup, clock, http_get, release, root, run_program, setup, start, wait_for_page};
-use pendevo_core::catalog::download::Downloader;
+use common::{
+    BrowserReport, Setup, clock, create, http_get, is_loopback, new_project, open_in_edge, release,
+    root, run_program, setup, start, wait_for_page,
+};
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::certs::{
@@ -37,11 +38,8 @@ use pendevo_core::project::{
 };
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::runtime::proxy::ProxyServer;
-use pendevo_core::settings::PortRanges;
 use pendevo_core::settings::WebServerKind;
-use pendevo_core::templates::{
-    CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
-};
+use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -274,72 +272,6 @@ fn projects_answer_over_https_and_trust_the_ca() {
     }
 }
 
-/// Builds and creates a project from a template, printing each step.
-///
-/// * `reserved` - ports of the projects made before, so no two get the same; this project's
-///   ports are added.
-fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour, reserved: &mut Vec<Port>) -> Project {
-    let _ = std::fs::remove_dir_all(&new.folder);
-    let project = build_project(new, &PortRanges::default(), reserved, &ports::is_free).unwrap();
-    reserved.push(project.backend_port());
-    match &project.runtime {
-        Runtime::Php(php) => {
-            for offset in 0..php.workers.max(1) {
-                reserved.push(Port(php.fastcgi_port.0 + offset));
-            }
-        }
-        Runtime::Js(js) => reserved.push(js.app_port),
-    }
-    let downloader = Downloader::new();
-    let creator = Creator {
-        paths: &setup.paths,
-        settings: &setup.settings,
-        downloader: &downloader,
-        clock: clock(),
-    };
-    let started = Instant::now();
-    let mut last = String::new();
-    let result = creator.create(
-        &project,
-        vite,
-        &mut |step| {
-            let line = match step {
-                CreateStep::Checking => "checking the latest release".to_owned(),
-                CreateStep::Package(step) => format!("{step:?}")
-                    .split([' ', '{'])
-                    .next()
-                    .unwrap_or("")
-                    .to_owned(),
-                CreateStep::Running { label } => label,
-            };
-            if line != last {
-                println!(
-                    "[{:>5.1}s] {} {line}",
-                    started.elapsed().as_secs_f32(),
-                    new.name
-                );
-                last = line;
-            }
-        },
-        &AtomicBool::new(false),
-    );
-    if let Err(error) = result {
-        panic!("creating {} failed: {error}", new.name);
-    }
-    project
-}
-
-fn new_project(name: &str, template: Template, runtime: RuntimeChoice) -> NewProject {
-    NewProject {
-        name: name.to_owned(),
-        folder: root().join("www").join(name),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template,
-        runtime,
-    }
-}
-
 /// A plain PHP page with the usual kinds of links: relative, root-relative, protocol-relative
 /// and one built from $_SERVER the way older PHP code does it.
 fn plain_php_with_assets(setup: &Setup, name: &str) -> Project {
@@ -358,86 +290,6 @@ fn plain_php_with_assets(setup: &Setup, name: &str) -> Project {
     )
     .unwrap();
     project
-}
-
-/// What Edge loaded for one page.
-#[derive(Debug, Default)]
-struct BrowserReport {
-    requests: Vec<String>,
-    mixed: Vec<String>,
-    websockets: Vec<String>,
-    logs: Vec<String>,
-    console: Vec<String>,
-    responses: Vec<String>,
-    failed: Vec<String>,
-}
-
-fn strings(value: &serde_json::Value, key: &str) -> Vec<String> {
-    let mut list = Vec::new();
-    if let Some(items) = value[key].as_array() {
-        for item in items {
-            list.push(item.as_str().unwrap_or_default().to_owned());
-        }
-    }
-    list
-}
-
-fn edge() -> PathBuf {
-    for folder in ["ProgramFiles(x86)", "ProgramFiles"] {
-        if let Some(base) = std::env::var_os(folder) {
-            let exe = PathBuf::from(base)
-                .join("Microsoft")
-                .join("Edge")
-                .join("Application")
-                .join("msedge.exe");
-            if exe.is_file() {
-                return exe;
-            }
-        }
-    }
-    panic!("Microsoft Edge is not installed");
-}
-
-fn open_in_edge(node: &Path, url: &str, seconds: u32) -> BrowserReport {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("assets")
-        .join("browser-check.js");
-    let work = root().join("https-browser");
-    let profile = work.join("profile");
-    let seconds_text = seconds.to_string();
-    let (_, output) = run_program(
-        node,
-        &[
-            script.to_str().unwrap(),
-            edge().to_str().unwrap(),
-            url,
-            &seconds_text,
-            profile.to_str().unwrap(),
-        ],
-        &work,
-        &[],
-        Duration::from_secs(u64::from(seconds) + 90),
-    );
-    let Some(line) = output.lines().find(|line| line.starts_with("RESULT ")) else {
-        panic!("{url}: the browser check failed:\n{output}");
-    };
-    let value: serde_json::Value = serde_json::from_str(&line["RESULT ".len()..]).unwrap();
-    BrowserReport {
-        requests: strings(&value, "requests"),
-        mixed: strings(&value, "mixed"),
-        websockets: strings(&value, "websockets"),
-        logs: strings(&value, "logs"),
-        console: strings(&value, "console"),
-        responses: strings(&value, "responses"),
-        failed: strings(&value, "failed"),
-    }
-}
-
-/// Tells whether a URL points at 127.0.0.1, [::1] or localhost.
-fn is_loopback(url: &str) -> bool {
-    let rest = url.split("://").nth(1).unwrap_or("");
-    rest.starts_with("127.0.0.1") || rest.starts_with("[::1]") || rest.starts_with("localhost")
 }
 
 /// Lists what is wrong with a page over HTTPS: mixed content, plain http:// or ws:// loads, and

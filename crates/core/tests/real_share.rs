@@ -24,7 +24,19 @@ use pendevo_core::runtime::tunnel::{
 
 mod common;
 
-use common::{clock, ensure_installed, root, setup};
+use common::{
+    BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
+    setup, wait_for_page,
+};
+
+use pendevo_core::catalog::install::component_dir;
+use pendevo_core::process::state::StateKind;
+use pendevo_core::project::JsEngine;
+use pendevo_core::runtime::cloudflare;
+use pendevo_core::runtime::project::ProjectRunner;
+use pendevo_core::runtime::proxy::ProxyServer;
+use pendevo_core::services::proxy::ShareRoute;
+use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -382,4 +394,233 @@ fn share_php_through_engine(request: ShareRequest) {
     drop(core);
     std::thread::sleep(Duration::from_secs(1));
     let _ = std::fs::remove_dir_all(paths.data().join("projects").join(name));
+}
+
+/// Lists what keeps a shared page from working for a visitor on another network: plain
+/// `http://` or `ws://` loads, loads from this computer (`127.0.0.1`, `localhost`), and a
+/// missing secure WebSocket where hot reload should run.
+///
+/// * `report` - what Edge loaded.
+/// * `host` - the public hostname.
+/// * `needs_wss` - hot reload is expected.
+fn visitor_problems(report: &BrowserReport, host: &str, needs_wss: bool) -> Vec<String> {
+    let mut found = Vec::new();
+    for item in &report.mixed {
+        found.push(format!("mixed content: {item}"));
+    }
+    for url in report.requests.iter().chain(report.websockets.iter()) {
+        if is_loopback(url) {
+            found.push(format!("loads from this computer: {url}"));
+        } else if url.starts_with("http://") || url.starts_with("ws://") {
+            found.push(format!("plain load: {url}"));
+        }
+    }
+    if needs_wss {
+        let wanted = format!("wss://{host}");
+        if !report.websockets.iter().any(|url| url.starts_with(&wanted)) {
+            found.push(format!(
+                "no hot reload over {wanted}; WebSockets: {:?}",
+                report.websockets
+            ));
+        }
+    }
+    found
+}
+
+#[test]
+#[ignore = "creates WordPress, Laravel, Next.js and Vite projects, shares them on the owner's Cloudflare domain and opens them in Edge"]
+fn every_kind_of_project_works_through_a_named_tunnel() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let paths = Paths::at(&root());
+    let account = cloudflare::load_account(&paths)
+        .expect("Cloudflare is not connected in the test data folder");
+    let domain = account.domain.clone().expect("the account has no domain");
+    let setup = setup(&[
+        (ComponentKind::Node, "24."),
+        (ComponentKind::Composer, ""),
+        (ComponentKind::Cloudflared, ""),
+    ]);
+    let catalog = Catalog::built_in().unwrap();
+    let node_version = common::release(&catalog, ComponentKind::Node, "24.").version;
+    let node_choice = RuntimeChoice::Js {
+        engine: JsEngine::Node,
+        version: node_version.clone(),
+    };
+    let php = |kind: WebServerKind, node: Option<String>| {
+        let version = match kind {
+            WebServerKind::Apache => setup.apache.version.clone(),
+            WebServerKind::Nginx => setup.nginx.version.clone(),
+        };
+        RuntimeChoice::Php {
+            php: setup.php.version.clone(),
+            web_server: WebServer { kind, version },
+            node,
+            workers: 2,
+        }
+    };
+    // (project, path to open, marker the page has once it is ready, hot reload expected)
+    let mut reserved = Vec::new();
+    let mut cases: Vec<(Project, &str, &str, bool)> = Vec::new();
+    cases.push((
+        create(
+            &setup,
+            &new_project(
+                "share-wp",
+                Template::WordPress,
+                php(WebServerKind::Nginx, None),
+            ),
+            ViteFlavour::React,
+            &mut reserved,
+        ),
+        "/wp-admin/setup-config.php",
+        "WordPress",
+        false,
+    ));
+    let mut laravel = create(
+        &setup,
+        &new_project(
+            "share-laravel",
+            Template::Laravel,
+            php(WebServerKind::Apache, Some(node_version.clone())),
+        ),
+        ViteFlavour::React,
+        &mut reserved,
+    );
+    // A shared Laravel project serves built assets: Vite's dev server is only on this computer.
+    laravel.commands.processes.clear();
+    let _ = std::fs::remove_file(laravel.folder.join("public").join("hot"));
+    cases.push((laravel, "/", "Laravel", false));
+    cases.push((
+        create(
+            &setup,
+            &new_project("share-next", Template::NextJs, node_choice.clone()),
+            ViteFlavour::React,
+            &mut reserved,
+        ),
+        "/",
+        "__next",
+        true,
+    ));
+    cases.push((
+        create(
+            &setup,
+            &new_project("share-vite", Template::Vite, node_choice),
+            ViteFlavour::React,
+            &mut reserved,
+        ),
+        "/",
+        "id=\"root\"",
+        true,
+    ));
+
+    let mut projects = Vec::new();
+    let mut runners = Vec::new();
+    let mut routes = Vec::new();
+    let mut hosts = Vec::new();
+    for (project, _, _, _) in &cases {
+        let runner = ProjectRunner::prepare(&paths, &setup.settings, project, clock()).unwrap();
+        if project.template == Template::Laravel {
+            runner
+                .run_once(
+                    "npm install and npm run build",
+                    "npm install && npm run build",
+                    "build.log",
+                    Duration::from_secs(300),
+                    &AtomicBool::new(false),
+                )
+                .unwrap();
+        }
+        common::start(&runner);
+        runners.push(runner);
+        projects.push(project.clone());
+        let host = format!("{}.{domain}", project.name.as_str());
+        routes.push(ShareRoute {
+            project: project.name.as_str().to_owned(),
+            hosts: vec![host.clone()],
+        });
+        hosts.push(host);
+    }
+    let proxy_port = Port(18000);
+    let nginx_dir = component_dir(&paths.bin(), ComponentKind::Nginx, &setup.nginx.version);
+    let proxy = ProxyServer::new(&paths, &nginx_dir, proxy_port, clock());
+    proxy.set_share_routes(routes);
+    assert_eq!(
+        proxy.start(&projects).unwrap().state.kind(),
+        StateKind::Running
+    );
+
+    let program = list_builds(&paths.bin(), ComponentKind::Cloudflared)
+        .into_iter()
+        .next()
+        .unwrap()
+        .folder
+        .join("cloudflared.exe");
+    for host in &hosts {
+        cloudflare::route_dns(&paths, &program, &account.tunnel_id, host).unwrap();
+    }
+    std::fs::write(
+        cloudflare::config_file(&paths),
+        cloudflare::ingress_config(
+            &account.tunnel_id,
+            &cloudflare::credentials_file(&paths),
+            &hosts,
+            proxy_port,
+        ),
+    )
+    .unwrap();
+    let spec = cloudflare::runner_spec(&paths, &program, &account.tunnel_id);
+    let log = spec.log_file.clone();
+    let from = log_length(&log);
+    let tunnel = Service::new(spec, clock());
+    tunnel.start().unwrap();
+    cloudflare::wait_for_connection(&tunnel, &log, from, cloudflare::CONNECT_TIMEOUT).unwrap();
+
+    let node = component_dir(&paths.bin(), ComponentKind::Node, &node_version).join("node.exe");
+    let mut failures = Vec::new();
+    for ((project, path, marker, hot_reload), host) in cases.iter().zip(hosts.iter()) {
+        // Warm up through the proxy first, so dev servers have compiled the page.
+        let page = wait_for_page(
+            proxy_port,
+            &project.domain,
+            marker,
+            Duration::from_secs(240),
+        );
+        if !page.text.contains(marker) && *path == "/" {
+            failures.push(format!("{}: not ready locally", project.domain));
+            continue;
+        }
+        let url = format!("https://{host}{path}");
+        let body = fetch_public(&url);
+        if !body.contains(marker) {
+            failures.push(format!("{url}: the public page has no {marker}"));
+        }
+        let report = open_in_edge(&node, &url, if *hot_reload { 8 } else { 3 });
+        println!(
+            "{url}\n  requests: {}\n  websockets: {:?}",
+            report.requests.len(),
+            report.websockets
+        );
+        for line in &report.failed {
+            println!("  failed: {line}");
+        }
+        if !report
+            .responses
+            .iter()
+            .any(|line| line.starts_with("200 ") && line.contains(host.as_str()))
+        {
+            failures.push(format!("{url}: Edge got no page: {:?}", report.failed));
+        }
+        for problem in visitor_problems(&report, host, *hot_reload) {
+            println!("  PROBLEM {problem}");
+            failures.push(format!("{url}: {problem}"));
+        }
+    }
+    let _ = tunnel.stop();
+    for runner in &runners {
+        runner.stop();
+    }
+    proxy.stop();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

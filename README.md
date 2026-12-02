@@ -171,6 +171,31 @@ a custom suffix such as `.test`) as well as on `http://`; the Open buttons use `
 - **Remove** takes the CA out of Windows (Windows asks first) and deletes it and every project
   certificate; the proxy goes back to HTTP only.
 
+## Sharing a project on the internet
+
+**Share on the internet…** in a project's ··· menu puts a running project on the internet
+through [cloudflared](https://github.com/cloudflare/cloudflared) (install it in Components
+first). Anyone with the link can open the project while it is shared, so share only what you
+would show in public. Sharing goes through the Web proxy, which must be running.
+
+- **Quick link**: no account. Cloudflare gives a random `https://<words>.trycloudflare.com`
+  address that ends with the share. Cloudflare limits how many quick links one network can make;
+  when it refuses, wait a few minutes.
+- **Your domain**: Settings › Sharing › **Connect Cloudflare** opens Cloudflare's login page;
+  pick the domain to use. PenDevo creates one tunnel, `pendevo-<computer>`, and shares each
+  project at a hostname such as `shop.example.com` (a DNS record is added for it). The
+  certificate and tunnel files stay in `<data>\cloudflared\`. **Disconnect** deletes the tunnel;
+  delete the DNS records in the Cloudflare dashboard if you no longer need them.
+
+The project sees the public address: PHP gets `HTTPS=on` and the public host, so WordPress,
+Laravel and plain PHP build links on it. Things to know:
+
+- **Laravel with Vite's dev server** (`public/hot`): visitors get no CSS or JS. Run
+  `npm run build` and stop Vite before sharing.
+- **WordPress projects created before PenDevo set `WP_HOME`** keep their address in the
+  database; the Share dialog offers to add the site address settings (see above).
+- A share ends with **Stop sharing**, when the project stops and when PenDevo closes.
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):
