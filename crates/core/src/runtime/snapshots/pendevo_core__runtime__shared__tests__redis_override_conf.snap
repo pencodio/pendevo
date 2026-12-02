@@ -1,0 +1,20 @@
+---
+source: crates/core/src/runtime/shared.rs
+expression: "redis_override_text(&redis(\"8.2.1\"))"
+---
+# Your own options for instance redis-8 (Redis).
+# PenDevo reads this file on every start of the instance, after the options set in
+# Databases › Config, so a value here wins over those. PenDevo created this file once
+# and never changes it. Restart the instance after an edit.
+#
+# PenDevo keeps these for itself; setting them here changes nothing:
+#   bind, port, dir, logfile, daemonize, requirepass
+# Set the password in Databases › Config, where PenDevo can use it to stop Redis.
+# An option Redis does not know stops it from starting; the reason is in
+# redis-console.log of this instance.
+
+# Examples: remove the # at the start of a line to use it.
+# databases 32
+# timeout 300
+# notify-keyspace-events Ex
+# slowlog-log-slower-than 10000

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::databases::instance::{Engine, Instance};
 use crate::paths::Paths;
-use crate::services::{ConfigError, parse_size, render, slashed, write_file};
+use crate::services::{ConfigError, create_if_missing, render, slashed, write_file};
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/my.ini");
 
@@ -16,6 +16,45 @@ pub fn my_ini_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
     paths.instance_etc(&instance.name).join("my.ini")
 }
 
+/// Name of the override file of a MySQL or MariaDB instance, next to its `my.ini`.
+pub const MY_OVERRIDE_FILE: &str = "my.override.ini";
+
+/// Returns the instance's override file: `<data>\etc\instances\<instance>\my.override.ini`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a MySQL or MariaDB instance.
+pub fn my_override_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
+    paths.instance_etc(&instance.name).join(MY_OVERRIDE_FILE)
+}
+
+/// Returns the text of a new override file: what it is for, the options PenDevo keeps, and
+/// commented examples.
+///
+/// * `instance` - a MySQL or MariaDB instance.
+pub fn my_override_text(instance: &Instance) -> String {
+    format!(
+        "# Your own options for instance {name} ({engine}).\n\
+         # PenDevo reads this file on every start of the instance, after the options set in\n\
+         # Databases › Config, so a value here wins over those. PenDevo created this file once\n\
+         # and never changes it. Restart the instance after an edit.\n\
+         #\n\
+         # PenDevo keeps these for itself; setting them here changes nothing:\n\
+         #   basedir, datadir, port, bind-address, log-error, pid-file\n\
+         # An option the server does not know stops it from starting; the reason is in\n\
+         # mysql-error.log of this instance.\n\
+         \n\
+         [mysqld]\n\
+         # Examples: remove the # at the start of a line to use it.\n\
+         # wait_timeout=600\n\
+         # innodb_log_buffer_size=64M\n\
+         # slow_query_log=ON\n\
+         # long_query_time=2\n\
+         # general_log=ON\n",
+        name = instance.name,
+        engine = instance.engine.display_name(),
+    )
+}
+
 /// Generates `my.ini` for one MySQL instance.
 ///
 /// * `paths` - the app folders.
@@ -24,12 +63,9 @@ pub fn my_ini_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
 /// Returns the file content.
 pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError> {
     let options = &instance.config;
-    if parse_size(&options.innodb_buffer_pool_size).is_none() {
-        return Err(ConfigError::InvalidSize {
-            setting: "innodb_buffer_pool_size",
-            value: options.innodb_buffer_pool_size.clone(),
-        });
-    }
+    options
+        .validate(instance.engine)
+        .map_err(ConfigError::InvalidOption)?;
     let bin = paths.bin();
     let basedir = crate::catalog::install::component_dir(
         &bin,
@@ -47,7 +83,17 @@ pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError>
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));
     values.insert("port", instance.port.to_string());
-    values.insert("buffer_pool_size", options.innodb_buffer_pool_size.clone());
+    values.insert(
+        "buffer_pool_size",
+        options.innodb_buffer_pool_size.trim().to_owned(),
+    );
+    values.insert(
+        "max_allowed_packet",
+        options.max_allowed_packet.trim().to_owned(),
+    );
+    values.insert("max_connections", options.max_connections.to_string());
+    values.insert("override_name", MY_OVERRIDE_FILE.to_owned());
+    values.insert("override", slashed(&my_override_path(paths, instance)));
     values.insert("sql_mode", sql_mode_line(&options.sql_mode));
     values.insert("error_log", slashed(&logs.join("mysql-error.log")));
     values.insert(
@@ -57,7 +103,8 @@ pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError>
     render("my.ini", TEMPLATE, &values)
 }
 
-/// Writes `etc\instances\<instance>\my.ini` and creates the instance's log folder and `run`.
+/// Writes `etc\instances\<instance>\my.ini`, creates the override file when it is missing,
+/// and creates the instance's log folder and `run`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
@@ -73,6 +120,10 @@ pub fn write_my_ini(paths: &Paths, instance: &Instance) -> Result<std::path::Pat
             });
         }
     }
+    create_if_missing(
+        &my_override_path(paths, instance),
+        &my_override_text(instance),
+    )?;
     let path = my_ini_path(paths, instance);
     write_file(&path, &text)?;
     Ok(path)
@@ -182,5 +233,57 @@ mod tests {
         assert!(text.contains("datadir=\"D:/PenDevo/data/databases/mysql-8.4\""));
         mysql.config.innodb_buffer_pool_size = "lots".to_owned();
         assert!(my_ini(&paths, &mysql).is_err());
+    }
+
+    #[test]
+    fn the_fields_come_before_the_override_and_kept_options_after_it() {
+        let paths = fixture_paths();
+        let mut mysql = instance("8.4.13", 3307);
+        mysql.config.innodb_buffer_pool_size = "1G".to_owned();
+        mysql.config.max_allowed_packet = "256M".to_owned();
+        mysql.config.max_connections = 500;
+        let text = my_ini(&paths, &mysql).unwrap();
+        let include = text
+            .find("\n!include D:/PenDevo/data/etc/instances/mysql-8.4/my.override.ini\n")
+            .unwrap();
+        for field in [
+            "\ninnodb_buffer_pool_size=1G\n",
+            "\nmax_allowed_packet=256M\n",
+            "\nmax_connections=500\n",
+        ] {
+            assert!(text.find(field).unwrap() < include, "{field}");
+        }
+        for kept in [
+            "\nbasedir=",
+            "\ndatadir=",
+            "\nport=3307\n",
+            "\nbind-address=",
+            "\nlog-error=",
+            "\npid-file=",
+        ] {
+            assert!(text.find(kept).unwrap() > include, "{kept}");
+        }
+        mysql.config.max_connections = 0;
+        let error = my_ini(&paths, &mysql).unwrap_err().to_string();
+        assert!(error.contains("max_connections"), "{error}");
+    }
+
+    #[test]
+    fn the_override_file_is_created_once() {
+        let root = std::env::temp_dir().join(format!("pendevo-my-override-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let mysql = instance("8.4.13", 3307);
+        write_my_ini(&paths, &mysql).unwrap();
+        let path = my_override_path(&paths, &mysql);
+        let first = std::fs::read_to_string(&path).unwrap();
+        insta::assert_snapshot!("my_override_ini", first);
+        std::fs::write(&path, "[mysqld]\nwait_timeout=60\n").unwrap();
+        write_my_ini(&paths, &mysql).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[mysqld]\nwait_timeout=60\n"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

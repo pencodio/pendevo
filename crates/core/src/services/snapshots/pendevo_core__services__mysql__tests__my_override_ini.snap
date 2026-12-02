@@ -1,0 +1,21 @@
+---
+source: crates/core/src/services/mysql.rs
+expression: first
+---
+# Your own options for instance mysql-8.4 (MySQL).
+# PenDevo reads this file on every start of the instance, after the options set in
+# Databases › Config, so a value here wins over those. PenDevo created this file once
+# and never changes it. Restart the instance after an edit.
+#
+# PenDevo keeps these for itself; setting them here changes nothing:
+#   basedir, datadir, port, bind-address, log-error, pid-file
+# An option the server does not know stops it from starting; the reason is in
+# mysql-error.log of this instance.
+
+[mysqld]
+# Examples: remove the # at the start of a line to use it.
+# wait_timeout=600
+# innodb_log_buffer_size=64M
+# slow_query_log=ON
+# long_query_time=2
+# general_log=ON

@@ -29,6 +29,8 @@ pub enum ConfigError {
         setting: &'static str,
         value: String,
     },
+    #[error("{0}")]
+    InvalidOption(String),
     #[error("The template {template} has no value for {{{{{name}}}}}.")]
     MissingValue {
         template: &'static str,
@@ -475,7 +477,11 @@ pub fn write_file(path: &Path, content: &str) -> Result<(), ConfigError> {
     }
 }
 
-fn create_if_missing(path: &Path, content: &str) -> Result<(), ConfigError> {
+/// Writes a file only when it does not exist yet, such as an override file the user owns.
+///
+/// * `path` - the file.
+/// * `content` - the text of a new file.
+pub(crate) fn create_if_missing(path: &Path, content: &str) -> Result<(), ConfigError> {
     if path.exists() {
         return Ok(());
     }
