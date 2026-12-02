@@ -71,7 +71,10 @@ pub fn show(
             let names = wordpress.iter().map(|(name, _)| name.clone()).collect();
             core.send(Command::AddWordPressSiteAddress(names));
         }
-        state.settings.form = None;
+        // The draft starts from what was just saved; the snapshot catches up a moment later.
+        state.settings.form = Some(crate::ui::pages::settings::Form::from_settings(
+            settings, snapshot,
+        ));
     }
     if confirm || cancel || closed {
         dialogs::close(state);

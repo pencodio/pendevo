@@ -124,6 +124,9 @@ impl Form {
     /// Returns the settings, or what is wrong with a field.
     pub fn build(&self, snapshot: &Snapshot) -> Result<Settings, String> {
         let mut settings = self.settings.clone();
+        // Other pages change these while the draft is open; the draft never holds them back.
+        settings.terminal_path = snapshot.settings.terminal_path.clone();
+        settings.projects_view = snapshot.settings.projects_view.clone();
         let folder = self.projects_folder.trim();
         settings.projects_folder =
             if folder.is_empty() || std::path::Path::new(folder) == snapshot.folders.projects {
@@ -324,8 +327,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             state.settings.form = Some(form);
             return;
         }
+        // The engine applies the save a moment later; until then the snapshot still holds the
+        // old settings, so the draft starts from what was just saved, not from the snapshot.
+        let saved = Form::from_settings(&settings, snapshot);
         core.send(Command::SaveSettings(Box::new(settings)));
-        state.settings.form = None;
+        state.settings.form = Some(saved);
         return;
     }
     if reset {
