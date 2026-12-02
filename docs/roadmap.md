@@ -17,7 +17,7 @@ How work is done here:
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | ✅ Done (2026-12-02) |
 | 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
-| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
+| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | In progress |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
 | 16 | MongoDB as a database engine | Scope only |
 | 17 | Meilisearch as a search engine | Scope only |
@@ -313,22 +313,67 @@ re-attach.
 new instance and an import.
 
 ### Milestone 14: share over cloudflared
-- `cloudflared` as a component (download on user action, HTTPS, SHA-256).
-- Share on a running project starts a quick tunnel (`trycloudflare.com`) to its proxy site and
-  shows the public URL with Copy and Stop; the tunnel stops with the project and with PenDevo.
-- Open: the Host header and absolute URLs (WordPress siteurl, Laravel APP_URL), named tunnels
-  with the user's own Cloudflare account, a warning that the project is public.
-- Must handle (found with local HTTPS, owner, 2026-12-02):
-  - **Laravel + Vite dev**: the page loads its CSS, JS and hot reload from
-    `http://127.0.0.1:5173`, which a visitor's browser cannot reach. Either route Laravel's Vite
-    dev server through the proxy (assets and `wss://` hot reload on the project's own address),
-    or tell the user to run `npm run build` and stop Vite before sharing.
-  - **Vite and Next.js dev servers** answer only allowed hosts: add the tunnel's host to Vite's
-    allowed hosts and to Next.js's allowed dev origins, or rewrite Host and Origin to the
-    project's `.localhost` name as the proxy already does for a custom suffix.
-  - **Host routing**: the tunnel must send the project's own domain as `Host` (cloudflared
-    `httpHostHeader`), or the proxy cannot pick the project.
-  - **WordPress `siteurl`** keeps links on `<project>.localhost`; rewrite or warn while shared.
+
+Plan written and agreed on 2026-12-02. Done when: a running project of each kind (plain PHP,
+WordPress, Laravel, Next.js, Vite) opens from another network at a quick tunnel address and at a
+named tunnel hostname, with links, assets and forms on the public address; the tunnel stops
+with the project, with Stop sharing and with PenDevo.
+
+What the code has today (checked on 2026-12-02):
+- The Web proxy (Nginx) has one server block per project with its domain and aliases; it sends
+  `Host`, `X-Forwarded-Proto`, `-Host` and `-Port`. Project web servers pass `HTTPS=on` to PHP
+  for HTTPS requests. Next.js and Nuxt dev files get the `.localhost` twin as `Host` and
+  `Origin` for names with another suffix; Vite gets the project's names in
+  `__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS` when it starts.
+- New WordPress projects build `WP_HOME` from the request's host and scheme (design updates M.6).
+- `cloudflared` publishes `cloudflared-windows-amd64.exe` (55 MB, a single exe) on GitHub
+  releases, with a SHA-256 `digest` on every asset. Newest on 2026-12-02: 2026.11.2.
+
+Decisions (owner, 2026-12-02):
+1. **Quick tunnels and named tunnels.** A quick tunnel needs no account and gives a random
+   `https://<words>.trycloudflare.com` that ends with the tunnel. A named tunnel uses the
+   owner's Cloudflare account and a hostname on one of its domains.
+2. **The app sees the public host.** The tunnel passes the visitor's `Host`; the proxy gets a
+   server block for each public hostname that sends it to the project with
+   `X-Forwarded-Proto: https`, so PHP sees `HTTPS=on` and WordPress (new projects), Laravel and
+   plain PHP build links on the public address. Dev servers that answer only their own names
+   (Next.js, Nuxt, Vite) get the `.localhost` twin as `Host` and `Origin`, as for a custom
+   suffix.
+3. **Laravel with Vite dev is not routed.** When a Laravel project has Vite's `public/hot` file,
+   the Share dialog warns that visitors get no CSS or JS and says to run `npm run build` and stop
+   Vite.
+4. **The warning shows on every Share**: the dialog says the project is public on the internet
+   while shared; there is no "don't ask again".
+5. **Named tunnels log in from PenDevo.** Settings › Sharing › **Connect Cloudflare** runs
+   `cloudflared tunnel login` (the browser opens, the user picks a domain). PenDevo then creates
+   one tunnel `pendevo-<computer>`, adds a DNS route and an ingress rule per shared project, and
+   runs one `cloudflared tunnel run` for all of them. The certificate and the tunnel credentials
+   stay in `<data>\cloudflared\`.
+6. **Hostname `<project>.<domain>`**, from the domain picked at login, editable in the Share
+   dialog and remembered per project.
+7. **Real tests with the owner's account**: the quick tunnel first (no account), then the owner
+   logs in once on this PC for the named tunnel tests.
+
+Technical choices (Claude, to confirm while building):
+- `cloudflared` is a component (`bin\cloudflared\<version>\cloudflared.exe`), refreshed from
+  GitHub releases like Mailpit, installed only on user action, checked against the GitHub
+  digest. It runs with `--no-autoupdate`, logs to `<data>\logs\share\`, and stops with the
+  project and with PenDevo (Job Object). A tunnel is not re-attached after a PenDevo restart.
+- A quick tunnel's address is read from cloudflared's log; the proxy route is written and
+  reloaded when it appears, and removed when the tunnel stops. The tunnel points at the proxy's
+  HTTP port.
+- Old WordPress projects without `WP_HOME` get the warning and the offer from design updates
+  M.7 in the Share dialog.
+
+| # | Step | Status |
+|---|---|---|
+| 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | |
+| 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | |
+| 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | |
+| 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | |
+| 14.5 | UI and design: Share in the ··· menu and the project header, Share dialog (1.8, 1.8b), the shared state in the row and header, Settings › Sharing (4.1); `design/INDEX.md`; previews compared with the renders | |
+| 14.6 | Real tests (`tests/real_share.rs`): plain PHP, WordPress, Laravel, Next.js and Vite through a quick tunnel; the same with a named tunnel on the owner's account | |
+| 14.7 | Docs: design updates O, the spec, README, this plan and the summary | |
 
 ### Milestone 15: PHP extensions in the UI
 - A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
