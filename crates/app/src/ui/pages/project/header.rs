@@ -8,6 +8,8 @@ use eframe::egui::{
 };
 use pendevo_core::api::{Command, CoreHandle, OpenTarget, ProjectStatus, ProjectView, Snapshot};
 
+use egui_phosphor::regular as icon;
+
 use crate::app::{Dialog, Page, UiState};
 use crate::ui::format;
 use crate::ui::pages::projects::row;
@@ -109,6 +111,25 @@ fn actions(
     let enabled = !view.busy;
     match view.status {
         ProjectStatus::Running | ProjectStatus::Starting | ProjectStatus::Stopping => {
+            if view.status == ProjectStatus::Running {
+                let shared = view.share.is_some();
+                let (label, kind) = if shared {
+                    ("Stop sharing", ButtonKind::PrimaryOutline)
+                } else {
+                    ("Share", ButtonKind::Secondary)
+                };
+                let button = PenButton::new(label)
+                    .icon(icon::SHARE_NETWORK)
+                    .kind(kind)
+                    .enabled(enabled);
+                if ui.add(button).clicked() {
+                    if shared {
+                        core.send(Command::StopShare(id.clone()));
+                    } else {
+                        state.dialog = Some(Dialog::ShareProject(id.clone()));
+                    }
+                }
+            }
             let can_stop = enabled && view.status != ProjectStatus::Stopping;
             if ui.add(PenButton::new("Stop").enabled(can_stop)).clicked() {
                 core.send(Command::StopProject(id.clone()));

@@ -376,6 +376,7 @@ fn row_actions(
     let row = |text: &str| PenButton::new(text).size(ButtonSize::Row).enabled(enabled);
     match project.status {
         ProjectStatus::Running => {
+            share_button(ui, state, project, core);
             if ui.add(row("Stop")).clicked() {
                 core.send(Command::StopProject(id.clone()));
             }
@@ -422,6 +423,41 @@ fn row_actions(
                     project, snapshot,
                 ))));
             }
+        }
+    }
+}
+
+/// Draws the icon button next to Stop that shares a running project: it opens Share project,
+/// or, while the project is shared, is blue and stops the sharing.
+///
+/// * `ui` - the right-to-left action cell.
+/// * `state` - the UI state, for the dialog.
+/// * `project` - the project.
+/// * `core` - for Stop sharing.
+fn share_button(ui: &mut Ui, state: &mut UiState, project: &ProjectView, core: &CoreHandle) {
+    let id = project.project.name.clone();
+    let shared = project.share.is_some();
+    let kind = if shared {
+        ButtonKind::PrimaryOutline
+    } else {
+        ButtonKind::Secondary
+    };
+    let tip = if shared {
+        "Stop sharing"
+    } else {
+        "Share on the internet"
+    };
+    let button = PenButton::new("")
+        .icon(icon::SHARE_NETWORK)
+        .size(ButtonSize::Row)
+        .kind(kind)
+        .enabled(!project.busy);
+    let response = ui.add(button).on_hover_text(tip);
+    if response.clicked() {
+        if shared {
+            core.send(Command::StopShare(id));
+        } else {
+            state.dialog = Some(Dialog::ShareProject(id));
         }
     }
 }

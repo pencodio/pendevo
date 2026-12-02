@@ -755,6 +755,28 @@ impl Core {
         }
     }
 
+    /// Changes whether a project starts when PenDevo opens (the ··· menu checkbox). It saves
+    /// at once and never restarts the project.
+    ///
+    /// * `name` - the project.
+    /// * `on` - start it on open.
+    pub(super) fn set_project_start_on_open(&mut self, name: &ProjectId, on: bool) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let mut project = self.projects[index].project.clone();
+        if project.behaviour.start_on_open == on {
+            return;
+        }
+        project.behaviour.start_on_open = on;
+        if let Err(error) = project::save(self.paths.data(), &project) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.projects[index].project = project;
+        self.dirty = true;
+    }
+
     /// Saves the suggested start command of a project that is not set up yet (Use this).
     ///
     /// * `name` - the project.
@@ -935,6 +957,33 @@ mod tests {
             }
         }
         None
+    }
+
+    #[test]
+    fn start_when_pendevo_opens_is_saved_at_once() {
+        let root = test_root("start-on-open");
+        let mut core = test_core(&root);
+        let folder = root.join("www").join("shop");
+        let php_request = RuntimeRequest::Php {
+            php: "8.4.15".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: None,
+        };
+        core.create_project(request("shop", &folder, php_request));
+        wait_for_creation(&mut core);
+        let name = ProjectId::new("shop").unwrap();
+        core.set_project_start_on_open(&name, true);
+        let saved = project::load_all(core.paths.data())
+            .0
+            .into_iter()
+            .find(|project| project.name == name)
+            .unwrap();
+        assert!(saved.behaviour.start_on_open);
+        core.set_project_start_on_open(&name, false);
+        let index = core.project_index(&name).unwrap();
+        assert!(!core.projects[index].project.behaviour.start_on_open);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

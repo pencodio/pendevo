@@ -974,6 +974,11 @@ pub enum Command {
         instance: String,
         on: bool,
     },
+    /// Start a project when PenDevo opens, or not; saved at once.
+    SetProjectStartOnOpen {
+        project: ProjectId,
+        on: bool,
+    },
     /// Save the config of an instance (dialog 2.8); a running instance restarts.
     SetInstanceConfig {
         instance: String,

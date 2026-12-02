@@ -250,3 +250,6 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    - Each hostname shared on the domain gets a DNS record (CNAME) to the tunnel. A hostname that already has a record pointing elsewhere is refused, never overwritten.
    - **Disconnect** stops the shares on the domain and deletes the tunnel. Cloudflare keeps the DNS records; the notice names them so the user can delete them in the dashboard.
    - When cloudflared is not installed, the card shows **Install cloudflared** instead.
+
+- **Start when PenDevo opens in the ··· menu.** The project menu has a checkbox item "Start when PenDevo opens" after On start commands. It saves at once (no Save button) and keeps the menu open; it is the same setting as Behaviour › When PenDevo opens.
+- **Share button next to Stop.** A running project has a share icon button next to Stop in its row, and a "Share" button in the project page header. It opens Share project; while the project is shared it is drawn blue (blue outline) and stops the sharing ("Stop sharing" in the header).

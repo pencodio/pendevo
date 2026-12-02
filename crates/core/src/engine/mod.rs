@@ -635,6 +635,9 @@ impl Core {
             Command::SetInstanceStartOnOpen { instance, on } => {
                 self.set_instance_start_on_open(&instance, on);
             }
+            Command::SetProjectStartOnOpen { project, on } => {
+                self.set_project_start_on_open(&project, on);
+            }
             Command::SetInstanceConfig {
                 instance,
                 config,
