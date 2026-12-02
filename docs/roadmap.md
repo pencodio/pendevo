@@ -163,7 +163,7 @@ Steps:
 | Step | What | Status |
 |---|---|---|
 | 12.1 | Core `certs` module: make the CA and project certificates (`rcgen`), DPAPI for the CA key, renew rules. Unit tests: names in the SAN, validity, renew, a damaged key file | ✅ Done: `certs` module; certificates checked with webpki as a TLS client would |
-| 12.2 | Windows store: add, find and remove the PenDevo CA in the current user's Root store (`platform::windows`); its state in the Snapshot (none, made, trusted). Real test that adds and removes a throwaway CA | |
+| 12.2 | Windows store: add, find and remove the PenDevo CA in the current user's Root store (`platform::windows`); its state in the Snapshot (none, made, trusted). Real test that adds and removes a throwaway CA | ✅ Done: `platform::windows` store calls, `certs::trust_state`; `real_cert_store.rs` passed with both Windows dialogs answered Yes. The Snapshot state comes with the engine in 12.5 |
 | 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; `HTTPS=on` in the project web servers for PHP; snapshot tests with HTTPS on and off | |
 | 12.4 | Server-side trust: the combined `cacert.pem` for PHP, `NODE_EXTRA_CA_CERTS` for Node, Bun and terminals | |
 | 12.5 | Engine and UI: Settings (Set up HTTPS, Remove, HTTPS port, state), `https://` links on projects; design screens and `design/INDEX.md` | |
