@@ -40,7 +40,7 @@ impl Default for Form {
             name_edited: false,
             version: String::new(),
             port: String::new(),
-            start_on_open: true,
+            start_on_open: false,
         }
     }
 }
