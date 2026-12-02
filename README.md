@@ -120,6 +120,31 @@ refused. While PenDevo is closed, `.test` names do not resolve; nothing else is 
 Checked on Windows 11 Pro (build 26300): with the rule set up, Windows resolved `<name>.test` to
 127.0.0.1 at once (`crates/core/tests/real_dns_rule.rs`).
 
+## Local HTTPS
+
+Settings › Web proxy › Local HTTPS › **Set up HTTPS** makes a PenDevo CA for this data folder
+and asks Windows to trust it (Windows shows its own Security Warning dialog; no administrator
+rights are needed). From then on every project answers at `https://<name>.localhost` (and on
+a custom suffix such as `.test`) as well as on `http://`; the Open buttons use `https://`.
+
+- The CA belongs to your Windows account: its key is encrypted with DPAPI in
+  `<data>\certs\ca.json`. A data folder copied to another account or PC needs Remove and
+  Set up again there.
+- Each project gets its own certificate for its domain and aliases, made again when the names
+  change and before it ends.
+- PHP (curl, `file_get_contents`), Node and Bun on the server side trust the CA too, so one
+  project can call another over HTTPS. Restart running projects after Set up.
+- PHP sees `$_SERVER['HTTPS'] = 'on'` for HTTPS requests, so WordPress, Laravel and plain PHP
+  build `https://` links without extra config. The proxy also sends `X-Forwarded-Proto`,
+  `X-Forwarded-Host` and `X-Forwarded-Port`.
+- Laravel's Vite dev server is loaded from `http://127.0.0.1:5173`; browsers treat 127.0.0.1
+  as secure, so this is not mixed content.
+- HTTPS uses port 443; when another program holds it, pick another HTTPS port in Settings.
+- **Firefox** uses the Windows certificate store only when `security.enterprise_roots.enabled`
+  is `true` (about:config). If Firefox warns about a PenDevo certificate, set it to `true`.
+- **Remove** takes the CA out of Windows (Windows asks first) and deletes it and every project
+  certificate; the proxy goes back to HTTP only.
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):

@@ -15,7 +15,7 @@ How work is done here:
 | # | Milestone | Status |
 |---|---|---|
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
-| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | Plan written, decisions to agree |
+| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | ✅ Done (2026-12-02) |
 | 13 | PostgreSQL as a database engine | Scope only |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
@@ -167,8 +167,39 @@ Steps:
 | 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; `HTTPS=on` in the project web servers for PHP; snapshot tests with HTTPS on and off | ✅ Done: `services::proxy::Listen`, HTTP and HTTPS in one server block per route, `Host $http_host` with `X-Forwarded-Host` and `-Port`; a route with no certificate yet stays on HTTP; `real_config.rs` passes `nginx -t` with real certificates. TLS handshakes are checked in 12.6 |
 | 12.4 | Server-side trust: the combined `cacert.pem` for PHP, `NODE_EXTRA_CA_CERTS` for Node, Bun and terminals | ✅ Done: `certs::php_trust_file` (`<data>\certs\cacert-with-pendevo.pem` while `ca.pem` exists) and `NODE_EXTRA_CA_CERTS` for project processes and terminals; checked for real in 12.6 |
 | 12.5 | Engine and UI: Settings (Set up HTTPS, Remove, HTTPS port, state), `https://` links on projects; design screens and `design/INDEX.md` | ✅ Done: `engine::https` (Set up, Remove, a certificate per route before every proxy write), `HttpsView` in the Snapshot, `https_port` in Settings, Local HTTPS in Settings › Web proxy (design 4.1, preview `https`), Open and Copy URL use `https://` while it is on |
-| 12.6 | Real tests: Nginx serves each project over HTTPS with a certificate the CA signed (checked with a TLS client); PHP curl and Node fetch between projects; Remove. Mixed content (owner asked): PHP (plain, WordPress, Laravel), Node (Next.js, Vite) and Bun (Vite on Bun, a `Bun.serve` app) pages opened over HTTPS in headless Edge with its console logged: no "Mixed Content" message, every asset URL https or relative, hot reload upgrades over `wss://`, PHP sees `$_SERVER['HTTPS']` | |
-| 12.7 | Docs: design updates M, README (HTTPS, Firefox), this roadmap and the summary | |
+| 12.6 | Real tests: Nginx serves each project over HTTPS with a certificate the CA signed (checked with a TLS client); PHP curl and Node fetch between projects; Remove. Mixed content (owner asked): PHP (plain, WordPress, Laravel), Node (Next.js, Vite) and Bun (Vite on Bun, a `Bun.serve` app) pages opened over HTTPS in headless Edge with its console logged: no "Mixed Content" message, every asset URL https or relative, hot reload upgrades over `wss://`, PHP sees `$_SERVER['HTTPS']` | ✅ Done: `real_https.rs`, 2 tests pass. Remove is covered by the engine tests and `real_cert_store.rs`; a hand-written `Bun.serve` app was not added (Vite on Bun covers Bun) |
+| 12.7 | Docs: design updates M, README (HTTPS, Firefox), this roadmap and the summary | ✅ Done |
+
+### Milestone 12 summary
+
+**Built**
+- `certs`: the PenDevo CA (rcgen on ring, key encrypted with DPAPI), project certificates with
+  their renew rules, the Windows root store calls (current user, no UAC), the PHP CA file and
+  `NODE_EXTRA_CA_CERTS`.
+- The proxy serves every route on HTTP and HTTPS in one server block; a route whose certificate
+  is missing stays on HTTP. Project web servers pass `HTTPS=on` to PHP for HTTPS requests. The
+  proxy now forwards `Host` with its port (`$http_host`) plus `X-Forwarded-Host` and `-Port`.
+- `engine::https`: Set up and Remove on a worker thread, a certificate for each route before
+  every proxy write, stale certificates deleted. Settings › Web proxy › Local HTTPS; Open and
+  Copy URL use `https://`.
+
+**Tests:** unit tests (certificates checked with webpki, renew rules, damaged files, the PHP CA
+file), engine tests, snapshot tests (`nginx.conf`, `httpd.conf`, proxy routes, Settings
+preview `https`), `real_config.rs` (`nginx -t` with real certificates),
+`real_cert_store.rs` (Windows store, two dialogs), `real_https.rs` (Node and PHP curl over
+HTTPS on Apache and Nginx; headless Edge on plain PHP, WordPress, Laravel, Next.js, Vite on
+Node and Vite on Bun: no mixed content, hot reload on `wss://`).
+
+**Found along the way**
+- Laravel's Vite plugin loads the dev server from `http://127.0.0.1:5173`. Edge does not count
+  loopback as mixed content, so the page works; no change made.
+- A cold Edge profile can take more than six seconds to load the first page; the browser check
+  waits for the load event.
+- Firefox was not checked by hand; the README says how to turn on
+  `security.enterprise_roots.enabled` if it warns.
+
+**Left:** HTTP/2 on the proxy (needs Nginx 1.25.1 or newer for `http2 on;`), a global
+"Redirect HTTP to HTTPS" switch if it is missed.
 
 ### Milestone 13: PostgreSQL
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (EDB zip builds, SHA-256),

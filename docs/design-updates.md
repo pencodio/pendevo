@@ -186,3 +186,24 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
 3. **One override file per instance**: `<data>\etc\instances\<instance>\my.override.ini` or `redis.override.conf`, for every other option. PenDevo creates it once with a comment that says what it is for and lists the options PenDevo keeps, and never changes it. The generated `my.ini` and `redis.conf` read it after the dialog's fields and before the options PenDevo keeps (`basedir`, `datadir`, `port`, `bind-address`, `log-error`, `pid-file`; for Redis `bind`, `port`, `dir`, `logfile`, `daemonize`, `requirepass`), so an override wins over the fields but cannot move the port, the data or the logs. An option the server does not know stops the start; MySQL and MariaDB name it in `mysql-error.log`, Redis in `redis.log`.
 4. **Redis password.** Stored encrypted like MySQL passwords. The graceful stop passes it to `redis-cli` in `REDISCLI_AUTH`, never on a command line, so Redis still saves before it exits. The connection string becomes `redis://:<password>@127.0.0.1:<port>` (masked until copied), and the Keys card shows a Password row with Copy.
 5. **Settings (4.1) loses the Database instances card**; Network and logs takes the whole last row. "Start instances when PenDevo opens" was already a checkbox on each instance, and a drop always backs up first, so those two settings went too. On the first start after the update, a non-default `innodb_buffer_pool_size` or `sql_mode` from the old card is copied into every MySQL and MariaDB instance, then removed from `settings.json`.
+
+## M. Local HTTPS (4.1, roadmap milestone 12)
+
+1. **Settings › Web proxy and port ranges gains a Local HTTPS part** under the port fields: a
+   state line, the HTTPS port (443) and **Set up HTTPS** / **Remove**. Off: "Off. Set up HTTPS
+   makes a PenDevo CA for this data folder and asks Windows to trust it; projects then open at
+   https:// too." (grey). On: "On: projects open at https://<name>.<suffix>/ and still answer on
+   http://." (green). CA made but not trusted by Windows (the user said No in the Windows
+   dialog, or removed it by hand): a red line, and Set up HTTPS asks Windows again. While
+   Windows' dialog is open the buttons are greyed out and a grey line says so. Preview screen
+   `https` shows the On state (not a design screen).
+2. **HTTP keeps working**; there is no redirect to HTTPS (owner, 2026-12-02). Apps that need
+   HTTPS redirect themselves.
+3. **Open, Open in browser and Copy URL use `https://` while HTTPS is on**, with the port only
+   when it is not 443 (or 80 for HTTP). The default page of the proxy links to `https://` too.
+4. **Files**: the CA in `<data>\certs` (`ca.pem`, `ca.json` with the key encrypted by
+   DPAPI); project certificates in `<data>\proxy\certs` (`<project>.pem`, `.key`, `.json`,
+   and `_default` for the proxy's default server); PHP's CA file
+   `<data>\certs\cacert-with-pendevo.pem`. Remove deletes all of them.
+5. **The HTTPS port must differ from the Web proxy port**; Save says so otherwise. Set up refuses
+   when another program holds the HTTPS port.
