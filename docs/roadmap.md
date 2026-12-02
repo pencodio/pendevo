@@ -19,13 +19,14 @@ How work is done here:
 | 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | Done |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs. Agreed on 2026-12-02 | Done |
-| 16 | MongoDB as a database engine | Scope only |
-| 17 | Meilisearch as a search engine | Scope only |
-| 18 | RabbitMQ | Scope only |
-| 19 | Caddy as a web server, and FrankenPHP | Scope only |
-| 20 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find | Scope only |
-| 21 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
-| 22 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
+| 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | In progress |
+| 17 | MongoDB as a database engine | Scope only |
+| 18 | Meilisearch as a search engine | Scope only |
+| 19 | RabbitMQ | Scope only |
+| 20 | Caddy as a web server, and FrankenPHP | Scope only |
+| 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find | Scope only |
+| 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
+| 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -112,7 +113,7 @@ in the instance log, Redis with a password saves on stop and keeps its key.
   time" after the start timeout rather than as an early exit; the error log names the option.
 - The owner tested the release build by hand on 2026-12-02.
 
-## Milestones 12 to 20: scope
+## Milestones 12 to 23: scope
 
 Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
 design screens) agreed with the owner before work starts; the notes below are only the scope.
@@ -489,7 +490,53 @@ Imagick; and the real removal of imagick with its libraries.
 - Other PECL extensions (igbinary, mongodb, memcached and the like) can be added to the list the
   same way when someone asks.
 
-### Milestone 16: MongoDB
+### Milestone 16: tray icon and closing to the tray
+Asked by the owner on 2026-12-02, after the app icon was added (`design/pendevo-icon-pack`).
+
+Decisions agreed with the owner on 2026-12-02:
+1. **Closing the window** follows a new setting, Settings › General › "When the window is
+   closed": **Ask each time** (the default), **Keep running in the tray**, or **Stop
+   everything and quit**. Ask shows Quit PenDevo? with three buttons (Keep running in tray,
+   Stop all and quit, Cancel) and a "Don't ask again" tick that saves the choice. With
+   nothing running but the Web proxy, Ask and Quit close at once, as before. Keep running in
+   the tray hides the window and changes nothing else; the first time in a session a Windows
+   notification says PenDevo is still running.
+2. **Left click** on the tray icon shows the window (restored and in front).
+3. **Right-click menu**: Open PenDevo (bold, the default), Projects ▸ (each project, ticked
+   when running, "· crashed" after a crashed one; its own submenu with Open in browser,
+   Restart and Stop, or Start), Services ▸ (database instances and Mailpit, ticked when
+   running; Start, or Restart and Stop), Stop all projects, Quit PenDevo. Quit from the tray
+   shows the window and stops everything without asking: the user chose Quit by name.
+4. **While the window is hidden**, a crash (an error notice) shows a Windows notification
+   from the tray icon instead of flashing the taskbar; clicking it shows the window, where the
+   toast waits. The tooltip says what runs ("PenDevo · 3 projects running").
+5. **The icon is always in the tray** while PenDevo runs. A second start of PenDevo shows the
+   hidden window.
+6. **Not in this milestone**: starting with Windows (the spec forbids background tasks that
+   start themselves; a later milestone may add it as a visible, opt-in setting).
+
+How it is built: the tray icon, its menu and notifications use `Shell_NotifyIconW` and
+`TrackPopupMenu` from `crates/core` (rule: core owns every Windows API call), on a thread with
+its own hidden window like the session-end watcher; no new crate. The menu is built from the
+latest snapshot each time it opens; its choices become ordinary commands. The window is
+hidden and shown with `ShowWindow` on PenDevo's own top-level window.
+
+| Step | What | Status |
+|---|---|---|
+| 16.1 | App icon: `pendevo.exe` carries `pendevo.ico`; the window and taskbar use the small drawing | ✅ Done |
+| 16.2 | Setting "When the window is closed" (core settings, Settings › General, design 4.1) | |
+| 16.3 | Core: tray icon thread (icon, tooltip, notification, menu, Explorer restarts), show and hide PenDevo's window | |
+| 16.4 | Core: the menu from the snapshot and its commands; tooltip and crash notifications | |
+| 16.5 | App: close to the tray, Quit PenDevo? with three buttons and Don't ask again, Quit from the tray; a second start shows a hidden window | |
+| 16.6 | Real test: the tray icon is added, its tooltip and notification change, and it is removed | |
+| 16.7 | Docs: section R in `docs/design-updates.md`, this plan and the milestone summary | |
+
+Done when: with "Keep running in the tray", closing the window leaves projects running and
+the icon in the tray; the menu starts and stops a project and a database instance; a crash
+while hidden shows a notification; Quit from the tray stops everything and exits; a second
+start shows the window; the real test passes.
+
+### Milestone 17: MongoDB
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
   SHA-256), its own port and data folder, graceful stop (`shutdown` through `mongosh` or
   `db.adminCommand`), the instance config and override file of milestone 11 (`mongod.cfg`).
@@ -498,19 +545,19 @@ Imagick; and the real removal of imagick with its libraries.
 - Open: auth on or off by default, a GUI (Compass is a separate install), the connection
   string for templates.
 
-### Milestone 17: Meilisearch
+### Milestone 18: Meilisearch
 - A search engine as an instance: its own port, data folder and master key (a `Secret`, like
   the Redis password), a connection box with the URL and key. Meilisearch ships a Windows binary.
 - Open: its mini dashboard, dumps and snapshots as backups.
 - Typesense was left out by the owner on 2026-12-02 (no native Windows build).
 
-### Milestone 18: RabbitMQ
+### Milestone 19: RabbitMQ
 - A queue instance with the management UI. Open: it needs an Erlang/OTP runtime (a second
   component), the Windows zip layout, a graceful stop with `rabbitmqctl`, and its ports (AMQP,
   management).
 - Memcached was left out by the owner on 2026-12-02 (no official Windows build).
 
-### Milestone 19: Caddy and FrankenPHP
+### Milestone 20: Caddy and FrankenPHP
 - Caddy as a third web server choice next to Apache and Nginx (a generated Caddyfile per
   project), and the base of FrankenPHP.
 - The Web proxy stays on Nginx (owner, 2026-12-02): it is tested with websockets, hot reload
@@ -519,7 +566,7 @@ Imagick; and the real removal of imagick with its libraries.
 - FrankenPHP as a PHP runtime (PHP built into Caddy, worker mode for Laravel Octane and
   Symfony). Open: the state of its Windows builds and which PHP versions they carry.
 
-### Milestone 20: Windows PATH for components
+### Milestone 21: Windows PATH for components
 - Asked by the owner on 2026-12-02. A new screen to manage which component builds are on the
   user's Windows PATH, so `php`, `node`, `npm`, `composer`, `mysql`, `psql`, `redis-cli` and the
   like work in any terminal outside PenDevo: one build per component (for example PHP 8.4 and
@@ -534,7 +581,7 @@ Imagick; and the real removal of imagick with its libraries.
   which components get an entry (PHP, Node.js with npm and npx, Bun, Composer, MySQL and
   MariaDB clients, PostgreSQL clients, Redis CLI, cloudflared).
 
-### Milestone 21: CLI
+### Milestone 22: CLI
 - Commands for what the UI does: list, start, stop and restart projects and instances, create
   databases, open a terminal, show logs (for example `pendevo start shop`, `pendevo db create shop`).
 - One file: `pendevo.exe` with no arguments opens the app; with arguments it runs a command and
@@ -543,7 +590,7 @@ Imagick; and the real removal of imagick with its libraries.
   console program that hides its window when it opens the app); how the CLI talks to a running
   app (the single-instance pipe) or works alone when no app runs; adding PenDevo to PATH.
 
-### Milestone 22: User guide on adding things by hand (last)
+### Milestone 23: User guide on adding things by hand (last)
 - Asked by the owner on 2026-12-02: a guide in the GitHub documentation (README or a `docs/`
   page linked from it) for adding what PenDevo does not install itself, written once the
   other milestones are done so it describes the final app.
