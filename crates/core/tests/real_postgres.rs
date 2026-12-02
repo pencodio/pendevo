@@ -1,4 +1,8 @@
-//! Milestone 13 with the real PostgreSQL builds from EDB.
+//! Milestone 13 with the real PostgreSQL builds from EDB: every series installs without
+//! pgAdmin, starts, keeps its data across a graceful stop, takes its config fields and override
+//! (which cannot move the port or data folder), creates databases and users that sign in with
+//! their password, backs up and imports; the engine drives the same steps; Adminer signs in
+//! through `pgsql`; a PostgreSQL left by an earlier session is re-attached and stopped.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
 //! tests). Run with `cargo test -p pendevo-core --test real_postgres -- --ignored --nocapture`.
@@ -176,7 +180,7 @@ fn series_runs(prefix: &str, port: u16) {
     // The override wins over the fields; a port in it does not move the server.
     std::fs::write(
         postgres_override_path(paths, &instance),
-        "work_mem = 16MB\nport = 9999\n",
+        "work_mem = 16MB\nport = 9999\ndata_directory = 'C:/pendevo-nowhere'\n",
     )
     .unwrap();
     let pid = server.status().unwrap().pid.unwrap();
@@ -189,6 +193,18 @@ fn series_runs(prefix: &str, port: u16) {
     server.start(&mut instance).unwrap();
     assert_eq!(value(paths, &instance, "SHOW work_mem;"), "16MB");
     assert_eq!(value(paths, &instance, "SHOW port;"), port.to_string());
+    let data_directory = value(paths, &instance, "SHOW data_directory;");
+    assert!(
+        data_directory.ends_with(&format!("databases/{}", instance.name)),
+        "the override cannot move the data folder: {data_directory}"
+    );
+
+    // The user signs in with its password over TCP; a wrong one is refused.
+    assert_eq!(
+        sign_in(paths, &instance, user, "s3cret-pass", "shop"),
+        Ok("café,tea".to_owned())
+    );
+    assert!(sign_in(paths, &instance, user, "wrong-pass", "shop").is_err());
     assert_eq!(
         value(
             paths,
@@ -257,21 +273,64 @@ fn series_runs(prefix: &str, port: u16) {
 }
 
 #[test]
-#[ignore = "downloads PostgreSQL 18 unless it is cached"]
-fn postgresql_18_runs() {
+#[ignore = "downloads every PostgreSQL series unless they are cached"]
+fn every_series_runs() {
     let _guard = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    series_runs("18", 15433);
+    for (series, port) in [
+        ("18", 15433),
+        ("17", 15434),
+        ("16", 15435),
+        ("15", 15438),
+        ("14", 15439),
+    ] {
+        series_runs(series, port);
+        println!("PostgreSQL {series} passed");
+    }
 }
 
-#[test]
-#[ignore = "downloads PostgreSQL 14 unless it is cached"]
-fn postgresql_14_runs() {
-    let _guard = ONE_AT_A_TIME
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    series_runs("14", 15434);
+/// Runs one query as a user with a password, the way a project connects: `psql` over TCP
+/// with `PGPASSWORD`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+/// * `user` - the user.
+/// * `password` - its password.
+/// * `database` - the database.
+///
+/// Returns the query's output, or what `psql` printed when it failed.
+fn sign_in(
+    paths: &Paths,
+    instance: &Instance,
+    user: &str,
+    password: &str,
+    database: &str,
+) -> Result<String, String> {
+    let psql = component_dir(&paths.bin(), ComponentKind::Postgresql, &instance.version)
+        .join("bin")
+        .join("psql.exe");
+    let output = std::process::Command::new(psql)
+        .args([
+            "--host=127.0.0.1",
+            &format!("--port={}", instance.port),
+            &format!("--username={user}"),
+            &format!("--dbname={database}"),
+            "--no-password",
+            "--no-psqlrc",
+            "--tuples-only",
+            "--no-align",
+            "--command=SELECT string_agg(name, ',' ORDER BY id) FROM items;",
+        ])
+        .env("PGPASSWORD", password)
+        .env("PGCLIENTENCODING", "UTF8")
+        .output()
+        .unwrap();
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
 }
 
 /// Waits until the engine publishes a snapshot that passes a check.
@@ -586,4 +645,95 @@ fn adminer_signs_in_to_postgresql() {
     service.stop().unwrap();
     server.stop().unwrap();
     assert!(ports::is_free(port) && ports::is_free(instance.port));
+}
+
+/// A PostgreSQL that a previous session left running is offered at launch, re-attached with
+/// the same PID, and stopped gracefully by the new session.
+#[test]
+#[ignore = "downloads PostgreSQL 16 unless it is cached"]
+fn a_left_over_postgresql_is_re_attached_and_stopped_gracefully() {
+    use pendevo_core::leftovers::{self, Owner, Record};
+    use pendevo_core::platform::windows::process_identity;
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Postgresql, "16")]);
+    let catalog = Catalog::built_in().unwrap();
+    let version = release(&catalog, ComponentKind::Postgresql, "16").version;
+    let paths = &setup.paths;
+    let mut instance = fresh_instance(
+        paths,
+        "postgresql-reattach",
+        &version,
+        15440,
+        InstanceConfig::default(),
+    );
+
+    // The previous session, started outside any engine.
+    let mut old = PostgresServer::new(paths, clock());
+    old.start(&mut instance).unwrap();
+    pendevo_core::databases::instance::save_instances(paths.data(), &[instance.clone()]).unwrap();
+    let pid = old.status().unwrap().pid.unwrap();
+    let identity = process_identity(pid).unwrap();
+    leftovers::save(
+        &paths.run(),
+        &[Record {
+            owner: Owner::Instance {
+                name: instance.name.clone(),
+            },
+            pid,
+            created: identity.created,
+            program: identity.program,
+        }],
+    )
+    .unwrap();
+    // Its job stays open until the test ends, as if PenDevo had been killed.
+    std::mem::forget(old);
+
+    let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+    wait_for_snapshot(
+        &core,
+        "the leftover",
+        Duration::from_secs(10),
+        &|snapshot| snapshot.leftovers.len() == 1,
+    );
+    core.send(Command::ReattachLeftovers);
+    let name = instance.name.clone();
+    wait_for_snapshot(
+        &core,
+        "the re-attach",
+        Duration::from_secs(20),
+        &|snapshot| {
+            view(snapshot, &name)
+                .is_some_and(|view| view.state == ProcessState::Running && view.pid == Some(pid))
+        },
+    );
+    // The databases are read again after the re-attach.
+    assert_eq!(value(paths, &instance, "SELECT 1;"), "1");
+
+    core.send(Command::StopInstance(name.clone()));
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(40), &|snapshot| {
+        view(snapshot, &name)
+            .is_some_and(|view| view.state == ProcessState::Stopped && view.busy.is_none())
+    });
+    let started = Instant::now();
+    while process_identity(pid).is_ok() && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(process_identity(pid).is_err(), "postgres.exe still runs");
+    let log = std::fs::read_to_string(postgres_log(paths, &instance)).unwrap();
+    assert!(
+        log.contains("database system is shut down"),
+        "not stopped gracefully:\n{log}"
+    );
+    assert!(ports::is_free(instance.port));
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
 }
