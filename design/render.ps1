@@ -19,6 +19,8 @@ Get-ChildItem (Join-Path $root "screens") -Filter *.html | ForEach-Object {
   $w, $h = $size.Split("x")
   $png = Join-Path $out ($_.BaseName + ".png")
   $url = "file:///" + ($_.FullName -replace "\\", "/")
+  # Edge writes harmless warnings to stderr, which "Stop" would turn into an error.
+  $ErrorActionPreference = "Continue"
   & $edge --headless=new --disable-gpu --hide-scrollbars --force-device-scale-factor=1 `
     "--window-size=$w,$h" "--screenshot=$png" $url 2>$null | Out-Null
   Write-Host "$num -> $png"
