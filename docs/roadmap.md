@@ -413,16 +413,51 @@ Next.js and Vite on the owner's domain in Edge.
 is not restored after a PenDevo restart.
 
 ### Milestone 15: PHP extensions in the UI
-- A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
-  the PHP tab, written into the generated `php.ini`.
-- Install common PECL extensions PHP does not ship, as Windows DLLs, like the Xdebug download
-  (owner, 2026-12-02): `redis`, `imagick` and `apcu` first. The build must match the PHP build
-  (version, x64, NTS or TS, compiler); it goes into that build's `ext` folder and then shows in
-  the list like any other extension. Downloads only on user action, over HTTPS, with SHA-256.
-- Open: where the DLLs come from (the PHP for Windows PECL builds) and how their checksums are
-  checked when no SHA-256 is published; `imagick` also needs the ImageMagick DLLs next to
-  `php-cgi.exe` or on PATH; which PHP versions each extension has builds for; removing an
-  installed extension; defaults for new projects in Settings.
+
+Plan written and agreed on 2026-12-02. Done when: the PHP tab lists every extension of the
+project's PHP build with on/off, the generated `php.ini` follows it, and `redis`, `apcu` and
+`imagick` install from the PHP tab on PHP 7.4 to 8.5, load in php-cgi and work in a real
+project (Redis talks to a PenDevo Redis instance, APCu stores a value, Imagick writes a PNG).
+
+What the code has today (checked on 2026-12-02):
+- `php.ini` turns on a fixed list of 19 extensions when their DLL exists in `ext`, then
+  OPcache; nothing else can be turned on except through `php.override.ini`.
+- Xdebug is downloaded per PHP series from xdebug.org with its published SHA-256, into the
+  build's `ext` folder, with a built-in list as fallback.
+- The PHP for Windows PECL builds are at `downloads.php.net/~windows/pecl/releases/<ext>/<version>/`
+  as zips (`php_redis-6.3.0-8.4-nts-vs17-x64.zip`), with no checksum file. On 2026-12-02 the
+  newest stable releases have NTS x64 builds for every series from 7.4 to 8.5: redis 6.3.0,
+  apcu 5.1.28, imagick 3.8.1. The imagick zip (28 to 31 MB) carries ImageMagick itself: the
+  `CORE_RL_*` libraries, the `IM_MOD_RL_*` coders, `FILTER_*` and a `config` folder.
+
+Decisions (owner, 2026-12-02):
+1. **A pinned list.** PenDevo ships a table of URL and SHA-256 for each extension and PHP
+   series, like the built-in Xdebug list. A newer extension release needs a PenDevo update.
+2. **PHP 7.4 to 8.5**, with the newest extension release that has a build for each series.
+3. **No defaults in Settings.** Bundled extensions keep today's list as their default; every
+   other extension, PECL ones included, starts off; each project turns its own on or off.
+4. **Installed PECL extensions can be removed.** Remove deletes the files from that PHP build;
+   projects that had it on get it turned off.
+
+Technical choices (Claude, to confirm while building):
+- The project keeps only its changes from the default (`php.extensions`: name to on/off), so a
+  new PenDevo default reaches projects that never touched it.
+- The Components scan lists the extension DLLs of each PHP build; the PHP tab reads them from
+  the snapshot, and a project whose build lacks a DLL it turned on shows "missing" for it.
+- A PECL extension goes into its build like the Xdebug DLL: `php_<name>.dll` into `ext`, and
+  for imagick the ImageMagick files (no `.pdb`) into `<php>\imagick\`. php-cgi and "Open
+  terminal here" get that folder on PATH and `MAGICK_HOME`, so ImageMagick finds its coders.
+- Install and Remove are tasks per PHP build; a running project that uses the build restarts
+  its php-cgi when the user saves the tab, not on its own.
+
+Steps:
+
+| Step | What | Status |
+|---|---|---|
+| 15.1 | Core: `php.extensions` per project, the extension list of each PHP build in the snapshot, `php.ini` lines from both | ⏳ |
+| 15.2 | Core: the pinned PECL table, Install and Remove tasks, imagick's folder on PATH | ⏳ |
+| 15.3 | UI: Extensions in the PHP tab (design 1.3h), Install and Remove, design updates | ⏳ |
+| 15.4 | Real tests: redis, apcu and imagick on PHP 7.4 and 8.4 in a real project; docs and summary | ⏳ |
 
 ### Milestone 16: MongoDB
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
