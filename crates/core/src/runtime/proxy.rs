@@ -21,7 +21,7 @@ use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot};
 use crate::runtime::project::{arguments, nginx_arguments};
-use crate::services::proxy::{ExtraRoute, ProxyFolders, write_proxy_files};
+use crate::services::proxy::{ExtraRoute, Listen, ProxyFolders, write_proxy_files};
 use crate::sync::lock;
 
 /// How long the queue waits for more changes before applying them.
@@ -65,6 +65,8 @@ struct Shared {
     extra: Mutex<Vec<ExtraRoute>>,
     /// Whether the proxy also listens on [::1]; decided at each start.
     ipv6: Mutex<bool>,
+    /// The HTTPS port while local HTTPS is on.
+    https: Mutex<Option<Port>>,
     /// Why the last start left out [::1], until the engine shows it.
     ipv6_warning: Mutex<Option<String>>,
 }
@@ -124,6 +126,7 @@ impl ProxyServer {
             service: Service::new(spec, clock),
             extra: Mutex::new(Vec::new()),
             ipv6: Mutex::new(false),
+            https: Mutex::new(None),
             ipv6_warning: Mutex::new(None),
         });
         let (sender, receiver) = mpsc::channel::<Change>();
@@ -208,6 +211,14 @@ impl ProxyServer {
         &self.shared.service
     }
 
+    /// Turns local HTTPS on (with its port) or off. It is written with the next start or
+    /// [`ProxyServer::update`]; the certificates must be in place by then.
+    ///
+    /// * `port` - the HTTPS port, or `None` for HTTP only.
+    pub fn set_https(&self, port: Option<Port>) {
+        *lock(&self.shared.https) = port;
+    }
+
     /// Sets PenDevo's own routes (Adminer). They are written with the next start or
     /// [`ProxyServer::update`].
     ///
@@ -266,14 +277,12 @@ impl Shared {
         let backup = read_config_files(&self.folders);
         let extra = lock(&self.extra).clone();
         let ipv6 = *lock(&self.ipv6);
-        let written = write_proxy_files(
-            &self.folders,
-            &self.nginx_dir,
-            self.port,
+        let listen = Listen {
+            http: self.port,
+            https: *lock(&self.https),
             ipv6,
-            projects,
-            &extra,
-        );
+        };
+        let written = write_proxy_files(&self.folders, &self.nginx_dir, &listen, projects, &extra);
         if let Err(error) = written {
             restore_config_files(&self.folders, &backup);
             return Err(error.to_string());

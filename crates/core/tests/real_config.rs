@@ -17,6 +17,7 @@ use std::time::Duration;
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
+use pendevo_core::certs::{Authority, DEFAULT_CERT, save_project_cert};
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
@@ -27,7 +28,7 @@ use pendevo_core::project::{
 };
 use pendevo_core::runtime::project::nginx_arguments;
 use pendevo_core::services::mysql::write_my_ini;
-use pendevo_core::services::proxy::{ProxyFolders, write_proxy_files};
+use pendevo_core::services::proxy::{Listen, ProxyFolders, write_proxy_files};
 use pendevo_core::services::{Installed, ProjectFolders, write_php_project};
 use pendevo_core::settings::{Settings, WebServerKind};
 
@@ -255,12 +256,12 @@ fn the_servers_accept_the_generated_config() {
 
     // The Web proxy: nginx -t with both projects routed.
     let proxy = ProxyFolders::of(&paths);
+    let projects = vec![apache_project, nginx_project];
     write_proxy_files(
         &proxy,
         &installed.web_server_dir,
-        Port(18000),
-        true,
-        &[apache_project, nginx_project],
+        &Listen::http(Port(18000), true),
+        &projects,
         &[],
     )
     .unwrap();
@@ -271,6 +272,28 @@ fn the_servers_accept_the_generated_config() {
         &["-t"],
     );
     let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    let (code, output) = run(&nginx_exe, &arguments, &proxy.run);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("test is successful"), "{output}");
+
+    // The Web proxy with local HTTPS: real certificates, nginx -t again.
+    let authority = Authority::create(time::OffsetDateTime::now_utc()).unwrap();
+    let now = time::OffsetDateTime::now_utc();
+    for project in &projects {
+        let names = vec![project.domain.clone()];
+        let certificate = authority.issue(&names, now).unwrap();
+        save_project_cert(&paths, project.name.as_str(), &certificate).unwrap();
+    }
+    let certificate = authority.issue(&["localhost".to_owned()], now).unwrap();
+    save_project_cert(&paths, DEFAULT_CERT, &certificate).unwrap();
+    let listen = Listen {
+        http: Port(18000),
+        https: Some(Port(18443)),
+        ipv6: true,
+    };
+    write_proxy_files(&proxy, &installed.web_server_dir, &listen, &projects, &[]).unwrap();
+    let route = std::fs::read_to_string(proxy.site_file(projects[0].name.as_str())).unwrap();
+    assert!(route.contains("listen 127.0.0.1:18443 ssl;"), "{route}");
     let (code, output) = run(&nginx_exe, &arguments, &proxy.run);
     assert_eq!(code, 0, "{output}");
     assert!(output.contains("test is successful"), "{output}");

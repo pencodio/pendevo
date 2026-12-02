@@ -64,6 +64,9 @@ DirectoryIndex index.php index.html index.htm
     Require all denied
 </Files>
 
+# The Web proxy says whether the browser used HTTPS; PHP sees it as $_SERVER['HTTPS'].
+SetEnvIf X-Forwarded-Proto "^https$" HTTPS=on
+
 # Pass the Authorization header on to PHP (used by APIs and HTTP auth).
 SetEnvIfNoCase ^Authorization$ "(.+)" HTTP_AUTHORIZATION=$1
 

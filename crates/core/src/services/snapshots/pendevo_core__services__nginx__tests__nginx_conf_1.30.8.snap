@@ -33,6 +33,12 @@ http {
     keepalive_timeout 65;
     client_max_body_size 134217728;
 
+    # The Web proxy says whether the browser used HTTPS; PHP sees it as $_SERVER['HTTPS'].
+    map $http_x_forwarded_proto $pendevo_https {
+        default "";
+        https on;
+    }
+
     server {
         listen 127.0.0.1:8082 default_server;
         server_name _;
@@ -54,6 +60,7 @@ http {
             fastcgi_index index.php;
             include "D:/PenDevo/data/bin/nginx/1.30.8/conf/fastcgi_params";
             fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+            fastcgi_param HTTPS $pendevo_https if_not_empty;
             fastcgi_read_timeout 300s;
         }
 

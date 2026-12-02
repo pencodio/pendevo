@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::certs::{DEFAULT_CERT, ProjectCertFiles, cert_files_in};
 use crate::paths::Paths;
 use crate::ports::Port;
 use crate::project::{Project, Runtime};
@@ -13,6 +14,31 @@ use crate::services::{ConfigError, render, slashed, write_file};
 
 const MAIN_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-proxy.conf");
 const SITE_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-site.conf");
+
+/// Where the proxy listens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Listen {
+    /// The HTTP port (80 by default).
+    pub http: Port,
+    /// The HTTPS port while local HTTPS is on (443 by default), else `None`.
+    pub https: Option<Port>,
+    /// Also listen on [::1], for programs that try it before 127.0.0.1 (Node 18).
+    pub ipv6: bool,
+}
+
+impl Listen {
+    /// Listens on HTTP only.
+    ///
+    /// * `http` - the HTTP port.
+    /// * `ipv6` - also listen on [::1].
+    pub fn http(http: Port, ipv6: bool) -> Listen {
+        Listen {
+            http,
+            https: None,
+            ipv6,
+        }
+    }
+}
 
 /// The proxy's folders.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +83,16 @@ impl ProxyFolders {
         self.run.join("temp")
     }
 
+    /// The certificates and keys: `<project>.pem`, `<project>.key` and the default one.
+    pub fn certs(&self) -> PathBuf {
+        self.config.join("certs")
+    }
+
+    /// The certificate files of a project, or of the default server with [`DEFAULT_CERT`].
+    pub fn cert_files(&self, name: &str) -> ProjectCertFiles {
+        cert_files_in(&self.certs(), name)
+    }
+
     /// The route file of one project.
     pub fn site_file(&self, project: &str) -> PathBuf {
         self.sites().join(format!("{project}.conf"))
@@ -67,16 +103,16 @@ impl ProxyFolders {
 ///
 /// * `folders` - the proxy folders.
 /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
-/// * `port` - the proxy port (80 by default).
-/// * `ipv6` - also listen on [::1], for programs that try it before 127.0.0.1 (Node 18).
+/// * `listen` - the ports.
 ///
 /// Returns the file content.
 pub fn proxy_conf(
     folders: &ProxyFolders,
     nginx_dir: &Path,
-    port: Port,
-    ipv6: bool,
+    listen: &Listen,
 ) -> Result<String, ConfigError> {
+    let port = listen.http;
+    let ipv6 = listen.ipv6;
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("sites_dir", slashed(&folders.sites()));
     values.insert("pid_file", slashed(&folders.run.join("nginx.pid")));
@@ -89,6 +125,10 @@ pub fn proxy_conf(
     values.insert("temp_dir", slashed(&folders.temp()));
     values.insert("port", port.to_string());
     values.insert("ipv6_listen", ipv6_listen(port, ipv6, " default_server"));
+    values.insert(
+        "https",
+        https_lines(folders, listen, DEFAULT_CERT, " default_server", "        "),
+    );
     values.insert("html_dir", slashed(&folders.html()));
     render("nginx-proxy.conf", MAIN_TEMPLATE, &values)
 }
@@ -97,16 +137,16 @@ pub fn proxy_conf(
 ///
 /// * `folders` - the proxy folders.
 /// * `project` - the project.
-/// * `port` - the proxy port.
-/// * `ipv6` - also listen on [::1].
+/// * `listen` - the ports.
 ///
 /// Returns the file content.
 pub fn site_conf(
     folders: &ProxyFolders,
     project: &Project,
-    port: Port,
-    ipv6: bool,
+    listen: &Listen,
 ) -> Result<String, ConfigError> {
+    let port = listen.http;
+    let ipv6 = listen.ipv6;
     let mut names = vec![project.domain.clone()];
     names.extend(project.aliases.iter().cloned());
     let names = crate::domains::names_with_twins(&names);
@@ -114,6 +154,10 @@ pub fn site_conf(
     values.insert("project", project.name.to_string());
     values.insert("port", port.to_string());
     values.insert("ipv6_listen", ipv6_listen(port, ipv6, ""));
+    values.insert(
+        "https",
+        https_lines(folders, listen, project.name.as_str(), "", "    "),
+    );
     values.insert("server_names", names.join(" "));
     values.insert("backend_port", project.backend_port().to_string());
     values.insert("read_timeout", project.proxy_read_timeout_secs.to_string());
@@ -198,20 +242,24 @@ pub struct ExtraRoute {
 ///
 /// * `folders` - the proxy folders.
 /// * `route` - the route.
-/// * `port` - the proxy port.
-/// * `ipv6` - also listen on [::1].
+/// * `listen` - the ports.
 ///
 /// Returns the file content.
 pub fn extra_route_conf(
     folders: &ProxyFolders,
     route: &ExtraRoute,
-    port: Port,
-    ipv6: bool,
+    listen: &Listen,
 ) -> Result<String, ConfigError> {
+    let port = listen.http;
+    let ipv6 = listen.ipv6;
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("project", route.name.clone());
     values.insert("port", port.to_string());
     values.insert("ipv6_listen", ipv6_listen(port, ipv6, ""));
+    values.insert(
+        "https",
+        https_lines(folders, listen, &route.name, "", "    "),
+    );
     let names = crate::domains::names_with_twins(std::slice::from_ref(&route.domain));
     values.insert("server_names", names.join(" "));
     values.insert("backend_port", route.backend_port.to_string());
@@ -219,6 +267,44 @@ pub fn extra_route_conf(
     values.insert("html_dir", slashed(&folders.html()));
     values.insert("dev_resources", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the HTTPS lines of a server block: `listen ... ssl` and the certificate files, an
+/// empty string while HTTPS is off, or a comment when the certificate files are missing (the
+/// route then stays on HTTP so `nginx -t` still passes).
+///
+/// * `folders` - the proxy folders.
+/// * `listen` - the ports.
+/// * `name` - the project, route or [`DEFAULT_CERT`].
+/// * `flags` - added after the address, such as " default_server".
+/// * `indent` - the indent of the server block's lines.
+fn https_lines(
+    folders: &ProxyFolders,
+    listen: &Listen,
+    name: &str,
+    flags: &str,
+    indent: &str,
+) -> String {
+    let Some(port) = listen.https else {
+        return String::new();
+    };
+    let files = folders.cert_files(name);
+    if !files.cert.is_file() || !files.key.is_file() {
+        return format!("{indent}# HTTPS: no certificate for {name} yet, so HTTP only.\n");
+    }
+    let mut lines = format!("{indent}listen 127.0.0.1:{port} ssl{flags};\n");
+    if listen.ipv6 {
+        lines.push_str(&format!("{indent}listen [::1]:{port} ssl{flags};\n"));
+    }
+    lines.push_str(&format!(
+        "{indent}ssl_certificate \"{}\";\n",
+        slashed(&files.cert)
+    ));
+    lines.push_str(&format!(
+        "{indent}ssl_certificate_key \"{}\";\n",
+        slashed(&files.key)
+    ));
+    lines
 }
 
 /// Returns the `listen [::1]` line of a server block, or a comment when the proxy listens on
@@ -244,8 +330,7 @@ const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta chars
 ///
 /// * `folders` - the proxy folders.
 /// * `nginx_dir` - `bin\nginx\<version>` of the proxy's Nginx.
-/// * `port` - the proxy port.
-/// * `ipv6` - also listen on [::1].
+/// * `listen` - the ports.
 /// * `projects` - every project.
 /// * `extra` - PenDevo's own routes (Adminer while it runs).
 ///
@@ -253,8 +338,7 @@ const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta chars
 pub fn write_proxy_files(
     folders: &ProxyFolders,
     nginx_dir: &Path,
-    port: Port,
-    ipv6: bool,
+    listen: &Listen,
     projects: &[Project],
     extra: &[ExtraRoute],
 ) -> Result<(), ConfigError> {
@@ -274,17 +358,17 @@ pub fn write_proxy_files(
     }
     write_file(
         &folders.main_conf(),
-        &proxy_conf(folders, nginx_dir, port, ipv6)?,
+        &proxy_conf(folders, nginx_dir, listen)?,
     )?;
     let mut wanted = Vec::new();
     for project in projects {
         let file = folders.site_file(project.name.as_str());
-        write_file(&file, &site_conf(folders, project, port, ipv6)?)?;
+        write_file(&file, &site_conf(folders, project, listen)?)?;
         wanted.push(file);
     }
     for route in extra {
         let file = folders.site_file(&route.name);
-        write_file(&file, &extra_route_conf(folders, route, port, ipv6)?)?;
+        write_file(&file, &extra_route_conf(folders, route, listen)?)?;
         wanted.push(file);
     }
     if let Ok(entries) = std::fs::read_dir(folders.sites()) {
@@ -301,15 +385,22 @@ pub fn write_proxy_files(
     write_file(&folders.html().join("pendevo-stopped.html"), STOPPED_PAGE)?;
     write_file(
         &folders.html().join("index.html"),
-        &index_page(projects, port),
+        &index_page(projects, listen),
     )?;
     Ok(())
 }
 
 /// The page of the default server (an unknown domain or plain `http://localhost`): every
 /// project with its domain. Live status needs the app and is not part of this static page.
-fn index_page(projects: &[Project], port: Port) -> String {
-    let port_suffix = if port.0 == 80 {
+///
+/// * `projects` - every project.
+/// * `listen` - the ports; links use HTTPS while it is on.
+fn index_page(projects: &[Project], listen: &Listen) -> String {
+    let (scheme, port, default_port) = match listen.https {
+        Some(https) => ("https", https, 443),
+        None => ("http", listen.http, 80),
+    };
+    let port_suffix = if port.0 == default_port {
         String::new()
     } else {
         format!(":{port}")
@@ -317,7 +408,7 @@ fn index_page(projects: &[Project], port: Port) -> String {
     let mut rows = String::new();
     for project in projects {
         rows.push_str(&format!(
-            "<li><a href=\"http://{domain}{port_suffix}/\">{domain}</a> · {name}</li>\n",
+            "<li><a href=\"{scheme}://{domain}{port_suffix}/\">{domain}</a> · {name}</li>\n",
             domain = html_escape(&project.domain),
             name = html_escape(project.name.as_str()),
         ));
@@ -359,7 +450,7 @@ mod tests {
         let nginx_dir = paths.bin().join("nginx").join("1.30.8");
         insta::assert_snapshot!(
             "proxy_nginx_conf",
-            proxy_conf(&folders, &nginx_dir, Port(80), true).unwrap()
+            proxy_conf(&folders, &nginx_dir, &Listen::http(Port(80), true)).unwrap()
         );
     }
 
@@ -371,7 +462,7 @@ mod tests {
         php.aliases.push("www.joomla-demo.localhost".to_owned());
         insta::assert_snapshot!(
             "proxy_site_php",
-            site_conf(&folders, &php, Port(80), true).unwrap()
+            site_conf(&folders, &php, &Listen::http(Port(80), true)).unwrap()
         );
 
         let mut node = php_project("shop-next", 1, 2);
@@ -383,7 +474,7 @@ mod tests {
         node.proxy_read_timeout_secs = 600;
         insta::assert_snapshot!(
             "proxy_site_node",
-            site_conf(&folders, &node, Port(8000), false).unwrap()
+            site_conf(&folders, &node, &Listen::http(Port(8000), false)).unwrap()
         );
         assert_eq!(
             folders.site_file("shop-next"),
@@ -407,7 +498,7 @@ mod tests {
             version: "24.22.3".to_owned(),
             app_port: Port(3000),
         });
-        let conf = site_conf(&folders, &node, Port(80), false).unwrap();
+        let conf = site_conf(&folders, &node, &Listen::http(Port(80), false)).unwrap();
         assert!(conf.contains("location ~ ^/(_next|__nextjs|__nuxt_dev__) {"));
         assert!(conf.contains(
             "if ($host = \"shop-next.test\") {\n            set $pendevo_host \"shop-next.localhost\";"
@@ -422,11 +513,11 @@ mod tests {
         // A PHP project and a Node project on .localhost get no such route.
         let mut php = php_project("blog", 8081, 9104);
         php.domain = "blog.test".to_owned();
-        let php_conf = site_conf(&folders, &php, Port(80), false).unwrap();
+        let php_conf = site_conf(&folders, &php, &Listen::http(Port(80), false)).unwrap();
         assert!(!php_conf.contains("_next"));
         node.domain = "shop-next.localhost".to_owned();
         node.aliases.clear();
-        let local_conf = site_conf(&folders, &node, Port(80), false).unwrap();
+        let local_conf = site_conf(&folders, &node, &Listen::http(Port(80), false)).unwrap();
         assert!(!local_conf.contains("_next"));
     }
 
@@ -450,8 +541,7 @@ mod tests {
         write_proxy_files(
             &folders,
             &paths.bin(),
-            Port(80),
-            true,
+            &Listen::http(Port(80), true),
             &projects,
             std::slice::from_ref(&adminer),
         )
@@ -462,7 +552,8 @@ mod tests {
             domain: "adminer.test".to_owned(),
             ..adminer
         };
-        let test_route = extra_route_conf(&folders, &on_test, Port(80), false).unwrap();
+        let test_route =
+            extra_route_conf(&folders, &on_test, &Listen::http(Port(80), false)).unwrap();
         assert!(
             test_route.contains("server_name adminer.test adminer.localhost;"),
             "{test_route}"
@@ -471,7 +562,14 @@ mod tests {
             route.contains("proxy_pass http://127.0.0.1:49152;"),
             "{route}"
         );
-        write_proxy_files(&folders, &paths.bin(), Port(80), true, &projects, &[]).unwrap();
+        write_proxy_files(
+            &folders,
+            &paths.bin(),
+            &Listen::http(Port(80), true),
+            &projects,
+            &[],
+        )
+        .unwrap();
         assert!(!folders.site_file("adminer").exists());
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());
@@ -484,6 +582,69 @@ mod tests {
         assert!(folders.logs.is_dir());
         assert!(!folders.config.join("logs").exists());
         assert!(!folders.config.join("temp").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn https_routes_use_the_project_certificate_when_it_exists() {
+        let root = std::env::temp_dir().join(format!("pendevo-proxy-https-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let folders = ProxyFolders::of(&paths);
+        let listen = Listen {
+            http: Port(80),
+            https: Some(Port(443)),
+            ipv6: true,
+        };
+        let shop = php_project("shop", 8080, 9100);
+
+        // No certificate yet: HTTP only, with a comment, so nginx -t still passes.
+        let conf = site_conf(&folders, &shop, &listen).unwrap();
+        assert!(!conf.contains("ssl"), "{conf}");
+        assert!(
+            conf.contains("# HTTPS: no certificate for shop yet"),
+            "{conf}"
+        );
+
+        let files = folders.cert_files("shop");
+        std::fs::create_dir_all(folders.certs()).unwrap();
+        std::fs::write(&files.cert, "cert").unwrap();
+        std::fs::write(&files.key, "key").unwrap();
+        let conf = site_conf(&folders, &shop, &listen).unwrap();
+        assert!(conf.contains("    listen 127.0.0.1:80;\n"), "{conf}");
+        assert!(conf.contains("    listen 127.0.0.1:443 ssl;\n"), "{conf}");
+        assert!(conf.contains("    listen [::1]:443 ssl;\n"), "{conf}");
+        assert!(conf.contains(&format!("ssl_certificate \"{}\";", slashed(&files.cert))));
+        assert!(conf.contains(&format!("ssl_certificate_key \"{}\";", slashed(&files.key))));
+        assert!(conf.contains("proxy_set_header X-Forwarded-Proto $scheme;"));
+
+        // The default server gets the default certificate and the index links use HTTPS.
+        let default = folders.cert_files(DEFAULT_CERT);
+        std::fs::write(&default.cert, "cert").unwrap();
+        std::fs::write(&default.key, "key").unwrap();
+        let main = proxy_conf(&folders, &paths.bin(), &listen).unwrap();
+        assert!(
+            main.contains("listen 127.0.0.1:443 ssl default_server;"),
+            "{main}"
+        );
+        assert!(
+            index_page(std::slice::from_ref(&shop), &listen).contains("https://shop.localhost/")
+        );
+        let other_port = Listen {
+            https: Some(Port(8443)),
+            ..listen
+        };
+        assert!(
+            index_page(std::slice::from_ref(&shop), &other_port)
+                .contains("https://shop.localhost:8443/")
+        );
+
+        // HTTPS off: nothing about it.
+        let plain = site_conf(&folders, &shop, &Listen::http(Port(80), true)).unwrap();
+        assert!(
+            !plain.contains("443") && !plain.contains("HTTPS"),
+            "{plain}"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

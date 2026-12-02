@@ -27,6 +27,10 @@ const PROJECT_DAYS: i64 = 730;
 /// A project certificate with fewer days left than this is made again.
 pub const RENEW_DAYS: i64 = 30;
 
+/// File name of the certificate the Web proxy's default server uses (for `https://localhost`
+/// and unknown names). Project names cannot start with `_`, so it never clashes.
+pub const DEFAULT_CERT: &str = "_default";
+
 /// Common name of the CA, as Windows shows it in the certificate store.
 pub const CA_NAME: &str = "PenDevo Local CA";
 
@@ -274,7 +278,15 @@ pub struct ProjectCertFiles {
 /// * `paths` - the PenDevo folders.
 /// * `project` - the project name.
 pub fn project_cert_files(paths: &Paths, project: &str) -> ProjectCertFiles {
-    let folder = paths.proxy_certs();
+    cert_files_in(&paths.proxy_certs(), project)
+}
+
+/// Returns the files of a certificate in a given folder.
+///
+/// * `folder` - the certificate folder, `<data>\proxy\certs`.
+/// * `name` - the project name or [`DEFAULT_CERT`].
+pub fn cert_files_in(folder: &Path, name: &str) -> ProjectCertFiles {
+    let project = name;
     ProjectCertFiles {
         cert: folder.join(format!("{project}.pem")),
         key: folder.join(format!("{project}.key")),
