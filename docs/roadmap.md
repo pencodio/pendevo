@@ -23,7 +23,8 @@ How work is done here:
 | 17 | Meilisearch as a search engine | Scope only |
 | 18 | RabbitMQ | Scope only |
 | 19 | Caddy as a web server, and FrankenPHP | Scope only |
-| 20 | CLI, done last: one `pendevo.exe` that is both the app and the command line | Scope only |
+| 20 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find | Scope only |
+| 21 | CLI, done last: one `pendevo.exe` that is both the app and the command line | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -417,7 +418,22 @@ Technical choices (Claude, to confirm while building):
 - FrankenPHP as a PHP runtime (PHP built into Caddy, worker mode for Laravel Octane and
   Symfony). Open: the state of its Windows builds and which PHP versions they carry.
 
-### Milestone 20: CLI (last)
+### Milestone 20: Windows PATH for components
+- Asked by the owner on 2026-12-02. A new screen to manage which component builds are on the
+  user's Windows PATH, so `php`, `node`, `npm`, `composer`, `mysql`, `psql`, `redis-cli` and the
+  like work in any terminal outside PenDevo: one build per component (for example PHP 8.4 and
+  Node.js 24), or none.
+- Today PenDevo sets PATH only inside the processes it starts and in "Open terminal here".
+- Open: where the screen lives (a Components tab, a Settings card or its own page); the user
+  PATH (`HKCU\Environment`, no admin rights) or small shims in one `<data>\path` folder that is
+  added once, so switching a version never edits PATH again; what happens when another PHP or
+  Node.js (XAMPP, nvm, the official installer) is already earlier on PATH, and showing which
+  one wins; telling open terminals that PATH changed (`WM_SETTINGCHANGE`) and that they must be
+  reopened; removing PenDevo's entries when a build is removed or the data folder moves;
+  which components get an entry (PHP, Node.js with npm and npx, Bun, Composer, MySQL and
+  MariaDB clients, PostgreSQL clients, Redis CLI, cloudflared).
+
+### Milestone 21: CLI (last)
 - Commands for what the UI does: list, start, stop and restart projects and instances, create
   databases, open a terminal, show logs (for example `pendevo start shop`, `pendevo db create shop`).
 - One file: `pendevo.exe` with no arguments opens the app; with arguments it runs a command and
