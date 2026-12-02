@@ -63,6 +63,65 @@ pub struct Snapshot {
     pub leftovers: Vec<Leftover>,
     /// What the last Clean up orphans search found; `None` before the first search.
     pub orphans: Option<Vec<Leftover>>,
+    /// The Terminal PATH page: which builds the user's own terminals find.
+    pub terminal_path: TerminalPathView,
+}
+
+/// The Terminal PATH page (roadmap milestone 21).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TerminalPathView {
+    /// One row per slot, in the page's order.
+    pub slots: Vec<PathSlotView>,
+    /// PenDevo's folders lead the user PATH. Only matters while a slot is set.
+    pub first_on_user_path: bool,
+    /// Remove from system PATH waits for its elevated command.
+    pub busy: bool,
+    /// `<data>\path`, the folder PenDevo adds to the user PATH.
+    pub folder: PathBuf,
+}
+
+/// One row of the Terminal PATH page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathSlotView {
+    pub slot: crate::terminal_path::PathSlot,
+    /// The build id the slot points at; `None` for None.
+    pub chosen: Option<String>,
+    /// The usable builds the slot can point at, newest first.
+    pub choices: Vec<PathChoice>,
+    /// What a new terminal runs for the slot's first command; `None` when nothing answers.
+    pub found: Option<FoundCommand>,
+    /// The chosen PHP build has a `php.ini` of the user's own, which PenDevo left alone.
+    pub own_php_ini: bool,
+}
+
+/// A build a Terminal PATH slot can point at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathChoice {
+    pub id: String,
+    pub kind: ComponentKind,
+    pub version: String,
+    pub folder_name: String,
+}
+
+/// The program a new terminal runs for a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundCommand {
+    /// The program, such as `C:\xampp\php\php.exe`.
+    pub file: PathBuf,
+    /// Its PATH folder.
+    pub folder: PathBuf,
+    pub winner: PathWinner,
+}
+
+/// Whose folder answers a command in a new terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathWinner {
+    /// PenDevo's slot folder.
+    PenDevo,
+    /// Another folder on the system PATH; removing it needs administrator rights.
+    System,
+    /// Another folder on the user's own PATH, in front of PenDevo's.
+    User,
 }
 
 /// The state of PenDevo's DNS server (Settings → Web proxy).
@@ -1167,6 +1226,15 @@ pub enum Command {
         /// The display scaling the window sees, in percent.
         scaling_percent: Option<u32>,
     },
+    /// Points a Terminal PATH slot at a build (an id), or at nothing.
+    SetPathSlot {
+        slot: crate::terminal_path::PathSlot,
+        build: Option<String>,
+    },
+    /// Puts PenDevo's folders back at the front of the user PATH.
+    PutPathFirst,
+    /// Removes a folder from the system PATH through one UAC prompt.
+    RemoveFromSystemPath(PathBuf),
     /// The window got focus: re-check folders and terminal processes now.
     WindowFocused,
     /// The PC is going to sleep or woke up.

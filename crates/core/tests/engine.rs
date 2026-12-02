@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use pendevo_core::api::{Command, CoreHandle, NoticeLevel, OpenTarget, Snapshot};
 use pendevo_core::engine;
 use pendevo_core::paths::Paths;
+use pendevo_core::terminal_path::PathSlot;
 
 /// Starts an engine on a fresh, empty root folder.
 ///
@@ -108,4 +109,45 @@ fn closing_with_nothing_running_finishes_at_once() {
             .is_some_and(|closing| closing.done)
     });
     assert!(snapshot.closing.as_ref().unwrap().waiting_for.is_empty());
+}
+
+#[test]
+fn the_terminal_path_page_lists_every_slot() {
+    let (core, root) = start_engine("terminal-path");
+    let snapshot = wait_for(&core, |snapshot| snapshot.version >= 1);
+    let view = &snapshot.terminal_path;
+    assert_eq!(view.slots.len(), PathSlot::ALL.len());
+    assert!(
+        view.slots
+            .iter()
+            .all(|row| row.chosen.is_none() && row.choices.is_empty())
+    );
+    assert_eq!(view.folder, root.join("data").join("path"));
+}
+
+#[test]
+fn a_build_that_is_not_installed_cannot_go_on_the_terminal_path() {
+    let (core, _) = start_engine("terminal-path-missing");
+    core.send(Command::SetPathSlot {
+        slot: PathSlot::Php,
+        build: Some("php-00000000".to_owned()),
+    });
+    let snapshot = wait_for(&core, |snapshot| !snapshot.notices.is_empty());
+    let notice = snapshot.notices.last().unwrap();
+    assert_eq!(notice.level, NoticeLevel::Error);
+    assert!(notice.text.contains("not installed"), "{}", notice.text);
+    assert!(snapshot.settings.terminal_path.is_empty());
+}
+
+#[test]
+fn a_settings_save_never_changes_the_terminal_path() {
+    let (core, _) = start_engine("terminal-path-settings");
+    let mut settings = core.snapshot().settings.clone();
+    settings.max_log_size_mb = 9;
+    settings
+        .terminal_path
+        .insert(PathSlot::Node, "node-00000000".to_owned());
+    core.send(Command::SaveSettings(Box::new(settings)));
+    let snapshot = wait_for(&core, |snapshot| snapshot.settings.max_log_size_mb == 9);
+    assert!(snapshot.settings.terminal_path.is_empty());
 }

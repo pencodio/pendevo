@@ -23,6 +23,7 @@ mod records;
 mod share;
 mod shared;
 mod support;
+mod terminal_path;
 mod terminals;
 mod tools;
 mod xdebug;
@@ -85,6 +86,11 @@ enum Event {
     HttpsDone {
         set_up: bool,
         result: https::HttpsResult,
+    },
+    /// The elevated command of Remove from system PATH ended.
+    SystemPathDone {
+        folder: PathBuf,
+        result: Result<(), String>,
     },
     /// The elevated command of the DNS rule's Set up or Remove ended.
     DnsRuleDone {
@@ -423,6 +429,8 @@ struct Core {
     dns_rule: crate::nrpt::RuleState,
     /// Set up or Remove is waiting for its elevated command.
     dns_rule_busy: bool,
+    /// What the Terminal PATH page shows about PATH.
+    path: terminal_path::PathState,
     /// Projects shared on the internet.
     shares: Vec<share::ShareEntry>,
     /// The Cloudflare account and the named tunnel's runner.
@@ -537,6 +545,7 @@ impl Core {
             dns_address: crate::dns::LISTEN,
             dns_rule: crate::nrpt::RuleState::Unknown,
             dns_rule_busy: false,
+            path: terminal_path::PathState::default(),
             shares: Vec::new(),
             cloudflare: cloudflare::CloudflareState::new(),
             https_authority,
@@ -754,6 +763,9 @@ impl Core {
             }
             Command::RefreshCatalog => self.refresh_catalog(),
             Command::SaveSettings(settings) => self.save_settings(*settings),
+            Command::SetPathSlot { slot, build } => self.set_path_slot(slot, build),
+            Command::PutPathFirst => self.put_path_first(),
+            Command::RemoveFromSystemPath(folder) => self.remove_from_system_path(folder),
             Command::SetUpDnsRule => self.change_dns_rule(true),
             Command::RemoveDnsRule => self.change_dns_rule(false),
             Command::SetUpHttps => self.set_up_https(),
@@ -766,6 +778,7 @@ impl Core {
                 }
                 self.rescan_heidisql();
                 self.refresh_dns_rule();
+                self.refresh_terminal_path();
                 self.refresh_https();
                 self.rescan_shell();
                 self.scan_terminals();
@@ -805,6 +818,7 @@ impl Core {
     fn on_event(&mut self, event: Event) {
         match event {
             Event::DnsRuleDone { set_up, result } => self.on_dns_rule_done(set_up, result),
+            Event::SystemPathDone { folder, result } => self.on_system_path_done(&folder, result),
             Event::HttpsDone { set_up, result } => self.on_https_done(set_up, result),
             Event::ProjectProgress { name, step } => self.on_project_progress(&name, step),
             Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
@@ -940,6 +954,8 @@ impl Core {
                 return;
             }
         }
+        // The Terminal PATH page owns its choices; a Settings save never changes them.
+        settings.terminal_path = self.settings.terminal_path.clone();
         if let Err(error) = settings.save(self.paths.data()) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;
@@ -1126,6 +1142,7 @@ impl Core {
             clipboard: self.clipboard.clone(),
             leftovers: self.leftover_views(),
             orphans: self.orphans.clone(),
+            terminal_path: self.terminal_path_view(),
         };
         match self.slot.write() {
             Ok(mut guard) => *guard = Arc::new(snapshot),

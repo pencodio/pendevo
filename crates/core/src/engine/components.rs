@@ -301,6 +301,9 @@ impl Core {
         if self.adminer_runs_on(&row) {
             self.stop_adminer();
         }
+        if let Some(id) = &row.id {
+            self.release_path_slots_of(id);
+        }
         match remove_folder(&row.folder) {
             Ok(()) => {
                 self.rescan_installed();
@@ -447,6 +450,7 @@ impl Core {
         self.vc_runtimes = runtimes;
         self.dirty = true;
         self.count_folder_sizes();
+        self.check_path_slots();
     }
 
     /// Returns the size counted last time for a component folder, or 0 before the first count.

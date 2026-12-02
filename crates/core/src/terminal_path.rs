@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::builds::manifest::read_manifest;
 use crate::catalog::ComponentKind;
+use crate::path_variable;
 use crate::paths::Paths;
+use crate::platform::windows::PathValue;
 use crate::services::names_in;
 use crate::services::php_cgi::{ca_lines, extension_lines};
 use crate::settings::PhpSettings;
@@ -122,7 +124,7 @@ impl PathSlot {
     /// Returns the folder of a build that holds the slot's programs.
     ///
     /// * `build` - the build folder.
-    fn programs_folder(self, build: &Path) -> PathBuf {
+    pub fn programs_folder(self, build: &Path) -> PathBuf {
         match self {
             PathSlot::Mysql | PathSlot::Postgresql => build.join("bin"),
             _ => build.to_path_buf(),
@@ -170,6 +172,40 @@ pub fn path_entries(paths: &Paths) -> Vec<PathBuf> {
         }
     }
     entries
+}
+
+/// Works out the new user PATH: PenDevo's folders at its front while a slot is set, and
+/// none of them when every slot is None.
+///
+/// * `current` - the user PATH now, if there is one.
+/// * `entries` - PenDevo's folders, from [`path_entries`].
+/// * `any_slot_set` - whether a slot points at a build.
+///
+/// Returns the value to write, or `None` when the current one is already right. An empty
+/// text means the value is to be deleted.
+pub fn user_path_change(
+    current: Option<&PathValue>,
+    entries: &[String],
+    any_slot_set: bool,
+) -> Option<PathValue> {
+    let text = current.map(|value| value.text.as_str()).unwrap_or_default();
+    let expandable = current.is_none_or(|value| value.expandable);
+    let new_text = if any_slot_set {
+        if path_variable::starts_with_entries(text, entries) {
+            return None;
+        }
+        path_variable::with_entries_first(text, entries)
+    } else {
+        let without = path_variable::without_entries(text, entries);
+        if path_variable::split(&without) == path_variable::split(text) {
+            return None;
+        }
+        without
+    };
+    Some(PathValue {
+        text: new_text,
+        expandable,
+    })
 }
 
 /// Returns the folder where a terminal finds the slot's programs: the junction, or the shims
@@ -456,6 +492,31 @@ mod tests {
             .expect("node");
         assert!(entries[node + 1].ends_with("\\node\\global"));
         assert_eq!(entries.len(), 9);
+    }
+
+    #[test]
+    fn the_user_path_gets_pendevo_first_only_while_a_slot_is_set() {
+        let entries = vec![
+            "D:\\Pd\\path\\shims".to_owned(),
+            "D:\\Pd\\path\\php".to_owned(),
+        ];
+        let current = PathValue {
+            text: "%USERPROFILE%\\bin".to_owned(),
+            expandable: true,
+        };
+        let added = user_path_change(Some(&current), &entries, true).expect("added");
+        assert_eq!(
+            added.text,
+            "D:\\Pd\\path\\shims;D:\\Pd\\path\\php;%USERPROFILE%\\bin"
+        );
+        assert!(added.expandable);
+        assert_eq!(user_path_change(Some(&added), &entries, true), None);
+        let removed = user_path_change(Some(&added), &entries, false).expect("removed");
+        assert_eq!(removed.text, "%USERPROFILE%\\bin");
+        assert_eq!(user_path_change(Some(&current), &entries, false), None);
+        let fresh = user_path_change(None, &entries, true).expect("new value");
+        assert_eq!(fresh.text, "D:\\Pd\\path\\shims;D:\\Pd\\path\\php");
+        assert_eq!(user_path_change(None, &entries, false), None);
     }
 
     #[test]
