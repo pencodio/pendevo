@@ -36,13 +36,14 @@ const HEAD_HEIGHT: f32 = 30.0;
 const LIST_MAX_HEIGHT: f32 = 230.0;
 
 /// The components offered, in the order of the tabs.
-const KINDS: [ComponentKind; 11] = [
+const KINDS: [ComponentKind; 12] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
     ComponentKind::Mysql,
     ComponentKind::Mariadb,
     ComponentKind::Redis,
+    ComponentKind::Postgresql,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,
@@ -87,6 +88,7 @@ fn source(kind: ComponentKind) -> &'static str {
         ComponentKind::Nginx => "nginx.org",
         ComponentKind::Mysql => "dev.mysql.com",
         ComponentKind::Mariadb => "mariadb.org",
+        ComponentKind::Postgresql => "enterprisedb.com",
         ComponentKind::Node => "nodejs.org",
         ComponentKind::Composer => "getcomposer.org",
         ComponentKind::Redis
@@ -135,7 +137,7 @@ fn group_title(release: &Release) -> String {
         | ComponentKind::Mysql
         | ComponentKind::Mariadb
         | ComponentKind::Redis => format!("{name} {}", series(&release.version)),
-        ComponentKind::Node => {
+        ComponentKind::Node | ComponentKind::Postgresql => {
             let major = release.version.split('.').next().unwrap_or_default();
             format!("{name} {major}")
         }

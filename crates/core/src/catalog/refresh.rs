@@ -126,6 +126,7 @@ fn refresh_node(downloader: &Downloader) -> Result<Vec<Release>, String> {
             size: None,
             archive: ArchiveKind::Zip,
             root: None,
+            skip: Vec::new(),
             file_name: None,
             lts: choice.lts_name.is_some(),
             end_of_life: false,
@@ -161,6 +162,7 @@ fn refresh_composer(downloader: &Downloader) -> Result<Vec<Release>, String> {
             size: None,
             archive: ArchiveKind::File,
             root: None,
+            skip: Vec::new(),
             file_name: Some("composer.phar".to_owned()),
             lts: false,
             end_of_life: false,
@@ -226,6 +228,7 @@ pub fn parse_php_releases(json: &str, today: &str) -> Result<Vec<Release>, Strin
                 size,
                 archive: ArchiveKind::Zip,
                 root: None,
+                skip: Vec::new(),
                 file_name: None,
                 lts: false,
                 end_of_life: php_is_end_of_life(series, today),
@@ -392,6 +395,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             | ComponentKind::Nginx
             | ComponentKind::Mysql
             | ComponentKind::Mariadb
+            | ComponentKind::Postgresql
             | ComponentKind::Node
             | ComponentKind::Composer
             | ComponentKind::CaBundle => {
@@ -421,6 +425,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             size: asset.size,
             archive,
             root: None,
+            skip: Vec::new(),
             file_name: file_name.clone(),
             lts: false,
             end_of_life: false,

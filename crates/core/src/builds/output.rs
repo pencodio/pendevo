@@ -37,6 +37,8 @@ static MYSQL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"Ver (\d+\.\d+\.\d+)\S*(?:\s+for\s+(Win64|Win32))?"));
 static REDIS_VERSION: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"v=(\d+\.\d+\.\d+)"));
 static REDIS_BITS: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"bits=(64|32)"));
+static POSTGRESQL: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"\(PostgreSQL\) (\d+\.\d+)"));
 static PLAIN: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"v?(\d+\.\d+\.\d+)"));
 static COMPOSER: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"Composer (?:version )?(\d+\.\d+\.\d+)"));
@@ -259,6 +261,18 @@ pub fn parse_composer(text: &str) -> Option<RunInfo> {
     })
 }
 
+/// Reads `postgres --version`: "postgres (PostgreSQL) 18.7". PostgreSQL versions have two
+/// parts. The EDB builds are all x64.
+///
+/// * `text` - stdout and stderr.
+pub fn parse_postgresql(text: &str) -> Option<RunInfo> {
+    let captures = POSTGRESQL.as_ref()?.captures(text)?;
+    Some(RunInfo {
+        version: captures.get(1)?.as_str().to_owned(),
+        ..RunInfo::default()
+    })
+}
+
 /// Reads the version output of any component.
 ///
 /// * `kind` - the component that printed it.
@@ -273,6 +287,7 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         ComponentKind::Mysql => parse_mysql(text),
         ComponentKind::Mariadb => parse_mariadb(text),
         ComponentKind::Redis => parse_redis(text),
+        ComponentKind::Postgresql => parse_postgresql(text),
         ComponentKind::Node | ComponentKind::Bun | ComponentKind::Mailpit => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
         ComponentKind::CaBundle | ComponentKind::Adminer => None,
@@ -372,6 +387,14 @@ mod tests {
             (redis.version.as_str(), redis.arch),
             ("7.4.1", Some(Arch::X64))
         );
+
+        assert_eq!(
+            parse(ComponentKind::Postgresql, "postgres (PostgreSQL) 18.7\r\n")
+                .unwrap()
+                .version,
+            "18.7"
+        );
+        assert_eq!(parse_postgresql("postgres: command not found"), None);
     }
 
     #[test]

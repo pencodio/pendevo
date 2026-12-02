@@ -61,6 +61,7 @@ fn release(kind: ComponentKind, version: &str, archive: &Path) -> Release {
         size: None,
         archive: ArchiveKind::Zip,
         root: None,
+        skip: Vec::new(),
         file_name: None,
         lts: false,
         end_of_life: false,
@@ -171,6 +172,31 @@ fn an_explicit_root_skips_files_beside_it() {
     let installed = run(&archive, &entry, &bin).unwrap().folder;
     assert!(installed.join("conf").join("a.conf").is_file());
     assert!(!installed.join("ReadMe.txt").exists());
+}
+
+#[test]
+fn skipped_folders_are_left_out() {
+    let folder = temp_dir("skip");
+    let archive = folder.join("pgsql-like.zip");
+    make_zip(
+        &archive,
+        &[
+            ("pgsql/composer.phar", b"phar"),
+            ("pgsql/bin/tool.exe", b"tool"),
+            ("pgsql/pgAdmin 4/runtime/big.dll", b"big"),
+            ("pgsql/doc/index.html", b"doc"),
+            ("pgsql/docs-kept/readme.txt", b"kept"),
+        ],
+    );
+    let mut entry = release(ComponentKind::Composer, "2.3", &archive);
+    entry.root = Some("pgsql".to_owned());
+    entry.skip = vec!["pgadmin 4".to_owned(), "doc".to_owned()];
+    let bin = folder.join("bin");
+    let installed = run(&archive, &entry, &bin).unwrap().folder;
+    assert!(installed.join("bin").join("tool.exe").is_file());
+    assert!(installed.join("docs-kept").join("readme.txt").is_file());
+    assert!(!installed.join("pgAdmin 4").exists());
+    assert!(!installed.join("doc").exists());
 }
 
 #[test]

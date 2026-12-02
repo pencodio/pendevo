@@ -108,6 +108,7 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Mysql => &["bin\\mysqld.exe"],
         ComponentKind::Mariadb => &["bin\\mariadbd.exe"],
         ComponentKind::Redis => &["redis-server.exe"],
+        ComponentKind::Postgresql => &["bin\\postgres.exe"],
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
         ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => &[],
@@ -201,7 +202,9 @@ fn version_command(
         ComponentKind::Mysql | ComponentKind::Mariadb => {
             Some((folder.join(main_file(kind)), arguments(&["--version"])))
         }
-        ComponentKind::Redis => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
+        ComponentKind::Redis | ComponentKind::Postgresql => {
+            Some((folder.join(main_file(kind)), arguments(&["--version"])))
+        }
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Bun => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
         ComponentKind::Mailpit => Some((folder.join(main_file(kind)), arguments(&["version"]))),

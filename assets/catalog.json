@@ -331,6 +331,106 @@
       "end_of_life": true
     },
     {
+      "kind": "postgresql",
+      "version": "18.7",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip"
+      ],
+      "sha256": "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33",
+      "size": 389515503,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "17.12",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-17.12-1-windows-x64-binaries.zip"
+      ],
+      "sha256": "a2cd8a774389347b70be7748ac4a37ef43cb6ee539c5fc3e85ae264b15e4a04c",
+      "size": 386263884,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "16.16",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-16.16-1-windows-x64-binaries.zip"
+      ],
+      "sha256": "5c0d06f3d26a929ecb36dd931409f1e51a4181355794a259b90aae8bffc57a9f",
+      "size": 378078504,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "15.20",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-15.20-1-windows-x64-binaries.zip"
+      ],
+      "sha256": "6fbe06a1c3d63494baa7a76ad6426968fa5b6cfdd37fbfd5c2febd3be748eb09",
+      "size": 376078775,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "14.25",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-14.25-1-windows-x64-binaries.zip"
+      ],
+      "sha256": "f48930bc4de670c8b75be546a1dafd9062ef54807bb81731c75d41acdbdb936d",
+      "size": 371609611,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": true
+    },
+    {
       "kind": "redis",
       "version": "8.12.0",
       "build": "x64 msys2 (redis-windows)",

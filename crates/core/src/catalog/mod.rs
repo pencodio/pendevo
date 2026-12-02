@@ -40,6 +40,7 @@ pub enum ComponentKind {
     Mysql,
     Mariadb,
     Redis,
+    Postgresql,
     Mailpit,
     Node,
     Bun,
@@ -50,13 +51,14 @@ pub enum ComponentKind {
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 12] = [
+    pub const ALL: [ComponentKind; 13] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
         ComponentKind::Mysql,
         ComponentKind::Mariadb,
         ComponentKind::Redis,
+        ComponentKind::Postgresql,
         ComponentKind::Mailpit,
         ComponentKind::Node,
         ComponentKind::Bun,
@@ -74,6 +76,7 @@ impl ComponentKind {
             ComponentKind::Mysql => "mysql",
             ComponentKind::Mariadb => "mariadb",
             ComponentKind::Redis => "redis",
+            ComponentKind::Postgresql => "postgresql",
             ComponentKind::Mailpit => "mailpit",
             ComponentKind::Node => "node",
             ComponentKind::Bun => "bun",
@@ -92,6 +95,7 @@ impl ComponentKind {
             ComponentKind::Mysql => "MySQL",
             ComponentKind::Mariadb => "MariaDB",
             ComponentKind::Redis => "Redis",
+            ComponentKind::Postgresql => "PostgreSQL",
             ComponentKind::Mailpit => "Mailpit",
             ComponentKind::Node => "Node.js",
             ComponentKind::Bun => "Bun",
@@ -156,6 +160,10 @@ pub struct Release {
     /// folder is unpacked in place of the zip root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
+    /// Top-level folders of the installed root that are left out when the zip is unpacked
+    /// ("pgAdmin 4" in the PostgreSQL zip).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip: Vec<String>,
     /// The file name for a single-file download.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
@@ -463,6 +471,11 @@ pub fn validate(release: &Release) -> Result<(), String> {
     {
         return Err(format!("root {root:?} must be one plain folder name"));
     }
+    for folder in &release.skip {
+        if !is_plain_folder_name(folder) {
+            return Err(format!("skip {folder:?} must be one folder name"));
+        }
+    }
     match release.archive {
         ArchiveKind::Zip => {}
         ArchiveKind::File => match &release.file_name {
@@ -482,6 +495,15 @@ fn is_safe_name(name: &str) -> bool {
     }
     name.chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
+}
+
+/// Returns `true` for a non-empty folder name that is not "." or ".." and holds no path
+/// separator or drive colon. Spaces are allowed ("pgAdmin 4").
+fn is_plain_folder_name(name: &str) -> bool {
+    if name.trim().is_empty() || name == "." || name == ".." {
+        return false;
+    }
+    !name.contains(['/', '\\', ':'])
 }
 
 /// Compares two version strings part by part ("8.4.10" is newer than "8.4.9"). Parts are
@@ -527,6 +549,7 @@ mod tests {
             size: None,
             archive: ArchiveKind::Zip,
             root: None,
+            skip: Vec::new(),
             file_name: None,
             lts: false,
             end_of_life: false,
@@ -594,6 +617,17 @@ mod tests {
         );
         assert_eq!(php_end_of_life_year("5.6"), Some(2018));
         assert_eq!(php_end_of_life_year("8.4"), None);
+    }
+
+    #[test]
+    fn skipped_folders_must_be_single_folder_names() {
+        let mut entry = release(ComponentKind::Postgresql, "18.7");
+        entry.skip = vec!["pgAdmin 4".to_owned(), "doc".to_owned()];
+        assert_eq!(validate(&entry), Ok(()));
+        for bad in ["..", "", "bin/../..", "C:\\Windows", "a\\b"] {
+            entry.skip = vec![bad.to_owned()];
+            assert!(validate(&entry).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

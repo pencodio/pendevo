@@ -38,6 +38,12 @@ static APACHE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^httpd-(\d+\.\d+\.\d+)(?:.*-(win64|win32))?"));
 static REDIS: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^redis-(\d+\.\d+\.\d+)(?:.*-(x64|x86))?"));
+/// The EDB zip name: "postgresql-18.7-1-windows-x64-binaries". PostgreSQL versions have two parts.
+static POSTGRESQL: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^postgresql-(\d+\.\d+)(?:-\d+)?-windows-(x64)"));
+/// A short name for a copied PostgreSQL folder: "postgresql-17.12", "pgsql 16.16".
+static POSTGRESQL_SHORT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^(?:postgresql|postgres|pgsql)[-_ ]?v?(\d+\.\d+)(?:$|[-_ ])"));
 static TOOL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:bun|mailpit|composer|adminer)-v?(\d+\.\d+\.\d+)"));
 static CA_BUNDLE: LazyLock<Option<Regex>> =
@@ -91,6 +97,7 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         ComponentKind::Nginx => NGINX.as_ref()?,
         ComponentKind::Apache => APACHE.as_ref()?,
         ComponentKind::Redis => REDIS.as_ref()?,
+        ComponentKind::Postgresql => POSTGRESQL.as_ref()?,
         ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Composer
@@ -141,6 +148,15 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
 /// Returns the version alone, or `None` when the name does not start with the component's
 /// name followed by a version.
 fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
+    if kind == ComponentKind::Postgresql {
+        let captures = POSTGRESQL_SHORT.as_ref()?.captures(name)?;
+        return Some(NameGuess {
+            version: captures.get(1)?.as_str().to_owned(),
+            build: None,
+            toolset: None,
+            arch: None,
+        });
+    }
     let captures = SHORT.as_ref()?.captures(name)?;
     let word = captures.get(1)?.as_str().to_ascii_lowercase();
     let belongs = match kind {
@@ -151,6 +167,7 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Apache => word == "apache" || word == "httpd",
         ComponentKind::Nginx => word == "nginx",
         ComponentKind::Redis => word == "redis",
+        ComponentKind::Postgresql => false,
         ComponentKind::Bun => word == "bun",
         ComponentKind::Mailpit => word == "mailpit",
         ComponentKind::Composer => word == "composer",
@@ -257,6 +274,23 @@ mod tests {
             "2026-11-04"
         );
         assert_eq!(guess(ComponentKind::Node, "my-node"), None);
+
+        let postgresql = guess(
+            ComponentKind::Postgresql,
+            "postgresql-18.7-1-windows-x64-binaries",
+        )
+        .unwrap();
+        assert_eq!(
+            (postgresql.version.as_str(), postgresql.arch),
+            ("18.7", Some(Arch::X64))
+        );
+        assert_eq!(
+            guess(ComponentKind::Postgresql, "pgsql 16.16")
+                .unwrap()
+                .version,
+            "16.16"
+        );
+        assert_eq!(guess(ComponentKind::Postgresql, "mysql-8.4.7-winx64"), None);
     }
 
     #[test]

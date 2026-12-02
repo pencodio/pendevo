@@ -265,7 +265,7 @@ Technical choices (Claude, to confirm while building):
 
 | Step | What | Status |
 |---|---|---|
-| 13.1 | Catalog and install: `ComponentKind::Postgresql`, the five releases with SHA-256, unpack without pgAdmin 4, StackBuilder and docs, required files and the `postgres --version` check; the Components row. Unit tests; a real install of one release | |
+| 13.1 | Catalog and install: `ComponentKind::Postgresql`, the five releases with SHA-256, unpack without pgAdmin 4, StackBuilder and docs, required files and the `postgres --version` check; the Components row. Unit tests; a real install of one release | ✅ Done: `Release::skip` leaves folders out of the zip (an installed series takes 130 to 165 MB instead of about 1 GB); `real_postgres.rs` installs all five series |
 | 13.2 | Core model: `Engine::Postgresql` (old `instances.json` files still load), the four config fields with validation, the PostgreSQL SQL (databases, users, access, password, drop), connection strings. Unit tests | |
 | 13.3 | Config generation: `postgresql.conf` with the include in the middle, `pg_hba.conf`, the override file created once with its header. Snapshot tests for every catalog series, with and without an override | |
 | 13.4 | Runtime: `initdb` on the first start, start under the supervisor, `pg_isready`, graceful stop with `pg_ctl`, adopt after a PenDevo restart, the elevated check; `psql` for SQL, database sizes, `pg_dump` backups and import | |

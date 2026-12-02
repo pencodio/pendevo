@@ -218,7 +218,7 @@ fn download_check_unpack(
             actual,
         });
     }
-    unpack_zip(archive, None, folder, progress, cancel)?;
+    unpack_zip(archive, None, &[], folder, progress, cancel)?;
     Ok(())
 }
 

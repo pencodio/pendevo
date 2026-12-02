@@ -325,9 +325,14 @@ fn fill_staging(
     cancel: &AtomicBool,
 ) -> Result<Manifest, InstallError> {
     match release.archive {
-        ArchiveKind::Zip => {
-            unpack_zip(archive, release.root.as_deref(), staging, progress, cancel)?
-        }
+        ArchiveKind::Zip => unpack_zip(
+            archive,
+            release.root.as_deref(),
+            &release.skip,
+            staging,
+            progress,
+            cancel,
+        )?,
         ArchiveKind::File => {
             // validate() made sure a single-file release has a plain file name.
             let name = release.file_name.as_deref().unwrap_or("download");
@@ -405,6 +410,7 @@ pub fn remove_folder(folder: &Path) -> Result<(), InstallError> {
 /// * `archive` - the zip file.
 /// * `root` - the folder inside the zip to install; without it a single top-level folder is
 ///   unwrapped.
+/// * `skip` - top-level folders of the installed root to leave out.
 /// * `destination` - an existing folder.
 /// * `progress` - told how many entries are done.
 /// * `cancel` - set to `true` to stop.
@@ -413,6 +419,7 @@ pub fn remove_folder(folder: &Path) -> Result<(), InstallError> {
 pub fn unpack_zip(
     archive: &Path,
     root: Option<&str>,
+    skip: &[String],
     destination: &Path,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
@@ -464,7 +471,7 @@ pub fn unpack_zip(
             },
             None => name.clone(),
         };
-        if relative.as_os_str().is_empty() {
+        if relative.as_os_str().is_empty() || is_skipped(&relative, skip) {
             continue;
         }
         let output = destination.join(&relative);
@@ -496,6 +503,19 @@ pub fn unpack_zip(
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
+}
+
+/// Returns whether an entry lies in one of the skipped top-level folders.
+///
+/// * `relative` - the entry's path inside the installed root.
+/// * `skip` - the folders to leave out, compared without regard to case.
+fn is_skipped(relative: &Path, skip: &[String]) -> bool {
+    let Some(Component::Normal(first)) = relative.components().next() else {
+        return false;
+    };
+    let first = first.to_string_lossy();
+    skip.iter()
+        .any(|folder| folder.eq_ignore_ascii_case(&first))
 }
 
 /// Returns the top-level folder when every entry lies inside one and the same folder.
@@ -534,6 +554,7 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::Mysql => Some(("bin\\mysqld.exe", &["--version"])),
         ComponentKind::Mariadb => Some(("bin\\mariadbd.exe", &["--version"])),
         ComponentKind::Redis => Some(("redis-server.exe", &["--version"])),
+        ComponentKind::Postgresql => Some(("bin\\postgres.exe", &["--version"])),
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
         ComponentKind::Bun => Some(("bun.exe", &["--version"])),
@@ -553,6 +574,13 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
             "bin\\mariadb.exe",
             "bin\\mariadb-dump.exe",
             "bin\\mariadb-install-db.exe",
+        ],
+        ComponentKind::Postgresql => &[
+            "bin\\initdb.exe",
+            "bin\\pg_ctl.exe",
+            "bin\\psql.exe",
+            "bin\\pg_dump.exe",
+            "bin\\pg_isready.exe",
         ],
         ComponentKind::Redis | ComponentKind::Mailpit | ComponentKind::Bun => &[],
         ComponentKind::Node => &["npm.cmd"],

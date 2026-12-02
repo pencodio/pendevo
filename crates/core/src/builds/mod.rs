@@ -35,6 +35,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::Mysql => "bin\\mysqld.exe",
         ComponentKind::Mariadb => "bin\\mariadbd.exe",
         ComponentKind::Redis => "redis-server.exe",
+        ComponentKind::Postgresql => "bin\\postgres.exe",
         ComponentKind::Mailpit => "mailpit.exe",
         ComponentKind::Node => "node.exe",
         ComponentKind::Bun => "bun.exe",

@@ -28,13 +28,14 @@ use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 11] = [
+const TABS: [ComponentKind; 12] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
     ComponentKind::Mysql,
     ComponentKind::Mariadb,
     ComponentKind::Redis,
+    ComponentKind::Postgresql,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,

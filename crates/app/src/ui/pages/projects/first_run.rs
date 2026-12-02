@@ -401,6 +401,7 @@ mod tests {
             size: Some(1_000_000),
             archive: pendevo_core::catalog::ArchiveKind::Zip,
             root: None,
+            skip: Vec::new(),
             file_name: None,
             lts,
             end_of_life: false,

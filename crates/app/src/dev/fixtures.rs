@@ -1254,6 +1254,7 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
         size: Some(megabytes * 1_000_000),
         archive: ArchiveKind::Zip,
         root: None,
+        skip: Vec::new(),
         file_name: None,
         lts,
         end_of_life: false,
