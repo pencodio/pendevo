@@ -281,3 +281,24 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   `.localhost`), then Local HTTPS. **Port ranges (first port tried)** (right, under PHP
   defaults): project web servers, Node apps, PHP FastCGI, MySQL and MariaDB, PostgreSQL, Redis
   and Mailpit. The left card and the right column share a height.
+
+## R. Tray icon and closing to the tray (4.1; roadmap milestone 16)
+
+- **Settings › General › When the window is closed**, under the restart tick box: Ask each
+  time (the default), Keep running in the tray, Stop everything and quit. The hint under it
+  says how to reach PenDevo in the tray.
+- **Quit PenDevo?** (no design screen) gains **Keep running in tray** between Cancel and Stop
+  all and quit, and a "Don't ask again (change it in Settings › General)" tick box that saves
+  the button chosen as the setting. Both show only when the tray icon is there; without it the
+  dialog is as before. With nothing running but the Web proxy, closing still quits at once.
+- **Keep running in the tray** hides the window and its taskbar button. The first time in a
+  session a Windows notification says PenDevo is still running.
+- **The tray icon** is always there while PenDevo runs. Left click (or Enter) shows the window.
+  The tooltip says how many projects run and how many crashed.
+- **Right-click menu**: Open PenDevo (bold), Projects ▸ and Services ▸ (a submenu for each
+  project and database instance, ticked when running, "· crashed" after a crashed one), Stop
+  all projects (grey when none runs), Quit PenDevo. Quit from the tray shows the window and
+  stops everything without asking.
+- **While the window is hidden**, each new error notice (a crash) also shows a Windows
+  notification; clicking it shows the window.
+- **A second start** of PenDevo shows the running window, also when it is hidden in the tray.

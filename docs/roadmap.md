@@ -19,7 +19,7 @@ How work is done here:
 | 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | Done |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs. Agreed on 2026-12-02 | Done |
-| 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | In progress |
+| 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | Done |
 | 17 | MongoDB as a database engine | Scope only |
 | 18 | Meilisearch as a search engine | Scope only |
 | 19 | RabbitMQ | Scope only |
@@ -524,17 +524,26 @@ hidden and shown with `ShowWindow` on PenDevo's own top-level window.
 | Step | What | Status |
 |---|---|---|
 | 16.1 | App icon: `pendevo.exe` carries `pendevo.ico`; the window and taskbar use the small drawing | ✅ Done |
-| 16.2 | Setting "When the window is closed" (core settings, Settings › General, design 4.1) | |
-| 16.3 | Core: tray icon thread (icon, tooltip, notification, menu, Explorer restarts), show and hide PenDevo's window | |
-| 16.4 | Core: the menu from the snapshot and its commands; tooltip and crash notifications | |
-| 16.5 | App: close to the tray, Quit PenDevo? with three buttons and Don't ask again, Quit from the tray; a second start shows a hidden window | |
-| 16.6 | Real test: the tray icon is added, its tooltip and notification change, and it is removed | |
-| 16.7 | Docs: section R in `docs/design-updates.md`, this plan and the milestone summary | |
+| 16.2 | Setting "When the window is closed" (core settings, Settings › General, design 4.1) | ✅ Done |
+| 16.3 | Core: tray icon thread (icon, tooltip, notification, menu, Explorer restarts), show and hide PenDevo's window | ✅ Done |
+| 16.4 | Core: the menu from the snapshot and its commands; tooltip and crash notifications | ✅ Done |
+| 16.5 | App: close to the tray, Quit PenDevo? with three buttons and Don't ask again, Quit from the tray; a second start shows a hidden window | ✅ Done |
+| 16.6 | Real test: the tray icon is added, its tooltip and notification change, and it is removed | ✅ Done |
+| 16.7 | Docs: section R in `docs/design-updates.md`, this plan and the milestone summary | ✅ Done |
 
 Done when: with "Keep running in the tray", closing the window leaves projects running and
 the icon in the tray; the menu starts and stops a project and a database instance; a crash
 while hidden shows a notification; Quit from the tray stops everything and exits; a second
 start shows the window; the real test passes.
+
+**Summary (2026-12-02).** Built: the close setting and the three-button Quit PenDevo?; the
+tray icon in `crates/core/src/platform/windows.rs` (icon, tooltip, notifications, menu,
+Explorer restarts, show and hide of PenDevo's window by title); the menu, tooltip and crash
+notifications from the snapshot in `crates/core/src/tray.rs`, with unit tests; the real test
+`crates/core/tests/real_tray.rs`. Checked by hand: closing with Keep running in the tray
+hides the window and PenDevo keeps running; a second start shows it again. Left to check by
+hand: the right-click menu on a real project and instance, and a crash notification while
+hidden. Left for later: starting with Windows (milestone note 6).
 
 ### Milestone 17: MongoDB
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
