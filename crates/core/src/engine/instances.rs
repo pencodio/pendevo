@@ -406,9 +406,15 @@ impl Core {
         entry.busy = None;
         entry.disk_bytes = Some(folder_size(&entry.instance.data_folder(&data)));
         if let Some(instance) = updated
-            && *instance != entry.instance
+            && (instance.initialized != entry.instance.initialized
+                || instance.admin_password != entry.instance.admin_password
+                || instance.root_password != entry.instance.root_password)
         {
-            entry.instance = *instance;
+            // Only what the start itself changed: a click on Start when PenDevo opens or a
+            // new user made while it started must not be undone.
+            entry.instance.initialized = instance.initialized;
+            entry.instance.admin_password = instance.admin_password;
+            entry.instance.root_password = instance.root_password;
             self.save_instances();
         }
         if let Err(message) = result {
@@ -842,6 +848,33 @@ mod tests {
         )));
         let repaint: super::super::Repaint = Arc::new(|| {});
         (root, Core::load(paths, slot, repaint))
+    }
+
+    #[test]
+    fn a_new_instance_keeps_start_when_pendevo_opens() {
+        let (root, mut core) = test_core("start-on-open");
+        core.add_instance(Engine::Postgresql, "pg-new", "18.7", None, true);
+        let saved = load_instances(core.paths.data()).unwrap();
+        let added = saved
+            .iter()
+            .find(|instance| instance.name == "pg-new")
+            .unwrap();
+        assert!(added.start_on_open, "saved: {added:?}");
+
+        // Unticked while the first start runs: the end of the start keeps the new choice.
+        let mut started = added.clone();
+        started.initialized = true;
+        core.set_instance_start_on_open("pg-new", false);
+        core.on_instance_done("pg-new", Ok(()), Some(Box::new(started)));
+        let saved = load_instances(core.paths.data()).unwrap();
+        let after = saved
+            .iter()
+            .find(|instance| instance.name == "pg-new")
+            .unwrap();
+        assert!(after.initialized);
+        assert!(!after.start_on_open, "saved: {after:?}");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
