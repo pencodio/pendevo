@@ -14,11 +14,11 @@ How work is done here:
 
 | # | Milestone | Status |
 |---|---|---|
-| 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ⏳ In progress (11.1 to 11.4 done) |
+| 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | Scope only |
 | 13 | PostgreSQL as a database engine | Scope only |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
-| 15 | Turn PHP extensions on and off in the UI | Scope only |
+| 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
 | 16 | MongoDB as a database engine | Scope only |
 | 17 | Meilisearch as a search engine | Scope only |
 | 18 | RabbitMQ | Scope only |
@@ -82,8 +82,33 @@ Decisions (owner, 2026-12-02):
 | 11.2 | Config generation: `my.ini` template and `redis.conf` from the instance config, the include in the middle, the override file created once with its header comment. Snapshot tests for every catalog version, with and without an override and a password | ✅ Done: real MySQL 8, MariaDB 10.6 and 12.3 and Redis start with it; `REDISCLI_AUTH` for the graceful stop is in too |
 | 11.3 | Engine: `Command::SetInstanceConfig` (save, regenerate, restart when running, error when invalid); `InstanceView` carries the config and the override path; Open the override file; `REDISCLI_AUTH` for the graceful stop; the connection string and password row for Redis | ✅ Done: `PasswordChange` (Keep, Clear, Set), `Command::OpenInstanceOverride` creates the file first; a running Redis gets a new service so its stop still uses the old password |
 | 11.4 | UI: remove the Settings card and close the gap in 4.1; Config button on 2.1; dialog 2.8. Design: `design/screens/2.8-instance-config.html` (MySQL and Redis variants), `design/INDEX.md`, the 4.1 HTML without the card; preview screenshots compared with the renders | ✅ Done: Config button on 2.1, dialog 2.8 (`dialogs/instance_config.rs`), designs 2.8 and 2.8b, Network and logs across the last row of 4.1 |
-| 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | |
-| 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | |
+| 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | ✅ Done: `tests/real_instance_config.rs`, 3 tests pass (MySQL 8.4, MariaDB 12.3, Redis 8.12) |
+| 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | ✅ Done |
+
+### Milestone 11 summary
+
+**Built**
+- `InstanceConfig` on every instance (`databases::config`), with validation and the move of the
+  two old Settings values; the Database instances card and `DatabaseSettings` are gone.
+- `my.ini` and `redis.conf` from the instance config, with the override file read in the
+  middle; the override file is created once with its header.
+- `Command::SetInstanceConfig` (a running instance restarts; Redis gets a new service so its
+  stop still uses the old password), `Command::OpenInstanceOverride`, `REDISCLI_AUTH` for the
+  graceful stop, the Redis connection string and Password row.
+- Dialog 2.8 and the Config button on 2.1; designs 2.8 and 2.8b; design updates L.
+
+**Tests:** unit tests for defaults, validation, the move, config generation (snapshots) and the
+engine command; snapshot tests 2.8 and 2.8b; real tests in `real_instance_config.rs`: two
+instances of one engine with different options (`SELECT @@…`, `CONFIG GET`), an override that
+sets `port`, `datadir` or `requirepass` changes nothing, a broken override names the option
+in the instance log, Redis with a password saves on stop and keeps its key.
+
+**Found along the way**
+- Redis 8 does not stop at an unknown option in the config file with a "Bad directive" on the
+  console; it writes "Unresolved Configuration(s) Detected" to `redis.log` and exits.
+- MySQL 8.4 with an unknown option in the override is reported as "did not become ready in
+  time" after the start timeout rather than as an early exit; the error log names the option.
+- The owner tested the release build by hand on 2026-12-02.
 
 ## Milestones 12 to 20: scope
 
@@ -116,8 +141,14 @@ design screens) agreed with the owner before work starts; the notes below are on
 ### Milestone 15: PHP extensions in the UI
 - A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
   the PHP tab, written into the generated `php.ini`.
-- Open: defaults for new projects in Settings, extensions that need extra DLLs, PECL builds
-  (like the Xdebug download) for extensions PHP does not ship.
+- Install common PECL extensions PHP does not ship, as Windows DLLs, like the Xdebug download
+  (owner, 2026-12-02): `redis`, `imagick` and `apcu` first. The build must match the PHP build
+  (version, x64, NTS or TS, compiler); it goes into that build's `ext` folder and then shows in
+  the list like any other extension. Downloads only on user action, over HTTPS, with SHA-256.
+- Open: where the DLLs come from (the PHP for Windows PECL builds) and how their checksums are
+  checked when no SHA-256 is published; `imagick` also needs the ImageMagick DLLs next to
+  `php-cgi.exe` or on PATH; which PHP versions each extension has builds for; removing an
+  installed extension; defaults for new projects in Settings.
 
 ### Milestone 16: MongoDB
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,

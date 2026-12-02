@@ -176,7 +176,7 @@ impl MysqlServer {
         let status = service
             .adopt(pid)
             .map_err(|error| RunError::ServiceFailed {
-                service: format!("MySQL {}", instance.name),
+                service: format!("{} {}", instance.engine.display_name(), instance.name),
                 reason: format!("could not be re-attached ({error})"),
                 log: error_log(&self.paths, instance),
                 log_tail: Vec::new(),
@@ -247,7 +247,7 @@ impl MysqlServer {
         let status = result?;
         if status.state.kind() == StateKind::Running && !ready {
             return Err(RunError::ServiceFailed {
-                service: format!("MySQL {}", instance.name),
+                service: format!("{} {}", instance.engine.display_name(), instance.name),
                 reason: "did not become ready in time".to_owned(),
                 log: error_log(&self.paths, instance),
                 log_tail: Vec::new(),
@@ -261,7 +261,7 @@ impl MysqlServer {
                 reason = crash.to_string();
             }
             return Err(RunError::ServiceFailed {
-                service: format!("MySQL {}", instance.name),
+                service: format!("{} {}", instance.engine.display_name(), instance.name),
                 reason,
                 log: error_log(&self.paths, instance),
                 log_tail: Vec::new(),
