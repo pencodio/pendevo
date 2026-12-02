@@ -6,20 +6,28 @@
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use pendevo_core::api::{Command, CoreHandle, ImportSource, ProcessState, Snapshot, TaskState};
 use pendevo_core::builds::list_builds;
+use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::config::InstanceConfig;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::databases::postgres;
+use pendevo_core::databases::tools::{adminer_has_postgresql, adminer_query};
 use pendevo_core::paths::Paths;
-use pendevo_core::ports::Port;
+use pendevo_core::ports::{self, Port};
+use pendevo_core::process::state::StateKind;
+use pendevo_core::process::supervisor::Service;
 use pendevo_core::runtime::postgres::{
     ImportInput, PostgresServer, dump_database, import_sql, list_databases, run_sql,
 };
+use pendevo_core::runtime::shared::adminer_spec;
 use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 
 mod common;
@@ -264,4 +272,318 @@ fn postgresql_14_runs() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     series_runs("14", 15434);
+}
+
+/// Waits until the engine publishes a snapshot that passes a check.
+///
+/// * `core` - the engine.
+/// * `what` - what is awaited, for the panic message.
+/// * `timeout` - how long to wait.
+/// * `check` - what the snapshot must show.
+///
+/// Returns the first snapshot that passes.
+fn wait_for_snapshot(
+    core: &CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: &dyn Fn(&Snapshot) -> bool,
+) -> Arc<Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        if started.elapsed() > timeout {
+            let notices: Vec<String> = snapshot
+                .notices
+                .iter()
+                .map(|notice| notice.text.clone())
+                .collect();
+            panic!("timed out waiting for {what}; notices: {notices:?}");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Returns the instance's view from a snapshot.
+///
+/// * `snapshot` - the snapshot.
+/// * `name` - the instance.
+fn view<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a pendevo_core::api::InstanceView> {
+    snapshot
+        .instances
+        .iter()
+        .find(|view| view.instance.name == name)
+}
+
+/// The whole path through the engine, as the Databases screen drives it: add and start an
+/// instance, create a database with its user, back it up, import the backup with Drop all
+/// tables, delete the user and stop the instance gracefully.
+#[test]
+#[ignore = "downloads PostgreSQL 17 unless it is cached"]
+fn the_engine_runs_every_database_step_on_postgresql() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Postgresql, "17")]);
+    let catalog = Catalog::built_in().unwrap();
+    let version = release(&catalog, ComponentKind::Postgresql, "17").version;
+    let paths = &setup.paths;
+    let name = "postgresql-engine";
+    let _ = std::fs::remove_dir_all(paths.data().join("databases").join(name));
+    let _ = std::fs::remove_dir_all(paths.instance_logs(name));
+    let _ = std::fs::remove_dir_all(paths.instance_etc(name));
+    let _ = std::fs::remove_dir_all(paths.instance_backups(name));
+    pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
+    let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+
+    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+    core.send(Command::AddInstance {
+        engine: Engine::Postgresql,
+        name: name.to_owned(),
+        version: version.clone(),
+        port: Some(Port(15436)),
+        start_on_open: false,
+    });
+    let running = &|snapshot: &Snapshot| {
+        view(snapshot, name)
+            .is_some_and(|view| view.state == ProcessState::Running && view.busy.is_none())
+    };
+    wait_for_snapshot(&core, "the first start", Duration::from_secs(120), running);
+
+    core.send(Command::CreateDatabase {
+        instance: name.to_owned(),
+        name: "shop".to_owned(),
+        charset: String::new(),
+        collation: String::new(),
+        user: Some(("shop_user".to_owned(), "Pass-123".to_owned())),
+    });
+    let snapshot = wait_for_snapshot(
+        &core,
+        "the database and its user",
+        Duration::from_secs(30),
+        &|snapshot: &Snapshot| {
+            view(snapshot, name).is_some_and(|view| {
+                view.databases
+                    .iter()
+                    .any(|database| database.name == "shop")
+                    && view
+                        .instance
+                        .users
+                        .iter()
+                        .any(|user| user.name == "shop_user")
+            })
+        },
+    );
+    let instance = view(&snapshot, name).unwrap().instance.clone();
+    run_sql(
+        paths,
+        &instance,
+        "\\connect \"shop\"\nSET ROLE \"shop_user\";\nCREATE TABLE items (id serial PRIMARY KEY, name text);\nINSERT INTO items (name) VALUES ('one'), ('two');\n",
+    )
+    .unwrap();
+
+    core.send(Command::BackupDatabase {
+        instance: name.to_owned(),
+        name: "shop".to_owned(),
+    });
+    let snapshot = wait_for_snapshot(&core, "the backup", Duration::from_secs(60), &|snapshot| {
+        view(snapshot, name).is_some_and(|view| !view.backups.is_empty())
+    });
+    let backup = view(&snapshot, name).unwrap().backups[0].path.clone();
+    println!("backup: {}", backup.display());
+    run_sql(
+        paths,
+        &instance,
+        "\\connect \"shop\"\nINSERT INTO items (name) VALUES ('after the backup');\n",
+    )
+    .unwrap();
+
+    core.send(Command::ImportDatabase {
+        instance: name.to_owned(),
+        database: "shop".to_owned(),
+        source: ImportSource::Backup(backup),
+        backup_first: false,
+        drop_tables: true,
+    });
+    let snapshot = wait_for_snapshot(&core, "the import", Duration::from_secs(60), &|snapshot| {
+        snapshot.tasks.iter().any(|task| {
+            matches!(task.kind, pendevo_core::api::TaskKind::Import { .. })
+                && task.state != TaskState::Running
+        })
+    });
+    for task in &snapshot.tasks {
+        if matches!(task.kind, pendevo_core::api::TaskKind::Import { .. }) {
+            assert_eq!(task.state, TaskState::Done, "{task:?}");
+        }
+    }
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            "\\connect \"shop\"\nSELECT string_agg(name, ',' ORDER BY id) || ':' || pg_get_userbyid(c.relowner) FROM items, pg_class c WHERE c.relname = 'items' GROUP BY c.relowner;"
+        ),
+        "one,two:shop_user",
+        "the import replaced the rows and shop_user owns the table"
+    );
+
+    core.send(Command::DeleteUser {
+        instance: name.to_owned(),
+        user: "shop_user".to_owned(),
+    });
+    wait_for_snapshot(
+        &core,
+        "the user's removal",
+        Duration::from_secs(30),
+        &|snapshot| view(snapshot, name).is_some_and(|view| view.instance.users.is_empty()),
+    );
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            "SELECT count(*) FROM pg_roles WHERE rolname = 'shop_user';"
+        ),
+        "0"
+    );
+
+    core.send(Command::StopInstance(name.to_owned()));
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(40), &|snapshot| {
+        view(snapshot, name)
+            .is_some_and(|view| view.state == ProcessState::Stopped && view.busy.is_none())
+    });
+    let log = std::fs::read_to_string(postgres_log(paths, &instance)).unwrap();
+    assert!(log.contains("database system is shut down"), "{log}");
+    assert!(ports::is_free(Port(15436)));
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
+}
+
+/// Sends a raw HTTP request to 127.0.0.1 and returns the whole answer.
+///
+/// * `port` - the port.
+/// * `request` - the request, headers and body.
+fn http_raw(port: Port, request: &str) -> String {
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut bytes = Vec::new();
+    let _ = stream.read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Returns the cookies a response sets, as one Cookie header value.
+///
+/// * `response` - the whole response.
+fn cookies_of(response: &str) -> String {
+    let mut cookies = Vec::new();
+    for line in response.lines() {
+        if let Some(value) = line.strip_prefix("Set-Cookie: ") {
+            cookies.push(value.split(';').next().unwrap_or("").to_owned());
+        }
+    }
+    cookies.join("; ")
+}
+
+/// Adminer's full build signs in to PostgreSQL as `postgres` without a password, through PHP's
+/// `pgsql` extension.
+#[test]
+#[ignore = "downloads PostgreSQL 18 and Adminer unless they are cached"]
+fn adminer_signs_in_to_postgresql() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Postgresql, "18")]);
+    let catalog = Catalog::built_in().unwrap();
+    let adminer = release(&catalog, ComponentKind::Adminer, "");
+    let adminer_file = component_dir(&setup.paths.bin(), ComponentKind::Adminer, &adminer.version)
+        .join("adminer.php");
+    if adminer_file.is_file() && !adminer_has_postgresql(&adminer_file) {
+        // The MySQL-only build from before milestone 13.
+        std::fs::remove_dir_all(adminer_file.parent().unwrap()).unwrap();
+        let _ = std::fs::remove_file(
+            root()
+                .join("downloads-cache")
+                .join(format!("adminer-{}.zip", adminer.version)),
+        );
+    }
+    ensure_installed(&setup.paths, &adminer);
+    let adminer_file = component_dir(&setup.paths.bin(), ComponentKind::Adminer, &adminer.version)
+        .join("adminer.php");
+    assert!(adminer_has_postgresql(&adminer_file));
+
+    let version = release(&catalog, ComponentKind::Postgresql, "18").version;
+    let paths = &setup.paths;
+    let mut instance = fresh_instance(
+        paths,
+        "postgresql-adminer",
+        &version,
+        15437,
+        InstanceConfig::default(),
+    );
+    let mut server = PostgresServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+
+    let port = Port(18091);
+    let spec = adminer_spec(paths, &setup.php.version, &adminer.version, port).unwrap();
+    let service = Service::new(spec, clock());
+    assert_eq!(service.start().unwrap().state.kind(), StateKind::Running);
+
+    let query = adminer_query(Engine::Postgresql, instance.port, "postgres", None);
+    let first = http_raw(
+        port,
+        &format!("GET /{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+    );
+    assert!(
+        !first.contains("None of the supported PHP extensions"),
+        "pgsql is not loaded:\n{first}"
+    );
+    let cookies = cookies_of(&first);
+    let token_start = first.find("name='token' value='").unwrap() + "name='token' value='".len();
+    let token_length = first[token_start..].find('\'').unwrap();
+    let token = first[token_start..token_start + token_length].replace(':', "%3A");
+    let form = format!(
+        "token={token}&auth%5Bdriver%5D=pgsql&auth%5Bserver%5D=127.0.0.1%3A{}\
+         &auth%5Busername%5D=postgres&auth%5Bpassword%5D=&auth%5Bdb%5D=",
+        instance.port
+    );
+    let answer = http_raw(
+        port,
+        &format!(
+            "POST /{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\
+             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
+            form.len()
+        ),
+    );
+    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
+    let location = answer
+        .lines()
+        .find_map(|line| line.strip_prefix("Location: "))
+        .unwrap_or("")
+        .replace("&amp;", "&");
+    let cookies = format!("{}; {cookies}", cookies_of(&answer));
+    let page = http_raw(
+        port,
+        &format!(
+            "GET /{location} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\r\n"
+        ),
+    );
+    let error = page
+        .lines()
+        .find(|line| line.contains("class='error'"))
+        .unwrap_or("")
+        .to_owned();
+    assert!(error.is_empty(), "Adminer could not sign in: {error}");
+    assert!(page.contains("PostgreSQL"), "{page}");
+
+    service.stop().unwrap();
+    server.stop().unwrap();
+    assert!(ports::is_free(port) && ports::is_free(instance.port));
 }
