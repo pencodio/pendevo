@@ -197,6 +197,15 @@ Node and Vite on Bun: no mixed content, hot reload on `wss://`).
   waits for the load event.
 - Firefox was not checked by hand; the README says how to turn on
   `security.enterprise_roots.enabled` if it warns.
+- Owner testing on 2026-12-02 found two problems with a custom suffix, both fixed and checked
+  by the owner on the release build:
+  - Nuxt's loading page answered "Forbidden: this host is not allowed" on `.test`: the proxy
+    now sends the `.localhost` name as `Host` on every Nuxt route.
+  - WordPress redirected to the old suffix (its address is kept in the database). New
+    WordPress projects get `WP_HOME`/`WP_SITEURL` from the request host; for older ones the
+    suffix confirmation and the Domain field offer to add them to `wp-config.php` (backup in
+    `<data>\backups\wordpress\`, removed after success; read-only kept). Covered by
+    `real_templates.rs`.
 
 **Left:** HTTP/2 on the proxy (needs Nginx 1.25.1 or newer for `http2 on;`), a global
 "Redirect HTTP to HTTPS" switch if it is missed.
