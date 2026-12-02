@@ -29,4 +29,5 @@ pub mod settings;
 pub mod single_instance;
 pub mod sync;
 pub mod templates;
+pub mod tray;
 pub mod wordpress;
