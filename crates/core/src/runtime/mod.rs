@@ -10,6 +10,7 @@ pub mod project;
 pub mod proxy;
 pub mod shared;
 pub mod terminal;
+pub mod tunnel;
 
 use std::path::PathBuf;
 

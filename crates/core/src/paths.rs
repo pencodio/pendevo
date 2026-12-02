@@ -181,6 +181,17 @@ impl Paths {
         self.run().join("proxy")
     }
 
+    /// Returns `<data>\cloudflared`: the Cloudflare login certificate, the named tunnel's
+    /// credentials and config, and the home folder cloudflared runs with.
+    pub fn cloudflared(&self) -> PathBuf {
+        self.data.join("cloudflared")
+    }
+
+    /// Returns `<data>\logs\share`, one cloudflared log per shared project.
+    pub fn share_logs(&self) -> PathBuf {
+        self.logs().join("share")
+    }
+
     /// Returns `<data>\mailpit`, which holds Mailpit's `mailpit.db`.
     pub fn mailpit(&self) -> PathBuf {
         self.data.join("mailpit")
