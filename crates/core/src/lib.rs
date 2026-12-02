@@ -8,6 +8,7 @@ pub mod api;
 pub mod applog;
 pub mod builds;
 pub mod catalog;
+pub mod certs;
 pub mod databases;
 pub mod diagnostics;
 pub mod dns;

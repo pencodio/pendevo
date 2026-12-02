@@ -1,0 +1,683 @@
+//! Local HTTPS (roadmap milestone 12): the PenDevo root CA and one certificate per project.
+//!
+//! Each data folder has its own CA. Its certificate is `<data>\certs\ca.pem` and its key is
+//! kept encrypted with DPAPI in `<data>\certs\ca.json`, so only this Windows account can sign
+//! with it. Project certificates and their keys are in `<data>\proxy\certs`, where the Web proxy
+//! reads them; each has a small JSON file that says which names it holds and when it ends, so
+//! PenDevo knows when to make it again.
+
+use std::path::{Path, PathBuf};
+
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, SerialNumber,
+};
+use serde::{Deserialize, Serialize};
+use time::{Duration, OffsetDateTime};
+
+use crate::databases::secret::Secret;
+use crate::paths::Paths;
+
+/// How long the CA is valid.
+const CA_DAYS: i64 = 3650;
+
+/// How long a project certificate is valid.
+const PROJECT_DAYS: i64 = 730;
+
+/// A project certificate with fewer days left than this is made again.
+pub const RENEW_DAYS: i64 = 30;
+
+/// Common name of the CA, as Windows shows it in the certificate store.
+pub const CA_NAME: &str = "PenDevo Local CA";
+
+/// Why a certificate could not be made, saved or read.
+#[derive(Debug, thiserror::Error)]
+pub enum CertError {
+    #[error("could not make the certificate: {0}")]
+    Make(#[from] rcgen::Error),
+    #[error("could not read or write {path}: {source}")]
+    File {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{0} is damaged")]
+    Damaged(PathBuf),
+    #[error("could not read the CA key with this Windows account: {0}")]
+    Key(std::io::Error),
+}
+
+/// What `ca.json` holds next to `ca.pem`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AuthorityFile {
+    /// A random id, also the CA's organisational unit, so two data folders have two CAs.
+    id: String,
+    /// End of validity, Unix seconds.
+    not_after: i64,
+    /// The private key in PEM, encrypted with DPAPI.
+    key: Secret,
+}
+
+/// The PenDevo root CA, ready to sign project certificates.
+pub struct Authority {
+    id: String,
+    cert_pem: String,
+    not_after: OffsetDateTime,
+    key: KeyPair,
+}
+
+impl std::fmt::Debug for Authority {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Authority")
+            .field("id", &self.id)
+            .field("not_after", &self.not_after)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Authority {
+    /// Makes a new CA, valid from a day before `now` for ten years.
+    ///
+    /// * `now` - the current time.
+    ///
+    /// Returns the CA, or an error when the key or certificate cannot be made.
+    pub fn create(now: OffsetDateTime) -> Result<Authority, CertError> {
+        let id = random_hex(8)?;
+        let key = KeyPair::generate()?;
+        let mut params = authority_params(&id);
+        params.not_before = now - Duration::days(1);
+        params.not_after = now + Duration::days(CA_DAYS);
+        params.serial_number = Some(random_serial()?);
+        let cert = params.self_signed(&key)?;
+        Ok(Authority {
+            id,
+            cert_pem: cert.pem(),
+            not_after: params.not_after,
+            key,
+        })
+    }
+
+    /// Returns the random id that tells this CA apart from the CA of another data folder.
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    /// Returns the CA certificate in PEM, for the Windows store and the trust bundles.
+    pub fn cert_pem(&self) -> &str {
+        &self.cert_pem
+    }
+
+    /// Returns the end of the CA's validity.
+    pub fn not_after(&self) -> OffsetDateTime {
+        self.not_after
+    }
+
+    /// Makes a certificate for a project's names, signed by this CA.
+    ///
+    /// * `names` - the DNS names, the first one is also the common name.
+    /// * `now` - the current time.
+    ///
+    /// Returns the certificate, its key and its info, or an error when a name is not valid.
+    pub fn issue(
+        &self,
+        names: &[String],
+        now: OffsetDateTime,
+    ) -> Result<ProjectCertificate, CertError> {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::new(names.to_vec())?;
+        let mut subject = DistinguishedName::new();
+        if let Some(first) = names.first() {
+            subject.push(DnType::CommonName, first.as_str());
+        }
+        subject.push(DnType::OrganizationName, "PenDevo");
+        params.distinguished_name = subject;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        params.not_before = now - Duration::days(1);
+        params.not_after = now + Duration::days(PROJECT_DAYS);
+        params.serial_number = Some(random_serial()?);
+        let issuer = Issuer::new(authority_params(&self.id), &self.key);
+        let cert = params.signed_by(&key, &issuer)?;
+        Ok(ProjectCertificate {
+            cert_pem: cert.pem(),
+            key_pem: key.serialize_pem(),
+            info: CertificateInfo {
+                ca: self.id.clone(),
+                names: names.to_vec(),
+                not_after: params.not_after.unix_timestamp(),
+            },
+        })
+    }
+}
+
+/// The subject, key identifier and usages of the CA. The same values rebuild the issuer from a
+/// saved key, so no certificate parser is needed.
+///
+/// * `id` - the CA's random id.
+fn authority_params(id: &str) -> CertificateParams {
+    let mut params = CertificateParams::default();
+    let mut subject = DistinguishedName::new();
+    subject.push(DnType::CommonName, CA_NAME);
+    subject.push(DnType::OrganizationName, "PenDevo");
+    subject.push(DnType::OrganizationalUnitName, id);
+    params.distinguished_name = subject;
+    params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+    params.key_usages = vec![
+        KeyUsagePurpose::KeyCertSign,
+        KeyUsagePurpose::CrlSign,
+        KeyUsagePurpose::DigitalSignature,
+    ];
+    params
+}
+
+/// A project certificate: what the Web proxy reads and what tells PenDevo when to renew it.
+#[derive(Debug, Clone)]
+pub struct ProjectCertificate {
+    /// The certificate in PEM.
+    pub cert_pem: String,
+    /// Its private key in PEM; Nginx reads it, so it is not encrypted.
+    pub key_pem: String,
+    /// The names and end date.
+    pub info: CertificateInfo,
+}
+
+/// What a project certificate holds, saved as `<project>.json` next to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CertificateInfo {
+    /// The id of the CA that signed it.
+    pub ca: String,
+    /// The DNS names in it.
+    pub names: Vec<String>,
+    /// End of validity, Unix seconds.
+    pub not_after: i64,
+}
+
+impl CertificateInfo {
+    /// Tells whether the certificate must be made again: another CA, other names (order does
+    /// not matter), or fewer than [`RENEW_DAYS`] days left.
+    ///
+    /// * `authority` - the current CA.
+    /// * `names` - the names the project has now.
+    /// * `now` - the current time.
+    ///
+    /// Returns true when a new certificate is needed.
+    pub fn needs_new(&self, authority: &Authority, names: &[String], now: OffsetDateTime) -> bool {
+        if self.ca != authority.id {
+            return true;
+        }
+        let mut wanted = names.to_vec();
+        wanted.sort();
+        wanted.dedup();
+        let mut held = self.names.clone();
+        held.sort();
+        held.dedup();
+        if wanted != held {
+            return true;
+        }
+        let renew_from = now + Duration::days(RENEW_DAYS);
+        self.not_after < renew_from.unix_timestamp()
+    }
+}
+
+/// Returns `<data>\certs\ca.pem`, the CA certificate.
+///
+/// * `paths` - the PenDevo folders.
+pub fn authority_cert_path(paths: &Paths) -> PathBuf {
+    paths.certs().join("ca.pem")
+}
+
+/// Returns `<data>\certs\ca.json`, the CA id, end date and encrypted key.
+///
+/// * `paths` - the PenDevo folders.
+fn authority_file_path(paths: &Paths) -> PathBuf {
+    paths.certs().join("ca.json")
+}
+
+/// The files of one project certificate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCertFiles {
+    /// `<project>.pem`, the certificate.
+    pub cert: PathBuf,
+    /// `<project>.key`, the private key.
+    pub key: PathBuf,
+    /// `<project>.json`, its [`CertificateInfo`].
+    pub info: PathBuf,
+}
+
+/// Returns the files of a project's certificate in `<data>\proxy\certs`.
+///
+/// * `paths` - the PenDevo folders.
+/// * `project` - the project name.
+pub fn project_cert_files(paths: &Paths, project: &str) -> ProjectCertFiles {
+    let folder = paths.proxy_certs();
+    ProjectCertFiles {
+        cert: folder.join(format!("{project}.pem")),
+        key: folder.join(format!("{project}.key")),
+        info: folder.join(format!("{project}.json")),
+    }
+}
+
+#[cfg(windows)]
+impl Authority {
+    /// Saves the CA: `ca.pem` and `ca.json` with the key encrypted for this Windows account.
+    ///
+    /// * `paths` - the PenDevo folders.
+    ///
+    /// Returns an error when a file cannot be written or the key cannot be encrypted.
+    pub fn save(&self, paths: &Paths) -> Result<(), CertError> {
+        let key = Secret::protect(&self.key.serialize_pem()).map_err(CertError::Key)?;
+        let file = AuthorityFile {
+            id: self.id.clone(),
+            not_after: self.not_after.unix_timestamp(),
+            key,
+        };
+        let text = serde_json::to_string_pretty(&file)
+            .map_err(|_| CertError::Damaged(authority_file_path(paths)))?;
+        write_file(&authority_cert_path(paths), &self.cert_pem)?;
+        write_file(&authority_file_path(paths), &text)
+    }
+
+    /// Reads the saved CA.
+    ///
+    /// * `paths` - the PenDevo folders.
+    ///
+    /// Returns the CA, `None` when none was made, or an error when a file is damaged or the
+    /// key was encrypted by another Windows account.
+    pub fn load(paths: &Paths) -> Result<Option<Authority>, CertError> {
+        let info_path = authority_file_path(paths);
+        let cert_path = authority_cert_path(paths);
+        if !info_path.exists() && !cert_path.exists() {
+            return Ok(None);
+        }
+        let text = read_file(&info_path)?;
+        let Ok(file) = serde_json::from_str::<AuthorityFile>(&text) else {
+            return Err(CertError::Damaged(info_path));
+        };
+        let cert_pem = read_file(&cert_path)?;
+        let key_pem = file.key.reveal().map_err(CertError::Key)?;
+        let Ok(key) = KeyPair::from_pem(&key_pem) else {
+            return Err(CertError::Damaged(info_path));
+        };
+        let Ok(not_after) = OffsetDateTime::from_unix_timestamp(file.not_after) else {
+            return Err(CertError::Damaged(info_path));
+        };
+        Ok(Some(Authority {
+            id: file.id,
+            cert_pem,
+            not_after,
+            key,
+        }))
+    }
+}
+
+/// Removes the saved CA files. Missing files are not an error.
+///
+/// * `paths` - the PenDevo folders.
+///
+/// Returns an error when a file exists but cannot be removed.
+pub fn remove_authority(paths: &Paths) -> Result<(), CertError> {
+    remove_file(&authority_cert_path(paths))?;
+    remove_file(&authority_file_path(paths))
+}
+
+/// Saves a project certificate, its key and its info.
+///
+/// * `paths` - the PenDevo folders.
+/// * `project` - the project name.
+/// * `certificate` - what [`Authority::issue`] made.
+///
+/// Returns an error when a file cannot be written.
+pub fn save_project_cert(
+    paths: &Paths,
+    project: &str,
+    certificate: &ProjectCertificate,
+) -> Result<(), CertError> {
+    let files = project_cert_files(paths, project);
+    let info = serde_json::to_string_pretty(&certificate.info)
+        .map_err(|_| CertError::Damaged(files.info.clone()))?;
+    write_file(&files.cert, &certificate.cert_pem)?;
+    write_file(&files.key, &certificate.key_pem)?;
+    write_file(&files.info, &info)
+}
+
+/// Reads the info of a project certificate.
+///
+/// * `paths` - the PenDevo folders.
+/// * `project` - the project name.
+///
+/// Returns the info, or `None` when any of the three files is missing or the info is damaged,
+/// so the caller makes a new certificate.
+pub fn read_project_cert(paths: &Paths, project: &str) -> Option<CertificateInfo> {
+    let files = project_cert_files(paths, project);
+    if !files.cert.exists() || !files.key.exists() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&files.info).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Makes and saves a project certificate when there is none or [`CertificateInfo::needs_new`]
+/// says so.
+///
+/// * `paths` - the PenDevo folders.
+/// * `authority` - the CA.
+/// * `project` - the project name.
+/// * `names` - the project's DNS names.
+/// * `now` - the current time.
+///
+/// Returns true when a new certificate was written.
+pub fn ensure_project_cert(
+    paths: &Paths,
+    authority: &Authority,
+    project: &str,
+    names: &[String],
+    now: OffsetDateTime,
+) -> Result<bool, CertError> {
+    if let Some(info) = read_project_cert(paths, project)
+        && !info.needs_new(authority, names, now)
+    {
+        return Ok(false);
+    }
+    let certificate = authority.issue(names, now)?;
+    save_project_cert(paths, project, &certificate)?;
+    Ok(true)
+}
+
+/// Removes a project's certificate files. Missing files are not an error.
+///
+/// * `paths` - the PenDevo folders.
+/// * `project` - the project name.
+///
+/// Returns an error when a file exists but cannot be removed.
+pub fn remove_project_cert(paths: &Paths, project: &str) -> Result<(), CertError> {
+    let files = project_cert_files(paths, project);
+    remove_file(&files.cert)?;
+    remove_file(&files.key)?;
+    remove_file(&files.info)
+}
+
+/// Returns a random serial number: 16 bytes, the first bit clear so it stays positive.
+fn random_serial() -> Result<SerialNumber, CertError> {
+    let mut bytes = [0u8; 16];
+    fill_random(&mut bytes)?;
+    bytes[0] &= 0x7f;
+    Ok(SerialNumber::from(bytes.to_vec()))
+}
+
+/// Returns `count` random bytes as lowercase hex.
+///
+/// * `count` - how many bytes.
+fn random_hex(count: usize) -> Result<String, CertError> {
+    let mut bytes = vec![0u8; count];
+    fill_random(&mut bytes)?;
+    let mut text = String::with_capacity(count * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02x}"));
+    }
+    Ok(text)
+}
+
+/// Fills a buffer from the OS random source.
+///
+/// * `bytes` - the buffer.
+fn fill_random(bytes: &mut [u8]) -> Result<(), CertError> {
+    match getrandom::fill(bytes) {
+        Ok(()) => Ok(()),
+        Err(error) => Err(CertError::Key(std::io::Error::other(error.to_string()))),
+    }
+}
+
+/// Writes a file, creating its folder.
+///
+/// * `path` - the file.
+/// * `text` - its content.
+fn write_file(path: &Path, text: &str) -> Result<(), CertError> {
+    let result = match path.parent() {
+        Some(folder) => std::fs::create_dir_all(folder),
+        None => Ok(()),
+    };
+    let result = result.and_then(|()| std::fs::write(path, text));
+    result.map_err(|source| CertError::File {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Reads a text file.
+///
+/// * `path` - the file.
+fn read_file(path: &Path) -> Result<String, CertError> {
+    std::fs::read_to_string(path).map_err(|source| CertError::File {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Removes a file; a missing file is fine.
+///
+/// * `path` - the file.
+fn remove_file(path: &Path) -> Result<(), CertError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(CertError::File {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
+    use webpki::{EndEntityCert, KeyUsage, anchor_from_trusted_cert};
+
+    fn now() -> OffsetDateTime {
+        OffsetDateTime::from_unix_timestamp(1_796_000_000).unwrap()
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        let mut out = Vec::new();
+        for name in list {
+            out.push((*name).to_owned());
+        }
+        out
+    }
+
+    fn der(pem_text: &str) -> CertificateDer<'static> {
+        let start = pem_text.find("-----BEGIN CERTIFICATE-----").unwrap();
+        let body: String = pem_text[start..]
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        CertificateDer::from(decode_base64(&body))
+    }
+
+    fn decode_base64(text: &str) -> Vec<u8> {
+        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = Vec::new();
+        let mut buffer = 0u32;
+        let mut bits = 0;
+        for byte in text.bytes() {
+            if byte == b'=' {
+                break;
+            }
+            let value = ALPHABET.iter().position(|c| *c == byte).unwrap() as u32;
+            buffer = (buffer << 6) | value;
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((buffer >> bits) as u8);
+            }
+        }
+        out
+    }
+
+    /// Checks a project certificate the way a TLS client does: chain to the CA, server use,
+    /// validity at `at`, and every name.
+    fn verify(
+        authority: &Authority,
+        cert: &ProjectCertificate,
+        at: OffsetDateTime,
+        name: &str,
+    ) -> Result<(), webpki::Error> {
+        let ca_der = der(authority.cert_pem());
+        let anchor = anchor_from_trusted_cert(&ca_der).unwrap().to_owned();
+        let leaf_der = der(&cert.cert_pem);
+        let leaf = EndEntityCert::try_from(&leaf_der).unwrap();
+        let time =
+            UnixTime::since_unix_epoch(std::time::Duration::from_secs(at.unix_timestamp() as u64));
+        leaf.verify_for_usage(
+            &[webpki::ring::ECDSA_P256_SHA256],
+            &[anchor],
+            &[],
+            time,
+            KeyUsage::server_auth(),
+            None,
+            None,
+        )?;
+        let server = ServerName::try_from(name.to_owned()).unwrap();
+        leaf.verify_is_valid_for_subject_name(&server)
+    }
+
+    #[test]
+    fn project_certificate_chains_to_the_ca_for_every_name() {
+        let authority = Authority::create(now()).unwrap();
+        let list = names(&["shop.test", "admin.shop.test", "shop.localhost"]);
+        let cert = authority.issue(&list, now()).unwrap();
+        for name in &list {
+            verify(&authority, &cert, now(), name).unwrap();
+        }
+        assert!(verify(&authority, &cert, now(), "other.localhost").is_err());
+        assert!(cert.key_pem.contains("PRIVATE KEY"));
+        assert_eq!(cert.info.names, list);
+        assert_eq!(cert.info.ca, authority.id());
+    }
+
+    #[test]
+    fn validity_is_two_years_for_projects_and_ten_for_the_ca() {
+        let authority = Authority::create(now()).unwrap();
+        let cert = authority.issue(&names(&["shop.localhost"]), now()).unwrap();
+        assert_eq!(
+            cert.info.not_after,
+            (now() + Duration::days(PROJECT_DAYS)).unix_timestamp()
+        );
+        assert_eq!(authority.not_after(), now() + Duration::days(CA_DAYS));
+        let late = now() + Duration::days(PROJECT_DAYS + 1);
+        assert!(verify(&authority, &cert, late, "shop.localhost").is_err());
+        verify(
+            &authority,
+            &cert,
+            now() - Duration::hours(12),
+            "shop.localhost",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn another_ca_does_not_verify() {
+        let first = Authority::create(now()).unwrap();
+        let second = Authority::create(now()).unwrap();
+        assert_ne!(first.id(), second.id());
+        let cert = first.issue(&names(&["shop.localhost"]), now()).unwrap();
+        assert!(verify(&second, &cert, now(), "shop.localhost").is_err());
+    }
+
+    #[test]
+    fn renew_rules() {
+        let authority = Authority::create(now()).unwrap();
+        let list = names(&["shop.localhost", "shop.test"]);
+        let info = authority.issue(&list, now()).unwrap().info;
+        assert!(!info.needs_new(&authority, &list, now()));
+        let reordered = names(&["shop.test", "shop.localhost"]);
+        assert!(!info.needs_new(&authority, &reordered, now()));
+        let more = names(&["shop.localhost", "shop.test", "api.shop.test"]);
+        assert!(info.needs_new(&authority, &more, now()));
+        let near_end = now() + Duration::days(PROJECT_DAYS - RENEW_DAYS + 1);
+        assert!(info.needs_new(&authority, &list, near_end));
+        let before_window = now() + Duration::days(PROJECT_DAYS - RENEW_DAYS - 1);
+        assert!(!info.needs_new(&authority, &list, before_window));
+        let other = Authority::create(now()).unwrap();
+        assert!(info.needs_new(&other, &list, now()));
+    }
+
+    #[test]
+    fn a_name_that_is_not_ascii_is_an_error() {
+        // Project names are checked before this; rcgen still refuses what DNS cannot hold.
+        let authority = Authority::create(now()).unwrap();
+        assert!(authority.issue(&names(&["shöp.localhost"]), now()).is_err());
+    }
+
+    fn temp_paths(name: &str) -> Paths {
+        let root = std::env::temp_dir()
+            .join("pendevo-certs-tests")
+            .join(name)
+            .join(format!("{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        Paths::at(&root)
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn authority_saves_and_loads_with_the_key_encrypted() {
+        let paths = temp_paths("authority");
+        assert!(Authority::load(&paths).unwrap().is_none());
+        let authority = Authority::create(now()).unwrap();
+        authority.save(&paths).unwrap();
+        let saved = std::fs::read_to_string(paths.certs().join("ca.json")).unwrap();
+        assert!(!saved.contains("PRIVATE KEY"));
+        let loaded = Authority::load(&paths).unwrap().unwrap();
+        assert_eq!(loaded.id(), authority.id());
+        assert_eq!(loaded.cert_pem(), authority.cert_pem());
+        assert_eq!(loaded.not_after(), authority.not_after());
+        // The loaded key still signs certificates that chain to the saved CA certificate.
+        let cert = loaded.issue(&names(&["shop.localhost"]), now()).unwrap();
+        verify(&authority, &cert, now(), "shop.localhost").unwrap();
+        remove_authority(&paths).unwrap();
+        assert!(Authority::load(&paths).unwrap().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_damaged_authority_file_is_an_error() {
+        let paths = temp_paths("damaged");
+        let authority = Authority::create(now()).unwrap();
+        authority.save(&paths).unwrap();
+        std::fs::write(paths.certs().join("ca.json"), "{ not json").unwrap();
+        assert!(matches!(
+            Authority::load(&paths),
+            Err(CertError::Damaged(_))
+        ));
+        let text = format!(
+            "{{\"id\":\"{}\",\"not_after\":1,\"key\":\"00ff\"}}",
+            authority.id()
+        );
+        std::fs::write(paths.certs().join("ca.json"), text).unwrap();
+        assert!(matches!(Authority::load(&paths), Err(CertError::Key(_))));
+    }
+
+    #[test]
+    fn ensure_project_cert_makes_once_and_again_when_names_change() {
+        let paths = temp_paths("ensure");
+        let authority = Authority::create(now()).unwrap();
+        let list = names(&["shop.localhost"]);
+        assert!(ensure_project_cert(&paths, &authority, "shop", &list, now()).unwrap());
+        assert!(!ensure_project_cert(&paths, &authority, "shop", &list, now()).unwrap());
+        let files = project_cert_files(&paths, "shop");
+        assert!(files.cert.exists() && files.key.exists() && files.info.exists());
+        let more = names(&["shop.localhost", "shop.test"]);
+        assert!(ensure_project_cert(&paths, &authority, "shop", &more, now()).unwrap());
+        assert_eq!(read_project_cert(&paths, "shop").unwrap().names, more);
+        std::fs::remove_file(&files.key).unwrap();
+        assert!(read_project_cert(&paths, "shop").is_none());
+        assert!(ensure_project_cert(&paths, &authority, "shop", &more, now()).unwrap());
+        std::fs::write(&files.info, "damaged").unwrap();
+        assert!(ensure_project_cert(&paths, &authority, "shop", &more, now()).unwrap());
+        remove_project_cert(&paths, "shop").unwrap();
+        assert!(!files.cert.exists() && !files.key.exists() && !files.info.exists());
+        remove_project_cert(&paths, "shop").unwrap();
+    }
+}

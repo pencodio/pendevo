@@ -156,6 +156,16 @@ impl Paths {
         self.logs().join("instances").join(instance)
     }
 
+    /// Returns `<data>\certs`, the PenDevo root CA for local HTTPS.
+    pub fn certs(&self) -> PathBuf {
+        self.data.join("certs")
+    }
+
+    /// Returns `<data>\proxy\certs`, the project certificates and keys the Web proxy reads.
+    pub fn proxy_certs(&self) -> PathBuf {
+        self.proxy().join("certs")
+    }
+
     /// Returns `<data>\proxy`, the Web proxy's config: `nginx.conf`, `sites` and `html`.
     pub fn proxy(&self) -> PathBuf {
         self.data.join("proxy")

@@ -77,6 +77,15 @@ egui-phosphor = "0.14.0"
 rfd = { version = "=0.18.0", default-features = false }
 egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] }
 
+# Local HTTPS (roadmap milestone 12): the PenDevo CA and project certificates. The ring
+# backend is already built for rustls, so no new native build step.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# Certificate dates; already built for rcgen.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+# Tests check the made certificates the way a TLS client does; already built for rustls.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+
 # Release hardening (milestone 9): version info in pendevo.exe.
 winresource = "0.1.34"
 

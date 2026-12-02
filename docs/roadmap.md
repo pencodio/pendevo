@@ -135,7 +135,7 @@ Decisions (owner, 2026-12-02):
    step and no `openssl.exe`. (Alternative: the Windows CNG certificate APIs, with no new crate
    but much more `unsafe` code.)
 2. **One PenDevo root CA per data folder**, valid 10 years, its private key saved encrypted with
-   DPAPI (`<data>\certs\ca.key.dpapi`, never plain on disk). It is trusted in the **current
+   DPAPI in `<data>\certs\ca.json` next to `ca.pem` (never plain on disk). It is trusted in the **current
    user's** Root store with `CertAddEncodedCertificateToStore`: Windows shows its own
    "Security warning" dialog, no UAC. (Alternative: the machine store, which needs UAC.)
 3. **One certificate per project**, for its domain, its aliases and their `.localhost` twins,
@@ -162,7 +162,7 @@ Steps:
 
 | Step | What | Status |
 |---|---|---|
-| 12.1 | Core `certs` module: make the CA and project certificates (`rcgen`), DPAPI for the CA key, renew rules. Unit tests: names in the SAN, validity, renew, a damaged key file | |
+| 12.1 | Core `certs` module: make the CA and project certificates (`rcgen`), DPAPI for the CA key, renew rules. Unit tests: names in the SAN, validity, renew, a damaged key file | ✅ Done: `certs` module; certificates checked with webpki as a TLS client would |
 | 12.2 | Windows store: add, find and remove the PenDevo CA in the current user's Root store (`platform::windows`); its state in the Snapshot (none, made, trusted). Real test that adds and removes a throwaway CA | |
 | 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; `HTTPS=on` in the project web servers for PHP; snapshot tests with HTTPS on and off | |
 | 12.4 | Server-side trust: the combined `cacert.pem` for PHP, `NODE_EXTRA_CA_CERTS` for Node, Bun and terminals | |
