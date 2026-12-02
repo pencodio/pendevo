@@ -28,6 +28,7 @@ How work is done here:
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 | 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03 | Scope only |
+| 25 | Installing components: nothing ticked by default, the Install button only once something is chosen, and Cancel stops the unzip too. Asked on 2026-12-03 | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -699,3 +700,16 @@ ones until removed by hand.
 - Also left from milestone 21 to check by hand: Remove from system PATH (UAC), a new terminal
   from the Start menu after a change, Put PenDevo first. And the narrow web server Version box
   in New project (1.4), which cuts "httpd-2.4.…".
+
+### Milestone 25: Installing components
+Asked by the owner on 2026-12-03.
+- **Nothing is ticked by default** where components are installed (the Install component
+  dialog 3.3, and the Install the basics box 1.1h, whose rows are ticked today): the user picks
+  what to install, and the **Install** button shows only once at least one component is
+  chosen.
+- **Cancel stops the whole install**, during the download and during the unzip, and leaves no
+  half-made build folder behind (today Cancel is checked while downloading; check whether the
+  unzip and the steps after it stop too).
+- Open: check the current behaviour of both places first (`catalog::install`, the install
+  tasks in `engine::components`, `dialogs/install_component.rs`,
+  `pages/projects/first_run.rs`), then agree the design changes (3.3, 1.1h) with the owner.
