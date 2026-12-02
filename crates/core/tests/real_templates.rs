@@ -324,6 +324,11 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         wordpress.folder.join("wp-config.php").is_file(),
         "wp-config.php was not written:\n{written}"
     );
+    let config = std::fs::read_to_string(wordpress.folder.join("wp-config.php")).unwrap();
+    assert!(
+        config.contains("define( 'WP_HOME'"),
+        "the site address settings are missing:\n{config}"
+    );
     let installed = http_post(
         port,
         "/wp-admin/install.php?step=2",
@@ -345,6 +350,14 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let page = wait_for_page(port, &host, "PenDevo Blog", Duration::from_secs(10));
     assert!(page.text.contains("PenDevo Blog"), "{}", page.text);
     println!("WordPress installed");
+    // Opened on another name (a new domain suffix), the admin does not redirect back to the
+    // address WordPress was installed on.
+    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
+    let location = header(&admin.text, "Location").unwrap_or_default();
+    assert!(
+        location.starts_with("http://tpl-wordpress.test/"),
+        "the admin redirected to {location}"
+    );
     runner.stop();
 
     // Joomla on Apache: the web installer opens with its database fields; the install is

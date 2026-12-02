@@ -207,3 +207,8 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    `<data>\certs\cacert-with-pendevo.pem`. Remove deletes all of them.
 5. **The HTTPS port must differ from the Web proxy port**; Save says so otherwise. Set up refuses
    when another program holds the HTTPS port.
+6. **New WordPress projects follow the address they are opened on.** The WordPress template adds
+   `WP_HOME` and `WP_SITEURL` built from the request's host and scheme to the custom settings
+   of `wp-config-sample.php`; WordPress's installer copies them into `wp-config.php`. A new
+   domain suffix, HTTPS or a shared URL then never redirects back to the old address. Links
+   already saved in posts keep the old address.

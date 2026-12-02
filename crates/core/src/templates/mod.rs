@@ -466,7 +466,11 @@ impl Creator<'_> {
                     &project.folder,
                     &mut |step| progress(CreateStep::Package(step)),
                     cancel,
-                )
+                )?;
+                if project.template == Template::WordPress {
+                    cms::add_wordpress_site_address(&project.folder)?;
+                }
+                Ok(())
             }
             Template::Laravel => {
                 let runner = self.runner(project)?;
