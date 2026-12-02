@@ -3,7 +3,8 @@
 PenDevo is a Windows-only local dev environment (Rust + egui) by PenCodio.
 
 Read before writing code:
-1. `docs/pendevo-mvp-spec.md` - the full MVP spec. Follow "Instructions for Claude Code" and the milestones in order.
+1. `docs/pendevo-mvp-spec.md` - the full MVP spec. Follow "Instructions for Claude Code".
+   The MVP plan (`docs/plan.md`) is closed; work after the MVP is planned and tracked in `docs/roadmap.md`.
    `docs/design-updates.md` lists design changes made after the spec; where the two differ, it wins over the spec.
 2. `design/INDEX.md` - every screen, its HTML file and the Rust file that draws it.
 3. `design/tokens.json` - colours, fonts and sizes; `crates/app/src/ui/theme.rs` must match it.

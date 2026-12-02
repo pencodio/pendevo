@@ -1,0 +1,115 @@
+# PenDevo roadmap after the MVP
+
+The MVP plan (`docs/plan.md`) was closed on 2026-12-02. This file plans and tracks the work
+after it. Milestone numbers go on from the MVP plan.
+
+How work is done here:
+- Each milestone gets a detailed plan before any code: what it is for, the decisions agreed with
+  the owner (with the date), the steps, the design screens and the real tests. A milestone
+  below with only a scope still needs that plan.
+- A milestone is done when its "Done when" check passes, including the real tests on Windows.
+- After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
+  `cargo test --workspace`.
+- Design changes go in `docs/design-updates.md`, as during the MVP.
+
+| # | Milestone | Status |
+|---|---|---|
+| 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ⏳ In progress (11.1 to 11.3 done) |
+| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | Scope only |
+| 13 | PostgreSQL as a database engine | Scope only |
+| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
+| 15 | Turn PHP extensions on and off in the UI | Scope only |
+
+## Milestone 11: config of each database instance
+
+Not in the spec, which keeps database options in Settings for all instances. The owner asked on
+2026-12-02 to give every MySQL, MariaDB and Redis instance its own config and to remove the
+Database instances card from Settings. Done when: two instances of the same engine run with
+different options set in dialog 2.8 or in their override file, the options show in
+`SHOW VARIABLES` and `CONFIG GET`, and an override cannot move the port, data folder or logs.
+
+What the code does today (checked on 2026-12-02):
+- `my.ini` (from `assets/templates/my.ini`) and `redis.conf` (written in `runtime/shared.rs`) are
+  rewritten on every start, so a hand edit is lost.
+- Settings › Database instances has four fields, but only `innodb_buffer_pool_size` and `sql_mode`
+  are used, for every instance. `start_on_open` is unused (each instance has its own checkbox on
+  2.1) and `backup_before_drop` is unused (a drop always backs up first; Import has its own option).
+
+Decisions (owner, 2026-12-02):
+- A few common fields per instance in a dialog, plus one override file per instance for
+  everything else, like a project's PHP tab and `php.override.ini`.
+  - MySQL and MariaDB: `innodb_buffer_pool_size`, `sql_mode`, `max_allowed_packet`,
+    `max_connections`.
+  - Redis: `maxmemory`, `maxmemory-policy`, Persistence (RDB as today, AOF, or off) and
+    Password (`requirepass`).
+- Override file: `<data>\etc\instances\<instance>\my.override.ini` or `redis.override.conf`.
+  PenDevo creates it once and never rewrites it. Its first lines say that the file overrides the
+  config of this instance, that it is loaded on every start of the instance, and which options
+  PenDevo keeps for itself; then a few commented examples.
+- The generated file includes the override **in the middle**: the options above come first, then
+  `!include` (MySQL, MariaDB) or `include` (Redis), then the lines PenDevo must keep. The last
+  value read wins, so an override cannot change them.
+  - Kept after the include in `my.ini`: `basedir`, `datadir`, `port`, `bind-address`,
+    `pid-file`, `log-error` (and `[client]` port and host).
+  - Kept after the include in `redis.conf`: `bind`, `port`, `dir`, `logfile`, `daemonize no`,
+    and `requirepass` (so the password is set only in the dialog, where PenDevo knows it).
+- Only the override file can be opened from the app (button "Open my.override.ini" /
+  "Open redis.override.conf", in the editor from Settings). The generated `my.ini` and
+  `redis.conf` get no button.
+- Redis password (`requirepass`), empty by default:
+  - Stored with the instance in `instances.json` as a `Secret`, like MySQL passwords.
+  - The graceful stop (`redis-cli shutdown`) passes it through the `REDISCLI_AUTH` environment
+    variable, never on the command line, so Redis still saves `dump.rdb` before it exits.
+  - Any other PenDevo call to `redis-cli` uses the same variable.
+  - The connection box shows `redis://:<password>@127.0.0.1:<port>` and the password as its own
+    row with Copy, like the MySQL rows.
+- Dialog 2.8 "Instance config", opened from a new **Config** button on the instance page (2.1):
+  the fields with a "changed" chip and Reset (the default is PenDevo's value), the override file
+  button with a hint, and a footer that says saving restarts this instance when it runs, with
+  Cancel and **Save and restart** (just **Save** when it is stopped).
+- Settings: the Database instances card and `DatabaseSettings` are removed. On the first load after
+  the update, a non-default `innodb_buffer_pool_size` or `sql_mode` from the old settings is copied
+  into the config of every existing MySQL and MariaDB instance; then the old keys are dropped.
+
+| Step | What | Status |
+|---|---|---|
+| 11.1 | Core: `InstanceConfig` on `Instance` (serde defaults, so old `instances.json` files load), the Redis password as a `Secret`, validation (sizes, `max_connections` range, policy names, password without spaces or line breaks); move the two old Settings values into existing instances; remove `DatabaseSettings` and its callers. Unit tests for defaults, validation and the move | ✅ Done: `databases::config`; Settings › Network and logs sits alone on the last row until 11.4 |
+| 11.2 | Config generation: `my.ini` template and `redis.conf` from the instance config, the include in the middle, the override file created once with its header comment. Snapshot tests for every catalog version, with and without an override and a password | ✅ Done: real MySQL 8, MariaDB 10.6 and 12.3 and Redis start with it; `REDISCLI_AUTH` for the graceful stop is in too |
+| 11.3 | Engine: `Command::SetInstanceConfig` (save, regenerate, restart when running, error when invalid); `InstanceView` carries the config and the override path; Open the override file; `REDISCLI_AUTH` for the graceful stop; the connection string and password row for Redis | ✅ Done: `PasswordChange` (Keep, Clear, Set), `Command::OpenInstanceOverride` creates the file first; a running Redis gets a new service so its stop still uses the old password |
+| 11.4 | UI: remove the Settings card and close the gap in 4.1; Config button on 2.1; dialog 2.8. Design: `design/screens/2.8-instance-config.html` (MySQL and Redis variants), `design/INDEX.md`, the 4.1 HTML without the card; preview screenshots compared with the renders | |
+| 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | |
+| 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | |
+
+## Milestones 12 to 15: scope
+
+Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
+design screens) agreed with the owner before work starts; the notes below are only the scope.
+
+### Milestone 12: local HTTPS
+- PenDevo creates its own root CA once (key kept in `<data>`, protected with DPAPI) and adds it
+  to the current user's Trusted Root store after the user agrees (Windows shows its own prompt).
+- A certificate per project domain (and its aliases), signed by that CA, made when needed.
+- The Web proxy listens on 443 as well and serves each project over HTTPS; HTTP stays.
+- Open: Firefox (its own store), Node's own CA list (`NODE_EXTRA_CA_CERTS`), removing the CA,
+  works with the custom domain suffix of milestone 10.
+
+### Milestone 13: PostgreSQL
+- A new engine next to MySQL, MariaDB and Redis: catalog entries (EDB zip builds, SHA-256),
+  `initdb` on first start, graceful stop with `pg_ctl stop -m fast`.
+- Databases, users, backups (`pg_dump`) and import (`psql`) like the SQL engines; the instance
+  config of milestone 11 (`postgresql.conf` with an override include).
+- Open: an admin role like `pendevo_admin`, the Adminer driver, connection strings for
+  templates (Laravel `DB_CONNECTION=pgsql`).
+
+### Milestone 14: share over cloudflared
+- `cloudflared` as a component (download on user action, HTTPS, SHA-256).
+- Share on a running project starts a quick tunnel (`trycloudflare.com`) to its proxy site and
+  shows the public URL with Copy and Stop; the tunnel stops with the project and with PenDevo.
+- Open: the Host header and absolute URLs (WordPress siteurl, Laravel APP_URL), named tunnels
+  with the user's own Cloudflare account, a warning that the project is public.
+
+### Milestone 15: PHP extensions in the UI
+- A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
+  the PHP tab, written into the generated `php.ini`.
+- Open: defaults for new projects in Settings, extensions that need extra DLLs, PECL builds
+  (like the Xdebug download) for extensions PHP does not ship.

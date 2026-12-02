@@ -4,7 +4,7 @@ A local dev environment for Windows: PHP, Apache, Nginx, MySQL, Redis, Mailpit, 
 each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
 
 - Spec: [docs/pendevo-mvp-spec.md](docs/pendevo-mvp-spec.md)
-- Progress: [docs/plan.md](docs/plan.md)
+- Progress: [docs/plan.md](docs/plan.md) (the MVP, closed) and [docs/roadmap.md](docs/roadmap.md) (after the MVP)
 - Design screens: [design/INDEX.md](design/INDEX.md)
 
 ## Install
