@@ -23,7 +23,8 @@ pub struct ProjectsState {
     /// Status tab, filters and sort; loaded from the settings on the first frame.
     pub view: ProjectsView,
     pub view_loaded: bool,
-    /// Rows the user opened (`true`) or closed (`false`); others follow [`opens_by_itself`].
+    /// Rows the user opened (`true`) or closed (`false`), and rows that opened by themselves
+    /// (see [`opens_by_itself`]), which then stay open until the user closes them.
     pub open_rows: HashMap<ProjectId, bool>,
     /// The Filter popup is open.
     pub filter_open: bool,
@@ -56,14 +57,19 @@ impl ProjectsState {
         core.send(Command::SaveSettings(Box::new(settings)));
     }
 
-    /// Returns whether a row is open.
+    /// Returns whether a row is open. A row that opens by itself, for example while its
+    /// project starts, is remembered as open, so it does not close again once the project runs.
     ///
     /// * `project` - the project.
-    pub fn is_open(&self, project: &ProjectView) -> bool {
-        match self.open_rows.get(&project.project.name) {
-            Some(open) => *open,
-            None => opens_by_itself(project),
+    pub fn is_open(&mut self, project: &ProjectView) -> bool {
+        if let Some(open) = self.open_rows.get(&project.project.name) {
+            return *open;
         }
+        if opens_by_itself(project) {
+            self.open_rows.insert(project.project.name.clone(), true);
+            return true;
+        }
+        false
     }
 }
 
