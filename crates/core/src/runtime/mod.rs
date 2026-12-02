@@ -5,6 +5,7 @@ pub mod env;
 pub mod external;
 pub mod mysql;
 pub mod oneshot;
+pub mod postgres;
 pub mod project;
 pub mod proxy;
 pub mod shared;

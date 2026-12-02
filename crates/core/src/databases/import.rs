@@ -243,6 +243,93 @@ pub fn copy_rewritten(
     writer.flush()
 }
 
+/// Skips the lines of a PostgreSQL dump that would create, change or switch databases
+/// (`CREATE DATABASE`, `ALTER DATABASE`, `\connect`), so a dump made with `pg_dump --create`
+/// still goes into the database the user picked. The data of `COPY … FROM stdin` blocks is
+/// passed on untouched.
+#[derive(Debug, Default)]
+pub struct PostgresFilter {
+    in_copy_data: bool,
+    skipped: u64,
+}
+
+impl PostgresFilter {
+    /// Creates a filter at the start of a dump.
+    pub fn new() -> PostgresFilter {
+        PostgresFilter::default()
+    }
+
+    /// Returns how many lines were skipped so far.
+    pub fn skipped(&self) -> u64 {
+        self.skipped
+    }
+
+    /// Returns the line to send to `psql`: the line itself, or a comment in its place.
+    ///
+    /// * `line` - one line of the dump, with its line break.
+    pub fn filter(&mut self, line: &[u8]) -> Vec<u8> {
+        if self.in_copy_data {
+            let trimmed = line.trim_ascii_end();
+            if trimmed == b"\\." {
+                self.in_copy_data = false;
+            }
+            return line.to_vec();
+        }
+        let text = String::from_utf8_lossy(line);
+        let trimmed = text.trim();
+        let lower = trimmed.to_lowercase();
+        if lower.starts_with("copy ") && lower.ends_with("from stdin;") {
+            self.in_copy_data = true;
+            return line.to_vec();
+        }
+        let switches = lower.starts_with("\\connect")
+            || lower == "\\c"
+            || lower.starts_with("\\c ")
+            || lower.starts_with("create database ")
+            || lower.starts_with("alter database ");
+        if !switches {
+            return line.to_vec();
+        }
+        self.skipped += 1;
+        format!("-- Skipped by PenDevo: {trimmed}\n").into_bytes()
+    }
+}
+
+/// Copies a PostgreSQL dump to `psql` line by line through the filter.
+///
+/// * `reader` - the dump.
+/// * `writer` - the client's input.
+/// * `filter` - the filter.
+/// * `cancel` - stops the copy when `true`.
+/// * `after_line` - called after each line, for progress.
+///
+/// Returns an error when reading or writing failed (a write fails once the client exited).
+pub fn copy_postgres(
+    reader: &mut dyn BufRead,
+    writer: &mut dyn Write,
+    filter: &mut PostgresFilter,
+    cancel: &AtomicBool,
+    after_line: &mut dyn FnMut(),
+) -> std::io::Result<()> {
+    let mut line = Vec::new();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "cancelled",
+            ));
+        }
+        line.clear();
+        let count = reader.read_until(b'\n', &mut line)?;
+        if count == 0 {
+            break;
+        }
+        writer.write_all(&filter.filter(&line))?;
+        after_line();
+    }
+    writer.flush()
+}
+
 /// Unpacks the one `.sql` file of a `.zip`.
 ///
 /// * `zip_path` - the archive.
@@ -428,6 +515,42 @@ mod tests {
             "SET NAMES utf8mb4;\n-- Skipped by PenDevo: USE shop;\nCREATE TABLE a (b TEXT) COLLATE utf8mb4_0900_ai_ci;\nINSERT INTO a VALUES ('x');"
         );
         assert_eq!(reported, ["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci"]);
+    }
+
+    #[test]
+    fn postgres_dumps_keep_their_data_and_lose_database_switches() {
+        let dump = "CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
+                    ALTER DATABASE shop OWNER TO dev;\n\
+                    \\connect shop\n\
+                    CREATE TABLE a (b text);\n\
+                    COPY public.a (b) FROM stdin;\n\
+                    \\connect inside data\n\
+                    \\.\n\
+                    SELECT 1;\n";
+        let mut reader = std::io::BufReader::new(dump.as_bytes());
+        let mut output = Vec::new();
+        let mut filter = PostgresFilter::new();
+        copy_postgres(
+            &mut reader,
+            &mut output,
+            &mut filter,
+            &AtomicBool::new(false),
+            &mut || {},
+        )
+        .unwrap();
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(
+            output,
+            "-- Skipped by PenDevo: CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
+             -- Skipped by PenDevo: ALTER DATABASE shop OWNER TO dev;\n\
+             -- Skipped by PenDevo: \\connect shop\n\
+             CREATE TABLE a (b text);\n\
+             COPY public.a (b) FROM stdin;\n\
+             \\connect inside data\n\
+             \\.\n\
+             SELECT 1;\n"
+        );
+        assert_eq!(filter.skipped(), 3);
     }
 
     #[test]
