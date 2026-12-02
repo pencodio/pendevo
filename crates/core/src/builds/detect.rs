@@ -111,6 +111,7 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Postgresql => &["bin\\postgres.exe"],
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
+        ComponentKind::Cloudflared => &["cloudflared.exe"],
         ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => &[],
     }
 }
@@ -208,6 +209,9 @@ fn version_command(
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Bun => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
         ComponentKind::Mailpit => Some((folder.join(main_file(kind)), arguments(&["version"]))),
+        ComponentKind::Cloudflared => {
+            Some((folder.join(main_file(kind)), arguments(&["--version"])))
+        }
         ComponentKind::Composer => {
             let php = php?;
             let phar = folder.join(main_file(kind));

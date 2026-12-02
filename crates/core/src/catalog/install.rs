@@ -556,6 +556,7 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::Redis => Some(("redis-server.exe", &["--version"])),
         ComponentKind::Postgresql => Some(("bin\\postgres.exe", &["--version"])),
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
+        ComponentKind::Cloudflared => Some(("cloudflared.exe", &["--version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
         ComponentKind::Bun => Some(("bun.exe", &["--version"])),
         ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => None,
@@ -582,7 +583,10 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
             "bin\\pg_dump.exe",
             "bin\\pg_isready.exe",
         ],
-        ComponentKind::Redis | ComponentKind::Mailpit | ComponentKind::Bun => &[],
+        ComponentKind::Redis
+        | ComponentKind::Mailpit
+        | ComponentKind::Bun
+        | ComponentKind::Cloudflared => &[],
         ComponentKind::Node => &["npm.cmd"],
         ComponentKind::Composer => &["composer.phar"],
         ComponentKind::CaBundle => &["cacert.pem"],

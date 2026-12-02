@@ -219,7 +219,8 @@ pub fn parse_redis(text: &str) -> Option<RunInfo> {
 }
 
 /// Reads a bare version: `node -v` ("v24.11.1"), `bun --version` ("1.3.2") or
-/// `mailpit version` ("mailpit v1.27.10 compiled with go1.24.5 on windows/amd64").
+/// `mailpit version` ("mailpit v1.27.10 compiled with go1.24.5 on windows/amd64") or
+/// `cloudflared --version` ("cloudflared version 2026.11.2 (built 2026-11-23-1310 UTC)").
 ///
 /// * `text` - stdout and stderr.
 pub fn parse_plain(text: &str) -> Option<RunInfo> {
@@ -288,7 +289,10 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         ComponentKind::Mariadb => parse_mariadb(text),
         ComponentKind::Redis => parse_redis(text),
         ComponentKind::Postgresql => parse_postgresql(text),
-        ComponentKind::Node | ComponentKind::Bun | ComponentKind::Mailpit => parse_plain(text),
+        ComponentKind::Node
+        | ComponentKind::Bun
+        | ComponentKind::Mailpit
+        | ComponentKind::Cloudflared => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
         ComponentKind::CaBundle | ComponentKind::Adminer => None,
     }
@@ -418,6 +422,12 @@ mod tests {
             (mailpit.version.as_str(), mailpit.arch),
             ("1.27.10", Some(Arch::X64))
         );
+        let cloudflared = parse(
+            ComponentKind::Cloudflared,
+            "cloudflared version 2026.11.2 (built 2026-11-23-1310 UTC)\r\n",
+        )
+        .unwrap();
+        assert_eq!(cloudflared.version, "2026.11.2");
         let composer = parse_composer("\u{1b}[32mComposer\u{1b}[39m version \u{1b}[33m2.8.4\u{1b}[39m 2024-12-11 11:57:47\nPHP version 8.4.15").unwrap();
         assert_eq!(composer.version, "2.8.4");
         assert_eq!(parse(ComponentKind::Nginx, ""), None);

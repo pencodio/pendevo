@@ -42,6 +42,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::Composer => "composer.phar",
         ComponentKind::CaBundle => "cacert.pem",
         ComponentKind::Adminer => "adminer.php",
+        ComponentKind::Cloudflared => "cloudflared.exe",
     }
 }
 

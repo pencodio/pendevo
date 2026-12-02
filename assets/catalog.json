@@ -526,6 +526,20 @@
       "end_of_life": false
     },
     {
+      "kind": "cloudflared",
+      "version": "2026.11.2",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
+      "size": 55470800,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "adminer",
       "version": "6.3.1",
       "build": "All drivers, all languages",

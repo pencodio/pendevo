@@ -47,11 +47,12 @@ pub enum ComponentKind {
     Composer,
     CaBundle,
     Adminer,
+    Cloudflared,
 }
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 13] = [
+    pub const ALL: [ComponentKind; 14] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
@@ -65,6 +66,7 @@ impl ComponentKind {
         ComponentKind::Composer,
         ComponentKind::CaBundle,
         ComponentKind::Adminer,
+        ComponentKind::Cloudflared,
     ];
 
     /// Returns the folder name under `<data>\bin`.
@@ -83,6 +85,7 @@ impl ComponentKind {
             ComponentKind::Composer => "composer",
             ComponentKind::CaBundle => "cacert",
             ComponentKind::Adminer => "adminer",
+            ComponentKind::Cloudflared => "cloudflared",
         }
     }
 
@@ -102,6 +105,7 @@ impl ComponentKind {
             ComponentKind::Composer => "Composer",
             ComponentKind::CaBundle => "CA bundle",
             ComponentKind::Adminer => "Adminer",
+            ComponentKind::Cloudflared => "cloudflared",
         }
     }
 }

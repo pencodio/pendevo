@@ -64,6 +64,7 @@ pub fn refresh(downloader: &Downloader, now_unix: u64) -> RefreshReport {
         (ComponentKind::Mailpit, "axllent/mailpit"),
         (ComponentKind::Bun, "oven-sh/bun"),
         (ComponentKind::Adminer, "vrana/adminer"),
+        (ComponentKind::Cloudflared, "cloudflare/cloudflared"),
     ];
     for (kind, repository) in github_sources {
         let url = format!("https://api.github.com/repos/{repository}/releases?per_page=10");
@@ -390,6 +391,16 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
                 "bun-windows-x64.zip".to_owned(),
                 "windows x64",
             ),
+            ComponentKind::Cloudflared => {
+                // A single exe, saved under a name without the platform.
+                archive = ArchiveKind::File;
+                file_name = Some("cloudflared.exe".to_owned());
+                (
+                    item.tag_name.clone(),
+                    "cloudflared-windows-amd64.exe".to_owned(),
+                    "windows amd64",
+                )
+            }
             ComponentKind::Php
             | ComponentKind::Apache
             | ComponentKind::Nginx
@@ -621,6 +632,14 @@ mod tests {
             parse_github_releases(bun, ComponentKind::Bun).unwrap()[0].version,
             "1.4.5"
         );
+        let cloudflared = r#"[{"tag_name": "2026.11.2", "assets": [
+            {"name": "cloudflared-windows-386.exe", "browser_download_url": "https://github.com/c386.exe", "digest": "sha256:272154d4b8a83a2a9bd55502ab27e721838c42772396751eb5a5fc4739c9f23a"},
+            {"name": "cloudflared-windows-amd64.exe", "browser_download_url": "https://github.com/c.exe", "size": 55470800, "digest": "sha256:555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113"}]}]"#;
+        let found = parse_github_releases(cloudflared, ComponentKind::Cloudflared).unwrap();
+        assert_eq!(found[0].version, "2026.11.2");
+        assert_eq!(found[0].urls, vec!["https://github.com/c.exe".to_owned()]);
+        assert_eq!(found[0].archive, ArchiveKind::File);
+        assert_eq!(found[0].file_name.as_deref(), Some("cloudflared.exe"));
     }
 
     #[test]

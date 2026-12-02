@@ -367,7 +367,7 @@ Technical choices (Claude, to confirm while building):
 
 | # | Step | Status |
 |---|---|---|
-| 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | |
+| 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | ✅ Done: 2026.11.2 built in, the exe saved as `cloudflared.exe`; `real_share.rs` installs it and runs `--version` |
 | 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | |
 | 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | |
 | 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | |

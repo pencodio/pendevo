@@ -101,7 +101,8 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Composer
-        | ComponentKind::Adminer => TOOL.as_ref()?,
+        | ComponentKind::Adminer
+        | ComponentKind::Cloudflared => TOOL.as_ref()?,
         ComponentKind::CaBundle => CA_BUNDLE.as_ref()?,
     };
     let Some(captures) = regex.captures(name) else {
@@ -172,6 +173,7 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Mailpit => word == "mailpit",
         ComponentKind::Composer => word == "composer",
         ComponentKind::Adminer => word == "adminer",
+        ComponentKind::Cloudflared => word == "cloudflared",
         ComponentKind::CaBundle => false,
     };
     if !belongs {

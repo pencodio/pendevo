@@ -36,7 +36,7 @@ const HEAD_HEIGHT: f32 = 30.0;
 const LIST_MAX_HEIGHT: f32 = 230.0;
 
 /// The components offered, in the order of the tabs.
-const KINDS: [ComponentKind; 12] = [
+const KINDS: [ComponentKind; 13] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -49,6 +49,7 @@ const KINDS: [ComponentKind; 12] = [
     ComponentKind::Mailpit,
     ComponentKind::Composer,
     ComponentKind::Adminer,
+    ComponentKind::Cloudflared,
 ];
 
 /// The form.
@@ -94,7 +95,8 @@ fn source(kind: ComponentKind) -> &'static str {
         ComponentKind::Redis
         | ComponentKind::Bun
         | ComponentKind::Mailpit
-        | ComponentKind::Adminer => "GitHub releases",
+        | ComponentKind::Adminer
+        | ComponentKind::Cloudflared => "GitHub releases",
         ComponentKind::CaBundle => "curl.se",
     }
 }

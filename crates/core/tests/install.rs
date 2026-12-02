@@ -521,6 +521,7 @@ fn the_official_version_lists_can_be_read() {
         ComponentKind::Mailpit,
         ComponentKind::Bun,
         ComponentKind::Composer,
+        ComponentKind::Cloudflared,
     ] {
         assert!(
             report.releases.iter().any(|release| release.kind == kind),

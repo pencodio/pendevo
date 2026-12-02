@@ -28,7 +28,7 @@ use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 12] = [
+const TABS: [ComponentKind; 13] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -41,6 +41,7 @@ const TABS: [ComponentKind; 12] = [
     ComponentKind::Mailpit,
     ComponentKind::Composer,
     ComponentKind::Adminer,
+    ComponentKind::Cloudflared,
 ];
 
 /// Width of the tab list on the left.
