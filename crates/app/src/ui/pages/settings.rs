@@ -12,7 +12,7 @@ use pendevo_core::catalog::{ComponentKind, compare_versions};
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
-use pendevo_core::settings::{Settings, TerminalChoice, WebServerKind};
+use pendevo_core::settings::{CloseAction, Settings, TerminalChoice, WebServerKind};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
@@ -26,6 +26,13 @@ const MAX_WIDTH: f32 = 1000.0;
 
 /// Space between fields in a card row.
 const FIELD_GAP: f32 = 12.0;
+
+/// The choices of When the window is closed, in the order of [`CloseAction`].
+const CLOSE_ACTIONS: [(CloseAction, &str); 3] = [
+    (CloseAction::Ask, "Ask each time"),
+    (CloseAction::KeepInTray, "Keep running in the tray"),
+    (CloseAction::Quit, "Stop everything and quit"),
+];
 
 /// The choices of Terminal, in the order of [`TerminalChoice`].
 const TERMINALS: [(TerminalChoice, &str); 4] = [
@@ -491,6 +498,40 @@ fn general(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
     ui.add_space(12.0);
     settings.restart_running_projects = restart;
+    let mut close_action = CLOSE_ACTIONS
+        .iter()
+        .position(|(choice, _)| *choice == settings.close_action)
+        .unwrap_or(0);
+    field_row(
+        ui,
+        1,
+        vec![(
+            "When the window is closed",
+            Box::new(|ui: &mut Ui, width: f32| {
+                let choices: Vec<String> = CLOSE_ACTIONS
+                    .iter()
+                    .map(|(_, name)| (*name).to_owned())
+                    .collect();
+                form::select(
+                    ui,
+                    "When the window is closed",
+                    &mut close_action,
+                    &choices,
+                    width,
+                );
+                ui.add_space(6.0);
+                pen::wrapped(
+                    ui,
+                    "In the tray, projects and services keep running; click the tray icon to open \
+                     PenDevo, or right-click it to quit.",
+                    theme.body(12.0),
+                    theme.muted,
+                );
+            }),
+        )],
+    );
+    settings.close_action = CLOSE_ACTIONS[close_action].0;
+    ui.add_space(12.0);
     let mut terminal = TERMINALS
         .iter()
         .position(|(choice, _)| *choice == settings.terminal)

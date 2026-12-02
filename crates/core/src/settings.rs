@@ -56,6 +56,8 @@ pub struct Settings {
     pub mailpit_start_on_open: bool,
     /// Status tab, filters and sort of the Projects screen, restored on the next launch.
     pub projects_view: ProjectsView,
+    /// What closing the window does (Settings › General).
+    pub close_action: CloseAction,
 }
 
 impl Default for Settings {
@@ -74,8 +76,22 @@ impl Default for Settings {
             editor: String::new(),
             mailpit_start_on_open: true,
             projects_view: ProjectsView::default(),
+            close_action: CloseAction::default(),
         }
     }
+}
+
+/// What closing PenDevo's window does (Settings › General › When the window is closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseAction {
+    /// Ask in Quit PenDevo? when projects or services still run.
+    #[default]
+    Ask,
+    /// Hide the window; PenDevo and everything it runs stay up, reachable from the tray icon.
+    KeepInTray,
+    /// Stop everything and quit without asking.
+    Quit,
 }
 
 /// The status tab of the Projects screen.
