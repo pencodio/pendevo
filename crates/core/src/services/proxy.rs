@@ -97,6 +97,12 @@ impl ProxyFolders {
     pub fn site_file(&self, project: &str) -> PathBuf {
         self.sites().join(format!("{project}.conf"))
     }
+
+    /// The route file of a shared project's public hostnames. Project names hold no dot, so
+    /// it never clashes with [`ProxyFolders::site_file`].
+    pub fn share_file(&self, project: &str) -> PathBuf {
+        self.sites().join(format!("{project}.share.conf"))
+    }
 }
 
 /// Generates the proxy's main `nginx.conf`.
@@ -182,6 +188,9 @@ pub fn site_conf(
         values.insert("host", "$pendevo_host".to_owned());
     }
     values.insert("host_rewrite", host_rewrite);
+    values.insert("origin", String::new());
+    values.insert("forwarded_proto", "$scheme".to_owned());
+    values.insert("forwarded_port", "$server_port".to_owned());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -308,6 +317,112 @@ pub fn extra_route_conf(
     values.insert("dev_resources", String::new());
     values.insert("host", "$http_host".to_owned());
     values.insert("host_rewrite", String::new());
+    values.insert("origin", String::new());
+    values.insert("forwarded_proto", "$scheme".to_owned());
+    values.insert("forwarded_port", "$server_port".to_owned());
+    render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// The public addresses of a shared project: the tunnel brings visitors to the proxy's HTTP
+/// port with one of these names as `Host`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareRoute {
+    /// The project's name.
+    pub project: String,
+    /// The public hostnames, such as `calm-river-1234.trycloudflare.com` or `shop.example.com`.
+    pub hosts: Vec<String>,
+}
+
+/// Returns whether a public hostname is safe to write into the proxy config: lowercase
+/// letters, digits, dots and hyphens, with at least one dot.
+///
+/// * `host` - the hostname.
+pub fn is_valid_public_host(host: &str) -> bool {
+    if host.is_empty() || host.len() > 253 || !host.contains('.') {
+        return false;
+    }
+    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
+        return false;
+    }
+    for character in host.chars() {
+        let allowed = character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || character == '.'
+            || character == '-';
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+/// Generates the route of a shared project: its public hostnames to its backend port.
+///
+/// Visitors come over HTTPS to Cloudflare, so the route sends `X-Forwarded-Proto: https` and
+/// port 443; PHP then sees `HTTPS=on` and builds links on the public address. Node projects
+/// get the `.localhost` name of the project as `Host` (and as `Origin` for requests from the
+/// public page), because Vite, Next.js and Nuxt dev servers answer only names they know;
+/// `X-Forwarded-Host` keeps the public name.
+///
+/// * `folders` - the proxy folders.
+/// * `project` - the shared project.
+/// * `hosts` - its public hostnames, checked with [`is_valid_public_host`].
+/// * `listen` - the ports; only the HTTP port is used.
+///
+/// Returns the file content.
+pub fn share_route_conf(
+    folders: &ProxyFolders,
+    project: &Project,
+    hosts: &[String],
+    listen: &Listen,
+) -> Result<String, ConfigError> {
+    for host in hosts {
+        if !is_valid_public_host(host) {
+            return Err(ConfigError::InvalidOption(format!(
+                "{host:?} is not a valid public hostname."
+            )));
+        }
+    }
+    let port = listen.http;
+    let mut values: BTreeMap<&str, String> = BTreeMap::new();
+    values.insert("project", format!("{} (shared)", project.name));
+    values.insert("port", port.to_string());
+    values.insert("ipv6_listen", ipv6_listen(port, listen.ipv6, ""));
+    values.insert("https", String::new());
+    values.insert("server_names", hosts.join(" "));
+    values.insert("backend_port", project.backend_port().to_string());
+    values.insert("read_timeout", project.proxy_read_timeout_secs.to_string());
+    values.insert("html_dir", slashed(&folders.html()));
+    values.insert("dev_resources", String::new());
+    values.insert("forwarded_proto", "https".to_owned());
+    values.insert("forwarded_port", "443".to_owned());
+    match project.runtime {
+        Runtime::Js(_) => {
+            let local = crate::domains::localhost_twin(&project.domain)
+                .unwrap_or_else(|| project.domain.clone());
+            let mut pattern: Vec<String> = Vec::new();
+            for host in hosts {
+                pattern.push(host.replace('.', "\\."));
+            }
+            values.insert("host", local.clone());
+            values.insert(
+                "host_rewrite",
+                format!(
+                    "        # Dev servers answer only the project's own .localhost name.\n        set $pendevo_origin $http_origin;\n        if ($http_origin ~* \"^https://({})$\") {{\n            set $pendevo_origin \"http://{local}\";\n        }}\n",
+                    pattern.join("|")
+                ),
+            );
+            values.insert(
+                "origin",
+                "        proxy_set_header Origin $pendevo_origin;\n".to_owned(),
+            );
+        }
+        Runtime::Php(_) => {
+            values.insert("host", "$http_host".to_owned());
+            values.insert("host_rewrite", String::new());
+            values.insert("origin", String::new());
+        }
+    }
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -375,6 +490,7 @@ const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta chars
 /// * `listen` - the ports.
 /// * `projects` - every project.
 /// * `extra` - PenDevo's own routes (Adminer while it runs).
+/// * `shares` - the public hostnames of shared projects.
 ///
 /// Returns nothing on success.
 pub fn write_proxy_files(
@@ -383,6 +499,7 @@ pub fn write_proxy_files(
     listen: &Listen,
     projects: &[Project],
     extra: &[ExtraRoute],
+    shares: &[ShareRoute],
 ) -> Result<(), ConfigError> {
     for folder in [
         folders.sites(),
@@ -411,6 +528,26 @@ pub fn write_proxy_files(
     for route in extra {
         let file = folders.site_file(&route.name);
         write_file(&file, &extra_route_conf(folders, route, listen)?)?;
+        wanted.push(file);
+    }
+    for share in shares {
+        if share.hosts.is_empty() {
+            continue;
+        }
+        let mut shared_project = None;
+        for project in projects {
+            if project.name.as_str() == share.project {
+                shared_project = Some(project);
+            }
+        }
+        let Some(project) = shared_project else {
+            continue;
+        };
+        let file = folders.share_file(&share.project);
+        write_file(
+            &file,
+            &share_route_conf(folders, project, &share.hosts, listen)?,
+        )?;
         wanted.push(file);
     }
     if let Ok(entries) = std::fs::read_dir(folders.sites()) {
@@ -529,6 +666,66 @@ mod tests {
     }
 
     #[test]
+    fn share_route_snapshots() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let php = php_project("joomla-demo", 8081, 9104);
+        let hosts = vec!["calm-river-1234.trycloudflare.com".to_owned()];
+        insta::assert_snapshot!(
+            "proxy_share_php",
+            share_route_conf(&folders, &php, &hosts, &Listen::http(Port(80), true)).unwrap()
+        );
+
+        let mut node = php_project("shop-next", 1, 2);
+        node.domain = "shop-next.test".to_owned();
+        node.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        let hosts = vec![
+            "calm-river-1234.trycloudflare.com".to_owned(),
+            "shop-next.example.com".to_owned(),
+        ];
+        insta::assert_snapshot!(
+            "proxy_share_node",
+            share_route_conf(&folders, &node, &hosts, &Listen::http(Port(80), false)).unwrap()
+        );
+        assert_eq!(
+            folders.share_file("shop-next"),
+            paths
+                .data()
+                .join("proxy")
+                .join("sites")
+                .join("shop-next.share.conf")
+        );
+    }
+
+    #[test]
+    fn public_hostnames_are_checked_before_they_are_written() {
+        assert!(is_valid_public_host("calm-river-1234.trycloudflare.com"));
+        assert!(is_valid_public_host("shop.example.com"));
+        for bad in [
+            "",
+            "localhost",
+            "Shop.example.com",
+            "shop.example.com;",
+            "shop example.com",
+            ".example.com",
+            "shop..example.com",
+            "shop.example.com.",
+            "shop.example.com\n",
+        ] {
+            assert!(!is_valid_public_host(bad), "{bad:?}");
+        }
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let php = php_project("shop", 8080, 9100);
+        let bad = vec!["evil.com; include x".to_owned()];
+        assert!(share_route_conf(&folders, &php, &bad, &Listen::http(Port(80), false)).is_err());
+    }
+
+    #[test]
     fn a_nuxt_route_on_another_suffix_sends_the_localhost_host_to_every_page() {
         let paths = fixture_paths();
         let folders = ProxyFolders::of(&paths);
@@ -618,8 +815,17 @@ mod tests {
             &Listen::http(Port(80), true),
             &projects,
             std::slice::from_ref(&adminer),
+            &[ShareRoute {
+                project: "shop".to_owned(),
+                hosts: vec!["calm-river-1234.trycloudflare.com".to_owned()],
+            }],
         )
         .unwrap();
+        let shared = std::fs::read_to_string(folders.share_file("shop")).unwrap();
+        assert!(
+            shared.contains("server_name calm-river-1234.trycloudflare.com;"),
+            "{shared}"
+        );
         let route = std::fs::read_to_string(folders.site_file("adminer")).unwrap();
         assert!(route.contains("server_name adminer.localhost;"), "{route}");
         let on_test = ExtraRoute {
@@ -642,9 +848,11 @@ mod tests {
             &Listen::http(Port(80), true),
             &projects,
             &[],
+            &[],
         )
         .unwrap();
         assert!(!folders.site_file("adminer").exists());
+        assert!(!folders.share_file("shop").exists(), "the share route goes");
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());
         assert!(!folders.site_file("deleted-project").exists());

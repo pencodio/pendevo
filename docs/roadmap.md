@@ -369,7 +369,7 @@ Technical choices (Claude, to confirm while building):
 | # | Step | Status |
 |---|---|---|
 | 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | ✅ Done: 2026.11.2 built in, the exe saved as `cloudflared.exe`; `real_share.rs` installs it and runs `--version` |
-| 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | |
+| 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | ✅ Done: `<project>.share.conf` per shared project; hostnames checked before they are written; `real_config.rs` runs `nginx -t` on PHP and Node share routes |
 | 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | |
 | 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | |
 | 14.5 | UI and design: Share in the ··· menu and the project header, Share dialog (1.8, 1.8b), the shared state in the row and header, Settings › Sharing (4.1); `design/INDEX.md`; previews compared with the renders | |

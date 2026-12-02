@@ -28,7 +28,7 @@ use pendevo_core::project::{
 };
 use pendevo_core::runtime::project::nginx_arguments;
 use pendevo_core::services::mysql::write_my_ini;
-use pendevo_core::services::proxy::{Listen, ProxyFolders, write_proxy_files};
+use pendevo_core::services::proxy::{Listen, ProxyFolders, ShareRoute, write_proxy_files};
 use pendevo_core::services::{Installed, ProjectFolders, write_php_project};
 use pendevo_core::settings::{Settings, WebServerKind};
 
@@ -254,17 +254,38 @@ fn the_servers_accept_the_generated_config() {
     assert_eq!(code, 0, "{output}");
     assert!(output.contains("test is successful"), "{output}");
 
-    // The Web proxy: nginx -t with both projects routed.
+    // The Web proxy: nginx -t with both projects and a Node project routed, and each of them
+    // shared on public hostnames.
     let proxy = ProxyFolders::of(&paths);
-    let projects = vec![apache_project, nginx_project];
+    let mut node_project = nginx_project.clone();
+    node_project.name = pendevo_core::project::ProjectId::new("shop-node").unwrap();
+    node_project.domain = "shop-node.test".to_owned();
+    node_project.runtime = pendevo_core::project::Runtime::Js(pendevo_core::project::JsRuntime {
+        engine: pendevo_core::project::JsEngine::Node,
+        version: "24.11.1".to_owned(),
+        app_port: Port(13000),
+    });
+    let projects = vec![apache_project, nginx_project, node_project];
+    let mut shares = Vec::new();
+    for (index, project) in projects.iter().enumerate() {
+        shares.push(ShareRoute {
+            project: project.name.as_str().to_owned(),
+            hosts: vec![
+                format!("calm-river-{index}.trycloudflare.com"),
+                format!("{}.example.com", project.name.as_str()),
+            ],
+        });
+    }
     write_proxy_files(
         &proxy,
         &installed.web_server_dir,
         &Listen::http(Port(18000), true),
         &projects,
         &[],
+        &shares,
     )
     .unwrap();
+    assert!(proxy.share_file("shop-node").is_file());
     let arguments = nginx_arguments(
         &proxy.run,
         &proxy.main_conf(),
@@ -291,7 +312,15 @@ fn the_servers_accept_the_generated_config() {
         https: Some(Port(18443)),
         ipv6: true,
     };
-    write_proxy_files(&proxy, &installed.web_server_dir, &listen, &projects, &[]).unwrap();
+    write_proxy_files(
+        &proxy,
+        &installed.web_server_dir,
+        &listen,
+        &projects,
+        &[],
+        &shares,
+    )
+    .unwrap();
     let route = std::fs::read_to_string(proxy.site_file(projects[0].name.as_str())).unwrap();
     assert!(route.contains("listen 127.0.0.1:18443 ssl;"), "{route}");
     let (code, output) = run(&nginx_exe, &arguments, &proxy.run);

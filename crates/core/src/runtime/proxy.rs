@@ -21,7 +21,7 @@ use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot};
 use crate::runtime::project::{arguments, nginx_arguments};
-use crate::services::proxy::{ExtraRoute, Listen, ProxyFolders, write_proxy_files};
+use crate::services::proxy::{ExtraRoute, Listen, ProxyFolders, ShareRoute, write_proxy_files};
 use crate::sync::lock;
 
 /// How long the queue waits for more changes before applying them.
@@ -63,6 +63,8 @@ struct Shared {
     service: Arc<Service>,
     /// PenDevo's own routes (Adminer), written with every change.
     extra: Mutex<Vec<ExtraRoute>>,
+    /// The public hostnames of shared projects, written with every change.
+    shares: Mutex<Vec<ShareRoute>>,
     /// Whether the proxy also listens on [::1]; decided at each start.
     ipv6: Mutex<bool>,
     /// The HTTPS port while local HTTPS is on.
@@ -125,6 +127,7 @@ impl ProxyServer {
             port,
             service: Service::new(spec, clock),
             extra: Mutex::new(Vec::new()),
+            shares: Mutex::new(Vec::new()),
             ipv6: Mutex::new(false),
             https: Mutex::new(None),
             ipv6_warning: Mutex::new(None),
@@ -227,6 +230,14 @@ impl ProxyServer {
         *lock(&self.shared.extra) = routes;
     }
 
+    /// Sets the public hostnames of shared projects. They are written with the next start or
+    /// [`ProxyServer::update`].
+    ///
+    /// * `routes` - one entry per shared project.
+    pub fn set_share_routes(&self, routes: Vec<ShareRoute>) {
+        *lock(&self.shared.shares) = routes;
+    }
+
     /// Queues a change of the routes: a project was created, renamed, deleted, or its
     /// domain, aliases or backend port changed.
     ///
@@ -276,13 +287,21 @@ impl Shared {
     fn apply(&self, projects: &[Project], reload: bool) -> Result<(), String> {
         let backup = read_config_files(&self.folders);
         let extra = lock(&self.extra).clone();
+        let shares = lock(&self.shares).clone();
         let ipv6 = *lock(&self.ipv6);
         let listen = Listen {
             http: self.port,
             https: *lock(&self.https),
             ipv6,
         };
-        let written = write_proxy_files(&self.folders, &self.nginx_dir, &listen, projects, &extra);
+        let written = write_proxy_files(
+            &self.folders,
+            &self.nginx_dir,
+            &listen,
+            projects,
+            &extra,
+            &shares,
+        );
         if let Err(error) = written {
             restore_config_files(&self.folders, &backup);
             return Err(error.to_string());
