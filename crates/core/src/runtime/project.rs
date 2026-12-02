@@ -316,6 +316,7 @@ impl ProjectRunner {
         if let Some(node) = &php.node {
             self.add_node(node)?;
         }
+        self.add_local_ca();
         let variables = self.project.environment.clone();
         self.environment.extend(&variables);
         Ok(())
@@ -349,6 +350,7 @@ impl ProjectRunner {
                 allowed_hosts.as_str(),
             );
         }
+        self.add_local_ca();
         // The project's own variables come last, so they can change any of the above.
         let variables = self.project.environment.clone();
         self.environment.extend(&variables);
@@ -410,6 +412,15 @@ impl ProjectRunner {
             Runtime::Js(js) => runner.js_environment(js)?,
         }
         Ok(runner.environment)
+    }
+
+    /// Sets `NODE_EXTRA_CA_CERTS` to the PenDevo CA while local HTTPS is set up, so Node and
+    /// Bun can fetch from another project over HTTPS.
+    fn add_local_ca(&mut self) {
+        if let Some(file) = crate::certs::node_extra_ca(&self.paths) {
+            self.environment
+                .set("NODE_EXTRA_CA_CERTS", file.as_os_str().to_owned());
+        }
     }
 
     /// Puts a Node.js version first on `PATH` with its own global folder, and sets

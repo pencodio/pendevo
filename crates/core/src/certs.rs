@@ -491,6 +491,54 @@ pub fn remove_project_cert(paths: &Paths, project: &str) -> Result<(), CertError
     remove_file(&files.info)
 }
 
+/// Returns `<data>\certs\cacert-with-pendevo.pem`: the CA bundle with the PenDevo CA added.
+///
+/// * `paths` - the PenDevo folders.
+pub fn trust_bundle_path(paths: &Paths) -> PathBuf {
+    paths.certs().join("cacert-with-pendevo.pem")
+}
+
+/// Returns the CA file PHP should use (`curl.cainfo`, `openssl.cafile`). While local HTTPS is
+/// set up (`ca.pem` exists) that is the bundle with the PenDevo CA added, so PHP can call
+/// another project over HTTPS; the file is rewritten when its content would change. Otherwise
+/// it is the bundle itself.
+///
+/// * `paths` - the PenDevo folders.
+/// * `bundle` - the installed `cacert.pem`, if any.
+///
+/// Returns the file, or `None` when there is neither a bundle nor a CA.
+pub fn php_trust_file(paths: &Paths, bundle: Option<&Path>) -> Option<PathBuf> {
+    let Ok(authority) = std::fs::read_to_string(authority_cert_path(paths)) else {
+        return bundle.map(Path::to_path_buf);
+    };
+    let mut text = match bundle {
+        Some(file) => std::fs::read_to_string(file).unwrap_or_default(),
+        None => String::new(),
+    };
+    if !text.is_empty() && !text.ends_with('\n') {
+        text.push('\n');
+    }
+    text.push_str("\nPenDevo Local CA (local HTTPS)\n==============================\n");
+    text.push_str(&authority);
+    let combined = trust_bundle_path(paths);
+    let current = std::fs::read_to_string(&combined).unwrap_or_default();
+    if current != text
+        && let Err(error) = write_file(&combined, &text)
+    {
+        tracing::warn!("could not write the PHP CA file with the PenDevo CA: {error}");
+        return bundle.map(Path::to_path_buf);
+    }
+    Some(combined)
+}
+
+/// Returns the CA file for `NODE_EXTRA_CA_CERTS` (Node and Bun) while local HTTPS is set up.
+///
+/// * `paths` - the PenDevo folders.
+pub fn node_extra_ca(paths: &Paths) -> Option<PathBuf> {
+    let file = authority_cert_path(paths);
+    if file.is_file() { Some(file) } else { None }
+}
+
 /// Returns a random serial number: 16 bytes, the first bit clear so it stays positive.
 fn random_serial() -> Result<SerialNumber, CertError> {
     let mut bytes = [0u8; 16];
@@ -751,5 +799,26 @@ mod tests {
         remove_project_cert(&paths, "shop").unwrap();
         assert!(!files.cert.exists() && !files.key.exists() && !files.info.exists());
         remove_project_cert(&paths, "shop").unwrap();
+    }
+
+    #[test]
+    fn php_and_node_trust_the_ca_only_while_it_exists() {
+        let paths = temp_paths("trust");
+        let bundle = paths.root().join("cacert.pem");
+        std::fs::create_dir_all(paths.root()).unwrap();
+        std::fs::write(&bundle, "PUBLIC ROOTS").unwrap();
+        assert_eq!(php_trust_file(&paths, Some(&bundle)), Some(bundle.clone()));
+        assert_eq!(php_trust_file(&paths, None), None);
+        assert_eq!(node_extra_ca(&paths), None);
+
+        std::fs::create_dir_all(paths.certs()).unwrap();
+        std::fs::write(authority_cert_path(&paths), "PENDEVO CA").unwrap();
+        let combined = php_trust_file(&paths, Some(&bundle)).unwrap();
+        assert_eq!(combined, trust_bundle_path(&paths));
+        let text = std::fs::read_to_string(&combined).unwrap();
+        assert!(text.starts_with("PUBLIC ROOTS\n"), "{text}");
+        assert!(text.ends_with("PENDEVO CA"), "{text}");
+        assert_eq!(php_trust_file(&paths, None).unwrap(), combined);
+        assert_eq!(node_extra_ca(&paths), Some(authority_cert_path(&paths)));
     }
 }

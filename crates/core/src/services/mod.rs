@@ -301,8 +301,10 @@ impl Installed {
             WebServerKind::Nginx => ComponentKind::Nginx,
         };
         let web_server_dir = component_dir(&bin, web_server_kind, &php.web_server.version);
-        let ca_bundle = newest_build(&bin, ComponentKind::CaBundle)
+        let bundle = newest_build(&bin, ComponentKind::CaBundle)
             .map(|build| build.folder.join("cacert.pem"));
+        // With local HTTPS set up, PHP also trusts the PenDevo CA.
+        let ca_bundle = crate::certs::php_trust_file(paths, bundle.as_deref());
         Ok(Installed {
             php_extensions: names_in(&php_dir.join("ext"), "php_", ".dll"),
             php_version: version_of_pin(&bin, ComponentKind::Php, &php.php),
