@@ -172,6 +172,9 @@ fn read_from(log: &Path, from: u64) -> String {
 ///
 /// * `text` - the log text since the start.
 fn failure_reason(text: &str) -> String {
+    if text.contains("status 429") {
+        return "Cloudflare is limiting new quick tunnels from this network (429 Too Many Requests). Wait a few minutes and share again.".to_owned();
+    }
     let mut last_error = None;
     for line in text.lines() {
         if line.contains(" ERR ") || line.contains("error=") || line.contains("failed") {
@@ -210,12 +213,13 @@ mod tests {
 
     #[test]
     fn the_failure_reason_is_the_last_error() {
-        let log =
-            "INF Starting\nERR failed to request quick Tunnel: 429 Too Many Requests\nINF bye";
+        let log = "INF Starting\nERR failed to unmarshal quick Tunnel: invalid character\nINF bye";
         assert_eq!(
             failure_reason(log),
-            "cloudflared said: ERR failed to request quick Tunnel: 429 Too Many Requests"
+            "cloudflared said: ERR failed to unmarshal quick Tunnel: invalid character"
         );
+        let limited = "ERR Error unmarshaling QuickTunnel response: quick tunnel provisioning failed with status 429: [10000] Tunnelstore request failed";
+        assert!(failure_reason(limited).starts_with("Cloudflare is limiting new quick tunnels"));
         assert_eq!(failure_reason("INF fine"), "See the share log for details.");
     }
 

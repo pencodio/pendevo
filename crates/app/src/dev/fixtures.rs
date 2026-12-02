@@ -1643,6 +1643,7 @@ fn view(project: Project, status: ProjectStatus) -> ProjectView {
         folder_info: Default::default(),
         newer_installed: Vec::new(),
         has_htaccess: false,
+        share: None,
     }
 }
 

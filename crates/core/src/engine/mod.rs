@@ -18,6 +18,7 @@ mod project_edits;
 mod projects;
 mod reattach;
 mod records;
+mod share;
 mod shared;
 mod support;
 mod terminals;
@@ -190,6 +191,11 @@ enum Event {
         finished: String,
     },
     ClosingDone,
+    /// A tunnel printed its public address, or failed to.
+    ShareAddress {
+        project: ProjectId,
+        result: Result<String, String>,
+    },
 }
 
 /// Starts the engine on its own thread and returns the UI's handle.
@@ -383,6 +389,8 @@ struct Core {
     dns_rule: crate::nrpt::RuleState,
     /// Set up or Remove is waiting for its elevated command.
     dns_rule_busy: bool,
+    /// Projects shared on the internet.
+    shares: Vec<share::ShareEntry>,
     /// The PenDevo CA while local HTTPS is set up.
     https_authority: Option<Arc<crate::certs::Authority>>,
     /// Whether Windows trusts it, as last read.
@@ -492,6 +500,7 @@ impl Core {
             dns_address: crate::dns::LISTEN,
             dns_rule: crate::nrpt::RuleState::Unknown,
             dns_rule_busy: false,
+            shares: Vec::new(),
             https_authority,
             https_state,
             https_busy: false,
@@ -549,6 +558,7 @@ impl Core {
             }
             self.forget_old_tasks();
             self.count_mail();
+            self.check_shares();
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
                 self.last_terminal_scan = Instant::now();
@@ -572,6 +582,8 @@ impl Core {
             return;
         }
         match command {
+            Command::StartShare { project, request } => self.start_share(&project, request),
+            Command::StopShare(project) => self.stop_share(&project),
             Command::StartProject(name) => self.start_project(&name),
             Command::StopProject(name) => self.stop_project(&name, false),
             Command::RestartProject(name) => self.restart_project(&name),
@@ -772,6 +784,7 @@ impl Core {
                 open_terminal,
             } => self.on_project_created(id, result, open_terminal),
             Event::MailpitDone { result } => self.on_mailpit_done(result),
+            Event::ShareAddress { project, result } => self.on_share_address(&project, result),
             Event::AdminerDone { result } => self.on_adminer_done(result),
             Event::OpenUrl { url } => self.open(crate::api::OpenTarget::Url(url)),
             Event::TaskProgress {

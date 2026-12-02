@@ -320,6 +320,7 @@ impl Core {
             return;
         };
         server.set_extra_routes(routes);
+        server.set_share_routes(self.share_routes());
         let mut projects = Vec::new();
         for entry in &self.projects {
             projects.push(entry.project.clone());

@@ -230,6 +230,37 @@ pub struct ProjectView {
     pub newer_installed: Vec<(ComponentKind, String)>,
     /// The project has a `.htaccess` file (warning when switching to Nginx).
     pub has_htaccess: bool,
+    /// The project is shared on the internet through a Cloudflare tunnel.
+    pub share: Option<ShareView>,
+}
+
+/// What the user asks for when sharing a project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShareRequest {
+    /// A quick tunnel: a random `https://<words>.trycloudflare.com` address, no account.
+    Quick,
+    /// A named tunnel on the user's Cloudflare account, at this hostname.
+    Named { hostname: String },
+}
+
+/// Where a shared project stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareState {
+    /// The tunnel is starting and has no public address yet.
+    Starting,
+    /// Visitors can open the public address.
+    Live,
+}
+
+/// A project shared on the internet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShareView {
+    pub request: ShareRequest,
+    pub state: ShareState,
+    /// The public address, such as `https://calm-river-1234.trycloudflare.com`, once known.
+    pub url: Option<String>,
+    /// The tunnel's log file.
+    pub log: PathBuf,
 }
 
 impl ProjectView {
@@ -846,6 +877,13 @@ impl std::fmt::Debug for PasswordChange {
 pub enum Command {
     StartProject(ProjectId),
     StopProject(ProjectId),
+    /// Shares a running project on the internet through a Cloudflare tunnel.
+    StartShare {
+        project: ProjectId,
+        request: ShareRequest,
+    },
+    /// Ends the sharing of a project; the project keeps running.
+    StopShare(ProjectId),
     RestartProject(ProjectId),
     /// Restart one process of a running project.
     RestartProcess {

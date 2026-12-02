@@ -861,6 +861,9 @@ impl Core {
                 self.log_watcher.unwatch(path);
             }
         }
+        if !then_start {
+            self.stop_share_with_project(name);
+        }
         if self.projects[index].delete_after_stop {
             self.finish_delete(name);
         } else if then_start {
@@ -1036,6 +1039,7 @@ impl Core {
             folder_info: entry.folder.clone(),
             newer_installed,
             has_htaccess: entry.has_htaccess,
+            share: self.share_view(&entry.project.name),
         }
     }
 

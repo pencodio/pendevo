@@ -326,6 +326,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        server.set_share_routes(self.share_routes());
         self.prepare_https(&server);
         self.proxy.busy = true;
         self.proxy.started_ms = Some(now_ms());
@@ -373,6 +374,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        server.set_share_routes(self.share_routes());
         self.prepare_https(&server);
         let ticket = server.update(projects);
         let events = self.events.clone();
@@ -676,6 +678,7 @@ impl Core {
         }
         self.save_running();
         self.dns = None;
+        self.stop_all_shares_now();
         let plan = self.shutdown_plan();
         self.closing = Some(crate::api::Closing {
             waiting_for: plan.names(),
@@ -702,6 +705,7 @@ impl Core {
         for entry in &self.projects {
             entry.cancel_start();
         }
+        self.stop_all_shares_now();
         self.shutdown_plan().run(&|_| {});
     }
 }

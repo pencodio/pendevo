@@ -1,4 +1,6 @@
-//! Milestone 14 with the real `cloudflared` from GitHub: it installs and reports its version.
+//! Milestone 14 with the real `cloudflared` from GitHub: it installs and reports its version; a
+//! quick tunnel passes the visitor's `Host`; a PHP project shared through the engine answers
+//! at its public address with HTTPS on, and the tunnel ends when the project stops.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
 //! tests). Run with `cargo test -p pendevo-core --test real_share -- --ignored --nocapture`.
@@ -22,7 +24,19 @@ use pendevo_core::runtime::tunnel::{
 
 mod common;
 
-use common::{clock, ensure_installed, root};
+use common::{clock, ensure_installed, root, setup};
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Instant;
+
+use pendevo_core::api::{Command, CoreHandle, ProjectStatus, ShareRequest, ShareState, Snapshot};
+use pendevo_core::project::{
+    Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
+    Template, WebServer,
+};
+use pendevo_core::services::proxy::ProxyFolders;
+use pendevo_core::settings::WebServerKind;
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -166,4 +180,157 @@ fn a_quick_tunnel_passes_the_public_host() {
     assert!(body.contains("proto=https"), "{body}");
     service.stop().unwrap();
     stop.store(true, Ordering::SeqCst);
+}
+
+/// Waits until a snapshot passes a check.
+///
+/// * `core` - the engine.
+/// * `what` - what is waited for, for the panic message.
+/// * `timeout` - how long to wait.
+/// * `check` - the check.
+///
+/// Returns the snapshot that passed.
+fn wait_for_snapshot(
+    core: &CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: &dyn Fn(&Snapshot) -> bool,
+) -> Arc<Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        if started.elapsed() > timeout {
+            let mut notices = Vec::new();
+            for notice in &snapshot.notices {
+                notices.push(notice.text.clone());
+            }
+            panic!("timed out waiting for {what}; notices: {notices:?}");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Returns a project's view from a snapshot.
+///
+/// * `snapshot` - the snapshot.
+/// * `name` - the project.
+fn project_view<'a>(
+    snapshot: &'a Snapshot,
+    name: &str,
+) -> Option<&'a pendevo_core::api::ProjectView> {
+    snapshot.projects.iter().find(|view| view.name() == name)
+}
+
+#[test]
+#[ignore = "opens a real quick tunnel on trycloudflare.com through the engine"]
+fn a_php_project_is_shared_through_the_engine_and_stops_with_it() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Cloudflared, "")]);
+    let paths = setup.paths.clone();
+    let name = "share-php";
+    let folder = root().join("www").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("index.php"),
+        "<?php echo 'scheme=' . ((($_SERVER['HTTPS'] ?? '') === 'on') ? 'https' : 'http') . ' host=' . $_SERVER['HTTP_HOST'];\n",
+    )
+    .unwrap();
+    let project = Project {
+        schema: 1,
+        name: ProjectId::new(name).unwrap(),
+        folder,
+        web_root: String::new(),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template: Template::Blank,
+        runtime: Runtime::Php(PhpRuntime {
+            php: setup.php.version.clone(),
+            web_server: WebServer {
+                kind: WebServerKind::Apache,
+                version: setup.apache.version.clone(),
+            },
+            backend_port: Port(18190),
+            fastcgi_port: Port(19192),
+            workers: 2,
+            node: None,
+        }),
+        php: PhpOverrides::default(),
+        node: NodeOptions::default(),
+        environment: BTreeMap::new(),
+        commands: Commands::default(),
+        proxy_read_timeout_secs: 300,
+        behaviour: Behaviour::default(),
+        xdebug: false,
+        needs_reinstall: false,
+    };
+    pendevo_core::project::save(paths.data(), &project).unwrap();
+    let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
+    settings.proxy.port = Port(18000);
+    settings.proxy.start_on_open = true;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+
+    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+    wait_for_snapshot(
+        &core,
+        "the Web proxy",
+        Duration::from_secs(30),
+        &|snapshot| snapshot.proxy.state == pendevo_core::api::ProcessState::Running,
+    );
+    let id = ProjectId::new(name).unwrap();
+    core.send(Command::StartProject(id.clone()));
+    wait_for_snapshot(&core, "the project", Duration::from_secs(60), &|snapshot| {
+        project_view(snapshot, name).is_some_and(|view| view.status == ProjectStatus::Running)
+    });
+    core.send(Command::StartShare {
+        project: id.clone(),
+        request: ShareRequest::Quick,
+    });
+    let snapshot = wait_for_snapshot(&core, "the share", Duration::from_secs(60), &|snapshot| {
+        project_view(snapshot, name)
+            .and_then(|view| view.share.as_ref())
+            .is_some_and(|share| share.state == ShareState::Live)
+    });
+    let url = project_view(&snapshot, name)
+        .unwrap()
+        .share
+        .as_ref()
+        .unwrap()
+        .url
+        .clone()
+        .unwrap();
+    println!("shared at {url}");
+    let folders = ProxyFolders::of(&paths);
+    let route_file = folders.share_file(name);
+    let started = Instant::now();
+    while !route_file.is_file() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(route_file.is_file(), "no share route");
+    let body = fetch_public(&url);
+    println!("answer: {body}");
+    let host = url.trim_start_matches("https://");
+    assert_eq!(body, format!("scheme=https host={host}"));
+
+    core.send(Command::StopProject(id));
+    wait_for_snapshot(
+        &core,
+        "the share to end",
+        Duration::from_secs(30),
+        &|snapshot| project_view(snapshot, name).is_some_and(|view| view.share.is_none()),
+    );
+    let started = Instant::now();
+    while route_file.exists() && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(!route_file.exists(), "the share route stays");
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(paths.data().join("projects").join(name));
 }
