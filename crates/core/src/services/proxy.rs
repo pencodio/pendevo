@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::certs::{DEFAULT_CERT, ProjectCertFiles, cert_files_in};
 use crate::paths::Paths;
 use crate::ports::Port;
-use crate::project::{Project, Runtime};
+use crate::project::{Project, Runtime, Template};
 use crate::services::{ConfigError, render, slashed, write_file};
 
 const MAIN_TEMPLATE: &str = include_str!("../../../../assets/templates/nginx-proxy.conf");
@@ -171,7 +171,47 @@ pub fn site_conf(
         Runtime::Php(_) => String::new(),
     };
     values.insert("dev_resources", dev_resources);
+    let host_rewrite = if project.template == Template::Nuxt {
+        nuxt_host_rewrite(&names)
+    } else {
+        String::new()
+    };
+    if host_rewrite.is_empty() {
+        values.insert("host", "$http_host".to_owned());
+    } else {
+        values.insert("host", "$pendevo_host".to_owned());
+    }
+    values.insert("host_rewrite", host_rewrite);
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the lines that send the `.localhost` twin as the `Host` of every request to a Nuxt
+/// project, or an empty string when every name ends in `.localhost`.
+///
+/// Nuxt's dev server shows its loading page and error page only to `localhost`, `*.localhost`
+/// and the names in `devServer.allowedHosts`; on `shop.test` it answers "Forbidden: this host
+/// is not allowed" while it starts. `X-Forwarded-Host` keeps the name the browser used, which
+/// Nuxt's `useRequestURL()` reads.
+///
+/// * `names` - the project's domain and aliases with their `.localhost` twins.
+///
+/// Returns the lines, each ending in a new line.
+fn nuxt_host_rewrite(names: &[String]) -> String {
+    let mut rewrites = String::new();
+    for name in names {
+        let Some(twin) = crate::domains::localhost_twin(name) else {
+            continue;
+        };
+        rewrites.push_str(&format!(
+            "        if ($host = \"{name}\") {{\n            set $pendevo_host \"{twin}\";\n        }}\n"
+        ));
+    }
+    if rewrites.is_empty() {
+        return String::new();
+    }
+    format!(
+        "        # Nuxt shows its loading page only to localhost names: send the .localhost twin.\n        set $pendevo_host $http_host;\n{rewrites}"
+    )
 }
 
 /// Returns the route for the dev server's own files of a Node project (Next.js hot reload under
@@ -266,6 +306,8 @@ pub fn extra_route_conf(
     values.insert("read_timeout", "600".to_owned());
     values.insert("html_dir", slashed(&folders.html()));
     values.insert("dev_resources", String::new());
+    values.insert("host", "$http_host".to_owned());
+    values.insert("host_rewrite", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -484,6 +526,38 @@ mod tests {
                 .join("sites")
                 .join("shop-next.conf")
         );
+    }
+
+    #[test]
+    fn a_nuxt_route_on_another_suffix_sends_the_localhost_host_to_every_page() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let mut nuxt = php_project("shop-nuxt", 1, 2);
+        nuxt.template = Template::Nuxt;
+        nuxt.domain = "shop-nuxt.test".to_owned();
+        nuxt.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        let page_route = &conf[conf.find("location / {").unwrap()..];
+        assert!(page_route.contains(
+            "        set $pendevo_host $http_host;\n        if ($host = \"shop-nuxt.test\") {\n            set $pendevo_host \"shop-nuxt.localhost\";\n        }\n        proxy_pass http://127.0.0.1:3000;"
+        ));
+        assert!(page_route.contains("proxy_set_header Host $pendevo_host;"));
+        assert!(page_route.contains("proxy_set_header X-Forwarded-Host $http_host;"));
+
+        // On .localhost, and for other templates, the page route keeps the browser's Host.
+        nuxt.domain = "shop-nuxt.localhost".to_owned();
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        assert!(conf.contains("    location / {\n        proxy_pass"));
+        assert!(conf.contains("proxy_set_header Host $http_host;"));
+        nuxt.domain = "shop-nuxt.test".to_owned();
+        nuxt.template = Template::Vite;
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        let page_route = &conf[conf.find("location / {").unwrap()..];
+        assert!(page_route.contains("proxy_set_header Host $http_host;"));
     }
 
     #[test]
