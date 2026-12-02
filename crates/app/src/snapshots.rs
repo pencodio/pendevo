@@ -232,6 +232,11 @@ fn screen_4_1_settings() {
 }
 
 #[test]
+fn settings_with_local_https_on() {
+    check("https");
+}
+
+#[test]
 fn toasts_of_every_level() {
     check("toasts");
 }

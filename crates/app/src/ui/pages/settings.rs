@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align, Layout, Margin, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
 use pendevo_core::api::{Command, CoreHandle, OpenTarget, Snapshot};
 use pendevo_core::catalog::{ComponentKind, compare_versions};
+use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
 use pendevo_core::settings::{Settings, TerminalChoice, WebServerKind};
@@ -48,6 +49,7 @@ pub struct Form {
     pub settings: Settings,
     pub projects_folder: String,
     pub proxy_port: String,
+    pub https_port: String,
     pub web: String,
     pub node: String,
     pub fastcgi: String,
@@ -80,6 +82,7 @@ impl Form {
             settings: settings.clone(),
             projects_folder: projects_folder.display().to_string(),
             proxy_port: settings.proxy.port.0.to_string(),
+            https_port: settings.proxy.https_port.0.to_string(),
             web: settings.ports.web.0.to_string(),
             node: settings.ports.node.0.to_string(),
             fastcgi: settings.ports.fastcgi.0.to_string(),
@@ -115,6 +118,10 @@ impl Form {
                 Some(PathBuf::from(folder))
             };
         settings.proxy.port = port("Web proxy port", &self.proxy_port)?;
+        settings.proxy.https_port = port("HTTPS port", &self.https_port)?;
+        if settings.proxy.https_port == settings.proxy.port {
+            return Err("The HTTPS port must differ from the Web proxy port.".to_owned());
+        }
         settings.proxy.domain_suffix =
             pendevo_core::domains::normalize_suffix(&self.domain_suffix)?;
         settings.ports.web = port("Project web servers", &self.web)?;
@@ -671,8 +678,79 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Cor
             ),
         ],
     );
+    local_https(ui, form, snapshot, core);
     if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {
+        ui.add_space(12.0);
         dns_rule(ui, snapshot, core);
+    }
+}
+
+/// Draws local HTTPS: its state, the HTTPS port, and Set up HTTPS / Remove (roadmap
+/// milestone 12; design updates M).
+///
+/// * `ui` - the card.
+/// * `form` - the draft, for the HTTPS port.
+/// * `snapshot` - the HTTPS state.
+/// * `core` - for Set up and Remove.
+fn local_https(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
+    let theme = theme();
+    let https = &snapshot.https;
+    pen::text(ui, "Local HTTPS", theme.bold(13.0), theme.ink);
+    ui.add_space(6.0);
+    let suffix = &snapshot.settings.proxy.domain_suffix;
+    let (text, colour) = match https.state {
+        TrustState::None => (
+            "Off. Set up HTTPS makes a PenDevo CA for this data folder and asks Windows to trust it; projects then open at https:// too."
+                .to_owned(),
+            theme.muted,
+        ),
+        TrustState::Made => (
+            "Windows does not trust the PenDevo CA, so browsers warn. Set up HTTPS asks again."
+                .to_owned(),
+            theme.error_text,
+        ),
+        TrustState::Trusted => (
+            format!(
+                "On: projects open at {} and still answer on http://.",
+                https.url(&format!("<name>.{suffix}"), snapshot.settings.proxy.port)
+            ),
+            theme.ok,
+        ),
+    };
+    pen::wrapped(ui, &text, theme.body(12.0), colour);
+    ui.add_space(8.0);
+    let https_port = &mut form.https_port;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        pen::text(ui, "HTTPS port", theme.body(12.0), theme.ink2);
+        text_field(ui, "HTTPS port", https_port, 64.0, false);
+        let busy = https.busy;
+        let needs_setup = https.state != TrustState::Trusted;
+        let setup = PenButton::new("Set up HTTPS")
+            .kind(if needs_setup {
+                ButtonKind::Primary
+            } else {
+                ButtonKind::Secondary
+            })
+            .enabled(!busy && needs_setup);
+        if ui.add(setup).clicked() {
+            core.send(Command::SetUpHttps);
+        }
+        if ui
+            .add(PenButton::new("Remove").enabled(!busy && https.is_on()))
+            .clicked()
+        {
+            core.send(Command::RemoveHttps);
+        }
+    });
+    if https.busy {
+        ui.add_space(6.0);
+        pen::text(
+            ui,
+            "Waiting for the Windows Security Warning dialog…",
+            theme.body(12.0),
+            theme.muted,
+        );
     }
 }
 

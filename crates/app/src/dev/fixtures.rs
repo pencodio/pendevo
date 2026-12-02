@@ -165,6 +165,17 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
         }
+        "https" => {
+            // Not a design screen: Settings with local HTTPS on (design updates M).
+            components(&mut snapshot, now);
+            settings_page(&mut snapshot);
+            snapshot.https = pendevo_core::api::HttpsView {
+                state: pendevo_core::certs::TrustState::Trusted,
+                port: Port(443),
+                busy: false,
+                ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
+            };
+        }
         "dns" | "suffix" => {
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
@@ -1300,7 +1311,10 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1600.0, 900.0]
     } else if screen == "dns" {
         // Tall enough to show the DNS part at the bottom of the Web proxy card.
-        [1100.0, 1000.0]
+        [1100.0, 1100.0]
+    } else if screen == "https" {
+        // Tall enough to show Local HTTPS at the bottom of the Web proxy card.
+        [1100.0, 900.0]
     } else {
         crate::WINDOW_SIZE
     }
@@ -1385,7 +1399,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Adminer);
         }
-        "4.1" => state.navigate(Page::Settings),
+        "4.1" | "https" => state.navigate(Page::Settings),
         "orphans" => {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);

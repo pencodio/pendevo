@@ -230,11 +230,9 @@ fn proxy_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Core
         {
             core.send(Command::ReloadProxy);
         }
-        let url = if port == 80 {
-            "http://localhost/".to_owned()
-        } else {
-            format!("http://localhost:{port}/")
-        };
+        let url = snapshot
+            .https
+            .url("localhost", pendevo_core::ports::Port(port));
         if ui
             .add(PenButton::new("Open localhost").enabled(running))
             .clicked()

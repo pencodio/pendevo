@@ -160,7 +160,11 @@ fn run(
             core.send(Command::WriteActivateScripts(id.clone()));
             context.copy_text(activate_command(snapshot, project));
         }
-        10 => context.copy_text(format!("http://{}/", project.project.domain)),
+        10 => context.copy_text(
+            snapshot
+                .https
+                .url(&project.project.domain, snapshot.settings.proxy.port),
+        ),
         11 => context.copy_text(internal),
         12 => core.send(Command::Open(OpenTarget::Url(internal))),
         13 => state.navigate(Page::Project(id, ProjectTab::Logs)),

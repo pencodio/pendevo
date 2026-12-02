@@ -361,7 +361,9 @@ fn row_actions(
                 core.send(Command::StopProject(id.clone()));
             }
             if ui.add(row("Open")).clicked() {
-                core.send(Command::Open(OpenTarget::Url(project_url(project))));
+                core.send(Command::Open(OpenTarget::Url(project_url(
+                    project, snapshot,
+                ))));
             }
         }
         ProjectStatus::Crashed => {
@@ -397,7 +399,9 @@ fn row_actions(
                 state.dialog = Some(Dialog::StopExternal(id.clone()));
             }
             if ui.add(row("Open")).clicked() {
-                core.send(Command::Open(OpenTarget::Url(project_url(project))));
+                core.send(Command::Open(OpenTarget::Url(project_url(
+                    project, snapshot,
+                ))));
             }
         }
     }
@@ -406,8 +410,11 @@ fn row_actions(
 /// Returns the URL Open goes to.
 ///
 /// * `project` - the project.
-pub fn project_url(project: &ProjectView) -> String {
-    format!("http://{}/", project.project.domain)
+/// * `snapshot` - the proxy port and whether local HTTPS is on.
+pub fn project_url(project: &ProjectView, snapshot: &Snapshot) -> String {
+    snapshot
+        .https
+        .url(&project.project.domain, snapshot.settings.proxy.port)
 }
 
 /// Draws the detail area of an open row. Returns its bottom edge.

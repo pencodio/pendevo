@@ -77,7 +77,7 @@ pub fn show(
         state.projects.menu = if menu_open { None } else { Some(id.clone()) };
     }
     project_menu::show(&menu, state, view, snapshot, core);
-    actions(&mut actions_ui, state, view, core);
+    actions(&mut actions_ui, state, view, snapshot, core);
 
     let text_left = rect.left() + 44.0;
     let painter = ui.painter();
@@ -96,8 +96,15 @@ pub fn show(
 /// * `ui` - the right-to-left action row.
 /// * `state` - the UI state, for the Stop dialog.
 /// * `view` - the project.
+/// * `snapshot` - for the project address (HTTP or HTTPS).
 /// * `core` - for sending commands.
-fn actions(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHandle) {
+fn actions(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
     let id = view.project.name.clone();
     let enabled = !view.busy;
     match view.status {
@@ -107,7 +114,9 @@ fn actions(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHand
                 core.send(Command::StopProject(id.clone()));
             }
             if ui.add(PenButton::new("Open")).clicked() {
-                core.send(Command::Open(OpenTarget::Url(row::project_url(view))));
+                core.send(Command::Open(OpenTarget::Url(row::project_url(
+                    view, snapshot,
+                ))));
             }
         }
         ProjectStatus::Crashed => {
@@ -137,7 +146,9 @@ fn actions(ui: &mut Ui, state: &mut UiState, view: &ProjectView, core: &CoreHand
                 state.dialog = Some(Dialog::StopExternal(id.clone()));
             }
             if ui.add(PenButton::new("Open")).clicked() {
-                core.send(Command::Open(OpenTarget::Url(row::project_url(view))));
+                core.send(Command::Open(OpenTarget::Url(row::project_url(
+                    view, snapshot,
+                ))));
             }
         }
     }
