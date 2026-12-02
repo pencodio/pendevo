@@ -1509,7 +1509,7 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1600.0, 900.0]
     } else if screen == "sharing" {
         [1100.0, 1300.0]
-    } else if screen == "1.3h" {
+    } else if screen == "1.3h" || screen == "1.3h-switch" {
         // The PHP tab down to the Extensions card.
         [1100.0, 1250.0]
     } else if screen == "dns" {
@@ -1659,7 +1659,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
 /// * `state` - the UI state to change.
 fn set_up_project_page(screen: &str, state: &mut UiState) {
     let (name, tab) = match screen {
-        "1.3" | "1.3x" | "1.3h" => ("joomla-demo", ProjectTab::Php),
+        "1.3" | "1.3x" | "1.3h" | "1.3h-switch" => ("joomla-demo", ProjectTab::Php),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
         "1.3d" => ("shop-next", ProjectTab::Logs),
@@ -1696,6 +1696,13 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
             }
         }
         "1.3f" => draft.behaviour.run_in = RunIn::TerminalWindow,
+        // Not a design screen: the PHP tab after PHP 7.4 was picked in Runtime, unsaved.
+        "1.3h-switch" => {
+            draft.php.extensions.insert("redis".to_owned(), true);
+            if let Runtime::Php(php) = &mut draft.runtime {
+                php.php = "7.4.33".to_owned();
+            }
+        }
         "1.3h" => {
             draft.php.upload_max_filesize = Some("256M".to_owned());
             draft.php.max_input_vars = Some(5000);

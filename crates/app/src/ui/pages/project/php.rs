@@ -192,13 +192,19 @@ pub fn show(
         form::title(ui, "PHP", "This project does not run PHP.");
         return;
     };
+    // The PHP build of the draft, so a PHP version picked in the Runtime tab shows here
+    // (title and extensions) before it is saved.
+    let draft_php = match state.project.draft.as_ref().map(|draft| &draft.runtime) {
+        Some(Runtime::Php(draft_runtime)) => draft_runtime.php.clone(),
+        _ => runtime.php.clone(),
+    };
     let defaults = &snapshot.settings.php;
     form::title(
         ui,
         "PHP",
         &format!(
             "PHP {} (NTS) · empty or default values follow Settings → PHP defaults",
-            format::short_version(&runtime.php, 2)
+            format::short_version(&draft_php, 2)
         ),
     );
     xdebug_box(ui, view, snapshot, core);
@@ -206,7 +212,7 @@ pub fn show(
     if let Some(draft) = &state.project.draft {
         kept_in_step(ui, draft, defaults);
     }
-    extensions_card(ui, state, &runtime.php, snapshot, core);
+    extensions_card(ui, state, &draft_php, snapshot, core);
     let override_file = snapshot
         .folders
         .paths()
@@ -249,7 +255,7 @@ const EXTENSION_WIDTH: f32 = 150.0;
 ///
 /// * `ui` - where to draw.
 /// * `state` - the UI state with the draft.
-/// * `php` - the PHP build id the saved project pins.
+/// * `php` - the PHP build id the draft pins.
 /// * `snapshot` - the PHP builds and the running installs.
 /// * `core` - for Install and Remove.
 fn extensions_card(

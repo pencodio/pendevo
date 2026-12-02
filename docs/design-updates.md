@@ -263,7 +263,8 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   default (PenDevo's usual list on, every other extension off).
 - **Missing extensions.** An extension the project turned on that the PHP build does not have
   (after a PHP switch) is named in an amber line under the grid, with **Turn off**;
-  `php.ini` leaves it out.
+  `php.ini` leaves it out. The tab follows the PHP version of the draft: a version picked in
+  the Runtime tab shows its own extensions (and the title its version) before it is saved.
 - **PECL extensions PHP does not ship**: redis, apcu and imagick, from a list pinned in PenDevo
   with a SHA-256 for each build (PHP 7.4 to 8.5). A row shows **Install · <size>** when the build
   lacks it, a disabled **Installing…** with the percentage while it downloads, and **Remove** once
