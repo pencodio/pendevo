@@ -1,4 +1,5 @@
-// 3.2, 4.1: two cards side by side that share a height, or one card across the row.
+// 3.2, 4.1: two cards side by side that share a height, a card beside two stacked cards, or one
+// card across the row.
 
 //! A row of two cards whose heights match (spec: UI rules 12). Each row remembers its taller
 //! card from the previous frame and gives both cards that height; the first frame may show
@@ -38,6 +39,49 @@ pub fn pair<T>(
         ui.spacing_mut().item_spacing.x = GAP;
         let first = one_card(ui, column, padding, inner_min, |ui| left(ui, data));
         let second = one_card(ui, column, padding, inner_min, |ui| right(ui, data));
+        tallest = first.max(second);
+    });
+    if (tallest - remembered).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(key, tallest));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Draws a card on the left and two cards stacked on the right; the left card and the right
+/// column share a height, and the lower right card takes up what is left.
+///
+/// * `ui` - where to draw; the row takes its full width.
+/// * `id` - a name for the row, unique on the page.
+/// * `padding` - the cards' inner margin.
+/// * `data` - what the cards change, such as a form; passed to each in turn.
+/// * `left` - draws the left card's content.
+/// * `right_top` - draws the upper right card's content.
+/// * `right_bottom` - draws the lower right card's content.
+pub fn pair_with_stack<T>(
+    ui: &mut Ui,
+    id: &str,
+    padding: Margin,
+    data: &mut T,
+    left: impl FnOnce(&mut Ui, &mut T),
+    right_top: impl FnOnce(&mut Ui, &mut T),
+    right_bottom: impl FnOnce(&mut Ui, &mut T),
+) {
+    let key = Id::unique(("card-row", id));
+    let remembered: f32 = ui.data(|data| data.get_temp(key)).unwrap_or(0.0);
+    let column = ((ui.max_rect().width() - GAP) / 2.0).floor();
+    let inner_min = (remembered - padding.sum().y).max(0.0);
+    let mut tallest: f32 = 0.0;
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let first = one_card(ui, column, padding, inner_min, |ui| left(ui, data));
+        let mut second = 0.0;
+        ui.allocate_ui_with_layout(Vec2::new(column, 0.0), Layout::top_down(Align::Min), |ui| {
+            let top = one_card(ui, column, padding, 0.0, |ui| right_top(ui, data));
+            ui.add_space(GAP);
+            let bottom_min = (remembered - top - GAP - padding.sum().y).max(0.0);
+            let bottom = one_card(ui, column, padding, bottom_min, |ui| right_bottom(ui, data));
+            second = top + GAP + bottom;
+        });
         tallest = first.max(second);
     });
     if (tallest - remembered).abs() > 0.5 {

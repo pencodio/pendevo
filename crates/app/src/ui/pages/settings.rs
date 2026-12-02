@@ -283,13 +283,14 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 |ui, form| defaults(ui, form, snapshot),
             );
             ui.add_space(card_row::GAP);
-            card_row::pair(
+            card_row::pair_with_stack(
                 ui,
                 "settings-1",
                 padding,
                 &mut form,
-                |ui, form| proxy_and_ports(ui, form, snapshot, core),
+                |ui, form| proxy_and_domains(ui, form, snapshot, core),
                 php_defaults,
+                port_ranges,
             );
             ui.add_space(card_row::GAP);
             card_row::single(ui, padding, &mut form, |ui, form| {
@@ -613,17 +614,17 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
 }
 
-/// Draws Web proxy and port ranges, and the DNS rule while a custom suffix is saved.
+/// Draws the Web proxy and domains card: the proxy port and Nginx, the domain suffix with the
+/// DNS rule right under it while a custom suffix is saved, and local HTTPS.
 ///
 /// * `ui` - the card.
 /// * `form` - the draft.
-/// * `snapshot` - the installed Nginx versions and the DNS state.
+/// * `snapshot` - the installed Nginx versions, the DNS and HTTPS state.
 /// * `core` - for Set up and Remove.
-fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
-    card_title(ui, "Web proxy and port ranges (first port tried)");
+fn proxy_and_domains(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
+    card_title(ui, "Web proxy and domains");
     let proxy_nginx = &mut form.settings.proxy.nginx;
     let proxy_port = &mut form.proxy_port;
-    let domain_suffix = &mut form.domain_suffix;
     field_row(
         ui,
         3,
@@ -632,12 +633,6 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Cor
                 "Web proxy port",
                 Box::new(|ui: &mut Ui, width: f32| {
                     text_field(ui, "Web proxy port", proxy_port, width, false)
-                }),
-            ),
-            (
-                "Domain suffix",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "Domain suffix", domain_suffix, width, true)
                 }),
             ),
             (
@@ -655,6 +650,30 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Cor
             ),
         ],
     );
+    let domain_suffix = &mut form.domain_suffix;
+    field_row(
+        ui,
+        3,
+        vec![(
+            "Domain suffix",
+            Box::new(|ui: &mut Ui, width: f32| {
+                text_field(ui, "Domain suffix", domain_suffix, width, true)
+            }),
+        )],
+    );
+    if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {
+        dns_rule(ui, snapshot, core);
+        ui.add_space(12.0);
+    }
+    local_https(ui, form, snapshot, core);
+}
+
+/// Draws the port ranges: the first port tried for each kind of service.
+///
+/// * `ui` - the card.
+/// * `form` - the draft.
+fn port_ranges(ui: &mut Ui, form: &mut Form) {
+    card_title(ui, "Port ranges (first port tried)");
     let (web, node, fastcgi) = (&mut form.web, &mut form.node, &mut form.fastcgi);
     field_row(
         ui,
@@ -710,11 +729,6 @@ fn proxy_and_ports(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &Cor
             }),
         )],
     );
-    local_https(ui, form, snapshot, core);
-    if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {
-        ui.add_space(12.0);
-        dns_rule(ui, snapshot, core);
-    }
 }
 
 /// Draws local HTTPS: its state, the HTTPS port, and Set up HTTPS / Remove (roadmap

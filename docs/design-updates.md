@@ -272,3 +272,12 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   refuses while a running project has it loaded, and turns it off in the projects that had it on.
 - The line under the settings table now says "Any other setting goes in this project's
   php.override.ini", since extensions have their own card.
+
+## Q. Settings: Web proxy and domains, Port ranges (4.1)
+
+- The old "Web proxy and port ranges" card is split in two, so the domain suffix sits next to
+  what depends on it. **Web proxy and domains** (left): Web proxy port and Proxy Nginx, then
+  Domain suffix with **DNS for .<suffix>** right under it (only for a suffix other than
+  `.localhost`), then Local HTTPS. **Port ranges (first port tried)** (right, under PHP
+  defaults): project web servers, Node apps, PHP FastCGI, MySQL and MariaDB, PostgreSQL, Redis
+  and Mailpit. The left card and the right column share a height.
