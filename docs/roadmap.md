@@ -24,7 +24,7 @@ How work is done here:
 | 18 | Meilisearch as a search engine | Scope only |
 | 19 | RabbitMQ | Scope only |
 | 20 | Caddy as a web server, and FrankenPHP | Scope only |
-| 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | In progress |
+| 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 
@@ -644,7 +644,22 @@ PostgreSQL (`psql`, `pg_dump`, `pg_restore`), Redis (`redis-cli`), cloudflared
 | 21.3 | Engine: `Command::SetPathSlot`, `Command::RemoveFromSystemPath`, moving PenDevo's folder in front, a removed build clears its slot, the check at start; the Terminal PATH view in the Snapshot | ✅ Done: `engine::terminal_path`, `Command::SetPathSlot`, `PutPathFirst`, `RemoveFromSystemPath` (a `.reg` file imported through one UAC prompt), `TerminalPathView` in the Snapshot; slots are checked after every scan of `bin`, so a moved data folder gets its junctions again; a Settings save never changes the slots |
 | 21.4 | UI: the sidebar item and page 5.1 (design `design/screens/5.1-terminal-path.html`, `design/INDEX.md`), preview compared with the render | ✅ Done: `ui/pages/terminal_path.rs`, the sidebar item on every screen and design, preview 5.1 and its snapshot test |
 | 21.5 | Real tests: junction switching, the user PATH written and restored, a new `cmd.exe` with the environment from the registry runs `php -v`, `node -v`, `composer -V` | ✅ Done: `tests/real_terminal_path.rs` passes (PHP 8.4.28 and 8.3.37, Node.js 26.13.1, Composer 2.11.3); the user PATH is put back as it was, also on failure. Remove from system PATH (UAC) is left to a hand check |
-| 21.6 | Docs: section S in `docs/design-updates.md`, the spec (screens, rule 10), this plan and the milestone summary | |
+| 21.6 | Docs: section S in `docs/design-updates.md`, the spec (screens, rule 10), this plan and the milestone summary | ✅ Done |
+
+**Summary (2026-12-03).** Built: the Terminal PATH page (5.1) and its sidebar item; one
+directory junction per slot in `<data>\path`, added once to the front of the user PATH while a
+slot is set and removed when none is; a terminal `php.ini` next to the chosen `php.exe` (a
+user's own `php.ini` is left alone); a `composer.cmd` shim on the PHP slot's build; `npm -g`
+into each Node.js build's own `global` folder; which program a new terminal runs for each
+row, with Remove from system PATH (one UAC prompt) and Put PenDevo first; a removed or
+missing build leaves its slot. Tests: unit tests for the slots, junctions, PATH text and the
+`.reg` file; engine tests; the UI snapshot 5.1; `real_terminal_path.rs` on the real user PATH
+(PHP 8.4 and 8.3, Node.js, npm, Composer in a new `cmd.exe`). Changed from the plan: the by-hand
+way to remove a system PATH folder is Windows › Edit the system environment variables rather
+than a `reg.exe` line. Left to check by hand: Remove from system PATH with its UAC prompt, a
+new terminal opened from the Start menu after a change, and Put PenDevo first. Left for later:
+if the data folder moves, the old `<data>\path` folders stay on the user PATH next to the new
+ones until removed by hand.
 
 ### Milestone 22: CLI
 - Commands for what the UI does: list, start, stop and restart projects and instances, create

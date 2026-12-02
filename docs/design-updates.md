@@ -302,3 +302,31 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
 - **While the window is hidden**, each new error notice (a crash) also shows a Windows
   notification; clicking it shows the window.
 - **A second start** of PenDevo shows the running window, also when it is hidden in the tray.
+
+## S. Terminal PATH (5.1, every screen's sidebar; roadmap milestone 21)
+
+- **A new sidebar item, Terminal PATH**, between Components and Settings, on every screen.
+- **Screen 5.1** lists eight rows: PHP, Composer, Node.js, Bun, MySQL or MariaDB (one row: both
+  have `mysql`), PostgreSQL, Redis, cloudflared. Each row shows the commands it gives, a
+  dropdown (None, or a usable installed build, newest first), and what a new terminal runs for
+  its first command: a green **PenDevo** chip with the path, **Not from PenDevo:** with the
+  path of another program, or "Not found in new terminals".
+- **Nothing goes on PATH by itself.** Every row starts at None, also after Install the basics.
+- **PenDevo adds `<data>\path` folders to the front of the user PATH once**, while at least one
+  row is set, and takes them away when every row is None. Each row's folder is a directory
+  junction to the chosen build, so switching a version does not edit PATH again. A grey line
+  says that terminals and editors already open keep the old PATH.
+- **Another program wins:**
+  - On the system PATH: a red **System PATH wins** chip and a red box with **Remove from system
+    PATH…**, which removes that folder after one UAC prompt (a `.reg` file imported with
+    `reg.exe`). The box also says how to do it by hand in Windows › Edit the system environment
+    variables.
+  - On the user's own PATH, in front of PenDevo's folders: an amber **Another folder wins**
+    chip and **Put PenDevo first** (no prompt).
+- **PHP in terminals** reads a `php.ini` PenDevo writes next to the chosen `php.exe` (the
+  default extensions, the CA bundle, no memory limit). A `php.ini` there that PenDevo did not
+  write is left alone and the row says so. Projects never read it.
+- **Composer** runs on the PHP row's build; the row says so when PHP is None. **Node.js**
+  builds send `npm -g` packages to the version's own `global` folder, as in projects.
+- **Removing a build** in Components takes it off the Terminal PATH first; a build that is
+  gone at start is taken off with a notice.
