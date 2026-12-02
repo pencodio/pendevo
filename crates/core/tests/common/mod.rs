@@ -3,9 +3,10 @@
 
 #![allow(dead_code)]
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
 use pendevo_core::paths::Paths;
+use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
 use pendevo_core::ports::Port;
 use pendevo_core::power::{Clock, SleepAwareClock};
 use pendevo_core::runtime::project::{ProjectRunner, StartStep};
@@ -161,4 +163,70 @@ pub fn start(runner: &ProjectRunner) {
         panic!("start failed: {error}");
     }
     println!("[{:>5.1}s] running", started.elapsed().as_secs_f32());
+}
+
+/// Runs a program to its end in a hidden window inside its own job.
+///
+/// * `program` - the exe.
+/// * `arguments` - its arguments.
+/// * `working_dir` - where it runs and where its output log goes.
+/// * `extra` - variables added to a small base environment (PATH has the program's folder).
+/// * `timeout` - how long it may take.
+///
+/// Returns the exit code and the output (stdout and stderr together).
+pub fn run_program(
+    program: &Path,
+    arguments: &[&str],
+    working_dir: &Path,
+    extra: &[(&str, &str)],
+    timeout: Duration,
+) -> (u32, String) {
+    let job = Job::new().unwrap();
+    std::fs::create_dir_all(working_dir).unwrap();
+    let log = working_dir.join(format!(
+        "run-{}-{}.log",
+        program.file_stem().unwrap().to_string_lossy(),
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&log);
+    let mut argument_list = Vec::new();
+    for argument in arguments {
+        argument_list.push(OsString::from(argument));
+    }
+    let mut path = OsString::new();
+    path.push(program.parent().unwrap().as_os_str());
+    path.push(";");
+    path.push(std::env::var_os("PATH").unwrap_or_default());
+    let mut environment = vec![(OsString::from("PATH"), path)];
+    for name in [
+        "SystemRoot",
+        "SystemDrive",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+    ] {
+        if let Some(value) = std::env::var_os(name) {
+            environment.push((OsString::from(name), value));
+        }
+    }
+    for (name, value) in extra {
+        environment.push((OsString::from(name), OsString::from(value)));
+    }
+    let child = spawn(&SpawnRequest {
+        program: program.to_path_buf(),
+        command_line: CommandLine::Arguments(argument_list),
+        working_dir: working_dir.to_path_buf(),
+        environment,
+        output_log: Some(log.clone()),
+        job: &job,
+        window: Window::Hidden,
+    })
+    .unwrap();
+    let code = child.wait(Some(timeout)).unwrap().unwrap_or(u32::MAX);
+    (code, std::fs::read_to_string(&log).unwrap_or_default())
 }
