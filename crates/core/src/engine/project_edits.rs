@@ -987,6 +987,61 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_pecl_extension_turns_it_off_in_projects() {
+        let root = test_root("pecl-remove");
+        let mut core = test_core(&root);
+        let folder = root.join("www").join("shop");
+        let php_request = RuntimeRequest::Php {
+            php: "8.4.15".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: None,
+        };
+        core.create_project(request("shop", &folder, php_request));
+        wait_for_creation(&mut core);
+        let name = ProjectId::new("shop").unwrap();
+        let index = core.project_index(&name).unwrap();
+        let mut changed = core.projects[index].project.clone();
+        changed.php.extensions.insert("redis".to_owned(), true);
+        project::save(core.paths.data(), &changed).unwrap();
+        core.projects[index].project = changed;
+
+        let row = core
+            .installed
+            .iter()
+            .find(|row| row.kind == ComponentKind::Php)
+            .unwrap()
+            .clone();
+        let dll = crate::catalog::pecl::extension_dll(&row.folder, "redis");
+        std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        std::fs::write(&dll, b"x").unwrap();
+        core.rescan_installed();
+        let php = row.id.clone().unwrap();
+        let listed = core
+            .installed
+            .iter()
+            .find(|row| row.id.as_deref() == Some(php.as_str()))
+            .unwrap();
+        assert!(
+            listed
+                .php_extensions
+                .iter()
+                .any(|extension| extension.name == "redis" && extension.pecl)
+        );
+        assert!(listed.pecl_offers.iter().all(|offer| offer.name != "redis"));
+
+        core.remove_pecl_extension(&php, "redis");
+        assert!(!dll.exists());
+        let saved = project::load_all(core.paths.data())
+            .0
+            .into_iter()
+            .find(|project| project.name == name)
+            .unwrap();
+        assert!(saved.php.extensions.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn a_new_suffix_moves_every_project_domain() {
         let root = test_root("suffix");
         let mut core = test_core(&root);

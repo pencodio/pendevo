@@ -11,6 +11,7 @@
 pub mod download;
 #[cfg(windows)]
 pub mod install;
+pub mod pecl;
 pub mod refresh;
 pub mod verify;
 pub mod xdebug;

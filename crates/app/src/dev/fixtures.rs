@@ -1265,6 +1265,7 @@ fn installed_build(
         folder_name_says: None,
         xdebug: None,
         php_extensions: Vec::new(),
+        pecl_offers: Vec::new(),
         size_bytes: megabytes * 1024 * 1024,
         used_by_projects: Vec::new(),
         used_by_instances: Vec::new(),

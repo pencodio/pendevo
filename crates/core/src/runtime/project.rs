@@ -310,6 +310,14 @@ impl ProjectRunner {
     fn php_environment(&mut self, php: &PhpRuntime, installed: &Installed) -> Result<(), RunError> {
         self.environment
             .prepend_path(std::slice::from_ref(&installed.php_dir));
+        // imagick finds the ImageMagick libraries on PATH and its coders through MAGICK_HOME.
+        let imagemagick = crate::catalog::pecl::imagick_dir(&installed.php_dir);
+        if imagemagick.is_dir() {
+            self.environment
+                .prepend_path(std::slice::from_ref(&imagemagick));
+            self.environment
+                .set("MAGICK_HOME", imagemagick.as_os_str().to_owned());
+        }
         self.environment
             .set("PHPRC", self.folders.etc.as_os_str().to_owned());
         self.environment.set("PORT", php.backend_port.to_string());

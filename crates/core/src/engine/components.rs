@@ -530,12 +530,31 @@ impl Core {
                 None
             };
             let mut php_extensions = Vec::new();
+            let mut pecl_offers = Vec::new();
             if found.kind == ComponentKind::Php {
                 for name in crate::services::php_cgi::switchable_extensions(&found.folder) {
                     php_extensions.push(crate::api::PhpExtension {
                         on_by_default: crate::services::php_cgi::extension_on_by_default(&name),
+                        pecl: crate::catalog::pecl::is_pecl(&name),
                         name,
                     });
+                }
+                let version = found.detection.version.clone().unwrap_or_default();
+                for (name, description) in crate::catalog::pecl::EXTENSIONS {
+                    if php_extensions
+                        .iter()
+                        .any(|extension| extension.name == name)
+                    {
+                        continue;
+                    }
+                    if let Some(build) = crate::catalog::pecl::build_for(name, &version) {
+                        pecl_offers.push(crate::api::PeclOffer {
+                            name: name.to_owned(),
+                            version: build.version.to_owned(),
+                            description: description.to_owned(),
+                            size_bytes: build.size_bytes,
+                        });
+                    }
                 }
             }
             let added_by_hand = match &found.manifest {
@@ -559,6 +578,7 @@ impl Core {
                 folder_name_says: found.folder_name_says.clone(),
                 xdebug,
                 php_extensions,
+                pecl_offers,
                 size_bytes: folder_size(&found.folder),
                 used_by_projects,
                 used_by_instances,

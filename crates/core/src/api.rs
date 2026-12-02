@@ -674,6 +674,21 @@ pub struct PhpExtension {
     pub name: String,
     /// On for a project that has not changed it.
     pub on_by_default: bool,
+    /// One of the PECL extensions PenDevo installs, so it can be removed from the build.
+    pub pecl: bool,
+}
+
+/// A PECL extension PenDevo can install into a PHP build that does not have it yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeclOffer {
+    /// The extension name ("redis").
+    pub name: String,
+    /// The extension version that matches the build ("6.3.0").
+    pub version: String,
+    /// One line on what it is.
+    pub description: String,
+    /// The size of the download.
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -700,6 +715,8 @@ pub struct InstalledComponent {
     /// The extensions of a PHP build a project can turn on or off, in name order; empty for
     /// other components.
     pub php_extensions: Vec<PhpExtension>,
+    /// PECL extensions PenDevo can install into this PHP build; empty for other components.
+    pub pecl_offers: Vec<PeclOffer>,
     pub size_bytes: u64,
     /// Projects that use this build.
     pub used_by_projects: Vec<String>,
@@ -778,6 +795,12 @@ pub enum TaskKind {
         /// The project whose switch, save or start asked for it, so its PHP tab can show
         /// the download.
         project: ProjectId,
+    },
+    /// A PECL extension going into a PHP build.
+    PeclExtension {
+        /// The PHP build id.
+        php: String,
+        extension: String,
     },
 }
 
@@ -1092,6 +1115,18 @@ pub enum Command {
     /// Delete the Xdebug DLL from every PHP build of a series ("8.4").
     RemoveXdebug {
         series: String,
+    },
+    /// Download a PECL extension (redis, apcu, imagick) into a PHP build.
+    InstallPeclExtension {
+        /// The PHP build id.
+        php: String,
+        extension: String,
+    },
+    /// Delete a PECL extension from a PHP build; projects that had it on get it turned off.
+    RemovePeclExtension {
+        /// The PHP build id.
+        php: String,
+        extension: String,
     },
     RefreshCatalog,
 

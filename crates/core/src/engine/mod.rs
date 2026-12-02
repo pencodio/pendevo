@@ -15,6 +15,7 @@ mod https;
 mod instances;
 mod memory;
 mod open;
+mod pecl;
 mod project_edits;
 mod projects;
 mod reattach;
@@ -148,6 +149,11 @@ enum Event {
         id: u64,
         project: ProjectId,
         result: Result<(), TaskState>,
+    },
+    /// A PECL install ended: the message to show, or how it failed.
+    PeclInstalled {
+        id: u64,
+        result: Result<String, TaskState>,
     },
     /// The update check ended: a newer release, none, or why it failed.
     UpdateChecked {
@@ -729,6 +735,12 @@ impl Core {
             Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
             Command::RescanComponents => self.rescan_builds(true),
             Command::RemoveXdebug { series } => self.remove_xdebug(&series),
+            Command::InstallPeclExtension { php, extension } => {
+                self.install_pecl_extension(&php, &extension);
+            }
+            Command::RemovePeclExtension { php, extension } => {
+                self.remove_pecl_extension(&php, &extension);
+            }
             Command::RefreshCatalog => self.refresh_catalog(),
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetUpDnsRule => self.change_dns_rule(true),
@@ -813,6 +825,7 @@ impl Core {
                 project,
                 result,
             } => self.on_xdebug_downloaded(id, &project, result),
+            Event::PeclInstalled { id, result } => self.on_pecl_installed(id, result),
             Event::ProjectCreated {
                 id,
                 result,
