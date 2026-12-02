@@ -302,25 +302,42 @@ fn body(
     }
     if !has_cloudflared {
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
-            pen::text(
+        hint_box(ui, |ui| {
+            dialogs::paragraph(
                 ui,
-                "Sharing needs cloudflared.",
-                theme.body(12.0),
-                theme.error_text,
+                &[
+                    ("Sharing needs ", Part::Plain),
+                    ("cloudflared", Part::Code),
+                    (
+                        ", Cloudflare's tunnel program. It is not installed yet.",
+                        Part::Plain,
+                    ),
+                ],
+                12.0,
+                theme.warn_text,
+                theme.warn_text,
             );
-            if pen::link(ui, "Install cloudflared", 12.0).clicked() {
+            ui.add_space(8.0);
+            let button = PenButton::new("Install cloudflared").size(ButtonSize::Small);
+            if ui.add(button).clicked() {
                 actions.install_cloudflared = true;
             }
         });
     } else if !running {
         ui.add_space(14.0);
-        pen::text(
-            ui,
-            format!("Start {name} before sharing it."),
-            theme.body(12.0),
-            theme.error_text,
-        );
+        hint_box(ui, |ui| {
+            dialogs::paragraph(
+                ui,
+                &[
+                    ("Start ", Part::Plain),
+                    (name, Part::Bold),
+                    (" before sharing it.", Part::Plain),
+                ],
+                12.0,
+                theme.warn_text,
+                theme.warn_text,
+            );
+        });
     }
 }
 

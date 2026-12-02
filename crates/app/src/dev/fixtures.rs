@@ -168,6 +168,8 @@ pub fn snapshot(screen: &str) -> Snapshot {
             connect_cloudflare(&mut snapshot);
         }
         "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
+        // Not a design screen: Share project before cloudflared is installed.
+        "share-setup" => {}
         "https" => {
             // Not a design screen: Settings with local HTTPS on (design updates M).
             components(&mut snapshot, now);
@@ -1510,6 +1512,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "4.1" | "https" | "sharing" => state.navigate(Page::Settings),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
+        "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
         "1.1i" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
