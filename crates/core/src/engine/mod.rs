@@ -10,6 +10,7 @@ mod crashes;
 mod databases;
 mod dns_rule;
 mod folder_watch;
+mod https;
 mod instances;
 mod memory;
 mod open;
@@ -77,6 +78,11 @@ const RUNNING_FILE: &str = "running.json";
 /// What a worker thread reports to the command thread.
 #[derive(Debug)]
 enum Event {
+    /// Local HTTPS Set up or Remove ended.
+    HttpsDone {
+        set_up: bool,
+        result: https::HttpsResult,
+    },
     /// The elevated command of the DNS rule's Set up or Remove ended.
     DnsRuleDone {
         set_up: bool,
@@ -377,6 +383,12 @@ struct Core {
     dns_rule: crate::nrpt::RuleState,
     /// Set up or Remove is waiting for its elevated command.
     dns_rule_busy: bool,
+    /// The PenDevo CA while local HTTPS is set up.
+    https_authority: Option<Arc<crate::certs::Authority>>,
+    /// Whether Windows trusts it, as last read.
+    https_state: crate::certs::TrustState,
+    /// Set up or Remove waits for the Windows dialog.
+    https_busy: bool,
 }
 
 impl Core {
@@ -427,6 +439,10 @@ impl Core {
         let clock = Arc::new(SleepAwareClock::new());
         let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
         let folder_watch = folder_watch::FolderWatch::new(events.clone());
+        let (https_authority, https_state, https_problem) = https::load_https(&paths);
+        if let Some(problem) = https_problem {
+            problems.push(problem);
+        }
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
@@ -476,6 +492,9 @@ impl Core {
             dns_address: crate::dns::LISTEN,
             dns_rule: crate::nrpt::RuleState::Unknown,
             dns_rule_busy: false,
+            https_authority,
+            https_state,
+            https_busy: false,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -666,6 +685,8 @@ impl Core {
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetUpDnsRule => self.change_dns_rule(true),
             Command::RemoveDnsRule => self.change_dns_rule(false),
+            Command::SetUpHttps => self.set_up_https(),
+            Command::RemoveHttps => self.remove_https(),
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
             Command::WindowFocused => {
@@ -674,6 +695,7 @@ impl Core {
                 }
                 self.rescan_heidisql();
                 self.refresh_dns_rule();
+                self.refresh_https();
                 self.rescan_shell();
                 self.scan_terminals();
                 self.sync_folder_watch();
@@ -712,6 +734,7 @@ impl Core {
     fn on_event(&mut self, event: Event) {
         match event {
             Event::DnsRuleDone { set_up, result } => self.on_dns_rule_done(set_up, result),
+            Event::HttpsDone { set_up, result } => self.on_https_done(set_up, result),
             Event::ProjectProgress { name, step } => self.on_project_progress(&name, step),
             Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
             Event::ProjectStopped { name, then_start } => {
@@ -842,7 +865,11 @@ impl Core {
             .set_limit(u64::from(settings.max_log_size_mb) * 1024 * 1024);
         let old_suffix = self.settings.proxy.domain_suffix.clone();
         let new_suffix = settings.proxy.domain_suffix.clone();
+        let https_port_changed = self.settings.proxy.https_port != settings.proxy.https_port;
         self.settings = settings;
+        if https_port_changed && self.https_authority.is_some() {
+            self.reload_proxy(true);
+        }
         if old_suffix != new_suffix {
             self.move_domains(&old_suffix, &new_suffix);
             self.sync_dns();
@@ -1004,6 +1031,7 @@ impl Core {
                 setup_command: self.dns_setup_command(),
                 remove_command: crate::nrpt::remove_command(),
             },
+            https: self.https_view(),
             components,
             tasks,
             notices: self.notices.clone(),

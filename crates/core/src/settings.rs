@@ -167,6 +167,8 @@ pub struct ProxySettings {
     /// The domain suffix of projects without its dot: `localhost` (the default) or one served
     /// by PenDevo's DNS server, such as `test` (milestone 10).
     pub domain_suffix: String,
+    /// The HTTPS port of the proxy while local HTTPS is set up (roadmap milestone 12).
+    pub https_port: Port,
 }
 
 impl Default for ProxySettings {
@@ -176,6 +178,7 @@ impl Default for ProxySettings {
             nginx: None,
             start_on_open: true,
             domain_suffix: crate::domains::DEFAULT_SUFFIX.to_owned(),
+            https_port: Port(443),
         }
     }
 }

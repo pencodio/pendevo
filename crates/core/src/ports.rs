@@ -9,7 +9,17 @@ use crate::platform::windows::{ListenAddress, addressed_tcp_listeners, process_i
 
 /// A TCP port on 127.0.0.1. A newtype, so a port can never be passed where a PID is expected.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+    Debug,
+    Clone,
+    Copy,
+    Default,
+    PartialEq,
+    Eq,
+    Hash,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
 )]
 #[serde(transparent)]
 pub struct Port(pub u16);

@@ -39,6 +39,8 @@ pub struct Snapshot {
     pub mailpit: SharedService,
     /// PenDevo's DNS server for a custom domain suffix.
     pub dns: DnsView,
+    /// Local HTTPS.
+    pub https: HttpsView,
     pub components: Components,
     /// Downloads, imports, backups and project creation that are running or just ended.
     pub tasks: Vec<Task>,
@@ -76,6 +78,44 @@ pub struct DnsView {
     pub setup_command: String,
     /// The command Remove runs.
     pub remove_command: String,
+}
+
+/// Local HTTPS (Settings → Web proxy).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HttpsView {
+    /// Whether the PenDevo CA exists and Windows trusts it.
+    pub state: crate::certs::TrustState,
+    /// The HTTPS port from Settings.
+    pub port: crate::ports::Port,
+    /// Set up or Remove waits for the Windows dialog.
+    pub busy: bool,
+    /// The CA certificate, for "Show CA file".
+    pub ca_file: PathBuf,
+}
+
+impl HttpsView {
+    /// Returns whether the proxy serves HTTPS: the CA exists, trusted or not.
+    pub fn is_on(&self) -> bool {
+        self.state != crate::certs::TrustState::None
+    }
+
+    /// Returns the address of a domain through the proxy: `https://` while HTTPS is on, with
+    /// the port only when it is not the default one.
+    ///
+    /// * `domain` - the domain, such as `shop.localhost`.
+    /// * `http_port` - the proxy's HTTP port.
+    pub fn url(&self, domain: &str, http_port: crate::ports::Port) -> String {
+        let (scheme, port, default_port) = if self.is_on() {
+            ("https", self.port, 443)
+        } else {
+            ("http", http_port, 80)
+        };
+        if port.0 == default_port {
+            format!("{scheme}://{domain}/")
+        } else {
+            format!("{scheme}://{domain}:{port}/")
+        }
+    }
 }
 
 /// A service process left running by the last PenDevo session.
@@ -963,6 +1003,12 @@ pub enum Command {
     SetUpDnsRule,
     /// Remove the NRPT rule (one UAC prompt).
     RemoveDnsRule,
+    /// Make the PenDevo CA (when there is none) and have Windows trust it; the proxy then
+    /// serves HTTPS. Windows shows its own Security Warning dialog.
+    SetUpHttps,
+    /// Take the PenDevo CA out of Windows, delete it and every project certificate; the proxy
+    /// goes back to HTTP only.
+    RemoveHttps,
     Open(OpenTarget),
     /// Empty the view of a log buffer (Clear). The file is not touched.
     ClearLog(LogHandle),

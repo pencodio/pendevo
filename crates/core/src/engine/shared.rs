@@ -326,6 +326,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        self.prepare_https(&server);
         self.proxy.busy = true;
         self.proxy.started_ms = Some(now_ms());
         let events = self.events.clone();
@@ -372,6 +373,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        self.prepare_https(&server);
         let ticket = server.update(projects);
         let events = self.events.clone();
         std::thread::spawn(move || {

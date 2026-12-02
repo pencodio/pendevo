@@ -55,9 +55,10 @@ pub enum CertError {
 }
 
 /// Where the PenDevo CA stands, for Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TrustState {
     /// No CA was made yet.
+    #[default]
     None,
     /// The CA exists but Windows does not trust it (the user said No, or removed it).
     Made,
