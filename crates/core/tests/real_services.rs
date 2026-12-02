@@ -43,7 +43,7 @@ use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::runtime::shared::{adminer_spec, mailpit_spec, redis_spec};
 use pendevo_core::runtime::write_dns_preload;
 use pendevo_core::services::proxy::ExtraRoute;
-use pendevo_core::settings::{DatabaseSettings, WebServerKind};
+use pendevo_core::settings::WebServerKind;
 
 mod common;
 
@@ -722,15 +722,15 @@ fn mysql_keeps_its_data_across_a_restart() {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
     // Start from nothing, so the first start initializes the data folder.
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
     let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
-    let options = DatabaseSettings::default();
     let mut server = MysqlServer::new(&setup.paths, clock());
 
     let started = Instant::now();
-    let status = server.start(&mut instance, &options).unwrap();
+    let status = server.start(&mut instance).unwrap();
     println!(
         "first start (initialize + start) took {:.1}s",
         started.elapsed().as_secs_f32()
@@ -762,7 +762,7 @@ fn mysql_keeps_its_data_across_a_restart() {
         "MySQL was not stopped gracefully:\n{log}"
     );
 
-    let status = server.start(&mut instance, &options).unwrap();
+    let status = server.start(&mut instance).unwrap();
     assert_eq!(status.state.kind(), StateKind::Running);
     let rows = run_sql(
         &setup.paths,
@@ -895,7 +895,7 @@ fn mysql_keeps_its_data_across_a_restart() {
         &admin::set_root_password("Secret123").unwrap(),
     )
     .unwrap();
-    server.recover_root(&mut instance, &options).unwrap();
+    server.recover_root(&mut instance).unwrap();
     assert!(!setup.paths.run().join("mysql-test-init.sql").exists());
     let rows = run_sql(
         &setup.paths,
@@ -938,17 +938,27 @@ fn mariadb_steps(series: &str) {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
     let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
-    let options = DatabaseSettings::default();
     let mut server = MysqlServer::new(&setup.paths, clock());
 
-    let status = server.start(&mut instance, &options).unwrap();
-    assert_eq!(status.state.kind(), StateKind::Running, "{}", mariadb.version);
+    let status = server.start(&mut instance).unwrap();
+    assert_eq!(
+        status.state.kind(),
+        StateKind::Running,
+        "{}",
+        mariadb.version
+    );
     assert!(instance.initialized);
     assert!(!setup.paths.run().join("mariadb-test-init.sql").exists());
-    assert!(!instance.data_folder(setup.paths.data()).join("my.ini").exists());
+    assert!(
+        !instance
+            .data_folder(setup.paths.data())
+            .join("my.ini")
+            .exists()
+    );
 
     // Only root@localhost is left, so root's password covers every way in.
     let roots = run_sql(
@@ -959,7 +969,10 @@ fn mariadb_steps(series: &str) {
     .unwrap();
     assert_eq!(roots.trim(), "localhost");
     let databases = list_databases(&setup.paths, &instance).unwrap();
-    assert!(databases.iter().all(|database| database.name != "test"), "{databases:?}");
+    assert!(
+        databases.iter().all(|database| database.name != "test"),
+        "{databases:?}"
+    );
 
     let create = admin::create_database(
         "shop_test",
@@ -977,14 +990,26 @@ fn mariadb_steps(series: &str) {
 
     assert_eq!(server.stop().unwrap().state.kind(), StateKind::Stopped);
     let log = std::fs::read_to_string(error_log(&setup.paths, &instance)).unwrap();
-    assert!(log.contains("Shutdown complete"), "not stopped gracefully:\n{log}");
-    let status = server.start(&mut instance, &options).unwrap();
+    assert!(
+        log.contains("Shutdown complete"),
+        "not stopped gracefully:\n{log}"
+    );
+    let status = server.start(&mut instance).unwrap();
     assert_eq!(status.state.kind(), StateKind::Running);
-    let rows = run_sql(&setup.paths, &instance, "SELECT id, name FROM shop_test.items;").unwrap();
+    let rows = run_sql(
+        &setup.paths,
+        &instance,
+        "SELECT id, name FROM shop_test.items;",
+    )
+    .unwrap();
     assert_eq!(rows.trim(), "1\tXin chào");
 
     let databases = list_databases(&setup.paths, &instance).unwrap();
-    assert!(databases.iter().any(|database| database.name == "shop_test"));
+    assert!(
+        databases
+            .iter()
+            .any(|database| database.name == "shop_test")
+    );
     let access = admin::Access::Databases(vec!["shop_test".to_owned()]);
     let mut statements = admin::create_user("shop_user", "Pass-123", &access).unwrap();
     statements.extend(admin::change_access("shop_user", &access, &admin::Access::All).unwrap());
@@ -1008,8 +1033,12 @@ fn mariadb_steps(series: &str) {
     run_sql(
         &setup.paths,
         &instance,
-        &admin::create_database("shop_copy", admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION)
-            .unwrap(),
+        &admin::create_database(
+            "shop_copy",
+            admin::DEFAULT_CHARSET,
+            admin::DEFAULT_COLLATION,
+        )
+        .unwrap(),
     )
     .unwrap();
     let known = known_collations(&setup.paths, &instance).unwrap();
@@ -1035,7 +1064,12 @@ fn mariadb_steps(series: &str) {
     .unwrap();
     let changes = import(&dump).unwrap();
     println!("MariaDB {}: import changes {changes:?}", mariadb.version);
-    let rows = run_sql(&setup.paths, &instance, "SELECT COUNT(*) FROM shop_copy.notes;").unwrap();
+    let rows = run_sql(
+        &setup.paths,
+        &instance,
+        "SELECT COUNT(*) FROM shop_copy.notes;",
+    )
+    .unwrap();
     assert_eq!(rows.trim(), "1");
     let _ = std::fs::remove_file(&dump);
     run_sql(
@@ -1050,8 +1084,13 @@ fn mariadb_steps(series: &str) {
     )
     .unwrap();
 
-    run_sql(&setup.paths, &instance, &admin::set_root_password("Secret123").unwrap()).unwrap();
-    server.recover_root(&mut instance, &options).unwrap();
+    run_sql(
+        &setup.paths,
+        &instance,
+        &admin::set_root_password("Secret123").unwrap(),
+    )
+    .unwrap();
+    server.recover_root(&mut instance).unwrap();
     let rows = run_sql(
         &setup.paths,
         &instance,
@@ -1325,6 +1364,7 @@ fn redis_and_mailpit_start_and_stop() {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
     let service = Service::new(redis_spec(&setup.paths, &instance).unwrap(), clock());
@@ -1610,14 +1650,14 @@ fn services_left_by_a_previous_session_are_re_attached() {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
     let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
-    let options = DatabaseSettings::default();
 
     // The previous session: MySQL and a project, started outside any engine.
     let mut old_mysql = MysqlServer::new(&setup.paths, clock());
-    old_mysql.start(&mut instance, &options).unwrap();
+    old_mysql.start(&mut instance).unwrap();
     pendevo_core::databases::instance::save_instances(setup.paths.data(), &[instance.clone()])
         .unwrap();
     let project = php_project(&setup, "real-reattach", WebServerKind::Nginx, 18084, 19122);

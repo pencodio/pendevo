@@ -137,6 +137,7 @@ mod tests {
             admin_password: None,
             root_password: None,
             users: Vec::new(),
+            config: Default::default(),
         }
     }
 

@@ -16,7 +16,7 @@ After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets
 | 8 | Crash safety and orphan recovery | ✅ Done |
 | 9 | Release hardening | ⏳ In progress |
 | 10 | Custom domain suffix (such as `.test` or `.pendevo`): a small DNS server on 127.0.0.1 and a Windows NRPT rule for that suffix, one UAC prompt to set up. Out of MVP scope in the spec; agreed on 2026-12-01 to build it last | ✅ Done (see the summary; Windows 10 and antivirus checks left) |
-| 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | Planned |
+| 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ⏳ In progress |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy. Agreed on 2026-12-02 | Planned |
 | 13 | PostgreSQL as a database engine | Planned |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Planned |
@@ -737,7 +737,7 @@ Decisions (owner, 2026-12-02):
 
 | Step | What | Status |
 |---|---|---|
-| 11.1 | Core: `InstanceConfig` on `Instance` (serde defaults, so old `instances.json` files load), the Redis password as a `Secret`, validation (sizes, `max_connections` range, policy names, password without spaces or line breaks); move the two old Settings values into existing instances; remove `DatabaseSettings` and its callers. Unit tests for defaults, validation and the move | |
+| 11.1 | Core: `InstanceConfig` on `Instance` (serde defaults, so old `instances.json` files load), the Redis password as a `Secret`, validation (sizes, `max_connections` range, policy names, password without spaces or line breaks); move the two old Settings values into existing instances; remove `DatabaseSettings` and its callers. Unit tests for defaults, validation and the move | ✅ Done: `databases::config`; Settings › Network and logs sits alone on the last row until 11.4 |
 | 11.2 | Config generation: `my.ini` template and `redis.conf` from the instance config, the include in the middle, the override file created once with its header comment. Snapshot tests for every catalog version, with and without an override and a password | |
 | 11.3 | Engine: `Command::SetInstanceConfig` (save, regenerate, restart when running, error when invalid); `InstanceView` carries the config and the override path; Open the override file; `REDISCLI_AUTH` for the graceful stop; the connection string and password row for Redis | |
 | 11.4 | UI: remove the Settings card and close the gap in 4.1; Config button on 2.1; dialog 2.8. Design: `design/screens/2.8-instance-config.html` (MySQL and Redis variants), `design/INDEX.md`, the 4.1 HTML without the card; preview screenshots compared with the renders | |

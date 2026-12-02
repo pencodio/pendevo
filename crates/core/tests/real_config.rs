@@ -286,8 +286,9 @@ fn the_servers_accept_the_generated_config() {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
-    let my_ini = write_my_ini(&paths, &instance, &settings.databases).unwrap();
+    let my_ini = write_my_ini(&paths, &instance).unwrap();
     let mysqld = paths
         .bin()
         .join("mysql")

@@ -61,8 +61,6 @@ pub struct Form {
     pub date_timezone: String,
     /// The domain suffix as typed, such as ".test".
     pub domain_suffix: String,
-    pub buffer_pool: String,
-    pub sql_mode: String,
     pub download_proxy: String,
     pub max_log_size: String,
     pub editor: String,
@@ -96,8 +94,6 @@ impl Form {
             max_execution_time: settings.php.max_execution_time.to_string(),
             date_timezone: settings.php.date_timezone.clone(),
             domain_suffix: format!(".{}", settings.proxy.domain_suffix),
-            buffer_pool: settings.databases.innodb_buffer_pool_size.clone(),
-            sql_mode: settings.databases.sql_mode.clone(),
             download_proxy: settings.download_proxy.clone(),
             max_log_size: settings.max_log_size_mb.to_string(),
             editor: settings.editor.clone(),
@@ -142,9 +138,6 @@ impl Form {
         if settings.php.date_timezone.is_empty() {
             return Err("date.timezone is empty; UTC is a safe choice.".to_owned());
         }
-        settings.databases.innodb_buffer_pool_size =
-            size("innodb_buffer_pool_size", &self.buffer_pool)?;
-        settings.databases.sql_mode = self.sql_mode.trim().to_owned();
         settings.download_proxy = self.download_proxy.trim().to_owned();
         settings.max_log_size_mb = match self
             .max_log_size
@@ -280,14 +273,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 php_defaults,
             );
             ui.add_space(card_row::GAP);
-            card_row::pair(
-                ui,
-                "settings-2",
-                padding,
-                &mut form,
-                database_instances,
-                |ui, form| network_and_logs(ui, form, snapshot, core, &mut orphans_clicked),
-            );
+            card_row::single(ui, padding, &mut form, |ui, form| {
+                network_and_logs(ui, form, snapshot, core, &mut orphans_clicked)
+            });
             ui.add_space(24.0);
         });
     if orphans_clicked {
@@ -871,52 +859,6 @@ fn php_defaults(ui: &mut Ui, form: &mut Form) {
                 }),
             ),
         ],
-    );
-}
-
-/// Draws Database instances.
-///
-/// * `ui` - the card.
-/// * `form` - the draft.
-fn database_instances(ui: &mut Ui, form: &mut Form) {
-    let theme = theme();
-    card_title(ui, "Database instances");
-    let (pool, mode) = (&mut form.buffer_pool, &mut form.sql_mode);
-    field_row(
-        ui,
-        2,
-        vec![
-            (
-                "innodb_buffer_pool_size",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "innodb_buffer_pool_size", pool, width, true)
-                }),
-            ),
-            (
-                "sql_mode",
-                Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "sql_mode", mode, width, true);
-                }),
-            ),
-        ],
-    );
-    let databases = &mut form.settings.databases;
-    pen::checkbox(
-        ui,
-        &mut databases.start_on_open,
-        egui::RichText::new("Start database instances when PenDevo opens")
-            .font(theme.body(13.0))
-            .color(theme.ink),
-        true,
-    );
-    ui.add_space(8.0);
-    pen::checkbox(
-        ui,
-        &mut databases.backup_before_drop,
-        egui::RichText::new("Back up a database before every drop or restore")
-            .font(theme.body(13.0))
-            .color(theme.ink),
-        true,
     );
 }
 

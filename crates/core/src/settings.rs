@@ -46,7 +46,6 @@ pub struct Settings {
     pub proxy: ProxySettings,
     pub ports: PortRanges,
     pub php: PhpSettings,
-    pub databases: DatabaseSettings,
     /// HTTP proxy for downloads, empty to connect directly.
     pub download_proxy: String,
     /// A log file over this size is rotated (Settings → Network and logs).
@@ -70,7 +69,6 @@ impl Default for Settings {
             proxy: ProxySettings::default(),
             ports: PortRanges::default(),
             php: PhpSettings::default(),
-            databases: DatabaseSettings::default(),
             download_proxy: String::new(),
             max_log_size_mb: 20,
             editor: String::new(),
@@ -237,28 +235,6 @@ impl Default for PhpSettings {
     }
 }
 
-/// Options for database instances.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct DatabaseSettings {
-    pub innodb_buffer_pool_size: String,
-    /// Empty keeps the server's default `sql_mode`.
-    pub sql_mode: String,
-    pub start_on_open: bool,
-    pub backup_before_drop: bool,
-}
-
-impl Default for DatabaseSettings {
-    fn default() -> DatabaseSettings {
-        DatabaseSettings {
-            innodb_buffer_pool_size: "128M".to_owned(),
-            sql_mode: String::new(),
-            start_on_open: false,
-            backup_before_drop: true,
-        }
-    }
-}
-
 /// Settings that could not be read or saved.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
@@ -391,7 +367,6 @@ mod tests {
         assert_eq!(settings.ports.mysql, Port(3307));
         assert_eq!(settings.php.memory_limit, "512M");
         assert_eq!(settings.php.max_execution_time, 300);
-        assert_eq!(settings.databases.innodb_buffer_pool_size, "128M");
         assert_eq!(settings.max_log_size_mb, 20);
     }
 

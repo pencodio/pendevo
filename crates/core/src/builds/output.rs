@@ -356,10 +356,9 @@ mod tests {
             Some("This is MariaDB: put it in the mariadb folder")
         );
 
-        let mariadb = parse_mariadb(
-            "mariadbd  Ver 11.4.14-MariaDB for Win64 on AMD64 (MariaDB Server)",
-        )
-        .unwrap();
+        let mariadb =
+            parse_mariadb("mariadbd  Ver 11.4.14-MariaDB for Win64 on AMD64 (MariaDB Server)")
+                .unwrap();
         assert_eq!(
             (mariadb.version.as_str(), mariadb.arch, mariadb.unsupported),
             ("11.4.14", Some(Arch::X64), None)

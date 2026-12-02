@@ -317,8 +317,12 @@ fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreH
 fn downloading(ui: &mut Ui, task: &Task) {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::hover());
-    let spinner_rect = Rect::from_center_size(rect.center() + Vec2::new(0.0, 8.0), Vec2::splat(18.0));
-    ui.put(spinner_rect, egui::Spinner::new().size(18.0).color(theme.primary));
+    let spinner_rect =
+        Rect::from_center_size(rect.center() + Vec2::new(0.0, 8.0), Vec2::splat(18.0));
+    ui.put(
+        spinner_rect,
+        egui::Spinner::new().size(18.0).color(theme.primary),
+    );
     let php = match &task.kind {
         TaskKind::Xdebug { php, .. } => php.clone(),
         _ => String::new(),
@@ -332,7 +336,7 @@ fn downloading(ui: &mut Ui, task: &Task) {
         pen::text(ui, "Xdebug · downloading…", theme.bold(13.0), theme.ink);
         pen::text(
             ui,
-            &format!("PHP {php}{progress} · turns on when done"),
+            format!("PHP {php}{progress} · turns on when done"),
             theme.body(12.0),
             theme.muted,
         );

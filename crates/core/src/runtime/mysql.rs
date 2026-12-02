@@ -27,7 +27,6 @@ use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
 use crate::services::mysql::write_my_ini;
 use crate::services::slashed;
-use crate::settings::DatabaseSettings;
 
 /// MySQL must answer within this time (spec: MySQL 40 s).
 const START_TIMEOUT: Duration = Duration::from_secs(40);
@@ -130,14 +129,9 @@ impl MysqlServer {
     /// The caller saves the instance afterwards: `initialized` and `admin_password` change.
     ///
     /// * `instance` - the instance.
-    /// * `options` - Settings → Database instances.
     ///
     /// Returns the status once Running, or why it did not start.
-    pub fn start(
-        &mut self,
-        instance: &mut Instance,
-        options: &DatabaseSettings,
-    ) -> Result<ServiceStatus, RunError> {
+    pub fn start(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
         if let Some(status) = self.status()
             && matches!(
                 status.state.kind(),
@@ -151,7 +145,7 @@ impl MysqlServer {
         } else {
             InitFile::FirstStart
         };
-        self.start_with(instance, options, init)
+        self.start_with(instance, init)
     }
 
     /// Restarts the instance once with a one-time init file that resets root's password to
@@ -159,16 +153,11 @@ impl MysqlServer {
     /// `--init-file` that resets root to empty, then deletes the file").
     ///
     /// * `instance` - the instance; its stored root password is cleared.
-    /// * `options` - Settings → Database instances.
     ///
     /// Returns the status once Running again.
-    pub fn recover_root(
-        &mut self,
-        instance: &mut Instance,
-        options: &DatabaseSettings,
-    ) -> Result<ServiceStatus, RunError> {
+    pub fn recover_root(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
         self.stop();
-        let status = self.start_with(instance, options, InitFile::RootRecovery)?;
+        let status = self.start_with(instance, InitFile::RootRecovery)?;
         instance.root_password = None;
         Ok(status)
     }
@@ -177,17 +166,11 @@ impl MysqlServer {
     /// later stop is graceful, as for one PenDevo started.
     ///
     /// * `instance` - the instance; it must be initialized.
-    /// * `options` - Settings → Database instances.
     /// * `pid` - the running `mysqld.exe`.
     ///
     /// Returns the status (Running), or why the process could not be taken over.
-    pub fn adopt(
-        &mut self,
-        instance: &Instance,
-        options: &DatabaseSettings,
-        pid: u32,
-    ) -> Result<ServiceStatus, RunError> {
-        let my_ini = write_my_ini(&self.paths, instance, options)?;
+    pub fn adopt(&mut self, instance: &Instance, pid: u32) -> Result<ServiceStatus, RunError> {
+        let my_ini = write_my_ini(&self.paths, instance)?;
         let spec = self.spec(instance, &my_ini, None)?;
         let service = Service::new(spec, Arc::clone(&self.clock));
         let status = service
@@ -211,10 +194,9 @@ impl MysqlServer {
     fn start_with(
         &mut self,
         instance: &mut Instance,
-        options: &DatabaseSettings,
         init: InitFile,
     ) -> Result<ServiceStatus, RunError> {
-        let my_ini = write_my_ini(&self.paths, instance, options)?;
+        let my_ini = write_my_ini(&self.paths, instance)?;
         let data_folder = instance.data_folder(self.paths.data());
         if !instance.initialized && is_empty_folder(&data_folder) {
             self.initialize(instance, &my_ini)?;

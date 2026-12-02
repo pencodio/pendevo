@@ -27,7 +27,7 @@ use pendevo_core::ports::{self, Port};
 use pendevo_core::project::{JsEngine, Project, Runtime, Template, WebServer};
 use pendevo_core::runtime::mysql::{MysqlServer, run_sql};
 use pendevo_core::runtime::project::ProjectRunner;
-use pendevo_core::settings::{DatabaseSettings, PortRanges, WebServerKind};
+use pendevo_core::settings::{PortRanges, WebServerKind};
 use pendevo_core::templates::{
     CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
 };
@@ -203,12 +203,11 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     };
     let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
     let mut server = MysqlServer::new(&setup.paths, clock());
-    server
-        .start(&mut instance, &DatabaseSettings::default())
-        .unwrap();
+    server.start(&mut instance).unwrap();
 
     // Blank with PHP: an empty folder gets a one-line index.php.
     let blank = create(

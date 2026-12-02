@@ -46,6 +46,22 @@ pub fn pair<T>(
     }
 }
 
+/// Draws one card alone on its row, as wide as a card of a pair.
+///
+/// * `ui` - where to draw.
+/// * `padding` - the card's inner margin.
+/// * `data` - what the card changes, such as a form.
+/// * `content` - draws the card's content.
+pub fn single<T>(
+    ui: &mut Ui,
+    padding: Margin,
+    data: &mut T,
+    content: impl FnOnce(&mut Ui, &mut T),
+) {
+    let column = ((ui.max_rect().width() - GAP) / 2.0).floor();
+    one_card(ui, column, padding, 0.0, |ui| content(ui, data));
+}
+
 /// Draws one card of a row.
 ///
 /// * `ui` - the row.

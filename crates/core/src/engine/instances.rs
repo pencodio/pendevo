@@ -145,7 +145,6 @@ impl Core {
         }
         let events = self.events.clone();
         let paths = self.paths.clone();
-        let options = self.settings.databases.clone();
         let entry = &mut self.instances[index];
         let mut instance = entry.instance.clone();
         let id = name.to_owned();
@@ -157,11 +156,11 @@ impl Core {
             });
             entry.started_ms = Some(now_ms());
             std::thread::spawn(move || {
-                let result = lock(&mysql).start(&mut instance, &options);
+                let result = lock(&mysql).start(&mut instance);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
                     result: result.map(|_| ()).map_err(|error| error.to_string()),
-                    updated: Some(instance),
+                    updated: Some(Box::new(instance)),
                 });
             });
             return;
@@ -217,7 +216,6 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return Err(format!("{name} is not an instance any more."));
         };
-        let options = self.settings.databases.clone();
         let paths = self.paths.clone();
         let clock = Arc::clone(&self.clock) as Arc<dyn Clock>;
         let entry = &mut self.instances[index];
@@ -230,7 +228,7 @@ impl Core {
                 return Err(format!("{name} was never started by PenDevo."));
             }
             lock(&mysql)
-                .adopt(&instance, &options, pid)
+                .adopt(&instance, pid)
                 .map_err(|error| error.to_string())?;
         } else {
             let spec = redis_spec(&paths, &instance).map_err(|error| error.to_string())?;
@@ -307,7 +305,6 @@ impl Core {
         }
         if let Some(mysql) = entry.mysql.clone() {
             let events = self.events.clone();
-            let options = self.settings.databases.clone();
             let mut instance = entry.instance.clone();
             self.instances[index].busy = Some("Restarting".to_owned());
             self.instances[index].started_ms = Some(now_ms());
@@ -315,12 +312,12 @@ impl Core {
             std::thread::spawn(move || {
                 let mut server = lock(&mysql);
                 server.stop();
-                let result = server.start(&mut instance, &options);
+                let result = server.start(&mut instance);
                 drop(server);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
                     result: result.map(|_| ()).map_err(|error| error.to_string()),
-                    updated: Some(instance),
+                    updated: Some(Box::new(instance)),
                 });
             });
         }
@@ -335,7 +332,7 @@ impl Core {
         &mut self,
         name: &str,
         result: Result<(), String>,
-        updated: Option<Instance>,
+        updated: Option<Box<Instance>>,
     ) {
         let Some(index) = self.instance_index(name) else {
             return;
@@ -345,9 +342,9 @@ impl Core {
         entry.busy = None;
         entry.disk_bytes = Some(folder_size(&entry.instance.data_folder(&data)));
         if let Some(instance) = updated
-            && instance != entry.instance
+            && *instance != entry.instance
         {
-            entry.instance = instance;
+            entry.instance = *instance;
             self.save_instances();
         }
         if let Err(message) = result {
@@ -386,18 +383,17 @@ impl Core {
             return;
         }
         let events = self.events.clone();
-        let options = self.settings.databases.clone();
         let mut instance = entry.instance.clone();
         self.instances[index].busy = Some("Restarting".to_owned());
         self.instances[index].started_ms = Some(now_ms());
         let id = name.to_owned();
         std::thread::spawn(move || {
-            let result = lock(&mysql).recover_root(&mut instance, &options);
+            let result = lock(&mysql).recover_root(&mut instance);
             let worked = result.is_ok();
             let _ = events.send(Event::InstanceDone {
                 name: id.clone(),
                 result: result.map(|_| ()).map_err(|error| error.to_string()),
-                updated: Some(instance),
+                updated: Some(Box::new(instance)),
             });
             if worked {
                 let _ = events.send(Event::Notice {
@@ -471,6 +467,7 @@ impl Core {
             admin_password: None,
             root_password: None,
             users: Vec::new(),
+            config: Default::default(),
         };
         let entry = InstanceEntry::new(instance, &self.paths, self.clock());
         self.instances.push(entry);

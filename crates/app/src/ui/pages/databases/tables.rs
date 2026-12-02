@@ -309,7 +309,13 @@ pub fn adminer_installed(snapshot: &Snapshot) -> bool {
 pub fn adminer_download(snapshot: &Snapshot) -> Option<&Task> {
     snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
-            && matches!(&task.kind, TaskKind::Install { kind: ComponentKind::Adminer, .. })
+            && matches!(
+                &task.kind,
+                TaskKind::Install {
+                    kind: ComponentKind::Adminer,
+                    ..
+                }
+            )
     })
 }
 

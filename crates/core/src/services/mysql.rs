@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use crate::databases::instance::{Engine, Instance};
 use crate::paths::Paths;
 use crate::services::{ConfigError, parse_size, render, slashed, write_file};
-use crate::settings::DatabaseSettings;
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/my.ini");
 
@@ -20,15 +19,11 @@ pub fn my_ini_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
 /// Generates `my.ini` for one MySQL instance.
 ///
 /// * `paths` - the app folders.
-/// * `instance` - the instance.
-/// * `options` - Settings → Database instances.
+/// * `instance` - the instance; its config gives the options.
 ///
 /// Returns the file content.
-pub fn my_ini(
-    paths: &Paths,
-    instance: &Instance,
-    options: &DatabaseSettings,
-) -> Result<String, ConfigError> {
+pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError> {
+    let options = &instance.config;
     if parse_size(&options.innodb_buffer_pool_size).is_none() {
         return Err(ConfigError::InvalidSize {
             setting: "innodb_buffer_pool_size",
@@ -36,11 +31,15 @@ pub fn my_ini(
         });
     }
     let bin = paths.bin();
-    let basedir =
-        crate::catalog::install::component_dir(&bin, instance.engine.component(), &instance.version);
+    let basedir = crate::catalog::install::component_dir(
+        &bin,
+        instance.engine.component(),
+        &instance.version,
+    );
     let logs = paths.instance_logs(&instance.name);
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
-    let version = crate::builds::version_of_pin(&bin, instance.engine.component(), &instance.version);
+    let version =
+        crate::builds::version_of_pin(&bin, instance.engine.component(), &instance.version);
     values.insert("instance", instance.name.clone());
     values.insert("engine", instance.engine.display_name().to_owned());
     values.insert("mysqlx", mysqlx_line(instance.engine, &version));
@@ -62,15 +61,10 @@ pub fn my_ini(
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
-/// * `options` - Settings → Database instances.
 ///
 /// Returns the path of `my.ini`.
-pub fn write_my_ini(
-    paths: &Paths,
-    instance: &Instance,
-    options: &DatabaseSettings,
-) -> Result<std::path::PathBuf, ConfigError> {
-    let text = my_ini(paths, instance, options)?;
+pub fn write_my_ini(paths: &Paths, instance: &Instance) -> Result<std::path::PathBuf, ConfigError> {
+    let text = my_ini(paths, instance)?;
     for folder in [paths.instance_logs(&instance.name), paths.run()] {
         if let Err(source) = std::fs::create_dir_all(&folder) {
             return Err(ConfigError::Write {
@@ -142,6 +136,7 @@ mod tests {
             admin_password: None,
             root_password: None,
             users: Vec::new(),
+            config: Default::default(),
         }
     }
 
@@ -158,12 +153,7 @@ mod tests {
                 Engine::Mysql
             };
             let port = 3307 + index as u16;
-            let text = my_ini(
-                &paths,
-                &engine_instance(engine, &release.version, port),
-                &DatabaseSettings::default(),
-            )
-            .unwrap();
+            let text = my_ini(&paths, &engine_instance(engine, &release.version, port)).unwrap();
             let name = format!("my_ini_{}_{}", release.kind.folder_name(), release.version);
             insta::assert_snapshot!(name, text);
         }
@@ -172,17 +162,11 @@ mod tests {
     #[test]
     fn only_mysql_8_turns_the_x_plugin_off() {
         let paths = fixture_paths();
-        let options = DatabaseSettings::default();
-        let mysql_8 = my_ini(&paths, &instance("8.0.46", 3307), &options).unwrap();
+        let mysql_8 = my_ini(&paths, &instance("8.0.46", 3307)).unwrap();
         assert!(mysql_8.contains("\nmysqlx=OFF\n"));
-        let mysql_5 = my_ini(&paths, &instance("5.7.44", 3307), &options).unwrap();
+        let mysql_5 = my_ini(&paths, &instance("5.7.44", 3307)).unwrap();
         assert!(!mysql_5.contains("\nmysqlx="));
-        let mariadb = my_ini(
-            &paths,
-            &engine_instance(Engine::Mariadb, "11.4.14", 3307),
-            &options,
-        )
-        .unwrap();
+        let mariadb = my_ini(&paths, &engine_instance(Engine::Mariadb, "11.4.14", 3307)).unwrap();
         assert!(!mariadb.contains("\nmysqlx="));
         assert!(mariadb.contains("on MariaDB 11.4.14."));
         assert!(mariadb.contains("basedir=\"D:/PenDevo/data/bin/mariadb/11.4.14\""));
@@ -191,14 +175,12 @@ mod tests {
     #[test]
     fn sql_mode_and_pool_size() {
         let paths = fixture_paths();
-        let mut options = DatabaseSettings {
-            sql_mode: "NO_ENGINE_SUBSTITUTION\"\n".to_owned(),
-            ..DatabaseSettings::default()
-        };
-        let text = my_ini(&paths, &instance("8.4.13", 3307), &options).unwrap();
+        let mut mysql = instance("8.4.13", 3307);
+        mysql.config.sql_mode = "NO_ENGINE_SUBSTITUTION\"\n".to_owned();
+        let text = my_ini(&paths, &mysql).unwrap();
         assert!(text.contains("sql_mode=\"NO_ENGINE_SUBSTITUTION\"\n"));
         assert!(text.contains("datadir=\"D:/PenDevo/data/databases/mysql-8.4\""));
-        options.innodb_buffer_pool_size = "lots".to_owned();
-        assert!(my_ini(&paths, &instance("8.4.13", 3307), &options).is_err());
+        mysql.config.innodb_buffer_pool_size = "lots".to_owned();
+        assert!(my_ini(&paths, &mysql).is_err());
     }
 }

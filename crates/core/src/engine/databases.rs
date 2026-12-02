@@ -1008,6 +1008,7 @@ mod tests {
             initialized: true,
             admin_password: None,
             root_password: None,
+            config: Default::default(),
             users: vec![
                 user(
                     "shop",

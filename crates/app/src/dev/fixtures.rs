@@ -1788,6 +1788,7 @@ fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
         admin_password: None,
         root_password: None,
         users: Vec::new(),
+        config: Default::default(),
     }
 }
 

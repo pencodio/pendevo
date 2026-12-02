@@ -115,11 +115,13 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         });
     }
     let arch = match kind {
-        ComponentKind::Mysql | ComponentKind::Mariadb => match captures.get(2).map(|word| word.as_str()) {
-            Some("x64") => Some(Arch::X64),
-            Some("32") => Some(Arch::X86),
-            _ => None,
-        },
+        ComponentKind::Mysql | ComponentKind::Mariadb => {
+            match captures.get(2).map(|word| word.as_str()) {
+                Some("x64") => Some(Arch::X64),
+                Some("32") => Some(Arch::X86),
+                _ => None,
+            }
+        }
         _ => captures.get(2).and_then(|word| arch_word(word.as_str())),
     };
     Some(NameGuess {

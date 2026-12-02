@@ -195,7 +195,9 @@ fn nts_build_position(rest: &str, series: &str) -> Option<usize> {
     let compiler = &after[..compiler_end];
     let is_compiler = (compiler.starts_with("vc") || compiler.starts_with("vs"))
         && compiler.len() > 2
-        && compiler[2..].chars().all(|character| character.is_ascii_digit());
+        && compiler[2..]
+            .chars()
+            .all(|character| character.is_ascii_digit());
     if is_compiler && after[compiler_end + 1..].starts_with("nts-") {
         return Some(position);
     }

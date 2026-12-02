@@ -150,9 +150,10 @@ impl Core {
             return;
         };
         if self.adminer.port_if_up().is_some() && !self.adminer.busy {
-            let current = self.adminer.running_versions().is_some_and(|(php, adminer)| {
-                php == php_version && adminer == adminer_version
-            });
+            let current = self
+                .adminer
+                .running_versions()
+                .is_some_and(|(php, adminer)| php == php_version && adminer == adminer_version);
             if current {
                 self.show_adminer(instance);
                 return;

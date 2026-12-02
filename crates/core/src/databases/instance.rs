@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::ComponentKind;
 use crate::databases::admin::Access;
+use crate::databases::config::InstanceConfig;
 use crate::databases::secret::Secret;
 use crate::ports::{NoFreePort, Port, allocate};
 use crate::project::Reservation;
@@ -87,6 +88,9 @@ pub struct Instance {
     pub root_password: Option<Secret>,
     #[serde(default)]
     pub users: Vec<DbUser>,
+    /// The options set in the Instance config dialog (milestone 11).
+    #[serde(default)]
+    pub config: InstanceConfig,
 }
 
 impl Instance {
@@ -259,6 +263,7 @@ mod tests {
             admin_password: None,
             root_password: None,
             users: Vec::new(),
+            config: Default::default(),
         }
     }
 

@@ -223,7 +223,11 @@ fn xdebug_lines(enabled: bool, installed: &Installed) -> String {
 /// * `dll` - the DLL path.
 fn is_xdebug_2(dll: &std::path::Path) -> bool {
     dll.file_name()
-        .map(|name| name.to_string_lossy().to_lowercase().starts_with("php_xdebug-2."))
+        .map(|name| {
+            name.to_string_lossy()
+                .to_lowercase()
+                .starts_with("php_xdebug-2.")
+        })
         .unwrap_or(false)
 }
 

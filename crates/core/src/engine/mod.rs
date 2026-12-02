@@ -103,7 +103,7 @@ enum Event {
         name: String,
         result: Result<(), String>,
         /// The instance after a MySQL start, which may have initialized it.
-        updated: Option<crate::databases::instance::Instance>,
+        updated: Option<Box<crate::databases::instance::Instance>>,
     },
     AdminDone(databases::AdminOutcome),
     DatabasesRead {
@@ -392,10 +392,12 @@ impl Core {
         if let Err(error) = paths.create_folders() {
             problems.push(error.to_string());
         }
+        let mut settings_loaded = true;
         let settings = match Settings::load(paths.data()) {
             Ok(settings) => settings,
             Err(error) => {
                 problems.push(format!("{error} PenDevo uses the default settings."));
+                settings_loaded = false;
                 Settings::default()
             }
         };
@@ -403,13 +405,18 @@ impl Core {
         for file in broken {
             problems.push(format!("{}: {}", file.path.display(), file.message));
         }
-        let instances = match load_instances(paths.data()) {
+        let mut instances_loaded = true;
+        let mut instances = match load_instances(paths.data()) {
             Ok(list) => list,
             Err(error) => {
                 problems.push(error.to_string());
+                instances_loaded = false;
                 Vec::new()
             }
         };
+        if settings_loaded && instances_loaded {
+            move_legacy_database_options(paths.data(), &settings, &mut instances, &mut problems);
+        }
         let catalog = match Catalog::load(paths.data()) {
             Ok(catalog) => catalog,
             Err(error) => {
@@ -1009,5 +1016,39 @@ impl Core {
         self.dirty = false;
         self.last_full = Instant::now();
         (self.repaint)();
+    }
+}
+
+/// Moves the database options of the old Settings › Database instances card into every MySQL
+/// and MariaDB instance, then saves the settings without them (milestone 11). Runs on every
+/// load, but finds the old block only once.
+///
+/// * `data_dir` - `<data>`.
+/// * `settings` - the loaded settings, saved again to drop the old block.
+/// * `instances` - every instance; changed ones are saved.
+/// * `problems` - where errors are added for the user.
+fn move_legacy_database_options(
+    data_dir: &std::path::Path,
+    settings: &Settings,
+    instances: &mut [crate::databases::instance::Instance],
+    problems: &mut Vec<String>,
+) {
+    use crate::databases::config::{apply_legacy_options, read_legacy_options};
+    let legacy = match read_legacy_options(data_dir) {
+        Ok(Some(legacy)) => legacy,
+        Ok(None) => return,
+        Err(error) => {
+            problems.push(error.to_string());
+            return;
+        }
+    };
+    if apply_legacy_options(instances, &legacy)
+        && let Err(error) = crate::databases::instance::save_instances(data_dir, instances)
+    {
+        problems.push(error.to_string());
+        return;
+    }
+    if let Err(error) = settings.save(data_dir) {
+        problems.push(error.to_string());
     }
 }
