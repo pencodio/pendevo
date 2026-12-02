@@ -154,7 +154,7 @@ pub fn wait_for_quick_address(
 ///
 /// * `log` - the file.
 /// * `from` - the offset.
-fn read_from(log: &Path, from: u64) -> String {
+pub fn read_from(log: &Path, from: u64) -> String {
     let Ok(mut file) = std::fs::File::open(log) else {
         return String::new();
     };

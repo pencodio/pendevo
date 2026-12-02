@@ -5,6 +5,7 @@
 //!
 //! Start it with [`start`]; the returned [`CoreHandle`] is the UI's only way in.
 
+mod cloudflare;
 mod components;
 mod crashes;
 mod databases;
@@ -195,6 +196,29 @@ enum Event {
     ShareAddress {
         project: ProjectId,
         result: Result<String, String>,
+    },
+    /// The Cloudflare login printed the page the user must open.
+    CloudflareLoginUrl {
+        url: String,
+    },
+    /// Connect Cloudflare ended.
+    CloudflareConnected {
+        result: Result<crate::runtime::cloudflare::Account, String>,
+    },
+    /// Disconnect ended; `hosts` are the DNS records left in Cloudflare.
+    CloudflareDisconnected {
+        result: Result<(), String>,
+        hosts: Vec<String>,
+    },
+    /// The DNS record of a named share was added, or why not.
+    NamedRouted {
+        project: ProjectId,
+        result: Result<(), String>,
+    },
+    /// The named tunnel's runner started with a new config, or why not.
+    NamedRunnerDone {
+        generation: u64,
+        result: Result<(), String>,
     },
 }
 
@@ -391,6 +415,8 @@ struct Core {
     dns_rule_busy: bool,
     /// Projects shared on the internet.
     shares: Vec<share::ShareEntry>,
+    /// The Cloudflare account and the named tunnel's runner.
+    cloudflare: cloudflare::CloudflareState,
     /// The PenDevo CA while local HTTPS is set up.
     https_authority: Option<Arc<crate::certs::Authority>>,
     /// Whether Windows trusts it, as last read.
@@ -501,6 +527,7 @@ impl Core {
             dns_rule: crate::nrpt::RuleState::Unknown,
             dns_rule_busy: false,
             shares: Vec::new(),
+            cloudflare: cloudflare::CloudflareState::new(),
             https_authority,
             https_state,
             https_busy: false,
@@ -508,6 +535,7 @@ impl Core {
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
         }
+        core.cloudflare.account = crate::runtime::cloudflare::load_account(&core.paths);
         for instance in instances {
             let entry = InstanceEntry::new(instance, &core.paths, core.clock());
             core.instances.push(entry);
@@ -584,6 +612,10 @@ impl Core {
         match command {
             Command::StartShare { project, request } => self.start_share(&project, request),
             Command::StopShare(project) => self.stop_share(&project),
+            Command::ConnectCloudflare => self.connect_cloudflare(),
+            Command::CancelCloudflareConnect => self.cancel_cloudflare_connect(),
+            Command::DisconnectCloudflare => self.disconnect_cloudflare(),
+            Command::SetCloudflareDomain(domain) => self.set_cloudflare_domain(&domain),
             Command::StartProject(name) => self.start_project(&name),
             Command::StopProject(name) => self.stop_project(&name, false),
             Command::RestartProject(name) => self.restart_project(&name),
@@ -785,6 +817,15 @@ impl Core {
             } => self.on_project_created(id, result, open_terminal),
             Event::MailpitDone { result } => self.on_mailpit_done(result),
             Event::ShareAddress { project, result } => self.on_share_address(&project, result),
+            Event::CloudflareLoginUrl { url } => self.on_cloudflare_login_url(url),
+            Event::CloudflareConnected { result } => self.on_cloudflare_connected(result),
+            Event::CloudflareDisconnected { result, hosts } => {
+                self.on_cloudflare_disconnected(result, &hosts)
+            }
+            Event::NamedRouted { project, result } => self.on_named_routed(&project, result),
+            Event::NamedRunnerDone { generation, result } => {
+                self.on_named_runner_done(generation, result)
+            }
             Event::AdminerDone { result } => self.on_adminer_done(result),
             Event::OpenUrl { url } => self.open(crate::api::OpenTarget::Url(url)),
             Event::TaskProgress {
@@ -1046,6 +1087,7 @@ impl Core {
                 remove_command: crate::nrpt::remove_command(),
             },
             https: self.https_view(),
+            cloudflare: self.cloudflare_view(),
             components,
             tasks,
             notices: self.notices.clone(),

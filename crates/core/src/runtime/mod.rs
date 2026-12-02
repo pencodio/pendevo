@@ -1,6 +1,7 @@
 //! Running the real services (milestone 5): projects, database instances, Redis, Mailpit and
 //! the Web proxy, on top of the supervisor in `process`.
 
+pub mod cloudflare;
 pub mod env;
 pub mod external;
 pub mod mysql;

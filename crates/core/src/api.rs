@@ -41,6 +41,8 @@ pub struct Snapshot {
     pub dns: DnsView,
     /// Local HTTPS.
     pub https: HttpsView,
+    /// The Cloudflare account for named tunnels.
+    pub cloudflare: CloudflareView,
     pub components: Components,
     /// Downloads, imports, backups and project creation that are running or just ended.
     pub tasks: Vec<Task>,
@@ -250,6 +252,30 @@ pub enum ShareState {
     Starting,
     /// Visitors can open the public address.
     Live,
+}
+
+/// The Cloudflare account used for named tunnels (Settings › Sharing).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CloudflareView {
+    /// PenDevo has a login certificate and its tunnel.
+    pub connected: bool,
+    /// The tunnel's name, `pendevo-<computer>`.
+    pub tunnel: Option<String>,
+    /// The domain picked at login; `None` while it is not known.
+    pub domain: Option<String>,
+    /// Connect or Disconnect is running.
+    pub task: Option<CloudflareTask>,
+    /// The login page while Connect waits for the user, to open it again.
+    pub login_url: Option<String>,
+    /// The hostname each project was last shared at, by project name.
+    pub hostnames: std::collections::BTreeMap<String, String>,
+}
+
+/// What the Cloudflare connection is busy with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloudflareTask {
+    Connecting,
+    Disconnecting,
 }
 
 /// A project shared on the internet.
@@ -884,6 +910,14 @@ pub enum Command {
     },
     /// Ends the sharing of a project; the project keeps running.
     StopShare(ProjectId),
+    /// Settings › Sharing › Connect Cloudflare: log in, then create PenDevo's tunnel.
+    ConnectCloudflare,
+    /// Stops waiting for the Cloudflare login.
+    CancelCloudflareConnect,
+    /// Settings › Sharing › Disconnect: stops the named shares and deletes PenDevo's tunnel.
+    DisconnectCloudflare,
+    /// The domain of the connected account, typed when Cloudflare did not say which it is.
+    SetCloudflareDomain(String),
     RestartProject(ProjectId),
     /// Restart one process of a running project.
     RestartProcess {

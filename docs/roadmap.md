@@ -370,8 +370,8 @@ Technical choices (Claude, to confirm while building):
 |---|---|---|
 | 14.1 | `cloudflared` component: catalog entry and GitHub refresh, Components tab and Install group, unit tests | ✅ Done: 2026.11.2 built in, the exe saved as `cloudflared.exe`; `real_share.rs` installs it and runs `--version` |
 | 14.2 | Proxy share routes: a server block per public hostname with `X-Forwarded-Proto: https` and the dev-server Host rewrite; snapshot tests | ✅ Done: `<project>.share.conf` per shared project; hostnames checked before they are written; `real_config.rs` runs `nginx -t` on PHP and Node share routes |
-| 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | |
-| 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | |
+| 14.3 | Quick tunnel in core: start, read the address, route, stop with the project, Stop sharing and PenDevo; Commands and Snapshot | Code done: a real quick tunnel passes the visitor's `Host`; the engine test (`a_php_project_is_shared_through_the_engine_and_stops_with_it`) still has to pass, as Cloudflare answered 429 to new quick tunnels from this network on 2026-12-02 |
+| 14.4 | Named tunnel in core: login, tunnel create, DNS route, ingress config, one runner, disconnect | Code done: the login runs without `cmd.exe` on its PATH so it cannot start a browser inside its job, and PenDevo opens the page itself; the domain comes from Cloudflare's zone API with the login token, or is typed in Settings; the runner starts again with a new ingress config when a named share starts or stops. Real tests wait for the owner's login |
 | 14.5 | UI and design: Share in the ··· menu and the project header, Share dialog (1.8, 1.8b), the shared state in the row and header, Settings › Sharing (4.1); `design/INDEX.md`; previews compared with the renders | |
 | 14.6 | Real tests (`tests/real_share.rs`): plain PHP, WordPress, Laravel, Next.js and Vite through a quick tunnel; the same with a named tunnel on the owner's account | |
 | 14.7 | Docs: design updates O, the spec, README, this plan and the summary | |

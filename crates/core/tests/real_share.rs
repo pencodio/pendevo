@@ -227,6 +227,55 @@ fn project_view<'a>(
 #[test]
 #[ignore = "opens a real quick tunnel on trycloudflare.com through the engine"]
 fn a_php_project_is_shared_through_the_engine_and_stops_with_it() {
+    share_php_through_engine(ShareRequest::Quick);
+}
+
+#[test]
+#[ignore = "waits up to 10 minutes for the owner to log in to Cloudflare in the browser"]
+fn cloudflare_connects_with_the_owners_account() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Cloudflared, "")]);
+    let core = pendevo_core::engine::start(setup.paths.clone(), Arc::new(|| {})).unwrap();
+    if core.snapshot().cloudflare.connected {
+        println!("already connected: {:?}", core.snapshot().cloudflare);
+        return;
+    }
+    core.send(Command::ConnectCloudflare);
+    let snapshot = wait_for_snapshot(&core, "the login", Duration::from_secs(660), &|snapshot| {
+        snapshot.cloudflare.connected
+            || (snapshot.cloudflare.task.is_none() && !snapshot.notices.is_empty())
+    });
+    println!("{:?}", snapshot.cloudflare);
+    assert!(snapshot.cloudflare.connected, "{:?}", snapshot.notices);
+    assert!(
+        snapshot
+            .cloudflare
+            .tunnel
+            .as_deref()
+            .unwrap()
+            .starts_with("pendevo-")
+    );
+}
+
+#[test]
+#[ignore = "shares on the owner's Cloudflare domain; run cloudflare_connects_with_the_owners_account first"]
+fn a_php_project_is_shared_on_the_owners_domain() {
+    let paths = Paths::at(&root());
+    let account = pendevo_core::runtime::cloudflare::load_account(&paths)
+        .expect("Cloudflare is not connected in the test data folder");
+    let domain = account.domain.expect("the account has no domain");
+    share_php_through_engine(ShareRequest::Named {
+        hostname: format!("share-php.{domain}"),
+    });
+}
+
+/// Shares a plain PHP project through the engine, checks that the public address answers
+/// with HTTPS on and the public host, then stops the project and checks the share ended.
+///
+/// * `request` - a quick or a named tunnel.
+fn share_php_through_engine(request: ShareRequest) {
     let _guard = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -290,7 +339,7 @@ fn a_php_project_is_shared_through_the_engine_and_stops_with_it() {
     });
     core.send(Command::StartShare {
         project: id.clone(),
-        request: ShareRequest::Quick,
+        request,
     });
     let snapshot = wait_for_snapshot(&core, "the share", Duration::from_secs(60), &|snapshot| {
         project_view(snapshot, name)

@@ -1,8 +1,10 @@
 //! Sharing projects on the internet through Cloudflare tunnels (milestone 14).
 //!
-//! Each shared project has one `cloudflared` process. A quick tunnel prints a random public
-//! address; once it is known, the Web proxy gets a route for it (`<project>.share.conf`). The
-//! tunnel ends with Stop sharing, when the project stops, and when PenDevo closes.
+//! A quick share has its own `cloudflared` process, which prints a random public address. A
+//! named share gets a DNS record on the connected Cloudflare account and an ingress rule in the
+//! one named tunnel (see `engine::cloudflare`). Once the address answers, the Web proxy gets a
+//! route for it (`<project>.share.conf`). A share ends with Stop sharing, when the project
+//! stops, and when PenDevo closes.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -20,9 +22,12 @@ use crate::services::proxy::ShareRoute;
 pub(super) struct ShareEntry {
     project: ProjectId,
     request: ShareRequest,
-    service: Arc<Service>,
-    /// The public address once the tunnel printed it.
+    /// The quick tunnel's own process; `None` for a named share, which uses the shared runner.
+    service: Option<Arc<Service>>,
+    /// The public address once visitors can reach it.
     address: Option<String>,
+    /// A named share's DNS record is in place.
+    routed: bool,
     log: PathBuf,
 }
 
@@ -59,11 +64,8 @@ impl Core {
             );
             return;
         };
-        if let ShareRequest::Named { .. } = request {
-            self.notify(
-                NoticeLevel::Error,
-                "Named tunnels are not ready yet; use a quick tunnel.".to_owned(),
-            );
+        if let ShareRequest::Named { hostname } = &request {
+            self.start_named_share(project, hostname, program);
             return;
         }
         let spec = tunnel::quick_tunnel_spec(&self.paths, &program, project.as_str(), proxy_port);
@@ -85,8 +87,9 @@ impl Core {
         self.shares.push(ShareEntry {
             project: project.clone(),
             request,
-            service: Arc::clone(&service),
+            service: Some(Arc::clone(&service)),
             address: None,
+            routed: false,
             log: log.clone(),
         });
         let events = self.events.clone();
@@ -108,6 +111,175 @@ impl Core {
         });
     }
 
+    /// Starts a named share: the DNS record first, then the runner with the new hostname.
+    ///
+    /// * `project` - the project.
+    /// * `hostname` - the hostname the user typed.
+    /// * `program` - `cloudflared.exe`.
+    fn start_named_share(&mut self, project: &ProjectId, hostname: &str, program: PathBuf) {
+        let host = match self.check_named_hostname(project.as_str(), hostname) {
+            Ok(host) => host,
+            Err(reason) => {
+                self.notify(NoticeLevel::Error, reason);
+                return;
+            }
+        };
+        let Some(account) = self.cloudflare.account.clone() else {
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(self.paths.share_logs()) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "Cannot create {}: {error}",
+                    self.paths.share_logs().display()
+                ),
+            );
+            return;
+        }
+        self.shares.push(ShareEntry {
+            project: project.clone(),
+            request: ShareRequest::Named {
+                hostname: host.clone(),
+            },
+            service: None,
+            address: None,
+            routed: false,
+            log: crate::runtime::cloudflare::runner_log(&self.paths),
+        });
+        self.remember_hostname(project.as_str(), &host);
+        self.dirty = true;
+        let paths = self.paths.clone();
+        let events = self.events.clone();
+        let id = project.clone();
+        std::thread::spawn(move || {
+            let result =
+                crate::runtime::cloudflare::route_dns(&paths, &program, &account.tunnel_id, &host);
+            let _ = events.send(Event::NamedRouted {
+                project: id,
+                result,
+            });
+        });
+    }
+
+    /// Applies the end of a DNS route: the runner starts again with the hostname, or the share
+    /// is dropped.
+    ///
+    /// * `project` - the project.
+    /// * `result` - why the record could not be added, if so.
+    pub(super) fn on_named_routed(&mut self, project: &ProjectId, result: Result<(), String>) {
+        let Some(index) = self.share_index(project) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                self.shares[index].routed = true;
+                self.restart_named_runner();
+            }
+            Err(reason) => {
+                self.shares.remove(index);
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Sharing {project} did not start. {reason}"),
+                );
+            }
+        }
+    }
+
+    /// Marks the routed named shares live once the runner serves them.
+    pub(super) fn named_shares_live(&mut self) {
+        let mut live = Vec::new();
+        for entry in &mut self.shares {
+            if entry.service.is_some() || !entry.routed || entry.address.is_some() {
+                continue;
+            }
+            if let ShareRequest::Named { hostname } = &entry.request {
+                let address = format!("https://{hostname}");
+                entry.address = Some(address.clone());
+                live.push((entry.project.clone(), address));
+            }
+        }
+        if live.is_empty() {
+            return;
+        }
+        self.reload_proxy(true);
+        for (project, address) in live {
+            self.notify(
+                NoticeLevel::Success,
+                format!("{project} is shared at {address}. Anyone with the link can open it."),
+            );
+        }
+    }
+
+    /// Drops every named share, after the runner failed or ended.
+    ///
+    /// * `reason` - what the notice says.
+    pub(super) fn drop_named_shares(&mut self, reason: &str) {
+        let mut was_live = false;
+        let mut dropped = false;
+        let mut index = 0;
+        while index < self.shares.len() {
+            if self.shares[index].service.is_none() {
+                let entry = self.shares.remove(index);
+                was_live = was_live || entry.address.is_some();
+                dropped = true;
+            } else {
+                index += 1;
+            }
+        }
+        if was_live {
+            self.reload_proxy(true);
+        }
+        if dropped {
+            self.notify(NoticeLevel::Error, reason.to_owned());
+        }
+    }
+
+    /// Returns the projects that have a named share.
+    pub(super) fn named_share_projects(&self) -> Vec<ProjectId> {
+        let mut projects = Vec::new();
+        for entry in &self.shares {
+            if entry.service.is_none() {
+                projects.push(entry.project.clone());
+            }
+        }
+        projects
+    }
+
+    /// Returns the hostnames of the named shares whose DNS record is in place.
+    pub(super) fn routed_named_hosts(&self) -> Vec<String> {
+        let mut hosts = Vec::new();
+        for entry in &self.shares {
+            if let ShareRequest::Named { hostname } = &entry.request
+                && entry.routed
+            {
+                hosts.push(hostname.clone());
+            }
+        }
+        hosts
+    }
+
+    /// Returns each shared project's name and what was asked for.
+    pub(super) fn share_requests(&self) -> Vec<(String, ShareRequest)> {
+        let mut requests = Vec::new();
+        for entry in &self.shares {
+            requests.push((entry.project.as_str().to_owned(), entry.request.clone()));
+        }
+        requests
+    }
+
+    /// Removes a share without touching the named runner; the caller handles the runner.
+    ///
+    /// * `project` - the project.
+    pub(super) fn remove_share_entry(&mut self, project: &ProjectId) {
+        if let Some(index) = self.share_index(project) {
+            let entry = self.shares.remove(index);
+            if let Some(service) = entry.service {
+                stop_in_background(service);
+            }
+        }
+    }
+
     /// Applies the end of a tunnel start: the route goes live, or the share is dropped.
     ///
     /// * `project` - the project.
@@ -127,7 +299,9 @@ impl Core {
             }
             Err(reason) => {
                 let entry = self.shares.remove(index);
-                stop_in_background(entry.service);
+                if let Some(service) = entry.service {
+                    stop_in_background(service);
+                }
                 self.notify(
                     NoticeLevel::Error,
                     format!("Sharing {project} did not start. {reason}"),
@@ -145,7 +319,15 @@ impl Core {
         };
         let entry = self.shares.remove(index);
         let was_live = entry.address.is_some();
-        stop_in_background(entry.service);
+        match entry.service {
+            Some(service) => stop_in_background(service),
+            // A named share: the runner starts again without its hostname.
+            None => {
+                if entry.routed {
+                    self.restart_named_runner();
+                }
+            }
+        }
         if was_live {
             self.reload_proxy(true);
         }
@@ -172,7 +354,10 @@ impl Core {
             if entry.address.is_none() {
                 continue;
             }
-            let kind = entry.service.status().state.kind();
+            let Some(service) = &entry.service else {
+                continue;
+            };
+            let kind = service.status().state.kind();
             if kind == StateKind::Stopped || kind == StateKind::Crashed {
                 ended.push(entry.project.clone());
             }
@@ -184,13 +369,17 @@ impl Core {
                 format!("The tunnel for {project} ended. Share it again to get a new address."),
             );
         }
+        self.check_named_runner();
     }
 
     /// Stops every tunnel on this thread, for PenDevo's exit.
     pub(super) fn stop_all_shares_now(&mut self) {
         for entry in self.shares.drain(..) {
-            let _ = entry.service.stop();
+            if let Some(service) = entry.service {
+                let _ = service.stop();
+            }
         }
+        self.stop_named_runner_now();
     }
 
     /// Returns the proxy routes of the live shares.
@@ -240,7 +429,7 @@ impl Core {
     }
 
     /// Returns `cloudflared.exe` of the newest usable cloudflared build.
-    fn cloudflared_program(&self) -> Option<PathBuf> {
+    pub(super) fn cloudflared_program(&self) -> Option<PathBuf> {
         let mut best: Option<&crate::api::InstalledComponent> = None;
         for component in &self.installed {
             if component.kind != ComponentKind::Cloudflared || !component.is_usable() {
