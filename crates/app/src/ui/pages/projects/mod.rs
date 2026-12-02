@@ -97,5 +97,6 @@ pub fn has_details(project: &ProjectView) -> bool {
         || project.suggestion.is_some()
         || project.warning.is_some()
         || project.terminal_process.is_some()
+        || project.share.is_some()
         || project.status == ProjectStatus::NotSetUp
 }

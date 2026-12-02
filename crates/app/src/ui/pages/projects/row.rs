@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -11,7 +11,7 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     Command, CoreHandle, OpenTarget, ProcessKind, ProcessState, ProcessView, ProjectStatus,
-    ProjectView, ProjectWarning, Snapshot,
+    ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
 };
 use pendevo_core::project::Runtime;
 use pendevo_core::services::php_cgi::XDEBUG_PORT;
@@ -131,6 +131,25 @@ pub fn show(
     };
     painter.galley(name_rect.min, name_galley, name_color);
     let mut domain_left = name_rect.right() + 8.0;
+    if let Some(share) = &project.share {
+        let word = match share.state {
+            ShareState::Live => "Shared",
+            ShareState::Starting => "Sharing…",
+        };
+        let tag_left = domain_left + if name_hovered { 6.0 } else { 0.0 };
+        let galley = painter.layout_no_wrap(word.to_owned(), theme.body(11.0), theme.primary_dark);
+        let tag = Rect::from_min_size(
+            Pos2::new(tag_left, center_y - 9.0),
+            Vec2::new(galley.size().x + 12.0, 18.0),
+        );
+        painter.rect_filled(tag, CornerRadius::same(4), theme.primary_tint);
+        painter.galley(
+            Pos2::new(tag.left() + 6.0, center_y - galley.size().y / 2.0),
+            galley,
+            theme.primary_dark,
+        );
+        domain_left = tag.right() + 8.0 - if name_hovered { 6.0 } else { 0.0 };
+    }
     if name_hovered {
         painter.line_segment(
             [
@@ -510,6 +529,9 @@ fn show_details(
             theme.ink2,
         );
     }
+    if let Some(share) = &project.share {
+        share_bar(&mut details, project, share, core);
+    }
     if let Some(suggestion) = &project.suggestion {
         suggestion_bar(&mut details, state, project, suggestion, core);
     }
@@ -543,6 +565,83 @@ fn show_details(
     );
     let _ = opens_by_itself;
     bottom
+}
+
+/// The blue bar of a shared project: its public address, Copy link, Open and Stop sharing.
+///
+/// * `ui` - the detail area.
+/// * `project` - the project.
+/// * `share` - how it is shared.
+/// * `core` - for Open and Stop sharing.
+fn share_bar(ui: &mut Ui, project: &ProjectView, share: &ShareView, core: &CoreHandle) {
+    let theme = theme();
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(egui::Margin {
+            left: 10,
+            right: 6,
+            top: 5,
+            bottom: 5,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut copy = false;
+            let mut open = false;
+            let mut stop = false;
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    stop = ui
+                        .add(PenButton::new("Stop sharing").size(ButtonSize::Small))
+                        .clicked();
+                    if share.url.is_some() {
+                        open = ui
+                            .add(PenButton::new("Open").size(ButtonSize::Small))
+                            .clicked();
+                        copy = ui
+                            .add(PenButton::new("Copy link").size(ButtonSize::Small))
+                            .clicked();
+                    }
+                },
+                |ui| match &share.url {
+                    Some(url) => {
+                        pen::spans(
+                            ui,
+                            &[
+                                ("Shared at ", theme.body(12.0), theme.primary_dark),
+                                (url.as_str(), theme.mono(12.0), theme.primary),
+                                (
+                                    " · anyone with the link can open it",
+                                    theme.body(12.0),
+                                    theme.primary_dark,
+                                ),
+                            ],
+                        );
+                    }
+                    None => {
+                        pen::text(
+                            ui,
+                            "Starting the Cloudflare tunnel…",
+                            theme.body(12.0),
+                            theme.primary_dark,
+                        );
+                    }
+                },
+            );
+            if let Some(url) = &share.url {
+                if copy {
+                    ui.ctx().copy_text(url.clone());
+                }
+                if open {
+                    core.send(Command::Open(OpenTarget::Url(url.clone())));
+                }
+            }
+            if stop {
+                core.send(Command::StopShare(project.project.name.clone()));
+            }
+        });
 }
 
 /// The blue bar "package.json found · Astro detected. Suggested start command: …".

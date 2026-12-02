@@ -91,6 +91,8 @@ pub enum Dialog {
     /// Duplicate with another version.
     DuplicateProject(ProjectId),
     StopExternal(ProjectId),
+    /// Share a project on the internet.
+    ShareProject(ProjectId),
     AddInstance,
     /// Create database on an instance.
     CreateDatabase(String),

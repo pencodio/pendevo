@@ -1,4 +1,4 @@
-// 1.4 to 1.6, 2.2 to 2.8, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
+// 1.4 to 1.8b, 2.2 to 2.8, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
@@ -24,6 +24,7 @@ pub mod on_start;
 pub mod orphans;
 pub mod reset_password;
 pub mod service_log;
+pub mod share_project;
 pub mod stop_external;
 
 use eframe::egui::{
@@ -63,6 +64,7 @@ pub struct DialogForms {
     pub service_log: service_log::ServiceLogState,
     pub install_component: Option<install_component::Form>,
     pub duplicate_project: Option<duplicate_project::Form>,
+    pub share_project: Option<share_project::Form>,
     /// "Open a terminal in the folder after creating", remembered for the session.
     pub open_terminal: bool,
 }
@@ -83,6 +85,7 @@ impl Default for DialogForms {
             service_log: service_log::ServiceLogState::default(),
             install_component: None,
             duplicate_project: None,
+            share_project: None,
             open_terminal: true,
         }
     }
@@ -104,6 +107,7 @@ impl DialogForms {
         self.service_log = service_log::ServiceLogState::default();
         self.install_component = None;
         self.duplicate_project = None;
+        self.share_project = None;
     }
 }
 
@@ -145,6 +149,7 @@ pub fn show(
         Dialog::DuplicateProject(id) => {
             duplicate_project::show(ctx, page, state, snapshot, core, &id)
         }
+        Dialog::ShareProject(id) => share_project::show(ctx, page, state, snapshot, core, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),
         Dialog::AddInstance => add_instance::show(ctx, page, state, snapshot, core),
         Dialog::CreateDatabase(instance) => {

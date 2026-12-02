@@ -161,10 +161,13 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 }
             }
         }
-        "4.1" => {
+        "4.1" | "sharing" => {
+            // "sharing" is not a design screen: Settings tall enough to show the Sharing card.
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
+            connect_cloudflare(&mut snapshot);
         }
+        "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
         "https" => {
             // Not a design screen: Settings with local HTTPS on (design updates M).
             components(&mut snapshot, now);
@@ -1354,6 +1357,56 @@ fn install_releases(snapshot: &mut Snapshot, screen: &str) {
     }
 }
 
+/// Marks the test Cloudflare account connected (Settings › Sharing, 1.8).
+///
+/// * `snapshot` - the snapshot to change.
+fn connect_cloudflare(snapshot: &mut Snapshot) {
+    snapshot.cloudflare = pendevo_core::api::CloudflareView {
+        connected: true,
+        tunnel: Some("pendevo-desktop".to_owned()),
+        domain: Some("example.com".to_owned()),
+        ..pendevo_core::api::CloudflareView::default()
+    };
+}
+
+/// Sets up the share screens: 1.8 (own domain, Laravel with Vite running), 1.8b (quick link,
+/// WordPress with a fixed address) and 1.1i (shop-api shared).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+fn share_screens(snapshot: &mut Snapshot, screen: &str) {
+    snapshot.components.installed.push(installed_build(
+        ComponentKind::Cloudflared,
+        "2026.11.2",
+        "cloudflared-2026.11.2",
+        53,
+    ));
+    if screen != "1.8b" {
+        connect_cloudflare(snapshot);
+    }
+    for view in &mut snapshot.projects {
+        match (screen, view.name()) {
+            ("1.8", "shop-api") => view.vite_hot = true,
+            ("1.8b", "blog-wp") => {
+                view.status = ProjectStatus::Running;
+                view.folder_info.wordpress =
+                    Some(pendevo_core::wordpress::SiteAddress::Fixed { read_only: false });
+            }
+            ("1.1i", "shop-api") => {
+                view.share = Some(pendevo_core::api::ShareView {
+                    request: pendevo_core::api::ShareRequest::Named {
+                        hostname: "shop-api.example.com".to_owned(),
+                    },
+                    state: pendevo_core::api::ShareState::Live,
+                    url: Some("https://shop-api.example.com".to_owned()),
+                    log: PathBuf::from(r"D:\PenDevo\data\logs\share\named-tunnel.log"),
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Returns the window size of a screen in points: 1600 × 900 for the maximised screen,
 /// otherwise the default window size.
 ///
@@ -1361,6 +1414,8 @@ fn install_releases(snapshot: &mut Snapshot, screen: &str) {
 pub fn screen_size(screen: &str) -> [f32; 2] {
     if screen == "1.1f" {
         [1600.0, 900.0]
+    } else if screen == "sharing" {
+        [1100.0, 1300.0]
     } else if screen == "dns" {
         // Tall enough to show the DNS part at the bottom of the Web proxy card.
         [1100.0, 1100.0]
@@ -1452,7 +1507,14 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Adminer);
         }
-        "4.1" | "https" => state.navigate(Page::Settings),
+        "4.1" | "https" | "sharing" => state.navigate(Page::Settings),
+        "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
+        "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
+        "1.1i" => {
+            // Running only, so shop-api's open row is above the fold.
+            state.projects.open_rows.insert(id("shop-api"), true);
+            state.projects.view.status = StatusTab::Running;
+        }
         "orphans" => {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);
@@ -1644,6 +1706,7 @@ fn view(project: Project, status: ProjectStatus) -> ProjectView {
         newer_installed: Vec::new(),
         has_htaccess: false,
         share: None,
+        vite_hot: false,
     }
 }
 

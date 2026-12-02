@@ -1,13 +1,13 @@
 // 4.1: Settings.
 
 //! The Settings page (spec: 4.1): General, New project defaults, Web proxy and port ranges,
-//! PHP defaults, Database instances, and Network and logs. Changes are kept in a draft until
+//! PHP defaults, Database instances, Network and logs, and Sharing. Changes are kept in a draft until
 //! Save; Reset drops the draft.
 
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, Margin, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
-use pendevo_core::api::{Command, CoreHandle, OpenTarget, Snapshot};
+use pendevo_core::api::{CloudflareTask, Command, CoreHandle, OpenTarget, Snapshot};
 use pendevo_core::catalog::{ComponentKind, compare_versions};
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
@@ -43,6 +43,8 @@ pub struct SettingsState {
     /// The user unticked "Add the site address settings" in the Change the domain suffix
     /// confirmation.
     pub keep_wordpress_address: bool,
+    /// The domain typed in Sharing when Cloudflare did not say which one was picked.
+    pub cloudflare_domain: String,
 }
 
 /// The draft: the settings, with the typed fields kept as text so a half-typed number is not
@@ -261,6 +263,10 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     );
     ui.add_space(14.0);
     let mut orphans_clicked = false;
+    let mut sharing_state = SharingCard {
+        domain: std::mem::take(&mut state.settings.cloudflare_domain),
+        install: false,
+    };
     ScrollArea::vertical()
         .id_salt("settings")
         .auto_shrink([false, false])
@@ -289,10 +295,18 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             card_row::single(ui, padding, &mut form, |ui, form| {
                 network_and_logs(ui, form, snapshot, core, &mut orphans_clicked)
             });
+            ui.add_space(card_row::GAP);
+            card_row::single(ui, padding, &mut sharing_state, |ui, sharing_state| {
+                sharing(ui, snapshot, core, sharing_state)
+            });
             ui.add_space(24.0);
         });
+    state.settings.cloudflare_domain = sharing_state.domain;
     if orphans_clicked {
         state.dialog = Some(Dialog::Orphans);
+    }
+    if sharing_state.install {
+        state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Cloudflared)));
     }
     if save && let Ok(settings) = built {
         if settings.proxy.domain_suffix != snapshot.settings.proxy.domain_suffix {
@@ -956,6 +970,148 @@ fn php_defaults(ui: &mut Ui, form: &mut Form) {
             ),
         ],
     );
+}
+
+/// What the Sharing card changes besides commands.
+struct SharingCard {
+    /// The domain typed when Cloudflare did not say which one was picked.
+    domain: String,
+    /// Install cloudflared was clicked.
+    install: bool,
+}
+
+/// Draws Sharing: what sharing does, and Connect or Disconnect Cloudflare for the user's own
+/// domain (milestone 14).
+///
+/// * `ui` - the card.
+/// * `snapshot` - the Cloudflare account and the installed components.
+/// * `core` - for Connect, Cancel, Disconnect and the typed domain.
+/// * `card` - the typed domain and the Install click.
+fn sharing(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, card: &mut SharingCard) {
+    let theme = theme();
+    let cloudflare = &snapshot.cloudflare;
+    card_title(ui, "Sharing");
+    pen::wrapped(
+        ui,
+        "Share in a project's ··· menu puts it on the internet through cloudflared. A quick link needs no account. Connect Cloudflare to share on your own domain: log in, pick the domain, and PenDevo creates one tunnel for this computer.",
+        theme.body(12.0),
+        theme.muted,
+    );
+    ui.add_space(10.0);
+    let has_cloudflared = snapshot
+        .components
+        .installed
+        .iter()
+        .any(|component| component.kind == ComponentKind::Cloudflared && component.is_usable());
+    if !has_cloudflared && !cloudflare.connected {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            pen::text(
+                ui,
+                "Sharing needs cloudflared.",
+                theme.body(13.0),
+                theme.ink2,
+            );
+            if ui.add(PenButton::primary("Install cloudflared")).clicked() {
+                card.install = true;
+            }
+        });
+        return;
+    }
+    match cloudflare.task {
+        Some(CloudflareTask::Connecting) => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                pen::text(
+                    ui,
+                    "Waiting for you to log in and pick a domain in the browser…",
+                    theme.body(13.0),
+                    theme.ink2,
+                );
+                if let Some(url) = &cloudflare.login_url
+                    && ui.add(PenButton::new("Open the login page")).clicked()
+                {
+                    core.send(Command::Open(OpenTarget::Url(url.clone())));
+                }
+                if ui.add(PenButton::new("Cancel")).clicked() {
+                    core.send(Command::CancelCloudflareConnect);
+                }
+            });
+            return;
+        }
+        Some(CloudflareTask::Disconnecting) => {
+            pen::text(
+                ui,
+                "Disconnecting: stopping the shares on your domain and deleting the tunnel…",
+                theme.body(13.0),
+                theme.ink2,
+            );
+            return;
+        }
+        None => {}
+    }
+    if !cloudflare.connected {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            pen::text(ui, "Not connected.", theme.body(13.0), theme.ink2);
+            if ui.add(PenButton::primary("Connect Cloudflare")).clicked() {
+                core.send(Command::ConnectCloudflare);
+            }
+        });
+        return;
+    }
+    let tunnel = cloudflare.tunnel.clone().unwrap_or_default();
+    pen::text_and_buttons(
+        ui,
+        |ui| {
+            if ui.add(PenButton::new("Disconnect")).clicked() {
+                core.send(Command::DisconnectCloudflare);
+            }
+        },
+        |ui| match &cloudflare.domain {
+            Some(domain) => {
+                pen::spans(
+                    ui,
+                    &[
+                        ("Connected: tunnel ", theme.body(13.0), theme.ok),
+                        (tunnel.as_str(), theme.mono(12.0), theme.ok),
+                        (" on ", theme.body(13.0), theme.ok),
+                        (domain.as_str(), theme.mono(12.0), theme.ok),
+                        (".", theme.body(13.0), theme.ok),
+                    ],
+                );
+            }
+            None => {
+                pen::spans(
+                    ui,
+                    &[
+                        ("Connected: tunnel ", theme.body(13.0), theme.ok),
+                        (tunnel.as_str(), theme.mono(12.0), theme.ok),
+                        (
+                            ". Cloudflare did not say which domain you picked; type it below.",
+                            theme.body(13.0),
+                            theme.ok,
+                        ),
+                    ],
+                );
+            }
+        },
+    );
+    if cloudflare.domain.is_none() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            text_field(ui, "Domain", &mut card.domain, 240.0, true);
+            let ready = !card.domain.trim().is_empty();
+            if ui
+                .add(PenButton::new("Save domain").enabled(ready))
+                .clicked()
+            {
+                core.send(Command::SetCloudflareDomain(card.domain.trim().to_owned()));
+                card.domain.clear();
+            }
+        });
+    }
 }
 
 /// Draws Network and logs, with the links to PenDevo's log, diagnostics, updates and Clean

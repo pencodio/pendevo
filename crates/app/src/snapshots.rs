@@ -87,6 +87,11 @@ fn screen_1_1h_projects_first_run() {
 }
 
 #[test]
+fn screen_1_1i_projects_shared() {
+    check("1.1i");
+}
+
+#[test]
 fn screen_1_2_project_menu() {
     check("1.2");
 }
@@ -154,6 +159,16 @@ fn screen_1_6_delete_project() {
 #[test]
 fn screen_1_7_duplicate_project() {
     check("1.7");
+}
+
+#[test]
+fn screen_1_8_share_project() {
+    check("1.8");
+}
+
+#[test]
+fn screen_1_8b_share_project_quick() {
+    check("1.8b");
 }
 
 #[test]

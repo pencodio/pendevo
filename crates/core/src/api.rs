@@ -234,6 +234,9 @@ pub struct ProjectView {
     pub has_htaccess: bool,
     /// The project is shared on the internet through a Cloudflare tunnel.
     pub share: Option<ShareView>,
+    /// A Laravel project has Vite's `public/hot` file: the dev server runs, and visitors of a
+    /// shared address would get no CSS or JS.
+    pub vite_hot: bool,
 }
 
 /// What the user asks for when sharing a project.

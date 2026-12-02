@@ -1040,6 +1040,8 @@ impl Core {
             newer_installed,
             has_htaccess: entry.has_htaccess,
             share: self.share_view(&entry.project.name),
+            vite_hot: entry.project.template == crate::project::Template::Laravel
+                && entry.project.folder.join("public").join("hot").is_file(),
         }
     }
 

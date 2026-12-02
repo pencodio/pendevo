@@ -1,7 +1,7 @@
 // 1.2, 1.2b: the project ··· menu.
 
-//! The ··· menu of a project row: open and copy actions, settings, Duplicate with another
-//! version, and Delete. It is an egui
+//! The ··· menu of a project row: open and copy actions, Share on the internet (or Stop
+//! sharing), settings, Duplicate with another version, and Delete. It is an egui
 //! popup on the foreground layer, so the list never clips it; it opens below its button and
 //! flips above when there is no room (spec: UI rules 18).
 
@@ -26,6 +26,7 @@ enum Item {
     CopyInternalUrl,
     OpenByPort,
     ViewLogs,
+    Share,
     OnStart,
     Reinstall,
     Settings,
@@ -68,6 +69,10 @@ pub fn show(
         .show(|ui| {
             ui.set_width(290.0);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let (share_label, share_hint) = match &project.share {
+                Some(_) => ("Stop sharing", String::new()),
+                None => ("Share on the internet…", "Cloudflare".to_owned()),
+            };
             let groups: [&[(Item, &str, String)]; 4] = [
                 &[
                     (Item::OpenFolder, "Open folder", "Explorer".to_owned()),
@@ -92,6 +97,7 @@ pub fn show(
                     (Item::CopyInternalUrl, "Copy internal URL", internal.clone()),
                     (Item::OpenByPort, "Open by port", internal.clone()),
                     (Item::ViewLogs, "View logs", String::new()),
+                    (Item::Share, share_label, share_hint.clone()),
                 ],
                 &[
                     (Item::OnStart, "On start commands…", String::new()),
@@ -133,7 +139,7 @@ fn item_index(item: &Item) -> usize {
         Item::OpenInEditor | Item::CopyInternalUrl | Item::Reinstall => 1,
         Item::OpenTerminal | Item::OpenByPort | Item::Settings => 2,
         Item::CopyActivate | Item::ViewLogs | Item::Duplicate => 3,
-        Item::ReassignPorts => 4,
+        Item::ReassignPorts | Item::Share => 4,
     }
 }
 
@@ -168,6 +174,13 @@ fn run(
         11 => context.copy_text(internal),
         12 => core.send(Command::Open(OpenTarget::Url(internal))),
         13 => state.navigate(Page::Project(id, ProjectTab::Logs)),
+        14 => {
+            if project.share.is_some() {
+                core.send(Command::StopShare(id));
+            } else {
+                state.dialog = Some(Dialog::ShareProject(id));
+            }
+        }
         20 => state.dialog = Some(Dialog::OnStart(id)),
         21 => core.send(Command::ReinstallDependencies(id)),
         22 => state.navigate(Page::Project(id, ProjectTab::General)),

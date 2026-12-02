@@ -13,6 +13,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1f | Projects · maximised 1600×900, extra Port and On start columns | [`screens/1.1f-projects-maximised.html`](screens/1.1f-projects-maximised.html) | 1600×900 | `crates/app/src/ui/pages/projects/list.rs`, `widgets/list_columns.rs` |
 | 1.1g | Projects · Blank projects: not set up, suggested command, running in a terminal | [`screens/1.1g-projects-blank-states.html`](screens/1.1g-projects-blank-states.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs`, `widgets/suggestion_bar.rs` |
 | 1.1h | Projects · first run, install the basics | [`screens/1.1h-projects-first-run.html`](screens/1.1h-projects-first-run.html) | 1100×640 | `crates/app/src/ui/pages/projects/first_run.rs`, `widgets/empty_state.rs` |
+| 1.1i | Projects · a shared project, its row open | [`screens/1.1i-projects-shared.html`](screens/1.1i-projects-shared.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -27,6 +28,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.5 | On start commands | [`screens/1.5-on-start-commands.html`](screens/1.5-on-start-commands.html) | 1100×640 | `crates/app/src/ui/dialogs/on_start.rs` |
 | 1.6 | Delete project | [`screens/1.6-delete-project.html`](screens/1.6-delete-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
 | 1.7 | Duplicate with another version | [`screens/1.7-duplicate-project.html`](screens/1.7-duplicate-project.html) | 1100×640 | `crates/app/src/ui/dialogs/duplicate_project.rs` |
+| 1.8 | Share project · on your own domain, Laravel with Vite running | [`screens/1.8-share-project.html`](screens/1.8-share-project.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
+| 1.8b | Share project · quick link, WordPress with a fixed address | [`screens/1.8b-share-project-quick.html`](screens/1.8b-share-project-quick.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
 | 2.1 | Databases | [`screens/2.1-databases.html`](screens/2.1-databases.html) | 1100×640 | `crates/app/src/ui/pages/databases.rs` |
 | 2.1p | Databases · a PostgreSQL instance | [`screens/2.1p-databases-postgresql.html`](screens/2.1p-databases-postgresql.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
@@ -48,4 +51,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 1.7, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b and 4.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
+Screens 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b and 4.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
