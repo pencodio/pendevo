@@ -71,7 +71,6 @@ tracing-subscriber = { version = "0.3.23", default-features = false, features = 
 
 # UI (milestone 7). egui-phosphor 0.14 is built for egui 0.36: only its font bytes and glyph
 # constants are used.
-egui_extras = { version = "=0.37.0", default-features = false }
 egui-phosphor = "0.14.0"
 # The Windows folder picker for New project → Browse (spec: Stack, UI extras).
 rfd = { version = "=0.18.0", default-features = false }
