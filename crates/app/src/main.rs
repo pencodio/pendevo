@@ -23,6 +23,10 @@ use pendevo_core::paths::Paths;
 /// Minimum and default window size in logical points (UI rules 14).
 pub const WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
 
+/// The window's title bar and taskbar icon: the simplified drawing, which stays readable when
+/// Windows scales it down to 16 to 32 pixels. pendevo.exe itself carries the full .ico.
+const WINDOW_ICON: &[u8] = include_bytes!("../assets/pendevo-64.png");
+
 /// How long the app waits for services to stop when it closes. MySQL may need a while to
 /// shut down gracefully.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -81,11 +85,17 @@ fn main() -> eframe::Result {
     };
     let exit_handle = core.clone();
 
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("PenDevo")
+        .with_inner_size(WINDOW_SIZE)
+        .with_min_inner_size(WINDOW_SIZE);
+    // Without an icon of its own, eframe would show egui's logo in the title bar and taskbar.
+    match eframe::icon_data::from_png_bytes(WINDOW_ICON) {
+        Ok(icon) => viewport = viewport.with_icon(icon),
+        Err(error) => eprintln!("PenDevo cannot load its window icon: {error}"),
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("PenDevo")
-            .with_inner_size(WINDOW_SIZE)
-            .with_min_inner_size(WINDOW_SIZE),
+        viewport,
         // eframe keeps the window's size and position in this file and restores them on
         // the next start.
         persist_window: true,

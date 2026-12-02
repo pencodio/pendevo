@@ -1,4 +1,5 @@
-//! Puts the Windows version info (company, product, version) into pendevo.exe, so Explorer's
+//! Puts the app icon and the Windows version info (company, product, version) into
+//! pendevo.exe, so Explorer, the Start menu and shortcuts show PenDevo's icon, and the
 //! Properties → Details tab and antivirus scanners see who made it (spec: Release checklist).
 //! The file and product version come from the workspace version in Cargo.toml.
 
@@ -11,8 +12,10 @@ fn main() -> std::io::Result<()> {
         return Ok(());
     }
 
+    println!("cargo:rerun-if-changed=assets/pendevo.ico");
     let mut resource = winresource::WindowsResource::new();
     resource
+        .set_icon("assets/pendevo.ico")
         .set("CompanyName", "PenCodio")
         .set("ProductName", "PenDevo")
         .set("FileDescription", "PenDevo")
