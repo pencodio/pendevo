@@ -1196,12 +1196,12 @@ fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
         None => job.append(
             "Read from the folder when the project is created",
             0.0,
-            plain.clone(),
+            plain,
         ),
         Some(commands) if js && commands.processes.is_empty() => job.append(
             "Nothing yet · PenDevo suggests one when package.json appears",
             0.0,
-            plain.clone(),
+            plain,
         ),
         Some(commands) => {
             for (index, step) in commands.install.iter().enumerate() {
@@ -1220,12 +1220,12 @@ fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
                 job.append(" · ", 0.0, plain.clone());
             }
             match commands.processes.split_first() {
-                None => job.append("no extra processes", 0.0, plain.clone()),
+                None => job.append("no extra processes", 0.0, plain),
                 Some((first, rest)) => {
                     job.append("runs ", 0.0, plain.clone());
-                    job.append(&first.command, 0.0, code.clone());
+                    job.append(&first.command, 0.0, code);
                     if !rest.is_empty() {
-                        job.append(&format!(" and {} more", rest.len()), 0.0, plain.clone());
+                        job.append(&format!(" and {} more", rest.len()), 0.0, plain);
                     }
                 }
             }

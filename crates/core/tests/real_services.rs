@@ -12,7 +12,12 @@
 //! `cargo test -p pendevo-core --test real_services -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -316,7 +321,7 @@ fn server_side_localhost_matrix() {
         &log,
     );
     rows.push((format!("Bun {} fetch, --preload", bun.version), output));
-    let mut bun_options = without_preload.clone();
+    let mut bun_options = without_preload;
     bun_options.set("BUN_OPTIONS", format!("--preload \"{preload_text}\""));
     let output = matrix_client(&bun_exe, &["-e", &bun_fetch], &bun_options, &folder, &log);
     rows.push((
@@ -574,8 +579,8 @@ fn php_is_served_through_both_web_servers_and_the_proxy() {
     with_alias
         .aliases
         .push("www.real-apache.localhost".to_owned());
-    let first = proxy.update(vec![apache_project.clone(), nginx_project.clone()]);
-    let second = proxy.update(vec![with_alias, nginx_project.clone()]);
+    let first = proxy.update(vec![apache_project, nginx_project.clone()]);
+    let second = proxy.update(vec![with_alias, nginx_project]);
     assert_eq!(second.wait(Duration::from_secs(30)), Some(Ok(())));
     assert_eq!(first.wait(Duration::from_secs(1)), Some(Ok(())));
     let page = wait_for_page(
@@ -715,7 +720,7 @@ fn mysql_keeps_its_data_across_a_restart() {
     let mut instance = Instance {
         name: "mysql-test".to_owned(),
         engine: Engine::Mysql,
-        version: mysql.version.clone(),
+        version: mysql.version,
         port: Port(13307),
         start_on_open: false,
         initialized: false,
@@ -1357,7 +1362,7 @@ fn redis_and_mailpit_start_and_stop() {
     let instance = Instance {
         name: "redis-test".to_owned(),
         engine: Engine::Redis,
-        version: redis.version.clone(),
+        version: redis.version,
         port: Port(16380),
         start_on_open: false,
         initialized: false,
@@ -1643,7 +1648,7 @@ fn services_left_by_a_previous_session_are_re_attached() {
     let mut instance = Instance {
         name: "mysql-reattach".to_owned(),
         engine: Engine::Mysql,
-        version: mysql.version.clone(),
+        version: mysql.version,
         port: Port(13309),
         start_on_open: false,
         initialized: false,

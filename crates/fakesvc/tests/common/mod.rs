@@ -1,6 +1,9 @@
 //! Helpers shared by the integration tests.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file uses only part of the shared helpers"
+)]
 
 use std::ffi::OsString;
 

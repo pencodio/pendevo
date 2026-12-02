@@ -136,7 +136,7 @@ impl eframe::App for PreviewApp {
                 for pixel in &image.pixels {
                     rgba.extend_from_slice(&pixel.to_srgba_unmultiplied());
                 }
-                match crate::dev::png::write_rgba(&path, width as u32, height as u32, &rgba) {
+                match crate::dev::png::write_rgba(&path, width, height, &rgba) {
                     Ok(()) => println!("{} ({width}x{height})", path.display()),
                     Err(error) => eprintln!("Cannot write {}: {error}", path.display()),
                 }

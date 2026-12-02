@@ -97,7 +97,7 @@ pub fn show(
                     (Item::CopyInternalUrl, "Copy internal URL", internal.clone()),
                     (Item::OpenByPort, "Open by port", internal.clone()),
                     (Item::ViewLogs, "View logs", String::new()),
-                    (Item::Share, share_label, share_hint.clone()),
+                    (Item::Share, share_label, share_hint),
                 ],
                 &[
                     (Item::OnStart, "On start commands…", String::new()),
@@ -163,7 +163,7 @@ fn run(
         ))),
         2 => core.send(Command::OpenTerminal(id)),
         3 => {
-            core.send(Command::WriteActivateScripts(id.clone()));
+            core.send(Command::WriteActivateScripts(id));
             context.copy_text(activate_command(snapshot, project));
         }
         10 => context.copy_text(

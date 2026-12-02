@@ -233,7 +233,7 @@ mod tests {
         let snapshot = Snapshot::default();
 
         let text = format!("shop did not start. See {}.", log.display());
-        assert_eq!(notice_log(&snapshot, &logs, &text, None), Some(log.clone()));
+        assert_eq!(notice_log(&snapshot, &logs, &text, None), Some(log));
         // A path outside the logs folder is never read.
         let outside = "See C:\\Windows\\system.log.";
         assert_eq!(notice_log(&snapshot, &logs, outside, None), None);

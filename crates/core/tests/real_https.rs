@@ -10,7 +10,8 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::panic,
-    clippy::vec_init_then_push
+    clippy::vec_init_then_push,
+    reason = "a test stops at the first failure"
 )]
 
 mod common;
@@ -423,7 +424,7 @@ fn pages_over_https_have_no_mixed_content() {
     cases.push((
         create(
             &setup,
-            &new_project("mx-vite", Template::Vite, node_choice.clone()),
+            &new_project("mx-vite", Template::Vite, node_choice),
             ViteFlavour::React,
             &mut reserved,
         ),

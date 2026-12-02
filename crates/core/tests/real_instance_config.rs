@@ -7,7 +7,12 @@
 //! tests). Run with `cargo test -p pendevo-core --test real_instance_config -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::io::{Read, Write};
 use std::net::TcpStream;

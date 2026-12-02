@@ -97,6 +97,31 @@ unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
 
+# Every suppression says why it is needed.
+allow_attributes_without_reason = "deny"
+
+# Every unsafe block explains itself with a // SAFETY: comment and does one unsafe thing.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# Casts with `as` can silently cut or flip a value: lossless casts use From,
+# risky ones use TryFrom or say why the value always fits.
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+
+# Leftovers and small waste.
+dbg_macro = "deny"
+todo = "deny"
+redundant_clone = "deny"
+rc_buffer = "deny"
+string_add = "deny"
+wildcard_imports = "deny"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 # a panic anywhere ends the app, so Job Objects kill all services
 [profile.dev]
 panic = "abort"

@@ -5,7 +5,7 @@
 //! Run by hand: `cargo test -p pendevo-core --test real_cert_store -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, reason = "a test stops at the first failure")]
 
 use pendevo_core::certs::{Authority, TrustState, trust_state};
 use pendevo_core::paths::Paths;

@@ -152,7 +152,7 @@ pub fn show(
     let mut clicked: Option<ToastAction> = None;
     let mut hovered: Vec<u64> = Vec::new();
     let native = context.input(|input| input.viewport().native_pixels_per_point);
-    let scaling_percent = native.map(|scale| (scale * 100.0).round() as u32);
+    let scaling_percent = native.map(crate::ui::format::percent);
     // The newest toast is lowest; older ones stack above it.
     for toast in state.open[start..].iter().rev() {
         let id = toast.notice.id;

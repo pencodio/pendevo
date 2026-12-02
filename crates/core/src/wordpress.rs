@@ -216,7 +216,10 @@ pub fn add_site_address(
 fn write_config(path: &Path, content: &str, read_only: bool) -> std::io::Result<()> {
     if read_only {
         let mut permissions = std::fs::metadata(path)?.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the file is made read-only again right after the write"
+        )]
         permissions.set_readonly(false);
         std::fs::set_permissions(path, permissions)?;
     }
@@ -237,7 +240,10 @@ fn restore(backup: &Path, path: &Path, read_only: bool) {
     }
     if let Ok(metadata) = std::fs::metadata(path) {
         let mut permissions = metadata.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the file is made read-only again right after the write"
+        )]
         permissions.set_readonly(false);
         let _ = std::fs::set_permissions(path, permissions.clone());
         let _ = std::fs::write(path, &original);
@@ -307,7 +313,10 @@ mod tests {
         assert!(!add_site_address(&paths, "blog", &web, "20261202-051501").unwrap());
 
         let mut permissions = std::fs::metadata(&config).unwrap().permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
+        #[expect(
+            clippy::permissions_set_readonly_false,
+            reason = "the file is made read-only again right after the write"
+        )]
         permissions.set_readonly(false);
         std::fs::set_permissions(&config, permissions).unwrap();
         std::fs::remove_dir_all(web.parent().unwrap()).unwrap();

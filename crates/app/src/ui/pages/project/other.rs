@@ -299,7 +299,7 @@ pub fn node(ui: &mut Ui, state: &mut UiState, view: &ProjectView) {
         );
     });
     if undo {
-        *options = saved.node.clone();
+        *options = saved.node;
         fields.remove("start_timeout");
         fields.remove("node_options");
     }

@@ -573,7 +573,7 @@ pub fn process_is_running(pid: u32) -> io::Result<bool> {
     if raw.is_null() {
         let error = io::Error::last_os_error();
         // ERROR_INVALID_PARAMETER means no process has this ID.
-        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed()) {
             return Ok(false);
         }
         return Err(error);
@@ -684,7 +684,7 @@ pub fn open_process(pid: u32) -> io::Result<Option<ChildProcess>> {
     if raw.is_null() {
         let error = io::Error::last_os_error();
         // ERROR_INVALID_PARAMETER means no process has this ID.
-        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) {
+        if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER.cast_signed()) {
             return Ok(None);
         }
         return Err(error);
@@ -1206,14 +1206,12 @@ pub fn addressed_tcp_listeners() -> io::Result<Vec<AddressedListener>> {
     let row_size = size_of::<MIB_TCPROW_OWNER_PID>();
     let count = table_entries(&ipv4, header, row_size)?;
     let table = ipv4.as_ptr().cast::<MIB_TCPTABLE_OWNER_PID>();
+    // SAFETY: `table` points at the start of the buffer Windows filled, so the field is in
+    // bounds; only its address is taken.
+    let first_row = unsafe { &raw const (*table).table }.cast::<MIB_TCPROW_OWNER_PID>();
     // SAFETY: the buffer is u32-aligned, holds the table Windows wrote, and `table_entries`
     // checked that `count` rows fit inside it.
-    let rows = unsafe {
-        std::slice::from_raw_parts(
-            (&raw const (*table).table).cast::<MIB_TCPROW_OWNER_PID>(),
-            count,
-        )
-    };
+    let rows = unsafe { std::slice::from_raw_parts(first_row, count) };
     for row in rows {
         listeners.push(AddressedListener {
             listener: Listener {
@@ -1230,12 +1228,9 @@ pub fn addressed_tcp_listeners() -> io::Result<Vec<AddressedListener>> {
         let count = table_entries(&ipv6, header, row_size)?;
         let table = ipv6.as_ptr().cast::<MIB_TCP6TABLE_OWNER_PID>();
         // SAFETY: as above, for the IPv6 table.
-        let rows = unsafe {
-            std::slice::from_raw_parts(
-                (&raw const (*table).table).cast::<MIB_TCP6ROW_OWNER_PID>(),
-                count,
-            )
-        };
+        let first_row = unsafe { &raw const (*table).table }.cast::<MIB_TCP6ROW_OWNER_PID>();
+        // SAFETY: as above, for the IPv6 table.
+        let rows = unsafe { std::slice::from_raw_parts(first_row, count) };
         for row in rows {
             let address = if row.ucLocalAddr == Ipv6Addr::LOCALHOST.octets() {
                 ListenAddress::Ipv6Loopback
@@ -1307,8 +1302,8 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     let process = OwnedHandle::from_raw(raw)?;
-    let mut buffer = vec![0u16; 1024];
-    let mut size = buffer.len() as u32;
+    let mut size: u32 = 1024;
+    let mut buffer = vec![0u16; size as usize];
     // SAFETY: the handle is valid, the buffer holds `size` UTF-16 units and Windows updates
     // `size` to the length written.
     let ok = unsafe {
@@ -1322,7 +1317,7 @@ pub fn process_image_path(pid: u32) -> io::Result<PathBuf> {
     if ok == 0 {
         return Err(io::Error::last_os_error());
     }
-    buffer.truncate(size as usize);
+    buffer.truncate(usize::try_from(size).unwrap_or(0));
     Ok(PathBuf::from(String::from_utf16_lossy(&buffer)))
 }
 
@@ -1368,7 +1363,7 @@ pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Opt
             return Ok(None);
         }
         if status != 0 {
-            return Err(io::Error::from_raw_os_error(status as i32));
+            return Err(io::Error::from_raw_os_error(status.cast_signed()));
         }
         let used = (size as usize / 2).min(buffer.len());
         let mut strings = Vec::new();
@@ -1454,8 +1449,8 @@ const VERSION_KEY: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
 fn version_text(name: &str) -> Option<String> {
     let key = to_wide_null(OsStr::new(VERSION_KEY));
     let value = to_wide_null(OsStr::new(name));
-    let mut buffer = vec![0u16; 256];
-    let mut size = (buffer.len() * 2) as u32;
+    let mut size: u32 = 512;
+    let mut buffer = vec![0u16; size as usize / 2];
     // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds `size`
     // bytes and Windows writes at most that many.
     let status = unsafe {
@@ -1611,15 +1606,16 @@ pub fn bring_window_to_front(pids: &[u32]) -> bool {
         return false;
     }
     let window = search.found;
-    // SAFETY: plain calls on a window handle found above; a window that closed in between
-    // makes them fail, which is harmless.
-    unsafe {
-        AllowSetForegroundWindow(ASFW_ANY);
-        if IsIconic(window) != 0 {
-            ShowWindow(window, SW_RESTORE);
-        }
-        SetForegroundWindow(window);
+    // SAFETY: plain call with no pointers.
+    unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    // SAFETY: the calls below take the window handle found above; a window that closed in
+    // between makes them fail, which is harmless.
+    if unsafe { IsIconic(window) } != 0 {
+        // SAFETY: as above.
+        unsafe { ShowWindow(window, SW_RESTORE) };
     }
+    // SAFETY: as above.
+    unsafe { SetForegroundWindow(window) };
     true
 }
 
@@ -1633,7 +1629,7 @@ pub fn process_memory(pid: u32) -> io::Result<u64> {
     let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     let process = OwnedHandle::from_raw(raw)?;
     let mut counters = PROCESS_MEMORY_COUNTERS {
-        cb: std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+        cb: size_of_u32::<PROCESS_MEMORY_COUNTERS>(),
         ..PROCESS_MEMORY_COUNTERS::default()
     };
     // SAFETY: the handle is valid and `counters` is a writable struct of the size given.
@@ -1717,11 +1713,10 @@ pub fn watch_power(callback: PowerCallback) -> io::Result<()> {
     };
     if result != 0 {
         // SAFETY: both boxes came from Box::into_raw above and Windows did not keep them.
-        unsafe {
-            drop(Box::from_raw(parameters));
-            drop(Box::from_raw(context));
-        }
-        return Err(io::Error::from_raw_os_error(result as i32));
+        drop(unsafe { Box::from_raw(parameters) });
+        // SAFETY: as above.
+        drop(unsafe { Box::from_raw(context) });
+        return Err(io::Error::from_raw_os_error(result.cast_signed()));
     }
     Ok(())
 }
@@ -1744,7 +1739,7 @@ pub fn flash_window(pid: u32) -> bool {
         return false;
     }
     let info = FLASHWINFO {
-        cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+        cbSize: size_of_u32::<FLASHWINFO>(),
         hwnd: search.found,
         dwFlags: FLASHW_ALL | FLASHW_TIMERNOFG,
         uCount: 0,
@@ -1800,7 +1795,7 @@ fn listener_table(family: u16) -> io::Result<Vec<u32>> {
             return Ok(buffer);
         }
         if result != ERROR_INSUFFICIENT_BUFFER {
-            return Err(io::Error::from_raw_os_error(result as i32));
+            return Err(io::Error::from_raw_os_error(result.cast_signed()));
         }
         let words = (size as usize).div_ceil(size_of::<u32>());
         buffer = vec![0; words];
@@ -1931,10 +1926,9 @@ pub fn watch_session_end(callback: SessionEndCallback) -> io::Result<()> {
             // SAFETY: `message` is writable; the loop ends when GetMessageW returns 0 or -1.
             while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
                 // SAFETY: `message` came from GetMessageW.
-                unsafe {
-                    TranslateMessage(&raw const message);
-                    DispatchMessageW(&raw const message);
-                }
+                unsafe { TranslateMessage(&raw const message) };
+                // SAFETY: as above.
+                unsafe { DispatchMessageW(&raw const message) };
             }
         })?;
     match created.recv() {
@@ -1999,8 +1993,9 @@ fn find_encoded(store: HCERTSTORE, der: &[u8]) -> *mut CERT_CONTEXT {
         }
         // SAFETY: a non-null context from the enumeration points at a valid CERT_CONTEXT whose
         // encoded bytes stay valid until the context is freed.
+        let context = unsafe { &*current };
+        // SAFETY: as above; the bytes stay valid while `current` is not freed.
         let encoded = unsafe {
-            let context = &*current;
             std::slice::from_raw_parts(context.pbCertEncoded, context.cbCertEncoded as usize)
         };
         if encoded == der {

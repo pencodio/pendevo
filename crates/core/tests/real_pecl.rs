@@ -8,7 +8,12 @@
 //! `cargo test -p pendevo-core --test real_pecl -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -157,7 +162,7 @@ fn redis_apcu_and_imagick_work_on_php_7_4_and_8_4() {
     let instance = Instance {
         name: "redis-pecl".to_owned(),
         engine: Engine::Redis,
-        version: redis.version.clone(),
+        version: redis.version,
         port: REDIS_PORT,
         start_on_open: false,
         initialized: false,
@@ -172,8 +177,8 @@ fn redis_apcu_and_imagick_work_on_php_7_4_and_8_4() {
     assert_eq!(status.state.kind(), StateKind::Running, "{status:?}");
 
     let cases = [
-        (php_74.clone(), "pecl-php74", 18281u16, 19281u16),
-        (php_84.clone(), "pecl-php84", 18282, 19282),
+        (php_74, "pecl-php74", 18281u16, 19281u16),
+        (php_84, "pecl-php84", 18282, 19282),
     ];
     let mut failures = Vec::new();
     for (php_version, name, backend, fastcgi) in cases {

@@ -98,7 +98,7 @@ impl Core {
         for (project, pids) in projects {
             let result = match ProjectId::new(&project) {
                 Ok(id) => self.reattach_project(&id, &pids),
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(error),
             };
             if let Err(message) = result {
                 for (_, pid) in &pids {

@@ -8,7 +8,12 @@
 //! tests). Run with `cargo test -p pendevo-core --test real_postgres -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64};
@@ -405,7 +410,7 @@ fn the_engine_runs_every_database_step_on_postgresql() {
     core.send(Command::AddInstance {
         engine: Engine::Postgresql,
         name: name.to_owned(),
-        version: version.clone(),
+        version,
         port: Some(Port(15436)),
         start_on_open: false,
     });

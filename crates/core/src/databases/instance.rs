@@ -324,7 +324,7 @@ mod tests {
         assert!(instance.can_switch_to("8.4.14").is_ok());
         let error = instance.can_switch_to("8.0.46").unwrap_err();
         assert!(error.contains("new instance"), "{error}");
-        let mut fresh = instance.clone();
+        let mut fresh = instance;
         fresh.initialized = false;
         assert!(
             fresh.can_switch_to("8.0.46").is_ok(),

@@ -176,13 +176,13 @@ pub fn engine_full_name(engine: JsEngine) -> &'static str {
 pub fn file_size(bytes: u64) -> String {
     let kilobytes = bytes as f64 / 1024.0;
     if kilobytes < 1024.0 {
-        return format!("{} KB", kilobytes.ceil().max(1.0) as u64);
+        return format!("{} KB", whole_number(kilobytes.ceil().max(1.0)));
     }
     let megabytes = kilobytes / 1024.0;
     if megabytes < 10.0 {
         format!("{megabytes:.1} MB")
     } else {
-        format!("{} MB", megabytes.round() as u64)
+        format!("{} MB", whole_number(megabytes.round()))
     }
 }
 
@@ -209,7 +209,7 @@ pub fn month_day(at_ms: u64) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let (_, month, day) = civil_date(at_ms / 86_400_000);
-    format!("{} {day}", MONTHS[(month - 1) as usize])
+    format!("{} {day}", MONTHS[usize::try_from(month - 1).unwrap_or(0)])
 }
 
 /// Returns the time of day as "07:41", in UTC.
@@ -280,13 +280,13 @@ pub fn ago(at_ms: u64, now_ms: u64) -> String {
     }
     let minutes = seconds / 60;
     if minutes < 60 {
-        return plural(minutes, "minute") + " ago";
+        return format!("{} ago", plural(minutes, "minute"));
     }
     let hours = minutes / 60;
     if hours < 24 {
-        return plural(hours, "hour") + " ago";
+        return format!("{} ago", plural(hours, "hour"));
     }
-    plural(hours / 24, "day") + " ago"
+    format!("{} ago", plural(hours / 24, "day"))
 }
 
 /// Returns a duration as "38 s", "4 min" or "2 h 5 min".
@@ -320,8 +320,39 @@ pub fn plural(count: u64, word: &str) -> String {
 ///
 /// * `bytes` - the size.
 pub fn megabytes(bytes: u64) -> String {
-    let whole = (bytes as f64 / 1_000_000.0).round() as u64;
+    let whole = whole_number((bytes as f64 / 1_000_000.0).round());
     format!("{} MB", whole.max(1))
+}
+
+/// Returns a fraction as a whole percent: 0.425 gives 43.
+///
+/// * `fraction` - the share, where 1.0 is 100 %. A scale factor such as 1.25 works too.
+///
+/// Returns the percent, rounded; 0 for a negative or invalid fraction.
+pub fn percent(fraction: f32) -> u32 {
+    let value = (fraction * 100.0).round();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a float-to-integer cast saturates, which is what a percent label wants"
+    )]
+    let percent = value as u32;
+    percent
+}
+
+/// Converts an already rounded size or count to an integer.
+///
+/// * `value` - the number, without a fraction.
+///
+/// Returns the number; 0 for a negative or invalid value.
+fn whole_number(value: f64) -> u64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a float-to-integer cast saturates, which is what a size label wants"
+    )]
+    let whole = value as u64;
+    whole
 }
 
 /// A fixed "now" for design previews and snapshot tests; 0 means the real clock.
@@ -347,7 +378,7 @@ pub fn now_ms() -> u64 {
     }
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
+        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
 }
 

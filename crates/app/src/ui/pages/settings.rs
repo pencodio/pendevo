@@ -1198,7 +1198,7 @@ fn network_and_logs(
             let native = ui
                 .ctx()
                 .input(|input| input.viewport().native_pixels_per_point);
-            let scaling_percent = native.map(|scale| (scale * 100.0).round() as u32);
+            let scaling_percent = native.map(crate::ui::format::percent);
             core.send(Command::CopyDiagnostics { scaling_percent });
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);

@@ -228,8 +228,8 @@ pub fn scan(bin: &Path, detector: &dyn Detector, now: u64, redetect: bool) -> Sc
             if let Some(manifest) = manifest {
                 found_here.push(FoundBuild {
                     kind,
-                    folder_name: name.clone(),
-                    folder: folder.clone(),
+                    folder_name: name,
+                    folder,
                     detection: detection_of_manifest(&manifest, main_exists),
                     manifest: Some(manifest),
                     folder_name_says: None,

@@ -303,7 +303,7 @@ fn watch_session_end(sender: mpsc::Sender<Command>) {
 /// Returns the time in milliseconds since 1970.
 fn now_ms() -> u64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => elapsed.as_millis() as u64,
+        Ok(elapsed) => u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         Err(_) => 0,
     }
 }

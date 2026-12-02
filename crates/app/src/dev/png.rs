@@ -11,11 +11,11 @@ use std::path::Path;
 /// * `height` - the image height in pixels.
 /// * `rgba` - 4 bytes per pixel, rows top to bottom.
 ///
-/// Returns an error when the file cannot be written.
-pub fn write_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let mut raw = Vec::with_capacity(rgba.len() + height as usize);
-    let row_bytes = width as usize * 4;
-    for row in 0..height as usize {
+/// Returns an error when the image is too large for PNG or the file cannot be written.
+pub fn write_rgba(path: &Path, width: usize, height: usize, rgba: &[u8]) -> std::io::Result<()> {
+    let mut raw = Vec::with_capacity(rgba.len() + height);
+    let row_bytes = width * 4;
+    for row in 0..height {
         raw.push(0); // filter: none
         raw.extend_from_slice(&rgba[row * row_bytes..(row + 1) * row_bytes]);
     }
@@ -24,12 +24,12 @@ pub fn write_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io:
     file.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
 
     let mut header = Vec::new();
-    header.extend_from_slice(&width.to_be_bytes());
-    header.extend_from_slice(&height.to_be_bytes());
+    header.extend_from_slice(&to_u32(width)?.to_be_bytes());
+    header.extend_from_slice(&to_u32(height)?.to_be_bytes());
     header.extend_from_slice(&[8, 6, 0, 0, 0]); // 8 bits, RGBA, deflate, no filter, no interlace
-    write_chunk(&mut file, b"IHDR", &header);
-    write_chunk(&mut file, b"IDAT", &zlib_stored(&raw));
-    write_chunk(&mut file, b"IEND", &[]);
+    write_chunk(&mut file, b"IHDR", &header)?;
+    write_chunk(&mut file, b"IDAT", &zlib_stored(&raw))?;
+    write_chunk(&mut file, b"IEND", &[])?;
 
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder)?;
@@ -38,14 +38,30 @@ pub fn write_rgba(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io:
     output.write_all(&file)
 }
 
+/// Converts a size to the 32-bit number PNG stores.
+///
+/// * `value` - the size.
+///
+/// Returns the number, or an error when it does not fit in 32 bits.
+fn to_u32(value: usize) -> std::io::Result<u32> {
+    u32::try_from(value).map_err(|_| std::io::Error::other("the image is too large for PNG"))
+}
+
 /// Appends one chunk with its length and CRC.
-fn write_chunk(file: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    file.extend_from_slice(&(data.len() as u32).to_be_bytes());
+///
+/// * `file` - the PNG bytes so far.
+/// * `kind` - the chunk type, such as `IHDR`.
+/// * `data` - the chunk data.
+///
+/// Returns an error when the data is too large for one chunk.
+fn write_chunk(file: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) -> std::io::Result<()> {
+    file.extend_from_slice(&to_u32(data.len())?.to_be_bytes());
     let start = file.len();
     file.extend_from_slice(kind);
     file.extend_from_slice(data);
     let crc = crc32(&file[start..]);
     file.extend_from_slice(&crc.to_be_bytes());
+    Ok(())
 }
 
 /// Wraps data in a zlib stream of stored deflate blocks.
@@ -58,7 +74,8 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     while let Some(chunk) = chunks.next() {
         let last = if chunks.peek().is_none() { 1 } else { 0 };
         output.push(last);
-        let length = chunk.len() as u16;
+        // Chunks are at most 65 535 bytes, so the length always fits.
+        let length = u16::try_from(chunk.len()).unwrap_or(u16::MAX);
         output.extend_from_slice(&length.to_le_bytes());
         output.extend_from_slice(&(!length).to_le_bytes());
         output.extend_from_slice(chunk);

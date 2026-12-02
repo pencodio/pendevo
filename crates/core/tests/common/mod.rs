@@ -1,7 +1,10 @@
 //! Helpers shared by the nightly tests that run real servers. Components are downloaded once
 //! into `target\tmp\real-config`.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test file uses only part of the shared helpers"
+)]
 
 use std::ffi::OsString;
 use std::io::{Read, Write};

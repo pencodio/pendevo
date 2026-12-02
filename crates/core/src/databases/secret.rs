@@ -16,12 +16,12 @@ pub fn generate_password() -> Result<String, getrandom::Error> {
     let mut password = String::with_capacity(PASSWORD_LENGTH);
     // 62 letters fit 4 times in 256; bytes from 248 up are thrown away so every letter is
     // equally likely.
-    let limit = (256 / PASSWORD_ALPHABET.len() * PASSWORD_ALPHABET.len()) as u8;
+    let limit = 256 / PASSWORD_ALPHABET.len() * PASSWORD_ALPHABET.len();
     while password.len() < PASSWORD_LENGTH {
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes)?;
         for byte in bytes {
-            if byte < limit && password.len() < PASSWORD_LENGTH {
+            if usize::from(byte) < limit && password.len() < PASSWORD_LENGTH {
                 let index = usize::from(byte) % PASSWORD_ALPHABET.len();
                 password.push(char::from(PASSWORD_ALPHABET[index]));
             }

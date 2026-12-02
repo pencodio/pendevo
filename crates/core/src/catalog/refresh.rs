@@ -254,7 +254,17 @@ fn php_is_end_of_life(series: &str, today: &str) -> bool {
 /// Parses sizes such as "33.74MB" into bytes.
 fn parse_megabytes(text: &str) -> Option<u64> {
     let number: f64 = text.trim().trim_end_matches("MB").parse().ok()?;
-    Some((number * 1024.0 * 1024.0) as u64)
+    if !number.is_finite() || number < 0.0 {
+        return None;
+    }
+    let bytes = (number * 1024.0 * 1024.0).round();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is finite and not negative, and a float-to-integer cast saturates"
+    )]
+    let bytes = bytes as u64;
+    Some(bytes)
 }
 
 /// A Node.js version picked from the index.
@@ -437,7 +447,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             archive,
             root: None,
             skip: Vec::new(),
-            file_name: file_name.clone(),
+            file_name,
             lts: false,
             end_of_life: false,
             note: None,
@@ -481,7 +491,8 @@ pub fn parse_composer_versions(json: &str) -> Result<Vec<String>, String> {
 /// Returns the date.
 pub fn date_from_unix(seconds: u64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
-    let days = (seconds / 86_400) as i64 + 719_468;
+    // Dividing by 86 400 keeps the day count far below i64::MAX.
+    let days = (seconds / 86_400).cast_signed() + 719_468;
     let era = days.div_euclid(146_097);
     let day_of_era = days.rem_euclid(146_097);
     let year_of_era =

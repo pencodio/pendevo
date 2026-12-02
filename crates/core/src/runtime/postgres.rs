@@ -135,7 +135,7 @@ impl PostgresServer {
             return Err(self.explain(
                 instance,
                 RunError::ServiceFailed {
-                    service: label.clone(),
+                    service: label,
                     reason: "did not accept connections in time".to_owned(),
                     log: postgres_log(&self.paths, instance),
                     log_tail: Vec::new(),
@@ -152,7 +152,7 @@ impl PostgresServer {
             return Err(self.explain(
                 instance,
                 RunError::ServiceFailed {
-                    service: label.clone(),
+                    service: label,
                     reason,
                     log: postgres_log(&self.paths, instance),
                     log_tail: Vec::new(),

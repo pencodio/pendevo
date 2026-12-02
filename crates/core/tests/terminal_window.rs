@@ -3,7 +3,12 @@
 //! real console windows for a moment, so they only run when asked:
 //! `cargo test -p pendevo-core --test terminal_window -- --ignored`.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

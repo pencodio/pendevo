@@ -224,7 +224,10 @@ pub fn allocate(
         let mut usable = true;
         for offset in 0..count {
             // The loop condition keeps candidate + offset within u16.
-            let port = Port((candidate + offset) as u16);
+            let Ok(number) = u16::try_from(candidate + offset) else {
+                return Err(NoFreePort { start });
+            };
+            let port = Port(number);
             if reserved.contains(&port) || !is_free(port) {
                 usable = false;
                 // Skip past the port that failed; no block containing it can work.
@@ -233,7 +236,9 @@ pub fn allocate(
             }
         }
         if usable {
-            return Ok(Port(candidate as u16));
+            return u16::try_from(candidate)
+                .map(Port)
+                .map_err(|_| NoFreePort { start });
         }
         candidate += 1;
     }

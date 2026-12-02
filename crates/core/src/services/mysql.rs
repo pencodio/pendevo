@@ -203,7 +203,7 @@ mod tests {
             } else {
                 Engine::Mysql
             };
-            let port = 3307 + index as u16;
+            let port = 3307 + u16::try_from(index).unwrap();
             let text = my_ini(&paths, &engine_instance(engine, &release.version, port)).unwrap();
             let name = format!("my_ini_{}_{}", release.kind.folder_name(), release.version);
             insta::assert_snapshot!(name, text);

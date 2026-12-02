@@ -212,7 +212,10 @@ pub fn close(state: &mut UiState) {
 /// * `footer` - draws the footer, laid out right to left: the primary button first.
 ///
 /// Returns true when the close button or Escape asked to close the dialog.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every dialog passes the same frame parts; a struct would only rename them"
+)]
 pub fn frame<T>(
     ctx: &egui::Context,
     page: Rect,

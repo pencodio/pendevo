@@ -814,7 +814,7 @@ fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release)
             ("Only SHA-1 is published (".to_owned(), Part::Plain),
             ("sha1sum.txt".to_owned(), Part::Code),
             ("). PenDevo checks it, then runs ".to_owned(), Part::Plain),
-            (program.clone(), Part::Code),
+            (program, Part::Code),
             (".".to_owned(), Part::Plain),
         ])
     } else {
@@ -824,7 +824,7 @@ fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release)
                     .to_owned(),
                 Part::Plain,
             ),
-            (program.clone(), Part::Code),
+            (program, Part::Code),
             (format!(" reports {}.", release.version), Part::Plain),
         ])
     };
@@ -945,7 +945,7 @@ fn progress(ui: &mut Ui, task: &Task, release: &Release) {
             |ui| {
                 pen::text(
                     ui,
-                    format!("{}%", (fraction * 100.0).round() as u32),
+                    format!("{}%", crate::ui::format::percent(fraction)),
                     theme.body(12.0),
                     theme.ink2,
                 );

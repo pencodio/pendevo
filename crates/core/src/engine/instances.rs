@@ -678,7 +678,7 @@ impl Core {
         entry.busy = Some("Restarting".to_owned());
         entry.started_ms = Some(now_ms());
         let events = self.events.clone();
-        let id = instance.name.clone();
+        let id = instance.name;
         std::thread::spawn(move || {
             let _ = old.stop();
             let result = service.start();
@@ -902,11 +902,7 @@ mod tests {
         assert_eq!(core.instances[0].instance.config.max_connections, 151);
 
         config.max_connections = 500;
-        core.set_instance_config(
-            "mysql-8.4",
-            config.clone(),
-            PasswordChange::Set("x".to_owned()),
-        );
+        core.set_instance_config("mysql-8.4", config, PasswordChange::Set("x".to_owned()));
         let saved = load_instances(core.paths.data()).unwrap();
         assert_eq!(saved[0].config.max_connections, 500);
         assert!(

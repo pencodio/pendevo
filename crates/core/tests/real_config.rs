@@ -7,7 +7,12 @@
 //! `target\tmp\real-config\downloads-cache\<kind>-<version>.zip` is used instead of downloading.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};

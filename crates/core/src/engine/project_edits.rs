@@ -348,8 +348,7 @@ impl Core {
     /// * `request` - the form.
     pub(super) fn create_project(&mut self, request: CreateProject) {
         let name = request.name.trim().to_owned();
-        let (id, cancel) =
-            self.add_task(TaskKind::CreateProject { name: name.clone() }, "Checking");
+        let (id, cancel) = self.add_task(TaskKind::CreateProject { name }, "Checking");
         let checked = self
             .project_from_request(&request)
             .and_then(|project| Ok((self.missing_components(&project)?, project)));
@@ -1016,7 +1015,7 @@ mod tests {
         std::fs::create_dir_all(dll.parent().unwrap()).unwrap();
         std::fs::write(&dll, b"x").unwrap();
         core.rescan_installed();
-        let php = row.id.clone().unwrap();
+        let php = row.id.unwrap();
         let listed = core
             .installed
             .iter()

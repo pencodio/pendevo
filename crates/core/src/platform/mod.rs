@@ -2,5 +2,8 @@
 //! lives here behind a small, safe and tested API.
 
 #[cfg(windows)]
-#[allow(unsafe_code)]
+#[expect(
+    unsafe_code,
+    reason = "this module wraps the Windows API, which needs FFI calls"
+)]
 pub mod windows;

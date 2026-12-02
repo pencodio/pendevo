@@ -294,6 +294,11 @@ fn extensions_card(
             .inner_margin(Margin::symmetric(14, 12))
             .show(ui, |ui| {
                 let width = ui.available_width();
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a float-to-integer cast saturates, and the result is at least 1"
+                )]
                 let per_line = ((width / EXTENSION_WIDTH).floor() as usize).max(1);
                 for line in build.php_extensions.chunks(per_line) {
                     let (row, _) = ui.allocate_exact_size(Vec2::new(width, 23.0), Sense::hover());
@@ -470,7 +475,7 @@ fn pecl_row(
     }
     let detail = match (task, offer) {
         (Some(task), _) => match task.fraction() {
-            Some(part) => format!("downloading · {}%", (part * 100.0).round() as u32),
+            Some(part) => format!("downloading · {}%", crate::ui::format::percent(part)),
             None => "downloading…".to_owned(),
         },
         (None, Some(offer)) => format!("{} · {}", offer.version, offer.description),
@@ -584,7 +589,7 @@ fn downloading(ui: &mut Ui, task: &Task) {
         _ => String::new(),
     };
     let progress = match task.fraction() {
-        Some(part) => format!(" · {}%", (part * 100.0).round() as u32),
+        Some(part) => format!(" · {}%", crate::ui::format::percent(part)),
         None => String::new(),
     };
     ui.vertical(|ui| {

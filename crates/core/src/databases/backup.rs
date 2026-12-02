@@ -112,7 +112,7 @@ pub fn list_backups(folder: &Path) -> Vec<BackupInfo> {
         }
         let made_ms = match metadata.modified() {
             Ok(time) => match time.duration_since(UNIX_EPOCH) {
-                Ok(elapsed) => elapsed.as_millis() as u64,
+                Ok(elapsed) => u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
                 Err(_) => 0,
             },
             Err(_) => 0,

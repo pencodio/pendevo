@@ -169,7 +169,7 @@ pub fn show(
     }
     if name_response.clicked() {
         let tab = crate::ui::pages::project::first_tab(project.status);
-        state.navigate(Page::Project(id.clone(), tab));
+        state.navigate(Page::Project(id, tab));
     }
     name_response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let domain_width = columns.name.right() - domain_left;
@@ -378,7 +378,7 @@ fn row_actions(
         ProjectStatus::Running => {
             share_button(ui, state, project, core);
             if ui.add(row("Stop")).clicked() {
-                core.send(Command::StopProject(id.clone()));
+                core.send(Command::StopProject(id));
             }
             if ui.add(row("Open")).clicked() {
                 core.send(Command::Open(OpenTarget::Url(project_url(
@@ -391,7 +391,7 @@ fn row_actions(
                 core.send(Command::RestartProject(id.clone()));
             }
             if ui.add(row("View log")).clicked() {
-                state.navigate(Page::Project(id.clone(), ProjectTab::Logs));
+                state.navigate(Page::Project(id, ProjectTab::Logs));
             }
         }
         ProjectStatus::Starting | ProjectStatus::Stopping => {
@@ -400,23 +400,23 @@ fn row_actions(
                 core.send(Command::StopProject(id.clone()));
             }
             if ui.add(row("View log")).clicked() {
-                state.navigate(Page::Project(id.clone(), ProjectTab::Logs));
+                state.navigate(Page::Project(id, ProjectTab::Logs));
             }
         }
         ProjectStatus::Stopped => {
             let start = row("Start").kind(ButtonKind::PrimaryOutline);
             if ui.add(start).clicked() {
-                core.send(Command::StartProject(id.clone()));
+                core.send(Command::StartProject(id));
             }
         }
         ProjectStatus::NotSetUp => {
             if ui.add(row("Open terminal")).clicked() {
-                core.send(Command::OpenTerminal(id.clone()));
+                core.send(Command::OpenTerminal(id));
             }
         }
         ProjectStatus::InTerminal => {
             if ui.add(row("Stop…")).clicked() {
-                state.dialog = Some(Dialog::StopExternal(id.clone()));
+                state.dialog = Some(Dialog::StopExternal(id));
             }
             if ui.add(row("Open")).clicked() {
                 core.send(Command::Open(OpenTarget::Url(project_url(

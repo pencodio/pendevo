@@ -6,7 +6,12 @@
 //! tests). Run with `cargo test -p pendevo-core --test real_share -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::io::{Read, Write};
 use std::sync::Mutex;
@@ -249,7 +254,7 @@ fn cloudflare_connects_with_the_owners_account() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let setup = setup(&[(ComponentKind::Cloudflared, "")]);
-    let core = pendevo_core::engine::start(setup.paths.clone(), Arc::new(|| {})).unwrap();
+    let core = pendevo_core::engine::start(setup.paths, Arc::new(|| {})).unwrap();
     if core.snapshot().cloudflare.connected {
         println!("already connected: {:?}", core.snapshot().cloudflare);
         return;
@@ -313,7 +318,7 @@ fn share_php_through_engine(request: ShareRequest) {
             php: setup.php.version.clone(),
             web_server: WebServer {
                 kind: WebServerKind::Apache,
-                version: setup.apache.version.clone(),
+                version: setup.apache.version,
             },
             backend_port: Port(18190),
             fastcgi_port: Port(19192),

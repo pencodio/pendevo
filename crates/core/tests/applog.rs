@@ -1,6 +1,11 @@
 //! PenDevo's own log: a test binary of its own, because the log can be set up once per process.
 
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use pendevo_core::applog;
 use pendevo_core::diagnostics::log_errors;

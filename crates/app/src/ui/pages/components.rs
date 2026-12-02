@@ -1387,7 +1387,7 @@ fn download_row(ui: &mut Ui, core: &CoreHandle, task: &Task) {
     };
     let text = format!(
         "{step}… {}% · {}",
-        (fraction * 100.0).round() as u32,
+        crate::ui::format::percent(fraction),
         format::megabytes(task.done_bytes)
     );
     let galley = one_line(

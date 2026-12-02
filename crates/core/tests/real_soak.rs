@@ -9,7 +9,12 @@
 //! `PENDEVO_SOAK_KILL_SECS` the time between kills (default 20).
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
@@ -52,6 +57,10 @@ fn number_from_environment(name: &str, default: u64) -> u64 {
 /// * `below` - the result is smaller than this (at least 1).
 ///
 /// Returns a number from 0 to `below - 1`.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the numbers only seed and reduce a hash, so dropping high bits is fine"
+)]
 fn random_below(below: usize) -> usize {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(Instant::now().elapsed().as_nanos() as u64);
@@ -129,7 +138,7 @@ fn soak_project(index: u16, php: &str, apache: &str, nginx: &str) -> Project {
     Project {
         schema: 1,
         name: ProjectId::new(&name).unwrap(),
-        folder: folder.clone(),
+        folder,
         web_root: "public".to_owned(),
         domain: format!("{name}.localhost"),
         aliases: Vec::new(),

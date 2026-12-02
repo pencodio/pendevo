@@ -758,6 +758,11 @@ pub struct Task {
 
 impl Task {
     /// Returns the progress from 0 to 1, when the total is known.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the ratio only feeds a progress bar, so lost precision does not matter"
+    )]
     pub fn fraction(&self) -> Option<f32> {
         match self.total_bytes {
             Some(total) if total > 0 => Some((self.done_bytes as f64 / total as f64) as f32),

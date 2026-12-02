@@ -545,7 +545,7 @@ impl ProjectRunner {
                         })?;
                     spec.program = shell.program.clone();
                     spec.auto_restart = false;
-                    inputs.push(script_file.clone());
+                    inputs.push(script_file);
                     spec.terminal = Some(TerminalRun {
                         exit_file,
                         keep_open: project.behaviour.keep_window_open,

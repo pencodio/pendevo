@@ -200,7 +200,7 @@ fn box_contents(
             Align2::LEFT_CENTER,
             format!(
                 "{} · about {}",
-                crate::ui::format::plural(count as u64, "component"),
+                crate::ui::format::plural(u64::try_from(count).unwrap_or(0), "component"),
                 megabytes(total_bytes)
             ),
             theme.body(12.0),
@@ -214,7 +214,7 @@ fn box_contents(
         buttons.spacing_mut().item_spacing.x = 10.0;
         let label = format!(
             "Install {}",
-            crate::ui::format::plural(count as u64, "component")
+            crate::ui::format::plural(u64::try_from(count).unwrap_or(0), "component")
         );
         if buttons
             .add(PenButton::primary(label).enabled(count > 0 && !busy))

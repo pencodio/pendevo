@@ -125,7 +125,7 @@ impl LogViewState {
 fn line_at(source: &Source<'_>, number: u64) -> Option<LogLine> {
     let buffer = lock(source.buffer);
     let first = buffer.added() - buffer.lines().len() as u64;
-    let index = number.checked_sub(first)? as usize;
+    let index = usize::try_from(number.checked_sub(first)?).ok()?;
     buffer.lines().get(index).cloned()
 }
 

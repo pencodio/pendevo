@@ -168,13 +168,13 @@ impl Builder {
                 23 => self.style.italic = false,
                 24 => self.style.underline = false,
                 27 => self.style.inverse = false,
-                30..=37 => self.style.foreground = Some(Color::Indexed((value - 30) as u8)),
+                30..=37 => self.style.foreground = indexed(value - 30),
                 39 => self.style.foreground = None,
-                40..=47 => self.style.background = Some(Color::Indexed((value - 40) as u8)),
+                40..=47 => self.style.background = indexed(value - 40),
                 49 => self.style.background = None,
-                90..=97 => self.style.foreground = Some(Color::Indexed((value - 90 + 8) as u8)),
+                90..=97 => self.style.foreground = indexed(value - 90 + 8),
                 100..=107 => {
-                    self.style.background = Some(Color::Indexed((value - 100 + 8) as u8));
+                    self.style.background = indexed(value - 100 + 8);
                 }
                 38 | 48 => {
                     // Either "38;5;n" / "38;2;r;g;b" or the colon form "38:5:n" in one group.
@@ -332,6 +332,15 @@ pub fn local_url(line: &str) -> Option<String> {
         return None;
     }
     Some(format!("{trimmed}/"))
+}
+
+/// Turns a palette number into an indexed colour.
+///
+/// * `number` - the palette entry, 0 to 255.
+///
+/// Returns the colour, or `None` when the number is outside the palette.
+fn indexed(number: u16) -> Option<Color> {
+    u8::try_from(number).ok().map(Color::Indexed)
 }
 
 #[cfg(test)]

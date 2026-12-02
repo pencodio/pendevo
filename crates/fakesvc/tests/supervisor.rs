@@ -2,7 +2,12 @@
 //! during start, crash loop stops after 3).
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 mod common;
 
@@ -493,7 +498,7 @@ fn adopt_takes_over_a_running_tree_and_stop_ends_it() {
     let request = pendevo_core::platform::windows::SpawnRequest {
         program: spec.program.clone(),
         command_line: spec.command_line.clone(),
-        working_dir: folder.clone(),
+        working_dir: folder,
         environment: spec.environment.clone(),
         output_log: Some(spec.log_file.clone()),
         job: &lasting,

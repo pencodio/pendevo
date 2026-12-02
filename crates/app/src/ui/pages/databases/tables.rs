@@ -400,7 +400,7 @@ pub fn connection_box(
                 }
                 if let Some(task) = adminer_download {
                     let label = match task.fraction() {
-                        Some(part) => format!("Downloading Adminer · {}%", (part * 100.0).round() as u32),
+                        Some(part) => format!("Downloading Adminer · {}%", crate::ui::format::percent(part)),
                         None => "Downloading Adminer…".to_owned(),
                     };
                     ui.add(PenButton::new(&label).enabled(false));

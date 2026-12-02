@@ -76,7 +76,7 @@ pub fn show(
     let menu_open = state.projects.menu.as_ref() == Some(&id);
     let menu = actions_ui.add(PenButton::new("···").selected(menu_open));
     if menu.clicked() {
-        state.projects.menu = if menu_open { None } else { Some(id.clone()) };
+        state.projects.menu = if menu_open { None } else { Some(id) };
     }
     project_menu::show(&menu, state, view, snapshot, core);
     actions(&mut actions_ui, state, view, snapshot, core);
@@ -132,7 +132,7 @@ fn actions(
             }
             let can_stop = enabled && view.status != ProjectStatus::Stopping;
             if ui.add(PenButton::new("Stop").enabled(can_stop)).clicked() {
-                core.send(Command::StopProject(id.clone()));
+                core.send(Command::StopProject(id));
             }
             if ui.add(PenButton::new("Open")).clicked() {
                 core.send(Command::Open(OpenTarget::Url(row::project_url(
@@ -164,7 +164,7 @@ fn actions(
         }
         ProjectStatus::InTerminal => {
             if ui.add(PenButton::new("Stop…")).clicked() {
-                state.dialog = Some(Dialog::StopExternal(id.clone()));
+                state.dialog = Some(Dialog::StopExternal(id));
             }
             if ui.add(PenButton::new("Open")).clicked() {
                 core.send(Command::Open(OpenTarget::Url(row::project_url(

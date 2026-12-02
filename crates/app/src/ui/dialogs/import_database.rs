@@ -450,7 +450,7 @@ fn progress(ui: &mut Ui, task: &Task) {
                 |ui| {
                     pen::text(
                         ui,
-                        format!("{}%", (fraction * 100.0).round() as u32),
+                        format!("{}%", crate::ui::format::percent(fraction)),
                         theme.body(12.0),
                         theme.ink2,
                     );

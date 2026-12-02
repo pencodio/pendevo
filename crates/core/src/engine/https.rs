@@ -95,7 +95,7 @@ impl Core {
         }
         for route in self.extra_routes() {
             let names = crate::domains::names_with_twins(std::slice::from_ref(&route.domain));
-            routes.push((route.name.clone(), names));
+            routes.push((route.name, names));
         }
         routes.push((DEFAULT_CERT.to_owned(), vec![DEFAULT_NAME.to_owned()]));
         let mut problems = Vec::new();

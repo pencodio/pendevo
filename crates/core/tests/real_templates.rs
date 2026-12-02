@@ -7,7 +7,12 @@
 //! download Joomla, WordPress, Composer packages and npm packages.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 mod common;
 
@@ -196,7 +201,7 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let mut instance = Instance {
         name: "mysql-templates".to_owned(),
         engine: Engine::Mysql,
-        version: mysql.version.clone(),
+        version: mysql.version,
         port: Port(13308),
         start_on_open: false,
         initialized: false,
@@ -244,7 +249,7 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         Template::Existing,
         php_choice(&setup, WebServerKind::Apache, None),
     );
-    new.folder = existing_folder.clone();
+    new.folder = existing_folder;
     let project = build_project(&new, &PortRanges::default(), &[], &ports::is_free).unwrap();
     let downloader = Downloader::new();
     let creator = Creator {
@@ -397,7 +402,10 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         "after the change the admin redirected to {location}"
     );
     let mut permissions = std::fs::metadata(&config_path).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
+    #[allow(
+        clippy::permissions_set_readonly_false,
+        reason = "the test makes the file writable again to clean up"
+    )]
     permissions.set_readonly(false);
     std::fs::set_permissions(&config_path, permissions).unwrap();
     println!("WordPress follows a renamed domain after the change, read-only kept");
@@ -480,7 +488,7 @@ fn laravel_template_serves_its_home_page() {
         &new_project(
             "tpl-laravel",
             Template::Laravel,
-            php_choice(&setup, WebServerKind::Nginx, Some(node.version.clone())),
+            php_choice(&setup, WebServerKind::Nginx, Some(node.version)),
         ),
         ViteFlavour::React,
     );
@@ -514,7 +522,7 @@ fn node_templates_serve_their_home_pages() {
     let node = release(&catalog, ComponentKind::Node, "24.");
     let choice = RuntimeChoice::Js {
         engine: JsEngine::Node,
-        version: node.version.clone(),
+        version: node.version,
     };
     let cases = [
         ("tpl-next", Template::NextJs, ViteFlavour::React, "__next"),

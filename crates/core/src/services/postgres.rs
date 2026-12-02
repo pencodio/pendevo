@@ -210,8 +210,11 @@ mod tests {
             .into_iter()
             .enumerate()
         {
-            let text =
-                postgres_conf(&paths, &instance(&release.version, 5433 + index as u16)).unwrap();
+            let text = postgres_conf(
+                &paths,
+                &instance(&release.version, 5433 + u16::try_from(index).unwrap()),
+            )
+            .unwrap();
             insta::assert_snapshot!(format!("postgresql_conf_{}", release.version), text);
         }
     }

@@ -5,7 +5,12 @@
 //! `cargo test -p pendevo-core --test real_dns_rule -- --ignored --nocapture`.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::ffi::OsStr;
 use std::net::ToSocketAddrs;

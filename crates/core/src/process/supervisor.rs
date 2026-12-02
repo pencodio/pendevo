@@ -689,7 +689,10 @@ fn read_exit_file(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
     let text = text.trim_start_matches('\u{feff}').trim();
     let code: i64 = text.parse().ok()?;
-    Some(code as u32)
+    if let Ok(code) = u32::try_from(code) {
+        return Some(code);
+    }
+    i32::try_from(code).ok().map(i32::cast_unsigned)
 }
 
 /// Reads the last lines of a log file. A missing or unreadable file gives no lines.

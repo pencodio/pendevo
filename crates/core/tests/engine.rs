@@ -2,7 +2,12 @@
 //! starts, but commands, notices, settings and the close sequence can be checked.
 
 #![cfg(windows)]
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::path::PathBuf;
 use std::sync::Arc;

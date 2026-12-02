@@ -645,8 +645,9 @@ mod tests {
         let anchor = anchor_from_trusted_cert(&ca_der).unwrap().to_owned();
         let leaf_der = der(&cert.cert_pem);
         let leaf = EndEntityCert::try_from(&leaf_der).unwrap();
-        let time =
-            UnixTime::since_unix_epoch(std::time::Duration::from_secs(at.unix_timestamp() as u64));
+        let time = UnixTime::since_unix_epoch(std::time::Duration::from_secs(
+            u64::try_from(at.unix_timestamp()).unwrap(),
+        ));
         leaf.verify_for_usage(
             &[webpki::ring::ECDSA_P256_SHA256],
             &[anchor],
