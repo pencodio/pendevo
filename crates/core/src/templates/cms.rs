@@ -222,46 +222,9 @@ fn download_check_unpack(
     Ok(())
 }
 
-/// The line of `wp-config-sample.php` after which custom settings go.
-const WORDPRESS_CUSTOM_LINE: &str =
-    "/* Add any custom values between this line and the \"stop editing\" line. */";
-
-/// The settings PenDevo adds to a new WordPress project: the site address follows the address
-/// the browser opened, so a new domain suffix, HTTPS or a shared URL never redirects back to
-/// the old address.
-pub const WORDPRESS_SITE_ADDRESS: &str = "
-// Added by PenDevo: the site address is the address the browser opened (any domain suffix,
-// http or https), so changing the project's domain never redirects to the old one.
-if ( ! empty( $_SERVER['HTTP_HOST'] ) ) {
-\t$pendevo_scheme = ( ( $_SERVER['HTTPS'] ?? '' ) === 'on' ) ? 'https' : 'http';
-\tdefine( 'WP_HOME', $pendevo_scheme . '://' . $_SERVER['HTTP_HOST'] );
-\tdefine( 'WP_SITEURL', $pendevo_scheme . '://' . $_SERVER['HTTP_HOST'] );
-}
-";
-
-/// Adds [`WORDPRESS_SITE_ADDRESS`] to the custom settings of a WordPress config file.
-///
-/// * `config` - the content of `wp-config-sample.php` or `wp-config.php`.
-///
-/// Returns the new content, or `None` when the settings are already there or the file has no
-/// custom settings line.
-pub fn with_wordpress_site_address(config: &str) -> Option<String> {
-    if config.contains("WP_HOME") {
-        return None;
-    }
-    let start = config.find(WORDPRESS_CUSTOM_LINE)?;
-    let end = start + WORDPRESS_CUSTOM_LINE.len();
-    let mut content = String::with_capacity(config.len() + WORDPRESS_SITE_ADDRESS.len());
-    content.push_str(&config[..end]);
-    content.push('\n');
-    content.push_str(WORDPRESS_SITE_ADDRESS);
-    content.push_str(&config[end..]);
-    Some(content)
-}
-
 /// Adds the site address settings to `wp-config-sample.php` of a new WordPress project.
 /// WordPress's installer copies that file to `wp-config.php`, so the settings end up there.
-/// A sample without the custom settings line is left as it is.
+/// A sample with no place for them is left as it is.
 ///
 /// * `folder` - the project folder.
 pub fn add_wordpress_site_address(folder: &Path) -> Result<(), TemplateError> {
@@ -271,7 +234,7 @@ pub fn add_wordpress_site_address(folder: &Path) -> Result<(), TemplateError> {
         path: sample.clone(),
         source,
     })?;
-    let Some(content) = with_wordpress_site_address(&config) else {
+    let Some(content) = crate::wordpress::with_site_address(&config) else {
         return Ok(());
     };
     std::fs::write(&sample, content).map_err(|source| TemplateError::Io {
@@ -284,31 +247,6 @@ pub fn add_wordpress_site_address(folder: &Path) -> Result<(), TemplateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn wordpress_site_address_goes_into_the_custom_settings_once() {
-        let sample = "define( 'WP_DEBUG', false );\n\n/* Add any custom values between this line and the \"stop editing\" line. */\n\n\n\n/* That's all, stop editing! Happy publishing. */\n";
-        let content = with_wordpress_site_address(sample).unwrap();
-        let custom = content.find("Add any custom values").unwrap();
-        let home = content.find("define( 'WP_HOME'").unwrap();
-        let stop = content.find("That's all, stop editing").unwrap();
-        assert!(custom < home && home < stop);
-        assert!(
-            content.contains(
-                "define( 'WP_SITEURL', $pendevo_scheme . '://' . $_SERVER['HTTP_HOST'] );"
-            )
-        );
-        assert_eq!(with_wordpress_site_address(&content), None);
-        assert_eq!(with_wordpress_site_address("<?php\n"), None);
-
-        let folder = std::env::temp_dir().join(format!("pendevo-wp-sample-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("wp-config-sample.php"), sample).unwrap();
-        add_wordpress_site_address(&folder).unwrap();
-        let written = std::fs::read_to_string(folder.join("wp-config-sample.php")).unwrap();
-        assert_eq!(written, content);
-        std::fs::remove_dir_all(&folder).unwrap();
-    }
 
     #[test]
     fn joomla_picks_the_full_package_zip_and_its_digest() {

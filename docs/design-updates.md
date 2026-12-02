@@ -212,3 +212,13 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    of `wp-config-sample.php`; WordPress's installer copies them into `wp-config.php`. A new
    domain suffix, HTTPS or a shared URL then never redirects back to the old address. Links
    already saved in posts keep the old address.
+7. **Older WordPress projects are offered the same settings when their domain moves.** PenDevo
+   reads each project's `wp-config.php` (in the web root or one folder up). When it has no
+   `WP_HOME`, the Change the domain suffix confirmation names those projects and shows a ticked
+   checkbox "Add the site address settings to their wp-config.php", with a grey note that each
+   file is copied first and which files are read-only. The Domain field of such a project shows
+   the same checkbox while the domain is changed. The copy goes to
+   `<data>\backups\wordpress\<project>\` and is deleted once the change is written and read
+   back; a read-only file is made writable for the change and read-only again after; a failed
+   change puts the file back, keeps the copy and shows an error. Preview screen `suffix` shows
+   two such projects (900 points tall).

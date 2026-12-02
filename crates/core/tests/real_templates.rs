@@ -358,6 +358,49 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         location.starts_with("http://tpl-wordpress.test/"),
         "the admin redirected to {location}"
     );
+    // A WordPress project made before (no site address settings, wp-config.php read-only)
+    // redirects to its old address until PenDevo adds the settings.
+    let config_path = wordpress.folder.join("wp-config.php");
+    let block_start = config.find("// Added by PenDevo").unwrap();
+    let block_end = block_start + config[block_start..].find("\n}\n").unwrap() + 3;
+    let old_config = format!("{}{}", &config[..block_start], &config[block_end..]);
+    std::fs::write(&config_path, &old_config).unwrap();
+    let mut permissions = std::fs::metadata(&config_path).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&config_path, permissions).unwrap();
+    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
+    let location = header(&admin.text, "Location").unwrap_or_default();
+    assert!(
+        !location.starts_with("http://tpl-wordpress.test/"),
+        "without the settings WordPress should keep its old address: {location}"
+    );
+    assert!(
+        pendevo_core::wordpress::add_site_address(
+            &setup.paths,
+            "tpl-wordpress",
+            &wordpress.folder,
+            "20261202-000000"
+        )
+        .unwrap()
+    );
+    assert!(
+        std::fs::metadata(&config_path)
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    assert!(!setup.paths.backups().join("wordpress").exists());
+    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
+    let location = header(&admin.text, "Location").unwrap_or_default();
+    assert!(
+        location.starts_with("http://tpl-wordpress.test/"),
+        "after the change the admin redirected to {location}"
+    );
+    let mut permissions = std::fs::metadata(&config_path).unwrap().permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    std::fs::set_permissions(&config_path, permissions).unwrap();
+    println!("WordPress follows a renamed domain after the change, read-only kept");
     runner.stop();
 
     // Joomla on Apache: the web installer opens with its database fields; the install is

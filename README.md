@@ -120,6 +120,31 @@ refused. While PenDevo is closed, `.test` names do not resolve; nothing else is 
 Checked on Windows 11 Pro (build 26300): with the rule set up, Windows resolved `<name>.test` to
 127.0.0.1 at once (`crates/core/tests/real_dns_rule.rs`).
 
+### WordPress and a new domain
+
+WordPress keeps its address in the database, so after a new suffix or domain it redirects to
+the old one. New WordPress projects avoid this: PenDevo adds `WP_HOME` and `WP_SITEURL`, built
+from the address the browser opened, to `wp-config.php`. For older projects, the Change the
+domain suffix confirmation and the Domain field of a WordPress project offer to add them:
+
+- `wp-config.php` is copied to `<data>\backups\wordpress\<project>\` first (never next to
+  the file, where the web server would hand it out as text); the copy is deleted once the
+  change is written.
+- A read-only `wp-config.php` is made writable for the change and read-only again after.
+- When the change fails, the file is put back, the copy is kept, and PenDevo says so. Add
+  these lines by hand above `/* That's all, stop editing! */`:
+
+```php
+if ( ! empty( $_SERVER['HTTP_HOST'] ) ) {
+    $pendevo_scheme = ( ( $_SERVER['HTTPS'] ?? '' ) === 'on' ) ? 'https' : 'http';
+    define( 'WP_HOME', $pendevo_scheme . '://' . $_SERVER['HTTP_HOST'] );
+    define( 'WP_SITEURL', $pendevo_scheme . '://' . $_SERVER['HTTP_HOST'] );
+}
+```
+
+Links already saved in posts keep the old address; change them with
+`wp search-replace "old.localhost" "new.test" --skip-columns=guid`.
+
 ## Local HTTPS
 
 Settings › Web proxy › Local HTTPS › **Set up HTTPS** makes a PenDevo CA for this data folder

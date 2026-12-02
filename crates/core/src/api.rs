@@ -252,6 +252,8 @@ pub struct FolderInfo {
     pub scripts: Vec<(String, String)>,
     /// `engines.node` from `package.json`.
     pub engines_node: Option<String>,
+    /// How a WordPress project finds its address; `None` when the project is not WordPress.
+    pub wordpress: Option<crate::wordpress::SiteAddress>,
 }
 
 /// A suggested start command.
@@ -858,6 +860,9 @@ pub enum Command {
     },
     /// Save changed project settings; a running project restarts only what changed.
     SaveProject(Box<Project>),
+    /// Add the site address settings (`WP_HOME`, `WP_SITEURL`) to the `wp-config.php` of
+    /// these WordPress projects, so they follow a renamed domain (design updates M).
+    AddWordPressSiteAddress(Vec<ProjectId>),
     DeleteProject(ProjectId),
     ReassignPorts(ProjectId),
     ReinstallDependencies(ProjectId),

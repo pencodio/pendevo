@@ -181,6 +181,16 @@ pub fn snapshot(screen: &str) -> Snapshot {
             settings_page(&mut snapshot);
             if screen == "dns" {
                 custom_suffix(&mut snapshot);
+            } else {
+                // A WordPress project whose address comes from the database.
+                for view in &mut snapshot.projects {
+                    if view.name() == "wp-test" || view.name() == "blog-wp" {
+                        view.folder_info.wordpress =
+                            Some(pendevo_core::wordpress::SiteAddress::Fixed {
+                                read_only: view.name() == "blog-wp",
+                            });
+                    }
+                }
             }
         }
         "orphans" => {
@@ -316,6 +326,7 @@ fn dialogs(snapshot: &mut Snapshot) {
             .map(|(name, text)| ((*name).to_owned(), (*text).to_owned()))
             .collect(),
             engines_node: None,
+            wordpress: None,
         };
         view.project.commands.install = vec![InstallStep::Composer, InstallStep::Node];
     }
@@ -1312,8 +1323,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "dns" {
         // Tall enough to show the DNS part at the bottom of the Web proxy card.
         [1100.0, 1100.0]
-    } else if screen == "https" {
-        // Tall enough to show Local HTTPS at the bottom of the Web proxy card.
+    } else if screen == "https" || screen == "suffix" {
+        // Tall enough to show Local HTTPS at the bottom of the Web proxy card, and the
+        // WordPress choice at the bottom of the Change the domain suffix confirmation.
         [1100.0, 900.0]
     } else {
         crate::WINDOW_SIZE

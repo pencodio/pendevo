@@ -55,6 +55,9 @@ pub struct ProjectPageState {
     pub more_sources_open: bool,
     /// The Open file ▾ menu is open.
     pub open_file_menu: bool,
+    /// The user unticked "Add the site address settings to wp-config.php" under a changed
+    /// domain of a WordPress project.
+    pub keep_wordpress_address: bool,
 }
 
 impl ProjectPageState {
@@ -88,6 +91,7 @@ impl ProjectPageState {
     pub fn cancel(&mut self) {
         self.draft = self.saved.clone();
         self.fields.clear();
+        self.keep_wordpress_address = false;
     }
 
     /// Opens the page of a project on a tab, with a log source picked.
@@ -581,6 +585,20 @@ fn tab_hint(
     (text, theme.disabled)
 }
 
+/// Tells whether the General tab offers to add the site address settings to `wp-config.php`:
+/// the domain changed and WordPress takes its address from the database.
+///
+/// * `view` - the project, with what its folder holds.
+/// * `saved` - the project as saved.
+/// * `draft` - the project with the user's edits.
+pub fn wordpress_address_offered(view: &ProjectView, saved: &Project, draft: &Project) -> bool {
+    saved.domain != draft.domain
+        && matches!(
+            view.folder_info.wordpress,
+            Some(pendevo_core::wordpress::SiteAddress::Fixed { .. })
+        )
+}
+
 /// Draws the Save footer of the settings tabs.
 ///
 /// * `ui` - the central panel's ui.
@@ -639,6 +657,12 @@ fn footer(
                     let save = PenButton::primary(save_label).enabled(can_save);
                     if ui.add(save).clicked() || (save_shortcut && can_save) {
                         core.send(Command::SaveProject(Box::new(draft.clone())));
+                        if wordpress_address_offered(view, &saved, &draft)
+                            && !page.keep_wordpress_address
+                        {
+                            core.send(Command::AddWordPressSiteAddress(vec![draft.name.clone()]));
+                        }
+                        page.keep_wordpress_address = false;
                     }
                     let cancel = PenButton::new("Cancel")
                         .kind(ButtonKind::Secondary)

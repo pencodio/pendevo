@@ -150,6 +150,7 @@ impl ProjectEntry {
             },
             scripts,
             engines_node,
+            wordpress: crate::wordpress::site_address(&self.project.web_root_path()),
         };
         self.framework = framework_name(&detected.dependencies).map(str::to_owned);
         self.suggestion = None;

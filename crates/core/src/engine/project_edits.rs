@@ -464,6 +464,46 @@ impl Core {
         );
     }
 
+    /// Adds the site address settings to the `wp-config.php` of WordPress projects (after a
+    /// new domain suffix or domain), backing the file up first and removing the copy once the
+    /// change is written. Tells the user what happened to each project.
+    ///
+    /// * `names` - the projects.
+    pub(super) fn add_wordpress_site_address(&mut self, names: &[ProjectId]) {
+        let now = time::OffsetDateTime::now_utc();
+        let stamp = format!(
+            "{:04}{:02}{:02}-{:02}{:02}{:02}",
+            now.year(),
+            u8::from(now.month()),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+        for name in names {
+            let Some(index) = self.project_index(name) else {
+                continue;
+            };
+            let web_root = self.projects[index].project.web_root_path();
+            let result =
+                crate::wordpress::add_site_address(&self.paths, name.as_str(), &web_root, &stamp);
+            self.projects[index].read_folder();
+            match result {
+                Ok(true) => self.notify(
+                    NoticeLevel::Success,
+                    format!("{name}: WordPress now uses the address it is opened on."),
+                ),
+                Ok(false) => {}
+                Err(error) => self.notify(
+                    NoticeLevel::Error,
+                    format!(
+                        "{name}: {error} Add WP_HOME and WP_SITEURL to wp-config.php by hand (README › WordPress and a new domain)."
+                    ),
+                ),
+            }
+        }
+    }
+
     /// Saves changed project settings. A running project restarts when something it runs
     /// changed; the proxy reloads when the route changed.
     ///

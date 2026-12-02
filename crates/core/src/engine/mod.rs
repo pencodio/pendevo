@@ -648,6 +648,7 @@ impl Core {
                 self.duplicate_project(&source, &changes)
             }
             Command::SaveProject(changed) => self.save_project(*changed),
+            Command::AddWordPressSiteAddress(names) => self.add_wordpress_site_address(&names),
             Command::DeleteProject(name) => self.delete_project(&name),
             Command::ReassignPorts(name) => self.reassign_project_ports(&name),
             Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),

@@ -40,6 +40,9 @@ const TERMINALS: [(TerminalChoice, &str); 4] = [
 pub struct SettingsState {
     /// The draft; `None` until the page is first drawn, and after Save or Reset.
     pub form: Option<Form>,
+    /// The user unticked "Add the site address settings" in the Change the domain suffix
+    /// confirmation.
+    pub keep_wordpress_address: bool,
 }
 
 /// The draft: the settings, with the typed fields kept as text so a half-typed number is not
@@ -292,6 +295,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         if settings.proxy.domain_suffix != snapshot.settings.proxy.domain_suffix {
             // The confirmation lists the renamed domains, then saves.
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
+            state.settings.keep_wordpress_address = false;
             state.settings.form = Some(form);
             return;
         }

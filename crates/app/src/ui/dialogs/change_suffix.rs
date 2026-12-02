@@ -6,11 +6,13 @@
 use eframe::egui::{self, Margin, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::domains::{DEFAULT_SUFFIX, project_with_suffix};
+use pendevo_core::project::ProjectId;
 use pendevo_core::settings::Settings;
+use pendevo_core::wordpress::SiteAddress;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
-use crate::ui::pen::{ButtonKind, PenButton};
+use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
 /// Width of the dialog.
@@ -35,6 +37,8 @@ pub fn show(
     let old = snapshot.settings.proxy.domain_suffix.clone();
     let new = settings.proxy.domain_suffix.clone();
     let moves = renames(snapshot, &old, &new);
+    let wordpress = wordpress_projects(snapshot, &old, &new);
+    let mut add_address = !state.settings.keep_wordpress_address;
     let mut confirm = false;
     let mut cancel = false;
     let closed = dialogs::frame(
@@ -43,8 +47,13 @@ pub fn show(
         "change-suffix",
         "Change the domain suffix",
         WIDTH,
-        &mut (),
-        |ui, _| body(ui, &old, &new, &moves),
+        &mut add_address,
+        |ui, add_address| {
+            body(ui, &old, &new, &moves);
+            if !wordpress.is_empty() {
+                wordpress_choice(ui, &wordpress, add_address);
+            }
+        },
         |ui, _| {
             let button = PenButton::new("Change suffix").kind(ButtonKind::Primary);
             if ui.add(button).clicked() {
@@ -55,13 +64,92 @@ pub fn show(
             }
         },
     );
+    state.settings.keep_wordpress_address = !add_address;
     if confirm {
         core.send(Command::SaveSettings(Box::new(settings.clone())));
+        if add_address && !wordpress.is_empty() {
+            let names = wordpress.iter().map(|(name, _)| name.clone()).collect();
+            core.send(Command::AddWordPressSiteAddress(names));
+        }
         state.settings.form = None;
     }
     if confirm || cancel || closed {
         dialogs::close(state);
     }
+}
+
+/// Returns the WordPress projects whose domain moves and that take their address from the
+/// database, so they would redirect to the old domain.
+///
+/// * `snapshot` - the projects.
+/// * `old` - the saved suffix.
+/// * `new` - the new suffix.
+///
+/// Returns each project's name and whether its `wp-config.php` is read-only.
+pub fn wordpress_projects(snapshot: &Snapshot, old: &str, new: &str) -> Vec<(ProjectId, bool)> {
+    let mut list = Vec::new();
+    for view in &snapshot.projects {
+        let Some(SiteAddress::Fixed { read_only }) = view.folder_info.wordpress else {
+            continue;
+        };
+        let Some(moved) = project_with_suffix(&view.project, old, new) else {
+            continue;
+        };
+        if moved.domain != view.project.domain {
+            list.push((view.project.name.clone(), read_only));
+        }
+    }
+    list
+}
+
+/// Draws the choice to add the site address settings to the `wp-config.php` of WordPress
+/// projects.
+///
+/// * `ui` - the dialog body.
+/// * `projects` - the WordPress projects and whether their file is read-only.
+/// * `add` - the choice.
+fn wordpress_choice(ui: &mut Ui, projects: &[(ProjectId, bool)], add: &mut bool) {
+    let theme = theme();
+    let mut names = Vec::new();
+    let mut read_only = Vec::new();
+    for (name, locked) in projects {
+        names.push(name.as_str());
+        if *locked {
+            read_only.push(name.as_str());
+        }
+    }
+    ui.add_space(12.0);
+    dialogs::paragraph(
+        ui,
+        &[(
+            format!(
+                "WordPress keeps its address in the database and redirects to the old domain: {}.",
+                names.join(", ")
+            )
+            .as_str(),
+            Part::Plain,
+        )],
+        12.0,
+        theme.ink,
+        theme.ink,
+    );
+    ui.add_space(8.0);
+    pen::checkbox(
+        ui,
+        add,
+        "Add the site address settings to their wp-config.php",
+        true,
+    );
+    let mut note =
+        "Each file is copied first; the copy is deleted once the change is written.".to_owned();
+    if !read_only.is_empty() {
+        note.push_str(&format!(
+            " Read-only: {}. PenDevo makes the file writable for the change and read-only again after.",
+            read_only.join(", ")
+        ));
+    }
+    ui.add_space(4.0);
+    pen::wrapped(ui, &note, theme.body(12.0), theme.muted);
 }
 
 /// Returns each name that changes, as "old → new" pairs.

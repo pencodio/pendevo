@@ -43,6 +43,7 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
         return;
     };
     let fields = &mut page.fields;
+    let keep_wordpress_address = &mut page.keep_wordpress_address;
     let current = changes(&saved, draft);
     let mut undo: Option<&'static str> = None;
     form::card(ui, |ui| {
@@ -108,6 +109,9 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
                     ui,
                     "Type only the name. The suffix is set in Settings › Web proxy and is the same for every project.",
                 );
+                if super::wordpress_address_offered(view, &saved, draft) {
+                    wordpress_address_choice(ui, view, keep_wordpress_address);
+                }
             },
         ) {
             undo = Some("domain");
@@ -145,6 +149,35 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
     if let Some(field) = undo {
         fields.remove(field);
     }
+}
+
+/// Draws the choice to add the site address settings to `wp-config.php` when the domain of a
+/// WordPress project changes; otherwise WordPress redirects to its old address.
+///
+/// * `ui` - the Domain row.
+/// * `view` - the project, with what its folder holds.
+/// * `keep` - true when the user unticked the choice.
+fn wordpress_address_choice(ui: &mut Ui, view: &ProjectView, keep: &mut bool) {
+    let theme = theme();
+    ui.add_space(8.0);
+    let mut add = !*keep;
+    pen::checkbox(
+        ui,
+        &mut add,
+        "Add the site address settings to wp-config.php, so WordPress does not redirect to the old domain",
+        true,
+    );
+    *keep = !add;
+    let read_only = matches!(
+        view.folder_info.wordpress,
+        Some(pendevo_core::wordpress::SiteAddress::Fixed { read_only: true })
+    );
+    let note = if read_only {
+        "wp-config.php is read-only: PenDevo makes it writable for the change and read-only again after. A copy is kept until the change is written."
+    } else {
+        "A copy is kept until the change is written."
+    };
+    pen::wrapped(ui, note, theme.body(12.0), theme.muted);
 }
 
 /// Returns the part of a domain shown in the Domain field: the domain without the suffix set
