@@ -17,8 +17,8 @@ How work is done here:
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | ✅ Done (2026-12-02) |
 | 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
-| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | In progress |
-| 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
+| 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | Done |
+| 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs. Agreed on 2026-12-02 | Done |
 | 16 | MongoDB as a database engine | Scope only |
 | 17 | Meilisearch as a search engine | Scope only |
 | 18 | RabbitMQ | Scope only |
@@ -457,7 +457,36 @@ Steps:
 | 15.1 | Core: `php.extensions` per project, the extension list of each PHP build in the snapshot, `php.ini` lines from both | ✅ |
 | 15.2 | Core: the pinned PECL table, Install and Remove tasks, imagick's folder on PATH | ✅ |
 | 15.3 | UI: Extensions in the PHP tab (design 1.3h), Install and Remove, design updates | ✅ |
-| 15.4 | Real tests: redis, apcu and imagick on PHP 7.4 and 8.4 in a real project; docs and summary | ⏳ |
+| 15.4 | Real tests: redis, apcu and imagick on PHP 7.4 and 8.4 in a real project; docs and summary | ✅ |
+
+### Milestone 15 summary
+
+**Built**
+- Each project turns extensions on and off; it stores only what differs from the default
+  (PenDevo's usual 19 on, every other one off), so `php.ini` follows both the build and the
+  project. OPcache stays on and Xdebug keeps its own switch.
+- The Components scan lists the extension DLLs of every PHP build, and which PECL extensions
+  PenDevo can add to it, in the snapshot.
+- A pinned list of the PHP for Windows PECL builds of redis 6.3.0, apcu 5.1.28 and imagick 3.8.1
+  for PHP 7.4 to 8.5 (NTS x64), with the SHA-256 taken on 2026-12-02. Install is a task that
+  checks the hash and puts `php_<name>.dll` into `ext`; imagick's ImageMagick files (no debug
+  symbols) go into `<php>\imagick\`, which php-cgi and the project's commands get on PATH with
+  `MAGICK_HOME`. Remove refuses while a running project has the extension loaded and turns it
+  off in the projects that had it on.
+- UI: the Extensions card in the PHP tab (1.3h): a tick box per extension saved with the tab, a
+  Turn off line for extensions the build lacks, and Install, Installing… and Remove rows for the
+  PECL extensions.
+
+**Tests:** unit tests (the `extension=` lines with a project's choices, the pinned list, the
+imagick unpacking and removal, Remove turning the extension off in a project), the UI snapshot
+1.3h, and `real_pecl.rs`: the real downloads into PHP 7.4.33 and 8.4.28, a project page on each
+that writes to a PenDevo Redis server, keeps an APCu value and writes and reads a PNG with
+Imagick; and the real removal of imagick with its libraries.
+
+**Left for later**
+- A newer extension release needs a new pinned list in a PenDevo update.
+- Other PECL extensions (igbinary, mongodb, memcached and the like) can be added to the list the
+  same way when someone asks.
 
 ### Milestone 16: MongoDB
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,

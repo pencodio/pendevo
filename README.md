@@ -196,6 +196,18 @@ Laravel and plain PHP build links on it. Things to know:
   database; the Share dialog offers to add the site address settings (see above).
 - A share ends with **Stop sharing**, when the project stops and when PenDevo closes.
 
+## PHP extensions
+
+The PHP tab of a project has an **Extensions** card with a tick box for every extension in
+the `ext` folder of its PHP build. PenDevo's usual list is on by default; tick or untick and
+**Save** to restart php-cgi with the new `php.ini`.
+
+**redis**, **apcu** and **imagick** do not come with PHP. The same card installs them into the
+project's PHP build (PHP 7.4 to 8.5) from the PHP for Windows PECL builds, checked against a
+SHA-256 that PenDevo carries for each file. Install only adds the extension to the build: tick
+it in each project that needs it. imagick brings ImageMagick with it into `<php>\imagick\`.
+**Remove** takes an extension out of the build again; stop the projects that use it first.
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):
