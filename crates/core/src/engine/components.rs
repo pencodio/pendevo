@@ -529,6 +529,15 @@ impl Core {
             } else {
                 None
             };
+            let mut php_extensions = Vec::new();
+            if found.kind == ComponentKind::Php {
+                for name in crate::services::php_cgi::switchable_extensions(&found.folder) {
+                    php_extensions.push(crate::api::PhpExtension {
+                        on_by_default: crate::services::php_cgi::extension_on_by_default(&name),
+                        name,
+                    });
+                }
+            }
             let added_by_hand = match &found.manifest {
                 Some(manifest) => manifest.source == Source::Hand,
                 None => true,
@@ -549,6 +558,7 @@ impl Core {
                 health: found.detection.health.clone(),
                 folder_name_says: found.folder_name_says.clone(),
                 xdebug,
+                php_extensions,
                 size_bytes: folder_size(&found.folder),
                 used_by_projects,
                 used_by_instances,

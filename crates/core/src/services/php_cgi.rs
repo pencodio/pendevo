@@ -97,7 +97,11 @@ pub fn php_ini(input: &PhpIniInput) -> Result<String, ConfigError> {
     values.insert("mail_port", input.mail_port.to_string());
     values.insert(
         "extensions",
-        extension_lines(&input.installed.php_extensions, input.php_version),
+        extension_lines(
+            &input.installed.php_extensions,
+            input.php_version,
+            &input.project.php.extensions,
+        ),
     );
     values.insert("tls", tls_lines(input.installed));
     values.insert(
@@ -146,13 +150,56 @@ fn knows_short_extension_names(php_version: &str) -> bool {
     major > 7 || (major == 7 && minor >= 2)
 }
 
-/// The `extension=` lines for the wanted extensions whose DLL exists, then OPcache.
+/// Tells whether an extension is on when a project has not changed it: the extensions of
+/// [`WANTED_EXTENSIONS`] (and `gd2`, the name of `gd` on PHP 7.4) are on, every other one is off.
+///
+/// * `name` - the extension name, as in `ext\php_<name>.dll`.
+pub fn extension_on_by_default(name: &str) -> bool {
+    name == "gd2" || WANTED_EXTENSIONS.contains(&name)
+}
+
+/// Tells whether an extension DLL is one a project can turn on or off. OPcache is always on and
+/// Xdebug has its own switch, so neither is listed.
+///
+/// * `name` - the extension name, as in `ext\php_<name>.dll`.
+pub fn is_switchable_extension(name: &str) -> bool {
+    name != "opcache" && !name.starts_with("xdebug")
+}
+
+/// The extensions of a PHP build a project can turn on or off, in name order.
+///
+/// * `php_dir` - the PHP build folder.
+pub fn switchable_extensions(php_dir: &Path) -> Vec<String> {
+    let mut names = crate::services::names_in(&php_dir.join("ext"), "php_", ".dll");
+    names.retain(|name| is_switchable_extension(name));
+    names
+}
+
+/// Tells whether a project has an extension on.
+///
+/// * `name` - the extension name.
+/// * `choices` - the project's changes from the default.
+pub fn extension_is_on(name: &str, choices: &BTreeMap<String, bool>) -> bool {
+    match choices.get(name) {
+        Some(on) => *on,
+        None => extension_on_by_default(name),
+    }
+}
+
+/// The `extension=` lines for the extensions that are on and whose DLL exists, then OPcache.
+/// The default ones come first in their load order (mbstring before exif), then the others
+/// the project turned on, by name.
 ///
 /// * `available` - extension names found as `ext\php_<name>.dll`.
 /// * `php_version` - the PHP version, which decides how the lines name a DLL.
+/// * `choices` - the project's changes from the default.
 ///
 /// Returns the lines, or a comment when no DLL was found.
-fn extension_lines(available: &[String], php_version: &str) -> String {
+fn extension_lines(
+    available: &[String],
+    php_version: &str,
+    choices: &BTreeMap<String, bool>,
+) -> String {
     let short = knows_short_extension_names(php_version);
     let line = |directive: &str, name: &str| -> String {
         if short {
@@ -161,12 +208,24 @@ fn extension_lines(available: &[String], php_version: &str) -> String {
             format!("{directive}=php_{name}.dll")
         }
     };
+    let has = |name: &str| available.iter().any(|found| found == name);
     let mut lines = Vec::new();
     for wanted in WANTED_EXTENSIONS {
-        if available.iter().any(|name| name == wanted) {
-            lines.push(line("extension", wanted));
-        } else if wanted == "gd" && available.iter().any(|name| name == "gd2") {
-            lines.push(line("extension", "gd2"));
+        let dll = if wanted == "gd" && !has("gd") && has("gd2") {
+            "gd2"
+        } else {
+            wanted
+        };
+        if has(dll) && extension_is_on(dll, choices) {
+            lines.push(line("extension", dll));
+        }
+    }
+    for name in available {
+        if extension_on_by_default(name) || !is_switchable_extension(name) {
+            continue;
+        }
+        if extension_is_on(name, choices) {
+            lines.push(line("extension", name));
         }
     }
     // OPcache is a Zend extension; PHP 8.5 builds it in and ships no DLL.
@@ -334,24 +393,49 @@ mod tests {
             "opcache".to_owned(),
         ];
         assert_eq!(
-            extension_lines(&available, "8.4.28"),
+            extension_lines(&available, "8.4.28", &BTreeMap::new()),
             "extension=curl\nextension=gd2\nextension=mbstring\nzend_extension=opcache"
         );
         assert_eq!(
-            extension_lines(&[], "8.4.28"),
+            extension_lines(&[], "8.4.28", &BTreeMap::new()),
             "; (no extension DLLs found)"
         );
+    }
+
+    #[test]
+    fn a_project_turns_extensions_on_and_off() {
+        let available = vec![
+            "curl".to_owned(),
+            "ldap".to_owned(),
+            "mbstring".to_owned(),
+            "opcache".to_owned(),
+            "redis".to_owned(),
+            "xdebug-3.5.3-8.4-nts-vs17-x86_64".to_owned(),
+        ];
+        let mut choices = BTreeMap::new();
+        choices.insert("curl".to_owned(), false);
+        choices.insert("redis".to_owned(), true);
+        choices.insert("ldap".to_owned(), true);
+        choices.insert("imagick".to_owned(), true);
+        assert_eq!(
+            extension_lines(&available, "8.4.28", &choices),
+            "extension=mbstring\nextension=ldap\nextension=redis\nzend_extension=opcache"
+        );
+        assert!(extension_on_by_default("gd2"));
+        assert!(!extension_on_by_default("redis"));
+        assert!(!is_switchable_extension("opcache"));
+        assert!(!is_switchable_extension("xdebug-3.5.3-8.4-nts-vs17-x86_64"));
     }
 
     #[test]
     fn php_before_7_2_gets_extension_file_names() {
         let available = vec!["curl".to_owned(), "mysqli".to_owned(), "opcache".to_owned()];
         assert_eq!(
-            extension_lines(&available, "5.6.40"),
+            extension_lines(&available, "5.6.40", &BTreeMap::new()),
             "extension=php_curl.dll\nextension=php_mysqli.dll\nzend_extension=php_opcache.dll"
         );
         assert_eq!(
-            extension_lines(&available, "7.2.0"),
+            extension_lines(&available, "7.2.0", &BTreeMap::new()),
             "extension=curl\nextension=mysqli\nzend_extension=opcache"
         );
         assert!(!knows_short_extension_names("7.1.33"));

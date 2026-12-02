@@ -258,6 +258,10 @@ pub struct PhpOverrides {
     pub display_errors: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub date_timezone: Option<String>,
+    /// Extensions this project turns on or off, by name (`ext\php_<name>.dll`). One that is not
+    /// here follows the default: PenDevo's usual list is on, every other extension is off.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub extensions: BTreeMap<String, bool>,
 }
 
 /// The Node tab.

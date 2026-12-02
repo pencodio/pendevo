@@ -321,7 +321,7 @@ impl Installed {
 }
 
 /// Lists file names of the form `<prefix><name><suffix>` in a folder, sorted.
-fn names_in(folder: &Path, prefix: &str, suffix: &str) -> Vec<String> {
+pub(crate) fn names_in(folder: &Path, prefix: &str, suffix: &str) -> Vec<String> {
     let mut names = Vec::new();
     let Ok(entries) = std::fs::read_dir(folder) else {
         return names;

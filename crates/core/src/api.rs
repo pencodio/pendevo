@@ -667,6 +667,15 @@ impl Components {
 }
 
 /// One build folder in `<data>\bin\<component>` (design updates B and E).
+/// One extension DLL of a PHP build (`ext\php_<name>.dll`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhpExtension {
+    /// The name used in `php.ini` and in a project's choices ("redis").
+    pub name: String,
+    /// On for a project that has not changed it.
+    pub on_by_default: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledComponent {
     pub kind: ComponentKind,
@@ -688,6 +697,9 @@ pub struct InstalledComponent {
     pub folder_name_says: Option<String>,
     /// The Xdebug version found for this PHP build, if any.
     pub xdebug: Option<String>,
+    /// The extensions of a PHP build a project can turn on or off, in name order; empty for
+    /// other components.
+    pub php_extensions: Vec<PhpExtension>,
     pub size_bytes: u64,
     /// Projects that use this build.
     pub used_by_projects: Vec<String>,
