@@ -12,8 +12,7 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, FoundCommand, PathChoice, PathSlotView, PathWinner, Snapshot,
-    TerminalPathView,
+    Command, CoreHandle, FoundCommand, PathSlotView, PathWinner, Snapshot, TerminalPathView,
 };
 use pendevo_core::terminal_path::PathSlot;
 
@@ -312,33 +311,31 @@ fn commands_cell(ui: &mut Ui, cell: Rect, slot: PathSlot) {
     );
 }
 
-/// Returns the name of a build in the dropdown, such as "PHP 8.4.15".
-///
-/// * `choice` - the build.
-fn choice_label(choice: &PathChoice) -> String {
-    format!("{} {}", choice.kind.display_name(), choice.version)
-}
-
-/// Returns the dropdown's labels: None, then every build. Two builds with the same name get
-/// their folder name too, so they can be told apart.
+/// Returns the dropdown's choices: None, then every build by its folder name with its version
+/// and build (design updates T). A row with two components (MySQL or MariaDB) names the
+/// component too.
 ///
 /// * `row` - the slot.
-fn choice_labels(row: &PathSlotView) -> Vec<String> {
-    let mut labels = vec!["None".to_owned()];
+///
+/// Returns the choices.
+fn build_choices(row: &PathSlotView) -> Vec<form::BuildChoice> {
+    let mut choices = vec![form::BuildChoice::nothing("None")];
+    let several_kinds = row.slot.kinds().len() > 1;
     for choice in &row.choices {
-        let label = choice_label(choice);
-        let same_name = row
-            .choices
-            .iter()
-            .filter(|other| choice_label(other) == label)
-            .count();
-        if same_name > 1 {
-            labels.push(format!("{label} ({})", choice.folder_name));
-        } else {
-            labels.push(label);
+        let mut detail = choice.version.clone();
+        if !choice.build.is_empty() {
+            detail = format!("{detail} · {}", choice.build);
         }
+        if several_kinds {
+            detail = format!("{} {detail}", choice.kind.display_name());
+        }
+        choices.push(form::BuildChoice {
+            title: choice.folder_name.clone(),
+            detail,
+            muted: false,
+        });
     }
-    labels
+    choices
 }
 
 /// Draws the build dropdown and sends `SetPathSlot` when another build is picked.
@@ -348,8 +345,7 @@ fn choice_labels(row: &PathSlotView) -> Vec<String> {
 /// * `row` - the slot.
 /// * `core` - for sending the command.
 fn build_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView, core: &CoreHandle) {
-    let theme = theme();
-    let labels = choice_labels(row);
+    let choices = build_choices(row);
     let chosen_index = row
         .chosen
         .as_ref()
@@ -358,25 +354,19 @@ fn build_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView, core: &CoreHandle) {
         Some(position) => position + 1,
         None => 0,
     };
-    let text_color = if selected == 0 {
-        theme.muted
-    } else {
-        theme.ink
-    };
     let mut child = ui.new_child(
         UiBuilder::new()
             .max_rect(cell)
             .layout(Layout::left_to_right(Align::Center)),
     );
     let name = format!("Terminal PATH build for {}", row.slot.label());
-    let changed = form::select_colored(
+    let changed = form::build_select(
         &mut child,
         &name,
         &mut selected,
-        &labels,
+        &choices,
         cell.width(),
         SELECT_HEIGHT,
-        text_color,
     );
     if changed {
         let build = if selected == 0 {

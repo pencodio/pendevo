@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, Margin, Pos2, Rect, ScrollArea, Ui, UiBuilder, Vec2};
 use pendevo_core::api::{CloudflareTask, Command, CoreHandle, OpenTarget, Snapshot};
-use pendevo_core::catalog::{ComponentKind, compare_versions};
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
@@ -16,6 +16,7 @@ use pendevo_core::settings::{CloseAction, Settings, TerminalChoice, WebServerKin
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
+use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
@@ -394,15 +395,17 @@ fn text_field(ui: &mut Ui, name: &str, text: &mut String, width: f32, mono: bool
     form::text_field(ui, name, text, width, mono, false);
 }
 
-/// Draws a dropdown of versions: "Newest" (installed) first, then the installed versions.
+/// Draws a dropdown of builds (design updates T): "Newest" first, then each usable build by
+/// its folder name. A pick saves the build id.
 ///
 /// * `ui` - the field's column.
 /// * `name` - its name for screen readers.
-/// * `value` - the picked version; `None` for the newest installed.
-/// * `snapshot` - the installed versions.
+/// * `value` - the picked build id; `None` for the newest. A version saved by an older
+///   PenDevo picks the build it resolves to, and stays as it is until another build is picked.
+/// * `snapshot` - the installed builds.
 /// * `kind` - the component.
 /// * `width` - its width.
-fn version_select(
+fn build_select(
     ui: &mut Ui,
     name: &str,
     value: &mut Option<String>,
@@ -410,34 +413,42 @@ fn version_select(
     kind: ComponentKind,
     width: f32,
 ) {
-    let mut versions: Vec<String> = snapshot
-        .components
-        .installed
-        .iter()
-        .filter(|installed| installed.kind == kind)
-        .map(|installed| installed.version.clone())
-        .collect();
-    versions.sort_by(|first, second| compare_versions(second, first));
-    if let Some(saved) = value
-        && !versions.contains(saved)
-    {
-        versions.push(saved.clone());
+    let components = &snapshot.components;
+    let builds = components.usable_builds(kind);
+    let mut pins: Vec<Option<String>> = vec![None];
+    let mut newest = form::BuildChoice::plain("Newest");
+    if let Some(first) = builds.first() {
+        newest = newest.with_note(&first.folder_name);
     }
-    let mut choices = vec!["Newest".to_owned()];
-    choices.extend(versions.iter().cloned());
-    let mut index = match value {
-        Some(saved) => versions
+    let mut choices = vec![newest];
+    for build in &builds {
+        pins.push(Some(format::build_pin(build)));
+        choices.push(form::BuildChoice::of_build(build));
+    }
+    let saved_build = value
+        .as_deref()
+        .and_then(|saved| components.build(kind, saved))
+        .filter(|build| build.is_usable());
+    let mut index = match (value.as_deref(), saved_build) {
+        (None, _) => 0,
+        (Some(_), Some(found)) => builds
             .iter()
-            .position(|version| version == saved)
+            .position(|build| std::ptr::eq(*build, found))
             .map_or(0, |position| position + 1),
-        None => 0,
+        (Some(saved), None) => {
+            // The build was removed: Newest is used until another one is picked.
+            pins.push(Some(saved.to_owned()));
+            choices.push(
+                form::BuildChoice::nothing(&components.version_of(kind, saved))
+                    .with_note("missing, the newest is used"),
+            );
+            pins.len() - 1
+        }
     };
-    if form::select(ui, name, &mut index, &choices, width) {
-        *value = if index == 0 {
-            None
-        } else {
-            versions.get(index - 1).cloned()
-        };
+    if form::build_select(ui, name, &mut index, &choices, width, 30.0)
+        && let Some(pin) = pins.get(index)
+    {
+        *value = pin.clone();
     }
 }
 
@@ -590,7 +601,7 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "PHP",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(ui, "Default PHP", php, snapshot, ComponentKind::Php, width)
+                    build_select(ui, "Default PHP", php, snapshot, ComponentKind::Php, width)
                 }),
             ),
             (
@@ -603,7 +614,7 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "Node.js",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(
+                    build_select(
                         ui,
                         "Default Node.js",
                         node,
@@ -628,7 +639,7 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "Apache version",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(
+                    build_select(
                         ui,
                         "Default Apache",
                         apache,
@@ -641,7 +652,7 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "Nginx version",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(
+                    build_select(
                         ui,
                         "Default Nginx",
                         nginx,
@@ -654,7 +665,7 @@ fn defaults(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (
                 "Bun",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(ui, "Default Bun", bun, snapshot, ComponentKind::Bun, width)
+                    build_select(ui, "Default Bun", bun, snapshot, ComponentKind::Bun, width)
                 }),
             ),
         ],
@@ -685,7 +696,7 @@ fn proxy_and_domains(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &C
             (
                 "Proxy Nginx",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    version_select(
+                    build_select(
                         ui,
                         "Proxy Nginx",
                         proxy_nginx,

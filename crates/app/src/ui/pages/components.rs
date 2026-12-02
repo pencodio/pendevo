@@ -48,15 +48,15 @@ const TABS: [ComponentKind; 13] = [
 const TAB_WIDTH: f32 = 150.0;
 /// Height of one tab.
 const TAB_HEIGHT: f32 = 32.0;
-/// Width of the Version, Build, Size and actions columns; Used by takes the rest.
-const VERSION_WIDTH: f32 = 96.0;
-const BUILD_WIDTH: f32 = 76.0;
+/// Width of the Folder (folder name over version and build), Size and actions columns; Used
+/// by takes the rest.
+const FOLDER_WIDTH: f32 = 220.0;
 const SIZE_WIDTH: f32 = 52.0;
 const ACTIONS_WIDTH: f32 = 112.0;
 /// Space between columns and at the sides of the table.
 const COLUMN_GAP: f32 = 10.0;
 const SIDE_PADDING: f32 = 12.0;
-/// Height of a build row (version line and folder name line) and of a single-line row.
+/// Height of a build row (folder name line and version line) and of a single-line row.
 const BUILD_ROW_HEIGHT: f32 = 42.0;
 const LINE_ROW_HEIGHT: f32 = 40.0;
 /// Height of a section title row (NEEDS ATTENTION, PHP 8.4).
@@ -789,16 +789,9 @@ fn table(ui: &mut Ui, rect: Rect, state: &UiState, snapshot: &Snapshot, core: &C
     let y = header.center().y;
     let painter = ui.painter();
     painter.text(
-        Pos2::new(columns.version.left(), y),
+        Pos2::new(columns.folder.left(), y),
         Align2::LEFT_CENTER,
-        "Version",
-        font.clone(),
-        theme.muted,
-    );
-    painter.text(
-        Pos2::new(columns.build.left(), y),
-        Align2::LEFT_CENTER,
-        "Build",
+        "Folder",
         font.clone(),
         theme.muted,
     );
@@ -844,23 +837,22 @@ fn table(ui: &mut Ui, rect: Rect, state: &UiState, snapshot: &Snapshot, core: &C
 
 /// The x ranges of the columns of a row.
 struct Columns {
-    version: Rect,
-    build: Rect,
+    folder: Rect,
     used_by: Rect,
     size: Rect,
     actions: Rect,
 }
 
 impl Columns {
-    /// Splits a row into the five columns.
+    /// Splits a row into the four columns.
     ///
     /// * `row` - the row.
     /// * `indent` - the space on the left when it is more than the usual 12 points (Xdebug rows).
     fn new(row: Rect, indent: f32) -> Columns {
         let shift = (indent - SIDE_PADDING).max(0.0);
-        let version_left = row.left() + SIDE_PADDING + shift;
-        let build_left = version_left + VERSION_WIDTH + COLUMN_GAP;
-        let used_left = build_left + BUILD_WIDTH + COLUMN_GAP;
+        // An indented row keeps its other columns where the rows above have them.
+        let folder_left = row.left() + SIDE_PADDING + shift;
+        let used_left = row.left() + SIDE_PADDING + FOLDER_WIDTH + COLUMN_GAP;
         let actions_right = row.right() - SIDE_PADDING;
         let actions_left = actions_right - ACTIONS_WIDTH;
         let size_right = actions_left - COLUMN_GAP;
@@ -870,8 +862,7 @@ impl Columns {
             Rect::from_min_max(Pos2::new(left, row.top()), Pos2::new(right, row.bottom()))
         };
         Columns {
-            version: span(version_left, build_left - COLUMN_GAP),
-            build: span(build_left, build_left + BUILD_WIDTH),
+            folder: span(folder_left, used_left - COLUMN_GAP),
             used_by: span(used_left, used_right),
             size: span(size_left, size_right),
             actions: span(actions_left, actions_right),
@@ -999,8 +990,27 @@ fn paint_chip(ui: &Ui, left: f32, center_y: f32, text: &str, fill: Color32, colo
     rect.width()
 }
 
-/// Draws one build: version, build, used by or what is wrong, size, Open folder and Remove,
-/// and the folder name below.
+/// Returns the line under a build's folder name: "8.4.16 · NTS x64", or "—" when the version
+/// is not known.
+///
+/// * `build` - the build.
+///
+/// Returns the version and the build words.
+fn build_detail(build: &InstalledComponent) -> String {
+    let version = if build.version.is_empty() {
+        "—"
+    } else {
+        build.version.as_str()
+    };
+    if build.build.is_empty() {
+        version.to_owned()
+    } else {
+        format!("{version} · {}", build.build)
+    }
+}
+
+/// Draws one build: its folder name with the version and build below it, used by or what is
+/// wrong, size, Open folder and Remove.
 ///
 /// * `ui` - the list.
 /// * `snapshot` - instances and the catalog.
@@ -1017,33 +1027,38 @@ fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &Instal
     let rect = take_row(ui, BUILD_ROW_HEIGHT, fill);
     let columns = Columns::new(rect, 0.0);
     let line_y = rect.top() + 6.0 + 9.0;
-    let name_y = rect.top() + 6.0 + 21.0;
+    let detail_y = rect.top() + 6.0 + 22.0;
     let painter = ui.painter().clone();
-    if build.version.is_empty() {
-        painter.text(
-            Pos2::new(columns.version.left(), line_y),
-            Align2::LEFT_CENTER,
-            "—",
-            theme.bold(12.0),
-            theme.disabled,
-        );
-    } else {
-        let galley = one_line(
-            ui,
-            &[(&build.version, theme.mono(12.0), theme.ink)],
-            columns.version.width(),
-        );
-        painter.galley(
-            Pos2::new(columns.version.left(), line_y - galley.size().y / 2.0),
-            galley,
-            theme.ink,
-        );
+    let name = one_line(
+        ui,
+        &[(&build.folder_name, theme.mono(12.0), theme.ink)],
+        columns.folder.width(),
+    );
+    let name_rect = Rect::from_min_size(
+        Pos2::new(columns.folder.left(), line_y - name.size().y / 2.0),
+        name.size(),
+    );
+    let full_name =
+        ui.painter()
+            .layout_no_wrap(build.folder_name.clone(), theme.mono(12.0), theme.ink);
+    let name_is_cut = full_name.size().x > columns.folder.width();
+    painter.galley(name_rect.min, name, theme.ink);
+    if name_is_cut {
+        ui.interact(
+            name_rect,
+            egui::Id::unique(("folder-name", &build.folder)),
+            Sense::hover(),
+        )
+        .on_hover_text(&build.folder_name);
     }
-    painter.text(
-        Pos2::new(columns.build.left(), line_y),
-        Align2::LEFT_CENTER,
-        &build.build,
-        theme.body(12.0),
+    let detail = one_line(
+        ui,
+        &[(&build_detail(build), theme.body(11.0), theme.muted)],
+        columns.folder.width(),
+    );
+    painter.galley(
+        Pos2::new(columns.folder.left(), detail_y - detail.size().y / 2.0),
+        detail,
         theme.muted,
     );
     used_by_cell(ui, snapshot, core, build, columns.used_by, line_y);
@@ -1053,17 +1068,6 @@ fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &Instal
         format::file_size(build.size_bytes),
         theme.body(12.0),
         theme.muted,
-    );
-    let name_width = columns.used_by.right() - columns.version.left();
-    let name = one_line(
-        ui,
-        &[(&build.folder_name, theme.mono(11.0), theme.disabled)],
-        name_width,
-    );
-    ui.painter().galley(
-        Pos2::new(columns.version.left(), name_y - name.size().y / 2.0),
-        name,
-        theme.disabled,
     );
 
     let mut actions = ui.new_child(
@@ -1285,7 +1289,7 @@ fn xdebug_line(ui: &mut Ui, core: &CoreHandle, row: &XdebugRow) {
     let y = rect.center().y;
     let painter = ui.painter();
     painter.text(
-        Pos2::new(columns.version.left(), y),
+        Pos2::new(columns.folder.left(), y),
         Align2::LEFT_CENTER,
         format!("Xdebug {}", row.version),
         theme.mono(12.0),
@@ -1353,20 +1357,20 @@ fn download_row(ui: &mut Ui, core: &CoreHandle, task: &Task) {
     let rect = take_row(ui, LINE_ROW_HEIGHT, None);
     let columns = Columns::new(rect, 0.0);
     let y = rect.center().y;
-    let painter = ui.painter();
-    painter.text(
-        Pos2::new(columns.version.left(), y),
-        Align2::LEFT_CENTER,
-        version,
-        theme.mono(12.0),
-        theme.ink,
+    let name = format!("  {}", kind.display_name());
+    let label = one_line(
+        ui,
+        &[
+            (version.as_str(), theme.mono(12.0), theme.ink),
+            (name.as_str(), theme.body(12.0), theme.muted),
+        ],
+        columns.folder.width(),
     );
-    painter.text(
-        Pos2::new(columns.build.left(), y),
-        Align2::LEFT_CENTER,
-        kind.display_name(),
-        theme.body(12.0),
-        theme.muted,
+    let painter = ui.painter();
+    painter.galley(
+        Pos2::new(columns.folder.left(), y - label.size().y / 2.0),
+        label,
+        theme.ink,
     );
     let fraction = match task.total_bytes {
         Some(total) if total > 0 => (task.done_bytes as f32 / total as f32).clamp(0.0, 1.0),

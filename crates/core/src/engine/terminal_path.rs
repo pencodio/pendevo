@@ -410,6 +410,7 @@ impl Core {
                     kind: row.kind,
                     version: row.version.clone(),
                     folder_name: row.folder_name.clone(),
+                    build: row.build.clone(),
                 });
             }
             choices.sort_by(|first, second| {

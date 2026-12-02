@@ -31,11 +31,11 @@ const WIDTH: f32 = 640.0;
 /// Space between the two columns of fields.
 const COLUMN_GAP: f32 = 14.0;
 
-/// One choice of a dropdown: the value saved and the label shown.
+/// One choice of a dropdown: the value saved and how the build is shown.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Choice<T> {
     value: T,
-    label: String,
+    label: form::BuildChoice,
 }
 
 /// One On start command of the source, with whether the copy keeps it.
@@ -169,19 +169,9 @@ fn version_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<String
     let mut others = Vec::new();
     for build in &builds {
         let value = build.id.clone().unwrap_or_else(|| build.version.clone());
-        let twins = builds
-            .iter()
-            .filter(|other| other.version == build.version)
-            .count();
-        let mut label = if twins > 1 {
-            format!("{} · {}", build.version, build.folder_name)
-        } else {
-            build.version.clone()
-        };
+        let mut label = form::BuildChoice::of_build(build);
         if Some(&value) == current.as_ref() {
-            label.push_str(&format!(" (installed, same as {})", view.name()));
-        } else {
-            label.push_str(" (installed)");
+            label = label.with_note(&format!("same as {}", view.name()));
         }
         let choice = Choice { value, label };
         if series(&build.version) == current_series {
@@ -205,17 +195,21 @@ fn server_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<WebServ
     };
     let components = &snapshot.components;
     let own_kind = server_component(php.web_server.kind);
-    let own_build = components
-        .build(own_kind, &php.web_server.version)
-        .and_then(|build| build.id.clone());
+    let own = components.build(own_kind, &php.web_server.version);
+    let own_build = own.and_then(|build| build.id.clone());
+    let same_as = format!("same as {}", view.name());
+    let own_label = match own {
+        Some(build) => form::BuildChoice::of_build_named(build).with_note(&same_as),
+        None => form::BuildChoice::plain(&format!(
+            "{} {}",
+            own_kind.display_name(),
+            components.version_of(own_kind, &php.web_server.version)
+        ))
+        .with_note(&same_as),
+    };
     let mut choices = vec![Choice {
         value: php.web_server.clone(),
-        label: format!(
-            "{} {} (same as {})",
-            own_kind.display_name(),
-            components.version_of(own_kind, &php.web_server.version),
-            view.name()
-        ),
+        label: own_label,
     }];
     for kind in [WebServerKind::Nginx, WebServerKind::Apache] {
         let component = server_component(kind);
@@ -231,7 +225,7 @@ fn server_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<WebServ
                     kind,
                     version: id.clone(),
                 },
-                label: format!("{} {}", component.display_name(), build.version),
+                label: form::BuildChoice::of_build_named(build),
             });
         }
     }
@@ -475,12 +469,13 @@ fn body(
                 ui,
                 &format!("{} version", runtime_kind(view).display_name()),
             );
-            let labels: Vec<String> = versions.iter().map(|choice| choice.label.clone()).collect();
+            let labels: Vec<form::BuildChoice> =
+                versions.iter().map(|choice| choice.label.clone()).collect();
             let mut selected = versions
                 .iter()
                 .position(|choice| choice.value == form.version)
                 .unwrap_or(0);
-            if form::select_sized(
+            if form::build_select(
                 ui,
                 "Version of the duplicate",
                 &mut selected,
@@ -497,13 +492,13 @@ fn body(
             ui.vertical(|ui| {
                 ui.set_width(column);
                 dialogs::label(ui, "Web server");
-                let labels: Vec<String> =
+                let labels: Vec<form::BuildChoice> =
                     servers.iter().map(|choice| choice.label.clone()).collect();
                 let mut selected = servers
                     .iter()
                     .position(|choice| Some(&choice.value) == form.web_server.as_ref())
                     .unwrap_or(0);
-                if form::select_sized(
+                if form::build_select(
                     ui,
                     "Web server of the duplicate",
                     &mut selected,

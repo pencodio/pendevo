@@ -15,6 +15,7 @@ use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, TaskKind, TaskState,
 };
+use pendevo_core::builds::resolve::is_build_id;
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::ports::{Port, allocate};
 use pendevo_core::project::{
@@ -956,10 +957,10 @@ fn server_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) 
                     snapshot,
                     kind,
                     &mut form.server_version,
-                    96.0,
+                    106.0,
                 );
             });
-            used += 106.0;
+            used += 116.0;
         } else if form.template == Template::Vite {
             used += ui
                 .vertical(|ui| {
@@ -1023,11 +1024,11 @@ fn version_select(
     let (values, labels) = version_choices(snapshot, kind);
     if values.is_empty() {
         let mut nothing = 0;
-        form::select_sized(
+        form::build_select(
             ui,
             name,
             &mut nothing,
-            &["Nothing to install".to_owned()],
+            &[form::BuildChoice::nothing("Nothing to install")],
             width,
             FIELD_HEIGHT,
         );
@@ -1043,71 +1044,68 @@ fn version_select(
         .iter()
         .position(|value| value == current || *value == pin)
         .unwrap_or(0);
-    if form::select_sized(ui, name, &mut selected, &labels, width, FIELD_HEIGHT)
+    if form::build_select(ui, name, &mut selected, &labels, width, FIELD_HEIGHT)
         && let Some(value) = values.get(selected)
     {
         *current = value.clone();
     }
 }
 
-/// Returns the versions a dropdown offers and their labels: installed builds newest first as
-/// "8.3 (installed)", then the catalog's other releases as "8.2.29 (download)". An installed
-/// build is saved as its id; two builds of one version also show their folder name.
+/// Returns what a build dropdown offers: the installed builds newest first, each shown by its
+/// folder name with "8.4.16 · NTS x64" (design updates T) and saved as its id, then the
+/// catalog's other releases as "8.2.29 (download)", saved as the version.
 ///
 /// * `snapshot` - the components.
 /// * `kind` - the component.
-fn version_choices(snapshot: &Snapshot, kind: ComponentKind) -> (Vec<String>, Vec<String>) {
+///
+/// Returns the values and the choices, in the same order.
+fn version_choices(
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+) -> (Vec<String>, Vec<form::BuildChoice>) {
     let components = &snapshot.components;
     let builds = components.usable_builds(kind);
-    let server = matches!(kind, ComponentKind::Apache | ComponentKind::Nginx);
     let mut values = Vec::new();
     let mut labels = Vec::new();
     for build in &builds {
-        let version = &build.version;
-        let short = format::short_version(version, 2);
-        let same_short = builds
-            .iter()
-            .filter(|other| format::short_version(&other.version, 2) == short)
-            .count();
-        let same_version = builds
-            .iter()
-            .filter(|other| &other.version == version)
-            .count();
-        let shown = if same_version > 1 {
-            format::build_label(components, build)
-        } else if same_short > 1 || server {
-            version.clone()
-        } else {
-            short
-        };
-        labels.push(if server {
-            shown
-        } else {
-            format!("{shown} (installed)")
-        });
+        labels.push(form::BuildChoice::of_build(build));
         values.push(format::build_pin(build));
     }
     for release in components.releases(kind) {
         if builds.iter().any(|build| build.version == release.version) {
             continue;
         }
-        labels.push(format!("{} (download)", release.version));
+        labels.push(form::BuildChoice::plain(&format!(
+            "{} (download)",
+            release.version
+        )));
         values.push(release.version.clone());
     }
     (values, labels)
 }
 
-/// Returns the version a new project starts with: the default from Settings, else the
-/// newest installed one, else the newest release in the catalog.
+/// Returns what a new project starts with: the build Settings names when it is installed,
+/// else the newest installed build, else the newest release in the catalog. A version saved
+/// by an older PenDevo that is no longer installed is kept when it can be downloaded.
 ///
 /// * `snapshot` - settings and components.
 /// * `kind` - the component.
-/// * `setting` - the default from Settings.
+/// * `setting` - the default from Settings: a build id, an old version, or `None` for
+///   Newest.
+///
+/// Returns the pin: a build id, or a version to download.
 fn default_version(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<String>) -> String {
-    if let Some(version) = setting {
-        return version.clone();
-    }
     let (values, _) = version_choices(snapshot, kind);
+    if let Some(saved) = setting {
+        if let Some(build) = snapshot.components.build(kind, saved)
+            && build.is_usable()
+        {
+            return format::build_pin(build);
+        }
+        if !is_build_id(kind, saved) && values.contains(saved) {
+            return saved.clone();
+        }
+    }
     values.into_iter().next().unwrap_or_default()
 }
 

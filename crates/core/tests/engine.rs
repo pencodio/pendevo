@@ -151,3 +151,45 @@ fn a_settings_save_never_changes_the_terminal_path() {
     let snapshot = wait_for(&core, |snapshot| snapshot.settings.max_log_size_mb == 9);
     assert!(snapshot.settings.terminal_path.is_empty());
 }
+
+#[test]
+fn versions_saved_in_settings_are_rewritten_to_build_ids() {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "engine-repin-settings-{}-{number}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let data = root.join("data");
+    // An Nginx build with its manifest, and settings from an older PenDevo that name it by
+    // version, plus a PHP version that is not installed.
+    let folder = data.join("bin").join("nginx").join("nginx-1.30.8");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("nginx.exe"), "fake").unwrap();
+    std::fs::write(
+        folder.join("pendevo.json"),
+        r#"{"id": "nginx-1a2b3c4d", "component": "nginx", "version": "1.30.8", "arch": "x64",
+            "source": "install", "version_source": "run", "added_at": 0}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("settings.json"),
+        r#"{"defaults": {"nginx": "1.30.8", "php": "8.4.15"}, "proxy": {"nginx": "1.30.8"}}"#,
+    )
+    .unwrap();
+
+    let core = engine::start(Paths::at(&root), Arc::new(|| {})).unwrap();
+    let snapshot = wait_for(&core, |snapshot| {
+        snapshot.settings.defaults.nginx.as_deref() == Some("nginx-1a2b3c4d")
+    });
+    assert_eq!(
+        snapshot.settings.proxy.nginx.as_deref(),
+        Some("nginx-1a2b3c4d")
+    );
+    // Nothing is installed for PHP 8.4.15: the version stays, and New project falls back.
+    assert_eq!(snapshot.settings.defaults.php.as_deref(), Some("8.4.15"));
+    assert_eq!(snapshot.proxy.version.as_deref(), Some("1.30.8"));
+    let text = std::fs::read_to_string(data.join("settings.json")).unwrap();
+    assert!(text.contains("nginx-1a2b3c4d"), "{text}");
+}

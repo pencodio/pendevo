@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::ComponentKind;
 use crate::ports::Port;
 use crate::project::Template;
 use crate::terminal_path::PathSlot;
@@ -152,7 +153,10 @@ impl ProjectsView {
     }
 }
 
-/// Defaults for new projects. `None` means the newest installed stable version.
+/// Defaults for new projects. Each is the build id of the folder picked (design updates T);
+/// settings saved by older PenDevo versions hold a version ("8.4.15") instead, which the
+/// engine rewrites to the id of the build it resolves to. `None` means the newest installed
+/// build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NewProjectDefaults {
@@ -182,7 +186,8 @@ impl Default for NewProjectDefaults {
 #[serde(default)]
 pub struct ProxySettings {
     pub port: Port,
-    /// The proxy's own Nginx version; `None` means the newest installed stable one.
+    /// The build id of the proxy's own Nginx (an older settings file holds a version);
+    /// `None` means the newest installed one.
     pub nginx: Option<String>,
     pub start_on_open: bool,
     /// The domain suffix of projects without its dot: `localhost` (the default) or one served
@@ -298,6 +303,41 @@ impl Settings {
         Ok(settings)
     }
 
+    /// Rewrites the builds the settings name: the new project defaults and the proxy's Nginx,
+    /// for example from an old version ("8.4.15") to the id of the build it resolves to.
+    ///
+    /// * `new_pin` - given a component and its current pin, returns the new pin, or `None`
+    ///   to keep it.
+    ///
+    /// Returns whether any pin changed.
+    pub fn repin(
+        &mut self,
+        new_pin: &mut dyn FnMut(ComponentKind, &str) -> Option<String>,
+    ) -> bool {
+        let mut changed = false;
+        let defaults = &mut self.defaults;
+        let pins = [
+            (ComponentKind::Php, &mut defaults.php),
+            (ComponentKind::Apache, &mut defaults.apache),
+            (ComponentKind::Nginx, &mut defaults.nginx),
+            (ComponentKind::Node, &mut defaults.node),
+            (ComponentKind::Bun, &mut defaults.bun),
+            (ComponentKind::Nginx, &mut self.proxy.nginx),
+        ];
+        for (kind, pin) in pins {
+            let Some(current) = pin.as_mut() else {
+                continue;
+            };
+            if let Some(new) = new_pin(kind, current)
+                && new != *current
+            {
+                *current = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Saves the settings to `<data>\settings.json`.
     ///
     /// * `data_dir` - `<data>`.
@@ -407,6 +447,38 @@ mod tests {
         settings.save(&folder).unwrap();
         assert_eq!(Settings::load(&folder).unwrap(), settings);
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn repin_rewrites_the_defaults_and_the_proxy_nginx_and_keeps_the_rest() {
+        let mut settings = Settings::default();
+        settings.defaults.php = Some("8.4.15".to_owned());
+        settings.defaults.nginx = Some("nginx-11111111".to_owned());
+        settings.defaults.node = Some("24.11.0".to_owned());
+        settings.proxy.nginx = Some("1.30.8".to_owned());
+        let mut asked = Vec::new();
+        let changed = settings.repin(&mut |kind, pin| {
+            asked.push((kind, pin.to_owned()));
+            match (kind, pin) {
+                (ComponentKind::Php, "8.4.15") => Some("php-aaaaaaaa".to_owned()),
+                (ComponentKind::Nginx, "1.30.8") => Some("nginx-bbbbbbbb".to_owned()),
+                // Node.js 24.11.0 is not installed: the version stays.
+                _ => None,
+            }
+        });
+        assert!(changed);
+        assert_eq!(settings.defaults.php.as_deref(), Some("php-aaaaaaaa"));
+        assert_eq!(settings.defaults.nginx.as_deref(), Some("nginx-11111111"));
+        assert_eq!(settings.defaults.node.as_deref(), Some("24.11.0"));
+        assert_eq!(settings.defaults.apache, None);
+        assert_eq!(settings.defaults.bun, None);
+        assert_eq!(settings.proxy.nginx.as_deref(), Some("nginx-bbbbbbbb"));
+        // Newest (None) is never looked up.
+        assert_eq!(asked.len(), 4);
+
+        let mut again = settings.clone();
+        assert!(!again.repin(&mut |_, pin| Some(pin.to_owned())));
+        assert_eq!(again, settings);
     }
 
     #[test]

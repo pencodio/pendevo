@@ -330,3 +330,32 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   builds send `npm -g` packages to the version's own `global` folder, as in projects.
 - **Removing a build** in Components takes it off the Terminal PATH first; a build that is
   gone at start is taken off with a notice.
+
+## T. Builds are chosen by folder (3.2 and every build picker)
+
+- **A build is its folder.** Two builds of the same version (8.4.15 from windows.php.net and a
+  hand-made `php84-custom-pecl`) are told apart by their folder names, so the folder name is
+  what the user reads and picks everywhere.
+- **Components (3.2)** replaces the Version and Build columns (C.2, C.6) with one **Folder**
+  column: the folder name on top (mono, dark), and the version and build below it in small grey
+  text ("8.4.16 · NTS x64", "—" when the version is unknown). Used by, Size, the buttons, the
+  chips and Needs attention stay as they were. Search still matches the version and the folder
+  name.
+- **Every dropdown that picks an installed build** shows folder names: Settings › New project
+  defaults (PHP, Apache, Nginx, Node.js, Bun) and Web proxy › Proxy Nginx (4.1), New project
+  (1.4, 1.4b), the Runtime tab (1.3b, 1.3c), Duplicate with another version (1.7), Add database
+  instance (2.2) and Terminal PATH (5.1).
+  - The closed dropdown shows the picked folder name, cut with "…" when it is too long; hover
+    shows the whole name with its version and build.
+  - The open list shows each folder name with "8.4.16 · NTS x64" in grey on a second, smaller
+    line. A list that mixes components (web servers in 1.7, MySQL or MariaDB in 5.1) names the
+    component too ("Apache 2.4.71 · x64"); notes such as "LTS" or "same as shop-api" are added
+    to the grey line.
+  - Words that are not builds stay as they were: "Newest" (with the newest folder name in grey),
+    "None", "8.2.29 (download)" in New project.
+  - Only usable builds are offered, as before.
+- **What is saved is the build id**, so the exact folder is kept. New project defaults and the
+  proxy's Nginx in Settings used to hold a version ("8.4.15"); such a version still works, and
+  the next scan of `bin` rewrites it to the id of the build it resolves to, as for projects
+  (D). A default whose build was removed falls back to the newest usable build (a version that
+  is no longer installed but can be downloaded is still offered in New project).

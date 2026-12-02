@@ -13,6 +13,7 @@ use pendevo_core::ports::Port;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
+use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, PenButton, Segment};
 
@@ -26,6 +27,7 @@ pub struct Form {
     pub name: String,
     /// The user typed a name; it no longer follows the version.
     pub name_edited: bool,
+    /// The picked build id (design updates T: a build is picked by its folder).
     pub version: String,
     /// The typed port; empty for Auto.
     pub port: String,
@@ -50,14 +52,16 @@ impl Form {
     ///
     /// * `snapshot` - installed components and instances.
     fn fill(&mut self, snapshot: &Snapshot) {
-        let versions = snapshot
-            .components
-            .installed_versions(self.engine.component());
-        if !versions.contains(&self.version) {
-            self.version = versions.first().cloned().unwrap_or_default();
+        let pins = build_pins(snapshot, self.engine);
+        if !pins.contains(&self.version) {
+            self.version = pins.first().cloned().unwrap_or_default();
         }
         if !self.name_edited && !self.version.is_empty() {
-            self.name = suggest_name(self.engine, &self.version, &taken_names(snapshot));
+            self.name = suggest_name(
+                self.engine,
+                &picked_version(snapshot, self.engine, &self.version),
+                &taken_names(snapshot),
+            );
         }
     }
 
@@ -91,6 +95,32 @@ impl Form {
             start_on_open: self.start_on_open,
         })
     }
+}
+
+/// Returns the ids of the usable builds of an engine, newest first.
+///
+/// * `snapshot` - the installed builds.
+/// * `engine` - the engine.
+///
+/// Returns the build ids.
+fn build_pins(snapshot: &Snapshot, engine: Engine) -> Vec<String> {
+    snapshot
+        .components
+        .usable_builds(engine.component())
+        .into_iter()
+        .map(format::build_pin)
+        .collect()
+}
+
+/// Returns the version of the picked build, for the suggested name ("mysql84").
+///
+/// * `snapshot` - the installed builds.
+/// * `engine` - the engine.
+/// * `pin` - the picked build id.
+///
+/// Returns the version.
+fn picked_version(snapshot: &Snapshot, engine: Engine, pin: &str) -> String {
+    snapshot.components.version_of(engine.component(), pin)
 }
 
 /// Returns the names of the existing instances.
@@ -222,27 +252,30 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         ui.vertical(|ui| {
             ui.set_width(column);
             dialogs::label(ui, "Version");
-            let versions = snapshot
-                .components
-                .installed_versions(form.engine.component());
-            let labels: Vec<String> = if versions.is_empty() {
-                vec!["None installed".to_owned()]
+            let builds = snapshot.components.usable_builds(form.engine.component());
+            let labels: Vec<form::BuildChoice> = if builds.is_empty() {
+                vec![form::BuildChoice::nothing("None installed")]
             } else {
-                versions
+                builds
                     .iter()
-                    .map(|version| format!("{version} (installed)"))
+                    .map(|build| form::BuildChoice::of_build(build))
                     .collect()
             };
-            let mut index = versions
+            let pins = build_pins(snapshot, form.engine);
+            let mut index = pins
                 .iter()
-                .position(|version| version == &form.version)
+                .position(|pin| pin == &form.version)
                 .unwrap_or(0);
-            if form::select_sized(ui, "Version", &mut index, &labels, column, FIELD_HEIGHT)
-                && let Some(version) = versions.get(index)
+            if form::build_select(ui, "Version", &mut index, &labels, column, FIELD_HEIGHT)
+                && let Some(pin) = pins.get(index)
             {
-                form.version = version.clone();
+                form.version = pin.clone();
                 if !form.name_edited {
-                    form.name = suggest_name(form.engine, version, &taken_names(snapshot));
+                    form.name = suggest_name(
+                        form.engine,
+                        &picked_version(snapshot, form.engine, pin),
+                        &taken_names(snapshot),
+                    );
                 }
             }
         });

@@ -5,7 +5,7 @@
 //! the dev command and the port for Node and Bun projects.
 
 use eframe::egui::Ui;
-use pendevo_core::api::{ProjectView, Snapshot};
+use pendevo_core::api::{Components, ProjectView, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::ports::Port;
 use pendevo_core::project::{JsEngine, Project, Runtime, Template};
@@ -23,16 +23,32 @@ use crate::ui::pen::{self, Segment};
 ///
 /// * `saved` - the saved project.
 /// * `draft` - the edited copy.
-pub fn needs_reinstall(saved: &Project, draft: &Project) -> bool {
+/// * `components` - the installed builds, to read the version a build id stands for.
+pub fn needs_reinstall(saved: &Project, draft: &Project, components: &Components) -> bool {
+    let node_major = |pin: &str| major(&components.version_of(ComponentKind::Node, pin));
     match (&saved.runtime, &draft.runtime) {
         (Runtime::Js(old), Runtime::Js(new)) => {
-            old.engine != new.engine || major(&old.version) != major(&new.version)
+            let old_kind = engine_kind(old.engine);
+            let new_kind = engine_kind(new.engine);
+            old.engine != new.engine
+                || major(&components.version_of(old_kind, &old.version))
+                    != major(&components.version_of(new_kind, &new.version))
         }
         (Runtime::Php(old), Runtime::Php(new)) => match (&old.node, &new.node) {
-            (Some(old), Some(new)) => major(old) != major(new),
+            (Some(old), Some(new)) => node_major(old) != node_major(new),
             _ => false,
         },
         _ => true,
+    }
+}
+
+/// Returns the component of a JavaScript engine.
+///
+/// * `engine` - Node.js or Bun.
+fn engine_kind(engine: JsEngine) -> ComponentKind {
+    match engine {
+        JsEngine::Node => ComponentKind::Node,
+        JsEngine::Bun => ComponentKind::Bun,
     }
 }
 
@@ -47,20 +63,10 @@ fn major(version: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// Returns a version as numbers, for sorting ("8.3.28" → [8, 3, 28]).
-///
-/// * `version` - the version.
-fn version_key(version: &str) -> Vec<u64> {
-    version
-        .split('.')
-        .map(|part| part.parse().unwrap_or(0))
-        .collect()
-}
-
-/// The versions a dropdown offers and their labels.
+/// The builds a dropdown offers: the pin each saves and how each is shown.
 struct Versions {
     values: Vec<String>,
-    labels: Vec<String>,
+    labels: Vec<form::BuildChoice>,
 }
 
 /// Returns the installed builds of a component, newest first, with the current pin added
@@ -86,42 +92,33 @@ fn versions(snapshot: &Snapshot, kind: ComponentKind, current: &str) -> Versions
         } else {
             format::build_pin(build)
         };
-        let release = components
+        let lts = components
             .catalog
             .iter()
-            .find(|release| release.kind == kind && release.version == build.version);
-        let name = format::build_label(components, build);
-        let label = match kind {
-            ComponentKind::Node if release.is_some_and(|release| release.lts) => {
-                format!("{name} · LTS (installed)")
-            }
-            ComponentKind::Nginx | ComponentKind::Apache => match release {
-                Some(release) if !release.build.is_empty() => {
-                    format!("{name} · {}", release.build)
-                }
-                _ => name,
-            },
-            _ => format!("{name} (installed)"),
-        };
+            .any(|release| release.kind == kind && release.version == build.version && release.lts);
+        let mut label = form::BuildChoice::of_build(build);
+        if kind == ComponentKind::Node && lts {
+            label = label.with_note("LTS");
+        }
         values.push(value);
         labels.push(label);
     }
     if !current.is_empty() && !values.iter().any(|value| value == current) {
         values.push(current.to_owned());
-        labels.push(format!(
+        labels.push(form::BuildChoice::plain(&format!(
             "{} (missing)",
             components.version_of(kind, current)
-        ));
+        )));
     }
     Versions { values, labels }
 }
 
-/// Draws a version dropdown and writes the picked version back.
+/// Draws a build dropdown and writes the picked pin back.
 ///
 /// * `ui` - where to draw.
 /// * `name` - what the dropdown picks, unique on the page.
 /// * `versions` - the choices.
-/// * `current` - the version, changed on a pick.
+/// * `current` - the pin, changed on a pick.
 /// * `width` - the dropdown's width.
 fn version_select(ui: &mut Ui, name: &str, versions: &Versions, current: &mut String, width: f32) {
     let mut selected = versions
@@ -129,7 +126,7 @@ fn version_select(ui: &mut Ui, name: &str, versions: &Versions, current: &mut St
         .iter()
         .position(|value| value == current)
         .unwrap_or(0);
-    if form::select(ui, name, &mut selected, &versions.labels, width)
+    if form::build_select(ui, name, &mut selected, &versions.labels, width, 30.0)
         && let Some(value) = versions.values.get(selected)
     {
         *current = value.clone();
@@ -217,7 +214,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
             "PHP",
             status(&current, "php"),
             |ui| {
-                version_select(ui, "PHP version", &php_versions, &mut runtime.php, 202.0);
+                version_select(ui, "PHP version", &php_versions, &mut runtime.php, 240.0);
                 form::note(ui, "Restarts php-cgi only.");
             },
         ) {
@@ -261,7 +258,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                         "Web server version",
                         &server_versions,
                         &mut runtime.web_server.version,
-                        132.0,
+                        210.0,
                     );
                 });
                 if runtime.web_server != old.web_server {
@@ -296,9 +293,11 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                 let node = runtime.node.clone().unwrap_or_default();
                 let mut node_versions = versions(snapshot, ComponentKind::Node, &node);
                 node_versions.values.insert(0, String::new());
-                node_versions.labels.insert(0, "None".to_owned());
+                node_versions
+                    .labels
+                    .insert(0, form::BuildChoice::nothing("None"));
                 let mut picked = node.clone();
-                version_select(ui, "Node.js version", &node_versions, &mut picked, 202.0);
+                version_select(ui, "Node.js version", &node_versions, &mut picked, 240.0);
                 if picked != node {
                     runtime.node = (!picked.is_empty()).then_some(picked);
                 }
@@ -414,35 +413,48 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
     }
 }
 
-/// Returns the version a project gets when it switches to a web server: the default from
-/// Settings, else the newest installed one.
+/// Returns the build a project gets when it switches to a web server: the default from
+/// Settings when it is installed, else the newest one.
 ///
 /// * `snapshot` - the settings and installed components.
 /// * `kind` - the web server.
+///
+/// Returns the build's pin, or an empty text when none is installed.
 fn default_server_version(snapshot: &Snapshot, kind: WebServerKind) -> String {
     let defaults = &snapshot.settings.defaults;
     let (setting, component) = match kind {
         WebServerKind::Apache => (&defaults.apache, ComponentKind::Apache),
         WebServerKind::Nginx => (&defaults.nginx, ComponentKind::Nginx),
     };
-    if let Some(version) = setting {
-        return version.clone();
-    }
-    newest_installed(snapshot, component).unwrap_or_default()
+    default_pin(snapshot, component, setting)
 }
 
-/// Returns the newest installed version of a component.
+/// Returns the component of a JavaScript engine.
+///
+/// * `engine` - Node.js or Bun.
+///
+/// Returns the component.
+fn engine_component(engine: JsEngine) -> ComponentKind {
+    match engine {
+        JsEngine::Node => ComponentKind::Node,
+        JsEngine::Bun => ComponentKind::Bun,
+    }
+}
+
+/// Returns the pin of the build a project gets when it switches to a component: the one
+/// Settings names when it is installed, else the newest one.
 ///
 /// * `snapshot` - the installed components.
 /// * `kind` - the component.
-fn newest_installed(snapshot: &Snapshot, kind: ComponentKind) -> Option<String> {
+/// * `setting` - the default from Settings; `None` for Newest.
+///
+/// Returns the build's pin, or an empty text when none is installed.
+fn default_pin(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<String>) -> String {
     snapshot
         .components
-        .installed
-        .iter()
-        .filter(|component| component.kind == kind)
-        .map(|component| component.version.clone())
-        .max_by_key(|version| version_key(version))
+        .default_build(kind, setting.as_deref())
+        .map(format::build_pin)
+        .unwrap_or_default()
 }
 
 /// The Runtime tab of a Node.js or Bun project (1.3c).
@@ -508,10 +520,7 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                                     (&snapshot.settings.defaults.bun, ComponentKind::Bun)
                                 }
                             };
-                            setting
-                                .clone()
-                                .or_else(|| newest_installed(snapshot, component))
-                                .unwrap_or_default()
+                            default_pin(snapshot, component, setting)
                         };
                     }
                     let component = match runtime.engine {
@@ -524,7 +533,7 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                         "Runtime version",
                         &engine_versions,
                         &mut runtime.version,
-                        192.0,
+                        210.0,
                     );
                 });
                 let mut parts: Vec<(String, bool)> = Vec::new();
@@ -533,7 +542,9 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                         format!(
                             "Was {} {}. ",
                             format::engine_full_name(old.engine),
-                            old.version
+                            snapshot
+                                .components
+                                .version_of(engine_component(old.engine), &old.version)
                         ),
                         false,
                     ));
@@ -543,7 +554,15 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                 {
                     parts.push(("engines.node".to_owned(), true));
                     let verdict = match engines_minimum(engines) {
-                        Some(minimum) if major(&runtime.version) >= minimum => ": OK.",
+                        Some(minimum)
+                            if major(
+                                &snapshot
+                                    .components
+                                    .version_of(ComponentKind::Node, &runtime.version),
+                            ) >= minimum =>
+                        {
+                            ": OK."
+                        }
                         Some(_) => ": not met.",
                         None => ".",
                     };
@@ -649,8 +668,10 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
         _ => {}
     }
     let engine_changed = runtime.engine != old.engine;
-    let old_major = major(&old.version);
-    let new_major = major(&runtime.version);
+    let components = &snapshot.components;
+    let old_major = major(&components.version_of(engine_component(old.engine), &old.version));
+    let new_major =
+        major(&components.version_of(engine_component(runtime.engine), &runtime.version));
     if engine_changed || old_major != new_major {
         let title = if engine_changed {
             format!(

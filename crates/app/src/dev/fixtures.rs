@@ -401,8 +401,8 @@ fn dialogs(snapshot: &mut Snapshot) {
     ];
     snapshot.components.installed = simple_builds(&installed);
     snapshot.components.catalog = vec![release(ComponentKind::Php, "8.2.29", "NTS x64", 30, false)];
-    snapshot.settings.defaults.php = Some("8.3.28".to_owned());
-    snapshot.settings.defaults.apache = Some("2.4.71".to_owned());
+    snapshot.settings.defaults.php = Some(build_id(snapshot, ComponentKind::Php, "8.3.28"));
+    snapshot.settings.defaults.apache = Some(build_id(snapshot, ComponentKind::Apache, "2.4.71"));
     for view in &mut snapshot.projects {
         if view.name() != "joomla-demo" {
             continue;
@@ -905,12 +905,16 @@ fn components(snapshot: &mut Snapshot, now: u64) {
 /// * `snapshot` - the snapshot to change.
 fn settings_page(snapshot: &mut Snapshot) {
     snapshot.auto_terminal = "PowerShell 7.5".to_owned();
+    let php = build_id(snapshot, ComponentKind::Php, "8.3.14");
+    let apache = build_id(snapshot, ComponentKind::Apache, "2.4.71");
+    let nginx = build_id(snapshot, ComponentKind::Nginx, "1.30.8");
+    let node = build_id(snapshot, ComponentKind::Node, "24.11.0");
     let defaults = &mut snapshot.settings.defaults;
-    defaults.php = Some("8.3.28".to_owned());
-    defaults.apache = Some("2.4.71".to_owned());
-    defaults.nginx = Some("1.30.8".to_owned());
-    defaults.node = Some("24.11.0".to_owned());
-    snapshot.settings.proxy.nginx = Some("1.30.8".to_owned());
+    defaults.php = Some(php);
+    defaults.apache = Some(apache);
+    defaults.nginx = Some(nginx.clone());
+    defaults.node = Some(node);
+    snapshot.settings.proxy.nginx = Some(nginx);
 }
 
 /// A database of the Databases screens.
@@ -1366,17 +1370,57 @@ fn installed_build(
     }
 }
 
-/// Returns installed builds named `<kind>-<version>`, 30 MB each, for screens that only
-/// need versions to pick from.
+/// Returns installed builds with the folder names their downloads unpack to, 30 MB each, for
+/// screens that only need builds to pick from.
 ///
 /// * `list` - the components and versions.
 fn simple_builds(list: &[(ComponentKind, &str)]) -> Vec<InstalledComponent> {
     let mut builds = Vec::new();
     for (kind, version) in list {
-        let folder_name = format!("{}-{version}", kind.folder_name());
-        builds.push(installed_build(*kind, version, &folder_name, 30));
+        builds.push(installed_build(
+            *kind,
+            version,
+            &download_folder_name(*kind, version),
+            30,
+        ));
     }
     builds
+}
+
+/// Returns the folder name a component's download unpacks to, such as
+/// `php-8.4.15-nts-Win32-vs17-x64` or `node-v24.11.0-win-x64`.
+///
+/// * `kind` - the component.
+/// * `version` - the version.
+///
+/// Returns the folder name.
+fn download_folder_name(kind: ComponentKind, version: &str) -> String {
+    match kind {
+        ComponentKind::Php => format!("php-{version}-nts-Win32-vs17-x64"),
+        ComponentKind::Apache => format!("httpd-{version}-250207-win64-VS17"),
+        ComponentKind::Node => format!("node-v{version}-win-x64"),
+        ComponentKind::Bun => format!("bun-v{version}-windows-x64"),
+        ComponentKind::Mysql | ComponentKind::Mariadb => {
+            format!("{}-{version}-winx64", kind.folder_name())
+        }
+        ComponentKind::Postgresql => format!("postgresql-{version}-windows-x64"),
+        _ => format!("{}-{version}", kind.folder_name()),
+    }
+}
+
+/// Returns the build id of an installed build, as Settings saves it (design updates T).
+///
+/// * `snapshot` - the installed builds.
+/// * `kind` - the component.
+/// * `version` - the build's version.
+///
+/// Returns the id, or the version when no such build is installed.
+fn build_id(snapshot: &Snapshot, kind: ComponentKind, version: &str) -> String {
+    snapshot
+        .components
+        .build(kind, version)
+        .and_then(|build| build.id.clone())
+        .unwrap_or_else(|| version.to_owned())
 }
 
 fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts: bool) -> Release {
@@ -1514,6 +1558,11 @@ fn terminal_path_page(snapshot: &mut Snapshot) {
         kind,
         version: version.to_owned(),
         folder_name: folder_name.to_owned(),
+        build: if kind == ComponentKind::Php {
+            "NTS x64".to_owned()
+        } else {
+            "x64".to_owned()
+        },
     };
     let pendevo = |file: PathBuf| {
         let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();

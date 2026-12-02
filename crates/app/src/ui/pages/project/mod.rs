@@ -296,7 +296,7 @@ pub fn save_note(
     components: &Components,
 ) -> String {
     let count = format::plural(changes.len() as u64, "unsaved change");
-    let reinstall = runtime::needs_reinstall(saved, draft);
+    let reinstall = runtime::needs_reinstall(saved, draft, components);
     if !is_up(view.status) {
         let mut text = format!(
             "{count} · {} is not running, so nothing restarts now",

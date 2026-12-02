@@ -516,8 +516,9 @@ impl Core {
         self.rescan_builds(false);
     }
 
-    /// Rewrites version pins of projects and instances (from older PenDevo versions, or
-    /// made before their component was installed) to the id of the build they resolve to.
+    /// Rewrites version pins of projects, instances and the builds Settings names (from older
+    /// PenDevo versions, or made before their component was installed) to the id of the build
+    /// they resolve to.
     fn repin_builds(&mut self) {
         let bin = self.paths.bin();
         let mut lookup = |kind: ComponentKind, pin: &str| -> Option<String> {
@@ -550,6 +551,14 @@ impl Core {
         }
         if instances_changed {
             self.save_instances();
+        }
+        // New project defaults and the proxy's Nginx saved as a version by an older PenDevo.
+        let mut settings = self.settings.clone();
+        if settings.repin(&mut lookup) {
+            match settings.save(self.paths.data()) {
+                Ok(()) => self.settings = settings,
+                Err(error) => failed.push(error.to_string()),
+            }
         }
         for message in failed {
             self.notify(NoticeLevel::Error, message);

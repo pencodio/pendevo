@@ -66,27 +66,6 @@ pub fn server_component(kind: WebServerKind) -> ComponentKind {
     }
 }
 
-/// Returns how a version dropdown names a build: its version, and its folder name too when
-/// another usable build has the same version ("8.4.15 · php84-custom-pecl").
-///
-/// * `components` - the installed builds.
-/// * `build` - the build.
-pub fn build_label(components: &Components, build: &InstalledComponent) -> String {
-    let twins = components
-        .usable_builds(build.kind)
-        .iter()
-        .filter(|other| other.version == build.version)
-        .count();
-    if twins > 1 && build.folder_name == build.version {
-        // A folder named after the bare version comes from an older PenDevo.
-        format!("{} · older install", build.version)
-    } else if twins > 1 {
-        format!("{} · {}", build.version, build.folder_name)
-    } else {
-        build.version.clone()
-    }
-}
-
 /// Returns the value a version dropdown saves for a build: its id, or its version when it
 /// has none.
 ///
@@ -400,26 +379,5 @@ mod tests {
         assert_eq!(ago(0, 125_000), "2 minutes ago");
         assert_eq!(ago(0, 7_200_000), "2 hours ago");
         assert_eq!(duration(38_000), "38 s");
-    }
-}
-
-#[cfg(all(test, feature = "design-preview"))]
-mod build_label_tests {
-    use super::*;
-
-    #[test]
-    fn two_builds_of_one_version_show_their_folder_names() {
-        let snapshot = crate::dev::fixtures::snapshot("3.2");
-        let components = &snapshot.components;
-        let labels: Vec<String> = components
-            .usable_builds(ComponentKind::Php)
-            .into_iter()
-            .map(|build| build_label(components, build))
-            .collect();
-        assert!(
-            labels.contains(&"8.4.15 · php84-custom-pecl".to_owned()),
-            "{labels:?}"
-        );
-        assert!(labels.contains(&"8.4.16".to_owned()), "{labels:?}");
     }
 }

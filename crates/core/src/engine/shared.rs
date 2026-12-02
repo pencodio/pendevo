@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::{Core, Event, now_ms, service_result};
 use crate::api::{NoticeLevel, ProcessState, SharedService};
+use crate::builds::{newest_build, resolve, version_of_pin};
 use crate::catalog::install::{component_dir, installed_versions};
 use crate::catalog::{ComponentKind, compare_versions};
 use crate::process::supervisor::Service;
@@ -234,16 +235,18 @@ pub(super) fn newest(versions: Vec<String>) -> Option<String> {
 }
 
 impl Core {
-    /// Returns the Nginx version the proxy runs: the one from Settings when it is installed,
-    /// else the newest installed one.
+    /// Returns the build id of the Nginx the proxy runs: the build from Settings when it is
+    /// installed, else the newest installed one. A version saved by an older PenDevo picks the
+    /// build it resolves to.
     pub(super) fn proxy_nginx(&self) -> Option<String> {
-        let installed = installed_versions(&self.paths.bin(), ComponentKind::Nginx);
+        let bin = self.paths.bin();
         if let Some(chosen) = &self.settings.proxy.nginx
-            && installed.contains(chosen)
+            && let Some(build) = resolve(&bin, ComponentKind::Nginx, chosen)
+            && build.main_file_exists()
         {
-            return Some(chosen.clone());
+            return Some(build.manifest.id);
         }
-        newest(installed)
+        newest_build(&bin, ComponentKind::Nginx).map(|build| build.manifest.id)
     }
 
     /// Returns the Mailpit version to run: the newest installed one.
@@ -548,7 +551,9 @@ impl Core {
             pid,
             port: Some(self.settings.proxy.port),
             ui_port: None,
-            version: self.proxy_nginx(),
+            version: self
+                .proxy_nginx()
+                .map(|pin| version_of_pin(&self.paths.bin(), ComponentKind::Nginx, &pin)),
             count: Some(self.projects.len() as u64),
             last_reload_ms: self.proxy.last_reload_ms,
             start_on_open: self.settings.proxy.start_on_open,

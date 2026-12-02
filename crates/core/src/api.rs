@@ -100,7 +100,10 @@ pub struct PathChoice {
     pub id: String,
     pub kind: ComponentKind,
     pub version: String,
+    /// The folder name, the main text of the dropdown (design updates T).
     pub folder_name: String,
+    /// "NTS x64", "x64", or empty.
+    pub build: String,
 }
 
 /// The program a new terminal runs for a command.
@@ -683,6 +686,28 @@ impl Components {
         self.usable_builds(kind)
             .into_iter()
             .find(|component| component.version == pin)
+    }
+
+    /// Returns the build a new project (or a project switching runtime) starts with: the one
+    /// a setting names when it is there and usable, else the newest usable build.
+    ///
+    /// * `kind` - the component.
+    /// * `setting` - the build id from Settings (or a version saved by an older PenDevo);
+    ///   `None` for Newest.
+    ///
+    /// Returns the build, or `None` when no usable build is installed.
+    pub fn default_build(
+        &self,
+        kind: ComponentKind,
+        setting: Option<&str>,
+    ) -> Option<&InstalledComponent> {
+        if let Some(pin) = setting
+            && let Some(build) = self.build(kind, pin)
+            && build.is_usable()
+        {
+            return Some(build);
+        }
+        self.usable_builds(kind).into_iter().next()
     }
 
     /// Returns whether the build a pin names is there and usable.
@@ -1282,5 +1307,65 @@ impl CoreHandle {
             Ok(guard) => Arc::clone(&guard),
             Err(poisoned) => Arc::clone(&poisoned.into_inner()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builds::detect::Health;
+
+    /// Returns a usable build for the tests.
+    fn build(id: &str, version: &str, folder_name: &str) -> InstalledComponent {
+        InstalledComponent {
+            kind: ComponentKind::Php,
+            id: Some(id.to_owned()),
+            folder_name: folder_name.to_owned(),
+            folder: PathBuf::from(folder_name),
+            version: version.to_owned(),
+            build: "NTS x64".to_owned(),
+            added_by_hand: false,
+            health: Health::Ready,
+            folder_name_says: None,
+            xdebug: None,
+            php_extensions: Vec::new(),
+            pecl_offers: Vec::new(),
+            size_bytes: 0,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+            used_by_proxy: false,
+            used_by_adminer: false,
+        }
+    }
+
+    #[test]
+    fn the_default_build_follows_the_setting_and_falls_back_to_the_newest() {
+        let mut broken = build("php-cccccccc", "8.5.13", "php-8.5.13-broken");
+        broken.health = Health::MainFileMissing;
+        let components = Components {
+            installed: vec![
+                build("php-aaaaaaaa", "8.4.15", "php-8.4.15-nts-Win32-vs17-x64"),
+                build("php-bbbbbbbb", "8.4.16", "php-8.4.16-nts-Win32-vs17-x64"),
+                broken,
+            ],
+            ..Components::default()
+        };
+        let id_of = |setting: Option<&str>| {
+            components
+                .default_build(ComponentKind::Php, setting)
+                .and_then(|found| found.id.clone())
+        };
+        // A build id, and a version saved by an older PenDevo.
+        assert_eq!(id_of(Some("php-aaaaaaaa")).as_deref(), Some("php-aaaaaaaa"));
+        assert_eq!(id_of(Some("8.4.15")).as_deref(), Some("php-aaaaaaaa"));
+        // Newest, a removed build, a version no longer installed and a build that cannot run.
+        assert_eq!(id_of(None).as_deref(), Some("php-bbbbbbbb"));
+        assert_eq!(id_of(Some("php-dddddddd")).as_deref(), Some("php-bbbbbbbb"));
+        assert_eq!(id_of(Some("8.3.28")).as_deref(), Some("php-bbbbbbbb"));
+        assert_eq!(id_of(Some("php-cccccccc")).as_deref(), Some("php-bbbbbbbb"));
+        assert_eq!(
+            Components::default().default_build(ComponentKind::Php, Some("8.4.15")),
+            None
+        );
     }
 }
