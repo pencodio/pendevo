@@ -19,6 +19,11 @@ How work is done here:
 | 13 | PostgreSQL as a database engine | Scope only |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI | Scope only |
+| 16 | MongoDB as a database engine | Scope only |
+| 17 | Search engines: Meilisearch and Typesense | Scope only |
+| 18 | Memcached and RabbitMQ | Scope only |
+| 19 | Caddy as a web server, and FrankenPHP | Scope only |
+| 20 | CLI, done last: one `pendevo.exe` that is both the app and the command line | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -80,7 +85,7 @@ Decisions (owner, 2026-12-02):
 | 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | |
 | 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | |
 
-## Milestones 12 to 15: scope
+## Milestones 12 to 20: scope
 
 Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
 design screens) agreed with the owner before work starts; the notes below are only the scope.
@@ -113,3 +118,42 @@ design screens) agreed with the owner before work starts; the notes below are on
   the PHP tab, written into the generated `php.ini`.
 - Open: defaults for new projects in Settings, extensions that need extra DLLs, PECL builds
   (like the Xdebug download) for extensions PHP does not ship.
+
+### Milestone 16: MongoDB
+- A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
+  SHA-256), its own port and data folder, graceful stop (`shutdown` through `mongosh` or
+  `db.adminCommand`), the instance config and override file of milestone 11 (`mongod.cfg`).
+- Databases and users like the SQL engines where it fits; backups with `mongodump` and
+  `mongorestore` (MongoDB Database Tools, a separate download).
+- Open: auth on or off by default, a GUI (Compass is a separate install), the connection
+  string for templates.
+
+### Milestone 17: Meilisearch and Typesense
+- Search engines as instances: their own port, data folder and master key (a `Secret`, like
+  the Redis password), a connection box with the URL and key.
+- Meilisearch ships a Windows binary. Open: Typesense publishes no native Windows build, so it
+  needs another way (WSL, a community build) or is left out; decide before the plan.
+- Open: dashboards (Meilisearch has its own mini dashboard), dumps and snapshots as backups.
+
+### Milestone 18: Memcached and RabbitMQ
+- Memcached: a cache instance like Redis (port, memory limit). Open: there is no official
+  Windows build; pick a maintained build with a published checksum or leave it out.
+- RabbitMQ: a queue instance with the management UI. Open: it needs an Erlang/OTP runtime
+  (a second component), the Windows zip layout, a graceful stop with `rabbitmqctl`, and its
+  ports (AMQP, management).
+
+### Milestone 19: Caddy and FrankenPHP
+- Caddy as a third web server choice next to Apache and Nginx (a generated Caddyfile per
+  project). Open: whether Caddy could also replace the Nginx Web proxy and serve local HTTPS
+  (milestone 12) with its own CA.
+- FrankenPHP as a PHP runtime (PHP built into Caddy, worker mode for Laravel Octane and
+  Symfony). Open: the state of its Windows builds and which PHP versions they carry.
+
+### Milestone 20: CLI (last)
+- Commands for what the UI does: list, start, stop and restart projects and instances, create
+  databases, open a terminal, show logs (for example `pendevo start shop`, `pendevo db create shop`).
+- One file: `pendevo.exe` with no arguments opens the app; with arguments it runs a command and
+  prints to the terminal it was started from.
+- Open: a Windows GUI program has no console of its own (attach to the parent console, or a
+  console program that hides its window when it opens the app); how the CLI talks to a running
+  app (the single-instance pipe) or works alone when no app runs; adding PenDevo to PATH.
