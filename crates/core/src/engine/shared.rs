@@ -9,7 +9,6 @@ use crate::api::{NoticeLevel, ProcessState, SharedService};
 use crate::catalog::install::{component_dir, installed_versions};
 use crate::catalog::{ComponentKind, compare_versions};
 use crate::process::supervisor::Service;
-use crate::runtime::mysql::MysqlServer;
 use crate::runtime::project::ProjectRunner;
 use crate::runtime::proxy::ProxyServer;
 use crate::runtime::shared::mailpit_spec;
@@ -148,7 +147,8 @@ pub(super) struct ShutdownPlan {
     adminer: Option<Arc<Service>>,
     mailpit: Option<Arc<Service>>,
     redis: Vec<(String, Arc<Service>)>,
-    mysql: Vec<(String, Arc<Mutex<MysqlServer>>)>,
+    /// MySQL, MariaDB and PostgreSQL servers.
+    mysql: Vec<(String, Arc<Mutex<super::instances::SqlServer>>)>,
 }
 
 impl ShutdownPlan {
@@ -654,7 +654,7 @@ impl Core {
             if let Some(service) = entry.redis_service() {
                 redis.push((name.clone(), service));
             }
-            if let Some(server) = entry.mysql_server() {
+            if let Some(server) = entry.sql_server() {
                 mysql.push((name, server));
             }
         }

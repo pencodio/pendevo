@@ -8,9 +8,10 @@ use super::{Core, Event, service_result};
 use crate::api::{NoticeLevel, OpenTarget};
 use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
+use crate::databases::instance::Engine;
 use crate::databases::tools::{
-    adminer_direct_url, adminer_proxy_url, adminer_query, find_heidisql, heidisql_arguments,
-    login_of,
+    adminer_direct_url, adminer_has_postgresql, adminer_proxy_url, adminer_query, find_heidisql,
+    heidisql_arguments, login_of,
 };
 use crate::platform::windows::shell_open;
 use crate::ports::{Port, allocate, is_free};
@@ -118,7 +119,7 @@ impl Core {
     /// Opens Adminer for an instance: installs Adminer first when needed, starts it on the
     /// newest installed PHP, adds the `adminer.localhost` route and opens the browser.
     ///
-    /// * `instance` - the MySQL instance to point Adminer at.
+    /// * `instance` - the SQL instance to point Adminer at.
     pub(super) fn open_adminer(&mut self, instance: &str) {
         if self.instance_index(instance).is_none() {
             return;
@@ -149,6 +150,17 @@ impl Core {
             );
             return;
         };
+        let mut is_postgres = false;
+        if let Some(index) = self.instance_index(instance) {
+            is_postgres = self.instances[index].instance.engine == Engine::Postgresql;
+        }
+        let adminer_file =
+            crate::catalog::install::component_dir(&bin, ComponentKind::Adminer, &adminer_version)
+                .join("adminer.php");
+        if is_postgres && !adminer_has_postgresql(&adminer_file) {
+            self.replace_mysql_only_adminer(instance, &adminer_version);
+            return;
+        }
         if self.adminer.port_if_up().is_some() && !self.adminer.busy {
             let current = self
                 .adminer
@@ -208,6 +220,53 @@ impl Core {
         });
     }
 
+    /// Replaces the MySQL-only Adminer that PenDevo installed before milestone 13 with the
+    /// catalog's build that has every driver, then opens the instance once it is installed.
+    ///
+    /// * `instance` - the PostgreSQL instance to open afterwards.
+    /// * `old_version` - the installed MySQL-only Adminer.
+    fn replace_mysql_only_adminer(&mut self, instance: &str, old_version: &str) {
+        let mut new_version = None;
+        if let Some(release) = self.catalog.releases(ComponentKind::Adminer).first() {
+            new_version = Some(release.version.clone());
+        }
+        let Some(new_version) = new_version else {
+            self.notify(
+                NoticeLevel::Error,
+                "Adminer is not in the catalog. Check for new versions in Components.".to_owned(),
+            );
+            return;
+        };
+        self.stop_adminer();
+        let folder = crate::catalog::install::component_dir(
+            &self.paths.bin(),
+            ComponentKind::Adminer,
+            old_version,
+        );
+        if let Err(error) = std::fs::remove_dir_all(&folder) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "Adminer {old_version} has no PostgreSQL driver and cannot be replaced: {error}. Remove it in Components and open Adminer again."
+                ),
+            );
+            return;
+        }
+        self.rescan_installed();
+        self.notify(
+            NoticeLevel::Info,
+            format!(
+                "Installing Adminer {new_version} with PostgreSQL support; it opens when ready."
+            ),
+        );
+        self.adminer.pending = Some(instance.to_owned());
+        self.install(
+            ComponentKind::Adminer,
+            &new_version,
+            crate::builds::Arch::X64,
+        );
+    }
+
     /// Applies the end of an Adminer start: adds the proxy route and opens the waiting
     /// instance.
     ///
@@ -243,7 +302,7 @@ impl Core {
     /// Opens the browser at a running Adminer: through the proxy when it runs (after its
     /// route is written), else on Adminer's own port.
     ///
-    /// * `instance` - the MySQL instance.
+    /// * `instance` - the SQL instance.
     fn show_adminer(&mut self, instance: &str) {
         let Some(index) = self.instance_index(instance) else {
             return;
@@ -253,7 +312,7 @@ impl Core {
         };
         let entry = &self.instances[index].instance;
         let (user, database) = login_of(entry);
-        let query = adminer_query(entry.port, &user, database.as_deref());
+        let query = adminer_query(entry.engine, entry.port, &user, database.as_deref());
         let direct = adminer_direct_url(adminer_port, &query);
         let routes = self.extra_routes();
         let Some((server, proxy_port)) = self.proxy.running_server() else {
@@ -279,13 +338,13 @@ impl Core {
 
     /// Starts HeidiSQL with the instance's host, port and user (no password).
     ///
-    /// * `instance` - the MySQL instance.
+    /// * `instance` - the SQL instance.
     pub(super) fn open_heidisql(&mut self, instance: &str) {
         let Some(index) = self.instance_index(instance) else {
             return;
         };
         let entry = &self.instances[index].instance;
-        if !entry.engine.is_mysql_family() {
+        if !entry.engine.is_sql() {
             return;
         }
         self.heidisql = find_heidisql();
@@ -297,8 +356,8 @@ impl Core {
             );
             return;
         };
-        let (user, _) = login_of(entry);
-        let parameters = heidisql_arguments(entry.port, &user);
+        let (user, database) = login_of(entry);
+        let parameters = heidisql_arguments(entry.engine, entry.port, &user, database.as_deref());
         if let Err(error) = shell_open(program.as_os_str(), Some(OsStr::new(&parameters))) {
             self.notify(
                 NoticeLevel::Error,

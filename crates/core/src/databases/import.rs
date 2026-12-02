@@ -245,8 +245,9 @@ pub fn copy_rewritten(
 
 /// Skips the lines of a PostgreSQL dump that would create, change or switch databases
 /// (`CREATE DATABASE`, `ALTER DATABASE`, `\connect`), so a dump made with `pg_dump --create`
-/// still goes into the database the user picked. The data of `COPY … FROM stdin` blocks is
-/// passed on untouched.
+/// still goes into the database the user picked. Owner changes and grants are skipped too:
+/// they name roles of the server the dump came from. The data of `COPY … FROM stdin` blocks
+/// is passed on untouched.
 #[derive(Debug, Default)]
 pub struct PostgresFilter {
     in_copy_data: bool,
@@ -287,7 +288,16 @@ impl PostgresFilter {
             || lower.starts_with("\\c ")
             || lower.starts_with("create database ")
             || lower.starts_with("alter database ");
-        if !switches {
+        // Owners and grants name roles of the server the dump came from; the import runs as
+        // the database's user, who then owns what it creates.
+        let one_line_statement = lower.ends_with(';');
+        let roles = one_line_statement
+            && ((lower.starts_with("alter ") && lower.contains(" owner to "))
+                || lower.starts_with("grant ")
+                || lower.starts_with("revoke ")
+                || lower.starts_with("alter default privileges ")
+                || lower.starts_with("comment on extension "));
+        if !switches && !roles {
             return line.to_vec();
         }
         self.skipped += 1;
@@ -523,6 +533,8 @@ mod tests {
                     ALTER DATABASE shop OWNER TO dev;\n\
                     \\connect shop\n\
                     CREATE TABLE a (b text);\n\
+                    ALTER TABLE public.a OWNER TO prod_owner;\n\
+                    GRANT SELECT ON TABLE public.a TO reader;\n\
                     COPY public.a (b) FROM stdin;\n\
                     \\connect inside data\n\
                     \\.\n\
@@ -545,12 +557,14 @@ mod tests {
              -- Skipped by PenDevo: ALTER DATABASE shop OWNER TO dev;\n\
              -- Skipped by PenDevo: \\connect shop\n\
              CREATE TABLE a (b text);\n\
+             -- Skipped by PenDevo: ALTER TABLE public.a OWNER TO prod_owner;\n\
+             -- Skipped by PenDevo: GRANT SELECT ON TABLE public.a TO reader;\n\
              COPY public.a (b) FROM stdin;\n\
              \\connect inside data\n\
              \\.\n\
              SELECT 1;\n"
         );
-        assert_eq!(filter.skipped(), 3);
+        assert_eq!(filter.skipped(), 5);
     }
 
     #[test]

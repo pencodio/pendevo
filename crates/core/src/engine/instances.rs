@@ -19,7 +19,9 @@ use crate::ports::{Port, is_free};
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceStatus};
+use crate::runtime::RunError;
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
+use crate::runtime::postgres::PostgresServer;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
 use crate::services::create_if_missing;
 use crate::services::mysql::{my_override_path, my_override_text};
@@ -28,11 +30,62 @@ use crate::sync::lock;
 
 use super::projects::process_state;
 
+/// The server of a MySQL, MariaDB or PostgreSQL instance. Both stop gracefully.
+pub(super) enum SqlServer {
+    Mysql(MysqlServer),
+    Postgres(PostgresServer),
+}
+
+impl SqlServer {
+    /// Returns the server's status, or `None` before its first start.
+    fn status(&self) -> Option<ServiceStatus> {
+        match self {
+            SqlServer::Mysql(server) => server.status(),
+            SqlServer::Postgres(server) => server.status(),
+        }
+    }
+
+    /// Starts the server; see [`MysqlServer::start`] and [`PostgresServer::start`].
+    ///
+    /// * `instance` - the instance; `initialized` changes after the first start.
+    ///
+    /// Returns the status once it is ready, or why it did not start.
+    fn start(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
+        match self {
+            SqlServer::Mysql(server) => server.start(instance),
+            SqlServer::Postgres(server) => server.start(instance),
+        }
+    }
+
+    /// Takes over a running server left from the last session.
+    ///
+    /// * `instance` - the instance.
+    /// * `pid` - the running server process.
+    ///
+    /// Returns the status, or why it could not be taken over.
+    fn adopt(&mut self, instance: &Instance, pid: u32) -> Result<ServiceStatus, RunError> {
+        match self {
+            SqlServer::Mysql(server) => server.adopt(instance, pid),
+            SqlServer::Postgres(server) => server.adopt(instance, pid),
+        }
+    }
+
+    /// Stops the server gracefully.
+    ///
+    /// Returns the status after the stop, or `None` when it never ran.
+    pub(super) fn stop(&self) -> Option<ServiceStatus> {
+        match self {
+            SqlServer::Mysql(server) => server.stop(),
+            SqlServer::Postgres(server) => server.stop(),
+        }
+    }
+}
+
 /// One instance and its server.
 pub(super) struct InstanceEntry {
     pub instance: Instance,
-    /// MySQL: the server, locked while a start or stop runs.
-    mysql: Option<Arc<Mutex<MysqlServer>>>,
+    /// MySQL, MariaDB and PostgreSQL: the server, locked while a start or stop runs.
+    mysql: Option<Arc<Mutex<SqlServer>>>,
     /// Redis: the service, built at the first start.
     redis: Option<Arc<Service>>,
     /// What a worker does now, for the spinner.
@@ -54,10 +107,13 @@ impl InstanceEntry {
     /// * `clock` - the clock for start timeouts.
     pub fn new(instance: Instance, paths: &Paths, clock: Arc<dyn Clock>) -> InstanceEntry {
         let mysql = match instance.engine {
-            Engine::Mysql | Engine::Mariadb => {
-                Some(Arc::new(Mutex::new(MysqlServer::new(paths, clock))))
-            }
-            Engine::Redis | Engine::Postgresql => None,
+            Engine::Mysql | Engine::Mariadb => Some(Arc::new(Mutex::new(SqlServer::Mysql(
+                MysqlServer::new(paths, clock),
+            )))),
+            Engine::Postgresql => Some(Arc::new(Mutex::new(SqlServer::Postgres(
+                PostgresServer::new(paths, clock),
+            )))),
+            Engine::Redis => None,
         };
         let disk_bytes = Some(folder_size(&instance.data_folder(paths.data())));
         let backups = list_backups(&paths.instance_backups(&instance.name));
@@ -104,8 +160,8 @@ impl InstanceEntry {
         self.redis.clone()
     }
 
-    /// Returns the MySQL server, for a MySQL instance.
-    pub fn mysql_server(&self) -> Option<Arc<Mutex<MysqlServer>>> {
+    /// Returns the server of a MySQL, MariaDB or PostgreSQL instance.
+    pub fn sql_server(&self) -> Option<Arc<Mutex<SqlServer>>> {
         self.mysql.clone()
     }
 
@@ -203,10 +259,11 @@ impl Core {
         });
     }
 
-    /// Returns whether an instance is a MySQL instance.
+    /// Returns whether an instance is a MySQL, MariaDB or PostgreSQL instance, which stops
+    /// gracefully.
     ///
     /// * `name` - the instance.
-    pub(super) fn instance_is_mysql(&self, name: &str) -> bool {
+    pub(super) fn instance_is_sql(&self, name: &str) -> bool {
         match self.instance_index(name) {
             Some(index) => self.instances[index].mysql.is_some(),
             None => false,
@@ -250,7 +307,7 @@ impl Core {
         Ok(())
     }
 
-    /// Stops an instance on a worker thread; MySQL shuts down gracefully.
+    /// Stops an instance on a worker thread; MySQL and PostgreSQL shut down gracefully.
     ///
     /// * `name` - the instance.
     pub(super) fn stop_instance(&mut self, name: &str) {
@@ -395,7 +452,12 @@ impl Core {
         self.instances[index].started_ms = Some(now_ms());
         let id = name.to_owned();
         std::thread::spawn(move || {
-            let result = lock(&mysql).recover_root(&mut instance);
+            let result = match &mut *lock(&mysql) {
+                SqlServer::Mysql(server) => server.recover_root(&mut instance),
+                SqlServer::Postgres(_) => Err(RunError::Database {
+                    message: "PostgreSQL has no root password to reset.".to_owned(),
+                }),
+            };
             let worked = result.is_ok();
             let _ = events.send(Event::InstanceDone {
                 name: id.clone(),

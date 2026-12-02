@@ -124,7 +124,8 @@ impl Core {
         self.start_on_open();
     }
 
-    /// Stop: ends the services left from the last session; MySQL shuts down gracefully.
+    /// Stop: ends the services left from the last session; MySQL and PostgreSQL shut down
+    /// gracefully.
     /// Then whatever starts with PenDevo starts.
     pub(super) fn stop_leftovers(&mut self) {
         let records: Vec<Record> = std::mem::take(&mut self.leftovers);
@@ -134,7 +135,7 @@ impl Core {
         self.records_stale = true;
         for record in &records {
             if let Owner::Instance { name } = &record.owner
-                && self.instance_is_mysql(name)
+                && self.instance_is_sql(name)
                 && self.reattach_instance(name, record.pid).is_ok()
             {
                 self.stop_instance(name);

@@ -1,6 +1,7 @@
 //! Databases, users and backups in the engine (spec: "Databases list", "Create database",
-//! "Users list", "Root password", "Backups"). The SQL runs as `pendevo_admin` through the
-//! instance's `mysql` client on worker threads; the command thread then saves what changed.
+//! "Users list", "Root password", "Backups"). The SQL runs on worker threads, as
+//! `pendevo_admin` through the instance's `mysql` client, or as `postgres` through `psql` on
+//! PostgreSQL; the command thread then saves what changed.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,13 +13,14 @@ use crate::api::{ImportSource, NoticeLevel, TaskKind, TaskState};
 use crate::databases::admin::{self, Access};
 use crate::databases::backup::{GzipError, gzip_file, list_backups, new_backup_path};
 use crate::databases::import::{SourceKind, unzip_single_sql};
-use crate::databases::instance::{DbUser, Instance};
+use crate::databases::instance::{DbUser, Engine, Instance};
+use crate::databases::postgres;
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
 use crate::platform::windows::local_time_now;
+use crate::runtime::RunError;
 use crate::runtime::mysql::{
-    DatabaseSize, ImportInput, database_defaults, dump_database, import_sql, known_collations,
-    list_databases, run_sql,
+    self, DatabaseSize, ImportInput, database_defaults, import_sql, known_collations,
 };
 
 /// A change to the saved instance, applied once its SQL succeeded.
@@ -64,16 +66,17 @@ enum BackupFailure {
 }
 
 impl Core {
-    /// Returns a copy of a MySQL instance that can take SQL now, or tells the user why not.
+    /// Returns a copy of a MySQL, MariaDB or PostgreSQL instance that can take SQL now, or
+    /// tells the user why not.
     ///
     /// * `name` - the instance.
-    fn ready_mysql(&mut self, name: &str) -> Option<Instance> {
+    fn ready_sql(&mut self, name: &str) -> Option<Instance> {
         let index = self.instance_index(name)?;
         let entry = &self.instances[index];
-        if !entry.instance.engine.is_mysql_family() {
+        if !entry.instance.engine.is_sql() {
             self.notify(
                 NoticeLevel::Error,
-                format!("{name} is not a MySQL or MariaDB instance."),
+                format!("{name} is not a MySQL, MariaDB or PostgreSQL instance."),
             );
             return None;
         }
@@ -89,7 +92,7 @@ impl Core {
 
     /// Runs statements on a worker thread and reports an [`AdminOutcome`].
     ///
-    /// * `instance` - a running MySQL instance.
+    /// * `instance` - a running SQL instance.
     /// * `statements` - the SQL, in order.
     /// * `success` - the message shown when it worked.
     /// * `changes` - what to save once it worked.
@@ -145,7 +148,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index];
-        if !entry.instance.engine.is_mysql_family() || !entry.is_running() {
+        if !entry.instance.engine.is_sql() || !entry.is_running() {
             return;
         }
         let instance = entry.instance.clone();
@@ -203,7 +206,7 @@ impl Core {
         collation: &str,
         user: Option<(String, String)>,
     ) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         if self.has_database(name, database) {
@@ -216,7 +219,12 @@ impl Core {
         let mut statements = Vec::new();
         let mut changes = Vec::new();
         let mut success = format!("Created database {database} on {name}.");
-        match admin::create_database(database, charset, collation) {
+        let created = if instance.engine == Engine::Postgresql {
+            postgres::create_database(database)
+        } else {
+            admin::create_database(database, charset, collation)
+        };
+        match created {
             Ok(statement) => statements.push(statement),
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -270,7 +278,12 @@ impl Core {
             );
             return None;
         }
-        let created = match admin::create_user(user, password, access) {
+        let statements_for_user = if instance.engine == Engine::Postgresql {
+            postgres::create_user(user, password, access)
+        } else {
+            admin::create_user(user, password, access)
+        };
+        let created = match statements_for_user {
             Ok(list) => list,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -307,7 +320,7 @@ impl Core {
     /// * `password` - its password.
     /// * `access` - the databases it may use.
     pub(super) fn create_user(&mut self, name: &str, user: &str, password: &str, access: Access) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         let mut statements = Vec::new();
@@ -346,13 +359,18 @@ impl Core {
     /// * `user` - the user name.
     /// * `access` - the wanted access.
     pub(super) fn change_access(&mut self, name: &str, user: &str, access: Access) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         let Some(known) = self.known_user(&instance, user) else {
             return;
         };
-        let statements = match admin::change_access(user, &known.access, &access) {
+        let changed = if instance.engine == Engine::Postgresql {
+            postgres::change_access(user, &known.access, &access)
+        } else {
+            admin::change_access(user, &known.access, &access)
+        };
+        let statements = match changed {
             Ok(list) => list,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -376,13 +394,18 @@ impl Core {
     /// * `user` - the user name.
     /// * `password` - the new password.
     pub(super) fn reset_password(&mut self, name: &str, user: &str, password: &str) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         if self.known_user(&instance, user).is_none() {
             return;
         }
-        let statements = match admin::reset_password(user, password) {
+        let reset = if instance.engine == Engine::Postgresql {
+            postgres::reset_password(user, password)
+        } else {
+            admin::reset_password(user, password)
+        };
+        let statements = match reset {
             Ok(list) => list,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -402,16 +425,28 @@ impl Core {
         self.run_admin(instance, statements, success, vec![change]);
     }
 
-    /// Deletes a user from both hosts.
+    /// Deletes a user: from both hosts on MySQL; on PostgreSQL what it owns in each database
+    /// goes to `postgres` first.
     ///
     /// * `name` - the instance.
     /// * `user` - the user name.
     pub(super) fn delete_user(&mut self, name: &str, user: &str) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
-        let statement = match admin::delete_user(user) {
-            Ok(statement) => statement,
+        let deleted = if instance.engine == Engine::Postgresql {
+            let mut databases = Vec::new();
+            if let Some(index) = self.instance_index(name) {
+                for database in &self.instances[index].databases {
+                    databases.push(database.name.clone());
+                }
+            }
+            postgres::delete_user(user, &databases)
+        } else {
+            admin::delete_user(user).map(|statement| vec![statement])
+        };
+        let statements = match deleted {
+            Ok(statements) => statements,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
                 return;
@@ -419,7 +454,7 @@ impl Core {
         };
         let success = format!("Deleted user {user} from {name}.");
         let change = UserChange::Remove(user.to_owned());
-        self.run_admin(instance, vec![statement], success, vec![change]);
+        self.run_admin(instance, statements, success, vec![change]);
     }
 
     /// Sets or changes root's password; an empty password removes it.
@@ -427,9 +462,18 @@ impl Core {
     /// * `name` - the instance.
     /// * `password` - the new root password.
     pub(super) fn set_root_password(&mut self, name: &str, password: &str) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
+        if instance.engine == Engine::Postgresql {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{name} has no root password: postgres signs in from this computer without one."
+                ),
+            );
+            return;
+        }
         let statement = match admin::set_root_password(password) {
             Ok(statement) => statement,
             Err(error) => {
@@ -463,7 +507,7 @@ impl Core {
     /// * `name` - the instance.
     /// * `database` - the database.
     pub(super) fn backup_database(&mut self, name: &str, database: &str) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         if !self.has_database(name, database) {
@@ -481,10 +525,16 @@ impl Core {
     /// * `name` - the instance.
     /// * `database` - the database.
     pub(super) fn drop_database(&mut self, name: &str, database: &str) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
-        let statement = match admin::drop_database(database) {
+        let is_postgres = instance.engine == Engine::Postgresql;
+        let dropped = if is_postgres {
+            postgres::drop_database(database)
+        } else {
+            admin::drop_database(database)
+        };
+        let statement = match dropped {
             Ok(statement) => statement,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -492,7 +542,13 @@ impl Core {
             }
         };
         let mut revokes = Vec::new();
-        for user in &instance.users {
+        // PostgreSQL keeps grants with the database, so they go with it.
+        let users_to_revoke = if is_postgres {
+            &[][..]
+        } else {
+            &instance.users[..]
+        };
+        for user in users_to_revoke {
             let Access::Databases(list) = &user.access else {
                 continue;
             };
@@ -513,7 +569,7 @@ impl Core {
 
     /// Starts the backup task, and the drop after it when asked.
     ///
-    /// * `instance` - a running MySQL instance.
+    /// * `instance` - a running SQL instance.
     /// * `database` - the database.
     /// * `then_drop` - the drop to run once the backup is safe.
     fn start_backup(&mut self, instance: Instance, database: &str, then_drop: Option<DropPlan>) {
@@ -613,7 +669,7 @@ impl Core {
         backup_first: bool,
         drop_tables: bool,
     ) {
-        let Some(instance) = self.ready_mysql(name) else {
+        let Some(instance) = self.ready_sql(name) else {
             return;
         };
         if !self.has_database(name, database) {
@@ -623,7 +679,12 @@ impl Core {
             );
             return;
         }
-        if drop_tables && let Err(error) = admin::validate_database_name(database) {
+        let valid_name = if instance.engine == Engine::Postgresql {
+            postgres::validate_database_name(database)
+        } else {
+            admin::validate_database_name(database)
+        };
+        if drop_tables && let Err(error) = valid_name {
             self.notify(NoticeLevel::Error, error.0);
             return;
         }
@@ -688,13 +749,7 @@ impl Core {
             let events = job.events.clone();
             let database = job.database.clone();
             let (state, notice) = match job.run() {
-                Ok(changes) => {
-                    let mut text = format!("Imported into {database}.");
-                    if !changes.is_empty() {
-                        text.push_str(&format!(" Collations changed: {}.", changes.join(", ")));
-                    }
-                    (TaskState::Done, Some((NoticeLevel::Success, text)))
-                }
+                Ok(text) => (TaskState::Done, Some((NoticeLevel::Success, text))),
                 Err(ImportFailure::Cancelled { backup }) => {
                     let text = match backup {
                         Some(file) => format!(
@@ -776,8 +831,8 @@ impl ImportJob {
 
     /// Runs the import: backup, emptying, unzipping, then streaming into the client.
     ///
-    /// Returns the collation changes.
-    fn run(self) -> Result<Vec<String>, ImportFailure> {
+    /// Returns the success message, with the collation changes or skipped lines.
+    fn run(self) -> Result<String, ImportFailure> {
         let mut backup = None;
         if self.backup_first {
             match make_backup(
@@ -812,15 +867,26 @@ impl ImportJob {
             message,
             backup: backup.clone(),
         };
-        let known = known_collations(&self.paths, &self.instance)
-            .map_err(|error| fail(error.to_string(), &backup))?;
+        let is_postgres = self.instance.engine == Engine::Postgresql;
+        let mut known = std::collections::HashSet::new();
+        if !is_postgres {
+            known = known_collations(&self.paths, &self.instance)
+                .map_err(|error| fail(error.to_string(), &backup))?;
+        }
         if self.drop_tables {
             self.progress("Dropping all tables", 0, None);
-            let (charset, collation) =
-                database_defaults(&self.paths, &self.instance, &self.database)
-                    .map_err(|error| fail(error.to_string(), &backup))?;
-            let statements = admin::recreate_database(&self.database, &charset, &collation)
-                .map_err(|error| fail(error.0, &backup))?;
+            let statements = if is_postgres {
+                let users = self.users_of_database();
+                let names: Vec<&str> = users.iter().map(String::as_str).collect();
+                postgres::recreate_database(&self.database, &names)
+                    .map_err(|error| fail(error.0, &backup))?
+            } else {
+                let (charset, collation) =
+                    database_defaults(&self.paths, &self.instance, &self.database)
+                        .map_err(|error| fail(error.to_string(), &backup))?;
+                admin::recreate_database(&self.database, &charset, &collation)
+                    .map_err(|error| fail(error.0, &backup))?
+            };
             run_sql(&self.paths, &self.instance, &statements.join("\n"))
                 .map_err(|error| fail(error.to_string(), &backup))?;
         }
@@ -857,6 +923,19 @@ impl ImportJob {
         };
         let total = std::fs::metadata(&file).map(|metadata| metadata.len()).ok();
         self.progress("Importing", 0, total);
+        if is_postgres {
+            let result = self.import_postgres(file, gzip, total);
+            if let Some(path) = unpacked {
+                let _ = std::fs::remove_file(path);
+            }
+            return match result {
+                Ok(text) => Ok(text),
+                Err(_) if self.cancel.load(Ordering::SeqCst) => {
+                    Err(ImportFailure::Cancelled { backup })
+                }
+                Err(error) => Err(fail(error.to_string(), &backup)),
+            };
+        }
         let changes_events = self.events.clone();
         let progress_events = self.events.clone();
         let id = self.id;
@@ -888,19 +967,136 @@ impl ImportJob {
             let _ = std::fs::remove_file(path);
         }
         match result {
-            Ok(changes) => Ok(changes),
+            Ok(changes) => {
+                let mut text = format!("Imported into {}.", self.database);
+                if !changes.is_empty() {
+                    text.push_str(&format!(" Collations changed: {}.", changes.join(", ")));
+                }
+                Ok(text)
+            }
             Err(_) if self.cancel.load(Ordering::SeqCst) => {
                 Err(ImportFailure::Cancelled { backup })
             }
             Err(error) => Err(fail(error.to_string(), &backup)),
         }
     }
+
+    /// Returns the users whose access lists the target database by name.
+    fn users_of_database(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        for user in &self.instance.users {
+            if let Access::Databases(list) = &user.access
+                && list.contains(&self.database)
+            {
+                names.push(user.name.clone());
+            }
+        }
+        names
+    }
+
+    /// Streams a dump into a PostgreSQL database. It runs as the first user with access to
+    /// the database, so that user owns the tables it creates.
+    ///
+    /// * `file` - the `.sql` or `.sql.gz` file.
+    /// * `gzip` - whether it is compressed.
+    /// * `total` - its size, for progress.
+    ///
+    /// Returns the success message.
+    fn import_postgres(
+        &self,
+        file: PathBuf,
+        gzip: bool,
+        total: Option<u64>,
+    ) -> Result<String, RunError> {
+        let progress_events = self.events.clone();
+        let id = self.id;
+        let owner = self.users_of_database().into_iter().next();
+        let input = crate::runtime::postgres::ImportInput {
+            file,
+            gzip,
+            owner: owner.clone(),
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            on_progress: Box::new(move |done| {
+                let _ = progress_events.send(Event::TaskProgress {
+                    id,
+                    step: "Importing".to_owned(),
+                    done,
+                    total,
+                });
+            }),
+        };
+        let skipped = crate::runtime::postgres::import_sql(
+            &self.paths,
+            &self.instance,
+            &self.database,
+            input,
+            &self.cancel,
+        )?;
+        let mut text = format!("Imported into {}.", self.database);
+        if let Some(owner) = owner {
+            text.push_str(&format!(" {owner} owns the imported tables."));
+        }
+        if skipped > 0 {
+            text.push_str(&format!(
+                " Skipped {skipped} line(s) that switch databases or set owners and grants."
+            ));
+        }
+        Ok(text)
+    }
+}
+
+/// Runs SQL through the instance's own client: `mysql` or `psql`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running SQL instance.
+/// * `sql` - the statements.
+///
+/// Returns the client's output.
+fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, RunError> {
+    if instance.engine == Engine::Postgresql {
+        crate::runtime::postgres::run_sql(paths, instance, sql)
+    } else {
+        mysql::run_sql(paths, instance, sql)
+    }
+}
+
+/// Lists the databases of a running SQL instance with their sizes.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running SQL instance.
+fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<DatabaseSize>, RunError> {
+    if instance.engine == Engine::Postgresql {
+        crate::runtime::postgres::list_databases(paths, instance)
+    } else {
+        mysql::list_databases(paths, instance)
+    }
+}
+
+/// Dumps one database to a plain `.sql` file with `mysqldump` or `pg_dump`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running SQL instance.
+/// * `database` - the database.
+/// * `target` - the file to write.
+/// * `cancel` - stops the dump when `true`.
+fn dump_database(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    target: &std::path::Path,
+    cancel: &AtomicBool,
+) -> Result<(), RunError> {
+    if instance.engine == Engine::Postgresql {
+        crate::runtime::postgres::dump_database(paths, instance, database, target, cancel)
+    } else {
+        mysql::dump_database(paths, instance, database, target, cancel)
+    }
 }
 
 /// Dumps a database and compresses the dump into a new backup file, reporting progress.
 ///
 /// * `paths` - the app folders.
-/// * `instance` - a running MySQL instance.
+/// * `instance` - a running SQL instance.
 /// * `database` - the database.
 /// * `id` - the task.
 /// * `cancel` - the task's cancel flag.

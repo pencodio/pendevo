@@ -373,12 +373,12 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
                 (version, name, "x64 msys2 (redis-windows)")
             }
             ComponentKind::Adminer => {
-                // The MySQL-only build with every language.
+                // The build with every driver (MySQL and PostgreSQL) and every language.
                 let version = item.tag_name.trim_start_matches('v').to_owned();
-                let name = format!("adminer-{version}-mysql.php");
+                let name = format!("adminer-{version}.php");
                 archive = ArchiveKind::File;
                 file_name = Some("adminer.php".to_owned());
-                (version, name, "MySQL, all languages")
+                (version, name, "All drivers, all languages")
             }
             ComponentKind::Mailpit => (
                 item.tag_name.trim_start_matches('v').to_owned(),
