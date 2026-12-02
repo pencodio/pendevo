@@ -24,7 +24,8 @@ How work is done here:
 | 18 | RabbitMQ | Scope only |
 | 19 | Caddy as a web server, and FrankenPHP | Scope only |
 | 20 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find | Scope only |
-| 21 | CLI, done last: one `pendevo.exe` that is both the app and the command line | Scope only |
+| 21 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
+| 22 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -533,7 +534,7 @@ Imagick; and the real removal of imagick with its libraries.
   which components get an entry (PHP, Node.js with npm and npx, Bun, Composer, MySQL and
   MariaDB clients, PostgreSQL clients, Redis CLI, cloudflared).
 
-### Milestone 21: CLI (last)
+### Milestone 21: CLI
 - Commands for what the UI does: list, start, stop and restart projects and instances, create
   databases, open a terminal, show logs (for example `pendevo start shop`, `pendevo db create shop`).
 - One file: `pendevo.exe` with no arguments opens the app; with arguments it runs a command and
@@ -541,3 +542,18 @@ Imagick; and the real removal of imagick with its libraries.
 - Open: a Windows GUI program has no console of its own (attach to the parent console, or a
   console program that hides its window when it opens the app); how the CLI talks to a running
   app (the single-instance pipe) or works alone when no app runs; adding PenDevo to PATH.
+
+### Milestone 22: User guide on adding things by hand (last)
+- Asked by the owner on 2026-12-02: a guide in the GitHub documentation (README or a `docs/`
+  page linked from it) for adding what PenDevo does not install itself, written once the
+  other milestones are done so it describes the final app.
+- Components: copying a build into `bin\<kind>\<folder>` (PHP, Apache, Nginx, Node.js, MySQL,
+  MariaDB, PostgreSQL, Redis and the rest), the folder names PenDevo recognises, Rescan, the
+  "Needs attention" cases and how to fix them, and older PHP or Node.js builds that are not in
+  the catalog.
+- PHP extensions: picking the right PECL build (the PHP series, NTS, x64, the compiler) from
+  `downloads.php.net/~windows/pecl/releases/`, `php_<name>.dll` into `ext\`, Rescan, then the
+  tick in the project's PHP tab; imagick's ImageMagick files into `<php>\imagick\` (libraries,
+  coders, `config`, no `.pdb`); an example with imagick for a PHP version PenDevo's pinned
+  list does not cover yet; that files added by hand are not checked against a SHA-256.
+- Removing what was added by hand, and what PenDevo will not touch.
