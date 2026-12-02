@@ -16,7 +16,7 @@ How work is done here:
 |---|---|---|
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
 | 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | ✅ Done (2026-12-02) |
-| 13 | PostgreSQL as a database engine | Scope only |
+| 13 | PostgreSQL as a database engine. Agreed on 2026-12-02 | In progress |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
 | 16 | MongoDB as a database engine | Scope only |
@@ -211,12 +211,68 @@ Node and Vite on Bun: no mixed content, hot reload on `wss://`).
 "Redirect HTTP to HTTPS" switch if it is missed.
 
 ### Milestone 13: PostgreSQL
-- A new engine next to MySQL, MariaDB and Redis: catalog entries (EDB zip builds, SHA-256),
-  `initdb` on first start, graceful stop with `pg_ctl stop -m fast`.
-- Databases, users, backups (`pg_dump`) and import (`psql`) like the SQL engines; the instance
-  config of milestone 11 (`postgresql.conf` with an override include).
-- Open: an admin role like `pendevo_admin`, the Adminer driver, connection strings for
-  templates (Laravel `DB_CONNECTION=pgsql`).
+
+Plan written and agreed on 2026-12-02. Done when: a PostgreSQL instance of every catalog series
+installs, starts, makes databases and users, backs up and imports, stops gracefully without
+losing data, takes its config fields and override file like milestone 11, and opens in Adminer
+and HeidiSQL.
+
+What the code has today (checked on 2026-12-02):
+- `databases::instance::Engine` has MySQL, MariaDB and Redis. `is_sql` means "managed through
+  `pendevo_admin` with the `mysql` client"; the SQL in `databases::admin`, the runtime in
+  `runtime::mysql` and `my.ini` in `services::mysql` are MySQL only.
+- The MySQL catalog is a built-in list with SHA-256 computed by PenDevo (`sha256_source`
+  `pendevo`). Adminer is the MySQL-only build (`adminer-6.3.1-mysql.php`).
+- EDB publishes zip builds (`get.enterprisedb.com/postgresql/postgresql-<v>-1-windows-x64-binaries.zip`,
+  330 to 390 MB each, pgAdmin 4 and StackBuilder included). Newest on 2026-12-02: 18.7, 17.12,
+  16.16, 15.20, 14.25. No checksums are published.
+
+Decisions (owner, 2026-12-02):
+1. **Catalog: series 18, 17, 16, 15 and 14**, a built-in list like MySQL with SHA-256 computed
+   by PenDevo. 14 is marked end of life (support ended in November 2026). One data folder per
+   major version: a patch upgrade keeps the data, a major change needs a new instance (as MySQL
+   series).
+2. **Superuser `postgres` with `trust` on 127.0.0.1 and ::1**, no password, like an empty MySQL
+   root; PenDevo uses it for its own work, so there is no `pendevo_admin`. Users PenDevo creates
+   sign in with `scram-sha-256` passwords. The server listens on 127.0.0.1 only.
+3. **Tools: the full Adminer build** (every driver) replaces the MySQL-only one, and Adminer's PHP
+   loads `pgsql` and `pdo_pgsql`; **HeidiSQL** opens PostgreSQL too. pgAdmin 4, StackBuilder
+   and the docs are left out when the zip is unpacked.
+4. **Instance config: four fields** in dialog 2.8 (`shared_buffers`, `work_mem`,
+   `max_connections`, `log_min_duration_statement`); everything else in
+   `<data>\etc\instances\<instance>\postgresql.override.conf`, read with `include_if_exists` in
+   the middle of the generated `postgresql.conf`, as in milestone 11.
+   - Kept after the include: `data_directory`, `hba_file`, `ident_file`, `port`,
+     `listen_addresses`, the log settings and `external_pid_file`.
+   - `pg_hba.conf` is generated too and rewritten on every start.
+
+Technical choices (Claude, to confirm while building):
+- `initdb -U postgres -E UTF8 --locale=C`: no Windows locale names in the data folder, and the
+  same sort order on every machine.
+- `postgres.exe` runs under the supervisor like `mysqld` (not through `pg_ctl start`, which
+  would leave a grandchild). Readiness is checked with `pg_isready`. Stop: `pg_ctl stop -m fast`,
+  then the usual kill after the wait.
+- PostgreSQL refuses to run with administrator rights; when PenDevo runs elevated the start
+  fails with a clear message instead of the raw log line.
+- Access of a user: "all databases" gives `CREATEDB` and membership of `pg_read_all_data` and
+  `pg_write_all_data` (PostgreSQL 14 and newer); "one database" gives `ALL` on that database and
+  its `public` schema. The exact SQL is settled and tested in 13.2.
+- Backups stay `.sql.gz` (plain `pg_dump`, compressed by PenDevo); import reads `.sql`,
+  `.sql.gz` and `.zip` through `psql -v ON_ERROR_STOP=1`. The MySQL collation rewriter is not
+  used for PostgreSQL.
+- Connection box: `postgresql://<user>:<password>@127.0.0.1:<port>/<database>` and Laravel
+  `.env` lines with `DB_CONNECTION=pgsql`.
+
+| Step | What | Status |
+|---|---|---|
+| 13.1 | Catalog and install: `ComponentKind::Postgresql`, the five releases with SHA-256, unpack without pgAdmin 4, StackBuilder and docs, required files and the `postgres --version` check; the Components row. Unit tests; a real install of one release | |
+| 13.2 | Core model: `Engine::Postgresql` (old `instances.json` files still load), the four config fields with validation, the PostgreSQL SQL (databases, users, access, password, drop), connection strings. Unit tests | |
+| 13.3 | Config generation: `postgresql.conf` with the include in the middle, `pg_hba.conf`, the override file created once with its header. Snapshot tests for every catalog series, with and without an override | |
+| 13.4 | Runtime: `initdb` on the first start, start under the supervisor, `pg_isready`, graceful stop with `pg_ctl`, adopt after a PenDevo restart, the elevated check; `psql` for SQL, database sizes, `pg_dump` backups and import | |
+| 13.5 | Engine: the instance, database, user, backup and import commands for PostgreSQL; the full Adminer build with `pgsql` (an installed MySQL-only Adminer is replaced on the next Open); HeidiSQL arguments | |
+| 13.6 | UI and design: PostgreSQL in Add instance (2.2), the instance page (2.1) and dialog 2.8 (a PostgreSQL variant); `design/INDEX.md`; preview screenshots compared with the renders | |
+| 13.7 | Real tests (`tests/real_postgres.rs`): every series starts and stops gracefully and keeps a row written just before the stop; database, user and access; `postgres` without a password and a user with one; fields and override (`SHOW`), an override that sets `port` or `data_directory` changes nothing; backup and import round trip; Adminer signs in | |
+| 13.8 | Docs: design updates N, the spec texts on databases, README, this plan and the summary | |
 
 ### Milestone 14: share over cloudflared
 - `cloudflared` as a component (download on user action, HTTPS, SHA-256).
