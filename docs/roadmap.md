@@ -24,7 +24,7 @@ How work is done here:
 | 18 | Meilisearch as a search engine | Scope only |
 | 19 | RabbitMQ | Scope only |
 | 20 | Caddy as a web server, and FrankenPHP | Scope only |
-| 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find | Scope only |
+| 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | In progress |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 
@@ -576,19 +576,75 @@ hidden. Left for later: starting with Windows (milestone note 6).
   Symfony). Open: the state of its Windows builds and which PHP versions they carry.
 
 ### Milestone 21: Windows PATH for components
-- Asked by the owner on 2026-12-02. A new screen to manage which component builds are on the
-  user's Windows PATH, so `php`, `node`, `npm`, `composer`, `mysql`, `psql`, `redis-cli` and the
-  like work in any terminal outside PenDevo: one build per component (for example PHP 8.4 and
-  Node.js 24), or none.
-- Today PenDevo sets PATH only inside the processes it starts and in "Open terminal here".
-- Open: where the screen lives (a Components tab, a Settings card or its own page); the user
-  PATH (`HKCU\Environment`, no admin rights) or small shims in one `<data>\path` folder that is
-  added once, so switching a version never edits PATH again; what happens when another PHP or
-  Node.js (XAMPP, nvm, the official installer) is already earlier on PATH, and showing which
-  one wins; telling open terminals that PATH changed (`WM_SETTINGCHANGE`) and that they must be
-  reopened; removing PenDevo's entries when a build is removed or the data folder moves;
-  which components get an entry (PHP, Node.js with npm and npx, Bun, Composer, MySQL and
-  MariaDB clients, PostgreSQL clients, Redis CLI, cloudflared).
+
+Asked by the owner on 2026-12-02: choose which component builds the user's own terminals find,
+so `php`, `node`, `npm`, `composer`, `mysql`, `psql`, `redis-cli` and the like work in any
+terminal outside PenDevo. Done when: after picking PHP 8.4 and Node.js 24 on the new page, a
+new terminal opened from the Start menu runs them (`php -v`, `node -v`, `npm -v`,
+`composer -V`); switching to PHP 8.3 changes `php -v` in the next new terminal without a
+second PATH edit; None takes the command away; a PHP from another folder that wins on PATH is
+named on the page, and Remove from system PATH takes it away after one UAC prompt.
+
+What the code has today (checked on 2026-12-02):
+- PenDevo sets `PATH` only in the environment block of the processes it starts and in
+  "Open terminal here" (`runtime::project::terminal_environment`, with a `composer.cmd` shim in
+  the project's run folder). Nothing writes the user's or the machine's PATH.
+- The one elevated command today is the DNS rule (`engine::dns_rule`, `run_elevated`).
+
+Decisions (owner, 2026-12-02):
+1. **Its own page in the sidebar**, "Terminal PATH", between Components and Settings: one row per
+   command group with a version dropdown (None, or an installed build) and what a new terminal
+   finds for that command today.
+2. **Nothing goes on PATH by itself**: every slot starts at None, also after Install the basics.
+   PATH changes only when the user picks a build on this page.
+3. **Another PHP, Node.js and so on that wins** is named on the row ("C:\xampp\php wins in new
+   terminals"). When it comes from the system PATH, **Remove from system PATH** removes that
+   folder after one UAC prompt, like Set up of the DNS rule; the command is shown so it can be
+   run by hand. When it comes from the user's own PATH, PenDevo moves its own folder in front
+   (no prompt).
+4. **MySQL and MariaDB share one slot** (both have `mysql`): picking one takes the other off.
+
+How it is built (Rust decisions, explained by their effect):
+- **One folder, added to the user PATH once.** `<data>\path\` holds one folder per slot
+  (`php`, `node`, `bun`, `mysql`, `postgresql`, `redis`, `cloudflared`) and a `shims` folder.
+  Each slot folder is a directory junction to the chosen build's folder (its `bin` where the
+  programs live there), so the real `php.exe` and `node.exe` run with their own DLLs, and
+  editors that ask for "the path to php.exe" get a real file. Switching a version only points
+  the junction somewhere else; PATH itself is not touched again. Junctions need no admin
+  rights. None removes the junction.
+- **The user PATH** (`HKCU\Environment\Path`, no admin rights, its `REG_EXPAND_SZ` type kept)
+  gets PenDevo's slot folders at its front while at least one slot is set, and loses them when
+  every slot is None. After each change PenDevo broadcasts `WM_SETTINGCHANGE` ("Environment"),
+  so terminals opened afterwards from the Start menu or Explorer see it; terminals and editors
+  already open keep the old PATH, which the page says.
+- **The system PATH always comes before the user PATH**, which is why a winner there needs
+  decision 3. The page reads both (expanded) to find which folder answers each command.
+- **PHP outside a project** has no project `php.ini`. PenDevo writes a CLI `php.ini` for the
+  chosen build next to its `php.exe` (the default extensions, the CA bundle, imagick's folder),
+  marked as PenDevo's; a `php.ini` there that PenDevo did not write is left alone and the row
+  says so. Projects are not affected: php-cgi always gets its own `php.ini`.
+- **Composer** is a slot too: `shims\composer.cmd` runs the chosen `composer.phar` on the PHP of
+  the PHP slot (Composer's slot needs the PHP slot; the row says so).
+- **Node.js**: `node`, `npm`, `npx` and `corepack` come from the build folder; global npm
+  packages go to that version's own `global` folder as in projects, and that folder is on PATH
+  too.
+- **Removing a build** that a slot uses sets the slot to None. At start, a slot whose build is
+  gone is set to None with a notice.
+- Spec rule 10 (never elevated) gets a second exception: Remove from system PATH.
+
+Commands per slot: PHP (`php`), Composer (`composer`), Node.js (`node`, `npm`, `npx`,
+`corepack`), Bun (`bun`, `bunx`), MySQL or MariaDB (`mysql`, `mysqldump`, `mysqladmin`),
+PostgreSQL (`psql`, `pg_dump`, `pg_restore`), Redis (`redis-cli`), cloudflared
+(`cloudflared`).
+
+| Step | What | Status |
+|---|---|---|
+| 21.1 | Core: `terminal_path` module: the slots and their commands, saved choices in settings, the junctions, the CLI `php.ini`, the Composer shim. Unit tests | |
+| 21.2 | Core, Windows: read and write the user PATH (type kept), read the system PATH, `WM_SETTINGCHANGE`; which folder answers each command; the elevated Remove from system PATH. Unit tests on PATH strings | |
+| 21.3 | Engine: `Command::SetPathSlot`, `Command::RemoveFromSystemPath`, moving PenDevo's folder in front, a removed build clears its slot, the check at start; the Terminal PATH view in the Snapshot | |
+| 21.4 | UI: the sidebar item and page 5.1 (design `design/screens/5.1-terminal-path.html`, `design/INDEX.md`), preview compared with the render | |
+| 21.5 | Real tests: junction switching, the user PATH written and restored, a new `cmd.exe` with the environment from the registry runs `php -v`, `node -v`, `composer -V` | |
+| 21.6 | Docs: section S in `docs/design-updates.md`, the spec (screens, rule 10), this plan and the milestone summary | |
 
 ### Milestone 22: CLI
 - Commands for what the UI does: list, start, stop and restart projects and instances, create
