@@ -215,6 +215,17 @@ Node and Vite on Bun: no mixed content, hot reload on `wss://`).
   shows the public URL with Copy and Stop; the tunnel stops with the project and with PenDevo.
 - Open: the Host header and absolute URLs (WordPress siteurl, Laravel APP_URL), named tunnels
   with the user's own Cloudflare account, a warning that the project is public.
+- Must handle (found with local HTTPS, owner, 2026-12-02):
+  - **Laravel + Vite dev**: the page loads its CSS, JS and hot reload from
+    `http://127.0.0.1:5173`, which a visitor's browser cannot reach. Either route Laravel's Vite
+    dev server through the proxy (assets and `wss://` hot reload on the project's own address),
+    or tell the user to run `npm run build` and stop Vite before sharing.
+  - **Vite and Next.js dev servers** answer only allowed hosts: add the tunnel's host to Vite's
+    allowed hosts and to Next.js's allowed dev origins, or rewrite Host and Origin to the
+    project's `.localhost` name as the proxy already does for a custom suffix.
+  - **Host routing**: the tunnel must send the project's own domain as `Host` (cloudflared
+    `httpHostHeader`), or the proxy cannot pick the project.
+  - **WordPress `siteurl`** keeps links on `<project>.localhost`; rewrite or warn while shared.
 
 ### Milestone 15: PHP extensions in the UI
 - A list of the extensions each PHP build ships (`ext\php_*.dll`), with on/off per project in
