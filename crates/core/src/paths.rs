@@ -84,6 +84,11 @@ impl Paths {
         self.data.join("bin")
     }
 
+    /// Returns `<data>\path`, the folders the user's own terminals find on PATH (Terminal PATH).
+    pub fn terminal_path(&self) -> PathBuf {
+        self.data.join("path")
+    }
+
     /// Returns `<data>\etc`, the generated config. Nothing else is kept there.
     pub fn etc(&self) -> PathBuf {
         self.data.join("etc")

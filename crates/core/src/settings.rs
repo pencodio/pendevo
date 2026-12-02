@@ -3,12 +3,14 @@
 //! Every field has a default, so an older or partial file still loads; unknown fields are
 //! ignored. The file is written through a temporary file so a crash never leaves half of it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::ports::Port;
 use crate::project::Template;
+use crate::terminal_path::PathSlot;
 
 /// Name of the settings file in `<data>`.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -58,6 +60,8 @@ pub struct Settings {
     pub projects_view: ProjectsView,
     /// What closing the window does (Settings › General).
     pub close_action: CloseAction,
+    /// The build each Terminal PATH slot points at (a build id); a slot that is not here is None.
+    pub terminal_path: BTreeMap<PathSlot, String>,
 }
 
 impl Default for Settings {
@@ -77,6 +81,7 @@ impl Default for Settings {
             mailpit_start_on_open: true,
             projects_view: ProjectsView::default(),
             close_action: CloseAction::default(),
+            terminal_path: BTreeMap::new(),
         }
     }
 }

@@ -195,7 +195,7 @@ pub fn extension_is_on(name: &str, choices: &BTreeMap<String, bool>) -> bool {
 /// * `choices` - the project's changes from the default.
 ///
 /// Returns the lines, or a comment when no DLL was found.
-fn extension_lines(
+pub(crate) fn extension_lines(
     available: &[String],
     php_version: &str,
     choices: &BTreeMap<String, bool>,
@@ -241,7 +241,16 @@ fn extension_lines(
 /// `curl.cainfo` and `openssl.cafile` point at the bundled `cacert.pem`, so HTTPS calls
 /// from PHP work.
 fn tls_lines(installed: &Installed) -> String {
-    match &installed.ca_bundle {
+    ca_lines(installed.ca_bundle.as_deref())
+}
+
+/// The `curl.cainfo` and `openssl.cafile` lines for a CA bundle file.
+///
+/// * `bundle` - the CA bundle, when one is installed.
+///
+/// Returns the lines, or a comment that says HTTPS calls may fail.
+pub(crate) fn ca_lines(bundle: Option<&Path>) -> String {
+    match bundle {
         Some(bundle) => format!(
             "[curl]\ncurl.cainfo = \"{path}\"\n\n[openssl]\nopenssl.cafile = \"{path}\"",
             path = bundle.display()

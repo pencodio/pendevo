@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
-    FILETIME, GENERIC_READ, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND, INVALID_HANDLE_VALUE,
-    LPARAM, LRESULT, LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation, WAIT_FAILED,
-    WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
+    FILETIME, GENERIC_READ, GENERIC_WRITE, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, HWND,
+    INVALID_HANDLE_VALUE, LPARAM, LRESULT, LocalFree, NO_ERROR, SYSTEMTIME, SetHandleInformation,
+    WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WPARAM,
 };
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCP6TABLE_OWNER_PID, MIB_TCPROW_OWNER_PID,
@@ -45,8 +45,9 @@ use windows_sys::Win32::Security::Cryptography::{
     X509_ASN_ENCODING,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
+    CreateFileW, FILE_APPEND_DATA, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::{
     SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
@@ -54,6 +55,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
+use windows_sys::Win32::System::IO::DeviceIoControl;
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
     JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -817,6 +819,112 @@ fn make_inheritable(handle: &OwnedHandle) -> io::Result<()> {
 /// Returns the size of `T` as the `u32` that Win32 structure-size fields expect.
 fn size_of_u32<T>() -> u32 {
     u32::try_from(size_of::<T>()).unwrap_or(u32::MAX)
+}
+
+/// Makes a new directory junction: `link` becomes a folder that shows the content of
+/// `target`. A junction needs no admin rights; removing it (`std::fs::remove_dir`) leaves the
+/// target untouched.
+///
+/// * `link` - the junction to create; it must not exist yet.
+/// * `target` - the folder it points at, on a local drive.
+///
+/// Returns an error when the folder cannot be created or Windows refuses the junction; the
+/// half-made folder is removed again.
+pub fn create_junction(link: &Path, target: &Path) -> io::Result<()> {
+    /// `FSCTL_SET_REPARSE_POINT` from `winioctl.h`.
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    /// `IO_REPARSE_TAG_MOUNT_POINT` from `winnt.h`: the tag of a junction.
+    const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+    let buffer = junction_buffer(target, IO_REPARSE_TAG_MOUNT_POINT)?;
+    let length = u32::try_from(buffer.len())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the target path is too long"))?;
+    std::fs::create_dir(link)?;
+    let wide = to_wide_null(link.as_os_str());
+    // SAFETY: `wide` is a null-terminated UTF-16 path; null security attributes give a
+    // non-inheritable handle.
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_WRITE,
+            0,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    let handle = match OwnedHandle::from_raw(raw) {
+        Ok(handle) => handle,
+        Err(error) => {
+            let _ = std::fs::remove_dir(link);
+            return Err(error);
+        }
+    };
+    let mut returned: u32 = 0;
+    // SAFETY: the handle is a folder opened for writing; the input buffer holds `length`
+    // bytes and lives for the call; no output buffer is passed.
+    let ok = unsafe {
+        DeviceIoControl(
+            handle.raw(),
+            FSCTL_SET_REPARSE_POINT,
+            buffer.as_ptr().cast(),
+            length,
+            null_mut(),
+            0,
+            &raw mut returned,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        let error = io::Error::last_os_error();
+        drop(handle);
+        let _ = std::fs::remove_dir(link);
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Builds the `REPARSE_DATA_BUFFER` of a junction: the tag, then the target as Windows
+/// reads it (`\??\C:\...`) and as it is shown (`C:\...`), each ending in a NUL.
+///
+/// * `target` - the folder the junction points at.
+/// * `tag` - the reparse tag of a junction.
+///
+/// Returns the bytes, or an error for a path that is not on a local drive or is too long.
+fn junction_buffer(target: &Path, tag: u32) -> io::Result<Vec<u8>> {
+    let absolute = std::path::absolute(target)?;
+    let text = absolute.to_string_lossy().into_owned();
+    let plain = text.strip_prefix("\\\\?\\").unwrap_or(&text).to_owned();
+    if plain.starts_with("\\\\") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "a junction can only point at a folder on a local drive",
+        ));
+    }
+    let print: Vec<u16> = OsStr::new(&plain).encode_wide().collect();
+    let mut substitute: Vec<u16> = OsStr::new("\\??\\").encode_wide().collect();
+    substitute.extend_from_slice(&print);
+    let too_long = || io::Error::new(io::ErrorKind::InvalidInput, "the target path is too long");
+    let substitute_bytes = u16::try_from(substitute.len() * 2).map_err(|_| too_long())?;
+    let print_bytes = u16::try_from(print.len() * 2).map_err(|_| too_long())?;
+    // Four u16 offsets and lengths, then both names with their NUL.
+    let data_length = 8u32 + u32::from(substitute_bytes) + 2 + u32::from(print_bytes) + 2;
+    let data_length = u16::try_from(data_length).map_err(|_| too_long())?;
+    let mut buffer: Vec<u8> = Vec::with_capacity(8 + usize::from(data_length));
+    buffer.extend_from_slice(&tag.to_le_bytes());
+    buffer.extend_from_slice(&data_length.to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    buffer.extend_from_slice(&0u16.to_le_bytes());
+    buffer.extend_from_slice(&substitute_bytes.to_le_bytes());
+    buffer.extend_from_slice(&(substitute_bytes + 2).to_le_bytes());
+    buffer.extend_from_slice(&print_bytes.to_le_bytes());
+    for unit in substitute.iter().chain([0u16].iter()) {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    for unit in print.iter().chain([0u16].iter()) {
+        buffer.extend_from_slice(&unit.to_le_bytes());
+    }
+    Ok(buffer)
 }
 
 /// Converts a string to null-terminated UTF-16.
