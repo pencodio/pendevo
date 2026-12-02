@@ -15,7 +15,7 @@ How work is done here:
 | # | Milestone | Status |
 |---|---|---|
 | 11 | Config of each database instance: fields in a new dialog 2.8, an override file per instance, Redis password; the Database instances card leaves Settings. Agreed on 2026-12-02 | ✅ Done (2026-12-02) |
-| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | Scope only |
+| 12 | Local HTTPS: a PenDevo root CA (like mkcert) trusted in the user's certificate store, a certificate per project domain, served by the Web proxy | Plan written, decisions to agree |
 | 13 | PostgreSQL as a database engine | Scope only |
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`) | Scope only |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs | Scope only |
@@ -116,12 +116,55 @@ Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decis
 design screens) agreed with the owner before work starts; the notes below are only the scope.
 
 ### Milestone 12: local HTTPS
-- PenDevo creates its own root CA once (key kept in `<data>`, protected with DPAPI) and adds it
-  to the current user's Trusted Root store after the user agrees (Windows shows its own prompt).
-- A certificate per project domain (and its aliases), signed by that CA, made when needed.
-- The Web proxy listens on 443 as well and serves each project over HTTPS; HTTP stays.
-- Open: Firefox (its own store), Node's own CA list (`NODE_EXTRA_CA_CERTS`), removing the CA,
-  works with the custom domain suffix of milestone 10.
+
+Plan written on 2026-12-02; the decisions marked "to agree" wait for the owner. Done when: after
+one Set up, `https://<project>.localhost` (and a custom suffix such as `.test`) opens in Edge
+and Chrome with no warning for PHP and Node projects, hot reload works over `wss://`, PHP curl
+and Node fetch on the server side reach another project over HTTPS, and Remove takes the CA out
+of the Windows store and the HTTPS routes out of the proxy.
+
+What the code has today (checked on 2026-12-02):
+- The Web proxy is Nginx (`assets/templates/nginx-proxy.conf`, one route file per project
+  from `services::proxy::site_conf`), HTTP only, on 127.0.0.1:80. The official Nginx Windows
+  builds include the SSL and HTTP/2 modules.
+- PHP's `curl.cainfo` and `openssl.cafile` point at the bundled `cacert.pem`.
+- `ring` is already in `Cargo.lock` (through `rustls` and `ureq`).
+
+Decisions (to agree):
+1. **Certificates are made in Rust with `rcgen` on its `ring` backend**: no new native build
+   step and no `openssl.exe`. (Alternative: the Windows CNG certificate APIs, with no new crate
+   but much more `unsafe` code.)
+2. **One PenDevo root CA per data folder**, valid 10 years, its private key saved encrypted with
+   DPAPI (`<data>\certs\ca.key.dpapi`, never plain on disk). It is trusted in the **current
+   user's** Root store with `CertAddEncodedCertificateToStore`: Windows shows its own
+   "Security warning" dialog, no UAC. (Alternative: the machine store, which needs UAC.)
+3. **One certificate per project**, for its domain, its aliases and their `.localhost` twins,
+   valid 2 years and made again when names change or less than 30 days are left. Its key sits
+   next to it in `<data>\proxy\certs` because Nginx must read it. No `*.localhost` wildcard:
+   browsers refuse wildcards that sit right under a top-level name.
+4. **HTTPS is one switch in Settings › Web proxy**: Set up HTTPS (makes and trusts the CA, then
+   turns it on) and Remove. While it is on, every project answers on both HTTP and HTTPS; the
+   Open buttons and links use `https://`. HTTPS port 443 by default, changeable; a port taken by
+   something else shows the error and the owner can pick another (the URLs then carry the port).
+5. **No HTTP to HTTPS redirect by default**; a per-project "Redirect HTTP to HTTPS" in Behaviour,
+   off by default.
+6. **Server side trusts the CA too**: PHP gets a `cacert.pem` with the PenDevo CA appended;
+   Node and Bun processes and PenDevo terminals get `NODE_EXTRA_CA_CERTS`.
+7. **Firefox** reads the Windows store through `security.enterprise_roots.enabled` (on by default
+   on Windows); PenDevo does not write Firefox's own store. Check by hand; the README says what
+   to do if it is off.
+
+Steps:
+
+| Step | What | Status |
+|---|---|---|
+| 12.1 | Core `certs` module: make the CA and project certificates (`rcgen`), DPAPI for the CA key, renew rules. Unit tests: names in the SAN, validity, renew, a damaged key file | |
+| 12.2 | Windows store: add, find and remove the PenDevo CA in the current user's Root store (`platform::windows`); its state in the Snapshot (none, made, trusted). Real test that adds and removes a throwaway CA | |
+| 12.3 | Proxy: a `listen 443 ssl` server per project with its certificate, `X-Forwarded-Proto`, `wss` upgrade; the optional redirect; snapshot tests with HTTPS on and off | |
+| 12.4 | Server-side trust: the combined `cacert.pem` for PHP, `NODE_EXTRA_CA_CERTS` for Node, Bun and terminals | |
+| 12.5 | Engine and UI: Settings (Set up HTTPS, Remove, HTTPS port, state), `https://` links on projects, the Behaviour redirect; design screens and `design/INDEX.md` | |
+| 12.6 | Real tests: Nginx serves each project over HTTPS with a certificate the CA signed (checked with a TLS client), a PHP and a Next.js project, PHP curl and Node fetch between projects, Remove | |
+| 12.7 | Docs: design updates M, README (HTTPS, Firefox), this roadmap and the summary | |
 
 ### Milestone 13: PostgreSQL
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (EDB zip builds, SHA-256),
