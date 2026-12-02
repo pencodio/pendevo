@@ -1,4 +1,4 @@
-// 1.4 to 1.6, 2.2 to 2.7, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
+// 1.4 to 1.6, 2.2 to 2.8, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
@@ -17,6 +17,7 @@ pub mod duplicate_project;
 pub mod edit_access;
 pub mod import_database;
 pub mod install_component;
+pub mod instance_config;
 pub mod leftovers;
 pub mod new_project;
 pub mod on_start;
@@ -57,6 +58,7 @@ pub struct DialogForms {
     pub create_user: Option<create_user::Form>,
     pub edit_access: Option<edit_access::Form>,
     pub reset_password: Option<reset_password::Form>,
+    pub instance_config: Option<instance_config::Form>,
     pub import_database: Option<import_database::Form>,
     pub service_log: service_log::ServiceLogState,
     pub install_component: Option<install_component::Form>,
@@ -76,6 +78,7 @@ impl Default for DialogForms {
             create_user: None,
             edit_access: None,
             reset_password: None,
+            instance_config: None,
             import_database: None,
             service_log: service_log::ServiceLogState::default(),
             install_component: None,
@@ -96,6 +99,7 @@ impl DialogForms {
         self.create_user = None;
         self.edit_access = None;
         self.reset_password = None;
+        self.instance_config = None;
         self.import_database = None;
         self.service_log = service_log::ServiceLogState::default();
         self.install_component = None;
@@ -172,6 +176,9 @@ pub fn show(
         }
         Dialog::RootPassword(instance) => {
             reset_password::show(ctx, page, state, snapshot, core, &instance, None)
+        }
+        Dialog::InstanceConfig(instance) => {
+            instance_config::show(ctx, page, state, snapshot, core, &instance)
         }
         Dialog::ServiceLog(which) => service_log::show(ctx, page, state, snapshot, core, &which),
         Dialog::InstallComponent(kind) => {

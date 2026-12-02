@@ -340,6 +340,9 @@ fn instance_detail(
             if ui.add(PenButton::new("Log")).clicked() {
                 state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name.clone())));
             }
+            if ui.add(PenButton::new("Config").enabled(!busy)).clicked() {
+                state.dialog = Some(Dialog::InstanceConfig(name.clone()));
+            }
             if is_mysql {
                 let root = PenButton::new("Root password").enabled(running && !busy);
                 if ui.add(root).clicked() {

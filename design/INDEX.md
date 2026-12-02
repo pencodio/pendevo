@@ -34,6 +34,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
 | 2.7 | Import into a database | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
+| 2.8 | Instance config (MySQL) | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
+| 2.8b | Instance config · Redis, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
 | 3.2 | Components · installed builds, folder names, scan results | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
 | 3.3 | Install component · older versions and search | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
@@ -44,4 +46,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 1.7, 3.2, 3.3 and 3.3b changed after the spec was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
+Screens 1.7, 2.8, 2.8b, 3.2, 3.3 and 3.3b changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.

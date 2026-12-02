@@ -374,6 +374,15 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "redis" => view.instance.port = Port(6380),
             _ => {}
         }
+        if screen == "2.8" && view.instance.name == "mysql-8.4" {
+            view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
+            view.instance.config.max_connections = 300;
+        }
+        if screen == "2.8b" && view.instance.name == "redis" {
+            view.instance.config.maxmemory = "256M".to_owned();
+            view.instance.config.maxmemory_policy = "allkeys-lru".to_owned();
+            view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
+        }
     }
     if screen == "2.1y" {
         // Not a design screen: the Adminer button before Adminer is installed.
@@ -473,6 +482,11 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             form.password = PASSWORD.to_owned();
             state.dialogs.reset_password = Some(form);
             Some(Dialog::RootPassword(instance.to_owned()))
+        }
+        "2.8" => Some(Dialog::InstanceConfig(instance.to_owned())),
+        "2.8b" => {
+            state.databases.selected = Some("redis".to_owned());
+            Some(Dialog::InstanceConfig("redis".to_owned()))
         }
         "2.7" => {
             let mut form = import_database::Form::new(instance, Some("shop"));

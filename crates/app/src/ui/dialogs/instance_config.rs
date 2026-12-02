@@ -1,0 +1,477 @@
+// 2.8, 2.8b: Instance config.
+
+//! Instance config (milestone 11): the few options of one database instance, each with a
+//! "changed" chip and Reset, the Redis password, and the button that opens the instance's
+//! override file for everything else. Saving restarts a running instance.
+
+use eframe::egui::{self, Align, Layout, Margin, Rect, Ui, Vec2};
+use pendevo_core::api::{
+    Command, CoreHandle, InstanceView, PasswordChange, ProcessState, Snapshot,
+};
+use pendevo_core::databases::config::{
+    InstanceConfig, MAXMEMORY_POLICIES, Persistence, validate_redis_password,
+};
+use pendevo_core::databases::instance::Engine;
+
+use crate::app::UiState;
+use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
+use crate::ui::pages::project::form;
+use crate::ui::pen::{self, PenButton, Segment};
+use crate::ui::theme::theme;
+
+/// Width of the dialog.
+const WIDTH: f32 = 620.0;
+
+/// Space between the two columns of fields.
+const GAP: f32 = 16.0;
+
+/// The draft of the dialog, as typed.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub instance: String,
+    pub engine: Engine,
+    pub buffer_pool: String,
+    pub max_allowed_packet: String,
+    pub max_connections: String,
+    pub sql_mode: String,
+    pub maxmemory: String,
+    pub policy: usize,
+    pub persistence: Persistence,
+    /// The Redis password as typed; starts as the stored one.
+    pub password: String,
+    /// The stored Redis password when the dialog opened, to tell whether it changed.
+    pub stored_password: String,
+}
+
+impl Form {
+    /// Fills the draft from the instance's saved config.
+    ///
+    /// * `view` - the instance.
+    pub fn new(view: &InstanceView) -> Form {
+        let config = &view.instance.config;
+        let stored_password = match &config.password {
+            Some(secret) => secret.reveal().unwrap_or_default(),
+            None => String::new(),
+        };
+        let policy = MAXMEMORY_POLICIES
+            .iter()
+            .position(|name| *name == config.maxmemory_policy)
+            .unwrap_or(0);
+        Form {
+            instance: view.instance.name.clone(),
+            engine: view.instance.engine,
+            buffer_pool: config.innodb_buffer_pool_size.clone(),
+            max_allowed_packet: config.max_allowed_packet.clone(),
+            max_connections: config.max_connections.to_string(),
+            sql_mode: config.sql_mode.clone(),
+            maxmemory: config.maxmemory.clone(),
+            policy,
+            persistence: config.persistence,
+            password: stored_password.clone(),
+            stored_password,
+        }
+    }
+
+    /// Returns the config the draft makes, or why it cannot be saved.
+    fn config(&self) -> Result<InstanceConfig, String> {
+        let Ok(max_connections) = self.max_connections.trim().parse::<u32>() else {
+            return Err("max_connections is a whole number, such as 151.".to_owned());
+        };
+        let config = InstanceConfig {
+            innodb_buffer_pool_size: self.buffer_pool.trim().to_owned(),
+            sql_mode: self.sql_mode.trim().to_owned(),
+            max_allowed_packet: self.max_allowed_packet.trim().to_owned(),
+            max_connections,
+            maxmemory: self.maxmemory.trim().to_owned(),
+            maxmemory_policy: MAXMEMORY_POLICIES
+                .get(self.policy)
+                .copied()
+                .unwrap_or("noeviction")
+                .to_owned(),
+            persistence: self.persistence,
+            password: None,
+        };
+        config.validate(self.engine)?;
+        Ok(config)
+    }
+
+    /// Returns the command that saves the draft, or why it cannot be saved.
+    fn request(&self) -> Result<Command, String> {
+        let config = self.config()?;
+        let password = if self.engine != Engine::Redis || self.password == self.stored_password {
+            PasswordChange::Keep
+        } else if self.password.is_empty() {
+            PasswordChange::Clear
+        } else {
+            validate_redis_password(&self.password)?;
+            PasswordChange::Set(self.password.clone())
+        };
+        Ok(Command::SetInstanceConfig {
+            instance: self.instance.clone(),
+            config,
+            password,
+        })
+    }
+}
+
+/// Draws Instance config.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area.
+/// * `state` - the UI state with the form.
+/// * `snapshot` - the instances.
+/// * `core` - for sending the command.
+/// * `instance` - the instance.
+pub fn show(
+    ctx: &egui::Context,
+    page: Rect,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    instance: &str,
+) {
+    let Some(view) = db_form::instance(snapshot, instance) else {
+        dialogs::close(state);
+        return;
+    };
+    let mut form = match state.dialogs.instance_config.take() {
+        Some(form) if form.instance == instance => form,
+        _ => Form::new(view),
+    };
+    let request = form.request();
+    let running = matches!(view.state, ProcessState::Running | ProcessState::Starting);
+    let busy = view.busy.is_some();
+    let instance_label = crate::ui::format::instance_label(&view.instance, &snapshot.components);
+    let override_name = view
+        .override_file
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut save = false;
+    let mut cancel = false;
+    let mut open_override = false;
+    let closed = dialogs::frame(
+        ctx,
+        page,
+        "instance-config",
+        "Instance config",
+        WIDTH,
+        &mut form,
+        |ui, form| {
+            if body(ui, form, &instance_label, &override_name) {
+                open_override = true;
+            }
+        },
+        |ui, _| {
+            let label = if running { "Save and restart" } else { "Save" };
+            if ui
+                .add(PenButton::primary(label).enabled(request.is_ok() && !busy))
+                .clicked()
+            {
+                save = true;
+            }
+            if ui.add(PenButton::new("Cancel")).clicked() {
+                cancel = true;
+            }
+            match &request {
+                Err(problem) => db_form::problem(ui, Some(problem)),
+                Ok(_) => {
+                    let note = if running {
+                        "Saving restarts this instance."
+                    } else {
+                        "Used on the next start."
+                    };
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        pen::text(ui, note, theme().body(12.0), theme().muted);
+                    });
+                }
+            }
+        },
+    );
+    if open_override {
+        core.send(Command::OpenInstanceOverride(instance.to_owned()));
+    }
+    if save && let Ok(command) = request {
+        core.send(command);
+        dialogs::close(state);
+        return;
+    }
+    if closed || cancel {
+        dialogs::close(state);
+        return;
+    }
+    state.dialogs.instance_config = Some(form);
+}
+
+/// Draws the instance line, the fields of its engine and the override box.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `instance_label` - the instance, "MySQL 8.4".
+/// * `override_name` - the override file's name.
+///
+/// Returns whether the override button was clicked.
+fn body(ui: &mut Ui, form: &mut Form, instance_label: &str, override_name: &str) -> bool {
+    let theme = theme();
+    let on = format!(" on {instance_label}");
+    dialogs::paragraph(
+        ui,
+        &[
+            ("Instance ", Part::Plain),
+            (form.instance.as_str(), Part::Bold),
+            (on.as_str(), Part::Plain),
+        ],
+        13.0,
+        theme.ink,
+        theme.ink,
+    );
+    ui.add_space(14.0);
+    match form.engine {
+        Engine::Mysql | Engine::Mariadb => sql_fields(ui, form),
+        Engine::Redis => redis_fields(ui, form),
+    }
+    ui.add_space(16.0);
+    override_box(ui, override_name)
+}
+
+/// Draws the MySQL and MariaDB fields.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+fn sql_fields(ui: &mut Ui, form: &mut Form) {
+    let defaults = InstanceConfig::default();
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "innodb_buffer_pool_size",
+            &mut form.buffer_pool,
+            &defaults.innodb_buffer_pool_size,
+            column,
+            "",
+        );
+        text_cell(
+            ui,
+            "max_allowed_packet",
+            &mut form.max_allowed_packet,
+            &defaults.max_allowed_packet,
+            column,
+            "",
+        );
+    });
+    ui.add_space(12.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "max_connections",
+            &mut form.max_connections,
+            &defaults.max_connections.to_string(),
+            column,
+            "",
+        );
+        text_cell(
+            ui,
+            "sql_mode",
+            &mut form.sql_mode,
+            "",
+            column,
+            "Server default",
+        );
+    });
+}
+
+/// Draws the Redis fields.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+fn redis_fields(ui: &mut Ui, form: &mut Form) {
+    let theme = theme();
+    let defaults = InstanceConfig::default();
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "maxmemory",
+            &mut form.maxmemory,
+            &defaults.maxmemory,
+            column,
+            "0 = no limit",
+        );
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            let default_policy = 0;
+            if cell_header(
+                ui,
+                "maxmemory-policy",
+                form.policy != default_policy,
+                "default noeviction",
+                column,
+            ) {
+                form.policy = default_policy;
+            }
+            let choices: Vec<String> = MAXMEMORY_POLICIES
+                .iter()
+                .map(|name| (*name).to_owned())
+                .collect();
+            form::select_sized(
+                ui,
+                "maxmemory-policy",
+                &mut form.policy,
+                &choices,
+                column,
+                FIELD_HEIGHT,
+            );
+        });
+    });
+    ui.add_space(12.0);
+    let width = ui.available_width();
+    let persistence_changed = form.persistence != defaults.persistence;
+    if cell_header(
+        ui,
+        "Persistence",
+        persistence_changed,
+        "default RDB snapshots",
+        width,
+    ) {
+        form.persistence = defaults.persistence;
+    }
+    let choices = [Persistence::Rdb, Persistence::Aof, Persistence::Off];
+    let segments = [
+        Segment::new(Persistence::Rdb.label()),
+        Segment::new(Persistence::Aof.label()),
+        Segment::new(Persistence::Off.label()),
+    ];
+    let mut selected = choices
+        .iter()
+        .position(|choice| *choice == form.persistence)
+        .unwrap_or(0);
+    if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
+        form.persistence = choices[selected];
+    }
+    ui.add_space(6.0);
+    let hint = match form.persistence {
+        Persistence::Rdb => "Saves dump.rdb now and then and when the instance stops.",
+        Persistence::Aof => {
+            "Writes every change to the append-only file; slower, loses almost nothing."
+        }
+        Persistence::Off => "Keeps nothing on disk: the keys are gone after a stop.",
+    };
+    pen::text(ui, hint, theme.body(12.0), theme.muted);
+    ui.add_space(12.0);
+    let password_changed = !form.password.is_empty();
+    if cell_header(ui, "Password", password_changed, "default none", width) {
+        form.password.clear();
+    }
+    db_form::password_field(ui, "Password", &mut form.password, width);
+    ui.add_space(6.0);
+    dialogs::paragraph(
+        ui,
+        &[
+            (
+                "Empty means no password. Projects that use this instance need it in their config, as ",
+                Part::Plain,
+            ),
+            ("REDIS_PASSWORD", Part::Code),
+            (".", Part::Plain),
+        ],
+        12.0,
+        theme.muted,
+        theme.ink2,
+    );
+}
+
+/// Draws one text field with its header.
+///
+/// * `ui` - the row.
+/// * `name` - the option name.
+/// * `text` - the value as typed.
+/// * `default` - PenDevo's value; empty means the server's own default.
+/// * `width` - the column width.
+/// * `hint` - grey text while the field is empty.
+fn text_cell(ui: &mut Ui, name: &str, text: &mut String, default: &str, width: f32, hint: &str) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        let changed = text.trim() != default;
+        let shown_default = if default.is_empty() {
+            "server default".to_owned()
+        } else {
+            format!("default {default}")
+        };
+        if cell_header(ui, name, changed, &shown_default, width) {
+            *text = default.to_owned();
+        }
+        dialogs::input(ui, name, text, width, true, hint);
+    });
+}
+
+/// Draws a field's name, and on the right either the "changed" chip with Reset or the
+/// default value.
+///
+/// * `ui` - the column.
+/// * `name` - the option name.
+/// * `changed` - whether the value differs from PenDevo's default.
+/// * `default` - the text shown while the value is unchanged, such as "default 64M".
+/// * `width` - the column width.
+///
+/// Returns whether Reset was clicked.
+fn cell_header(ui: &mut Ui, name: &str, changed: bool, default: &str, width: f32) -> bool {
+    let theme = theme();
+    let mut reset = false;
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 20.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            pen::text(ui, name, theme.body(13.0), theme.ink);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if changed {
+                    if pen::link(ui, "Reset", 12.0).clicked() {
+                        reset = true;
+                    }
+                    form::changed_chip(ui);
+                } else {
+                    pen::text(ui, default, theme.body(12.0), theme.disabled);
+                }
+            });
+        },
+    );
+    ui.add_space(4.0);
+    reset
+}
+
+/// Draws the box about the override file, with the button that opens it.
+///
+/// * `ui` - the dialog body.
+/// * `override_name` - the file's name.
+///
+/// Returns whether the button was clicked.
+fn override_box(ui: &mut Ui, override_name: &str) -> bool {
+    let theme = theme();
+    let mut clicked = false;
+    pen::card(Margin::symmetric(12, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        dialogs::paragraph(
+            ui,
+            &[
+                ("Every other option goes in ", Part::Plain),
+                (override_name, Part::Code),
+                (
+                    ". PenDevo reads it after these fields on every start and never changes it; the port, data folder and logs stay PenDevo's.",
+                    Part::Plain,
+                ),
+            ],
+            12.0,
+            theme.ink2,
+            theme.ink,
+        );
+        ui.add_space(10.0);
+        let label = format!("Open {override_name}");
+        if ui.add(PenButton::new(&label)).clicked() {
+            clicked = true;
+        }
+    });
+    clicked
+}

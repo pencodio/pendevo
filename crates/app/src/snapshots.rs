@@ -192,6 +192,16 @@ fn screen_2_7_import_database() {
 }
 
 #[test]
+fn screen_2_8_instance_config() {
+    check("2.8");
+}
+
+#[test]
+fn screen_2_8b_instance_config_redis() {
+    check("2.8b");
+}
+
+#[test]
 fn screen_3_1_services() {
     check("3.1");
 }

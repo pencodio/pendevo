@@ -108,6 +108,8 @@ pub enum Dialog {
     DeleteUser(String, String),
     /// Set root's password on an instance.
     RootPassword(String),
+    /// The config of an instance (2.8).
+    InstanceConfig(String),
     /// The log of a shared service or a database instance.
     ServiceLog(ServiceLog),
     /// Install component, on a component's tab when one is given.

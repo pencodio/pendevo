@@ -1,4 +1,4 @@
-// 3.2, 4.1: two cards side by side that share a height.
+// 3.2, 4.1: two cards side by side that share a height, or one card across the row.
 
 //! A row of two cards whose heights match (spec: UI rules 12). Each row remembers its taller
 //! card from the previous frame and gives both cards that height; the first frame may show
@@ -46,7 +46,7 @@ pub fn pair<T>(
     }
 }
 
-/// Draws one card alone on its row, as wide as a card of a pair.
+/// Draws one card alone on its row, as wide as the row.
 ///
 /// * `ui` - where to draw.
 /// * `padding` - the card's inner margin.
@@ -58,8 +58,8 @@ pub fn single<T>(
     data: &mut T,
     content: impl FnOnce(&mut Ui, &mut T),
 ) {
-    let column = ((ui.max_rect().width() - GAP) / 2.0).floor();
-    one_card(ui, column, padding, 0.0, |ui| content(ui, data));
+    let width = ui.max_rect().width().floor();
+    one_card(ui, width, padding, 0.0, |ui| content(ui, data));
 }
 
 /// Draws one card of a row.
