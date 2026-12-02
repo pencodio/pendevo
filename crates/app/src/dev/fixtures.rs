@@ -1793,6 +1793,15 @@ fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
 }
 
 fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64>) -> InstanceView {
+    let override_name = if instance.engine == Engine::Redis {
+        "redis.override.conf"
+    } else {
+        "my.override.ini"
+    };
+    let override_file = std::path::PathBuf::from(format!(
+        "D:\\PenDevo\\data\\etc\\instances\\{}\\{override_name}",
+        instance.name
+    ));
     InstanceView {
         instance,
         state,
@@ -1803,6 +1812,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         logs: Vec::new(),
         backups: Vec::new(),
         started_ms,
+        override_file,
     }
 }
 

@@ -4,19 +4,25 @@
 use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
-use crate::api::{BackupInfo, DatabaseInfo, InstanceView, NoticeLevel, ProcessState};
+use crate::api::{
+    BackupInfo, DatabaseInfo, InstanceView, NoticeLevel, OpenTarget, PasswordChange, ProcessState,
+};
 use crate::catalog::install::is_installed;
 use crate::databases::backup::list_backups;
+use crate::databases::config::{InstanceConfig, validate_redis_password};
 use crate::databases::instance::{
     Engine, Instance, new_instance_port, save_instances, validate_instance_name,
 };
+use crate::databases::secret::Secret;
 use crate::paths::Paths;
 use crate::ports::{Port, is_free};
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceStatus};
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
-use crate::runtime::shared::{redis_log, redis_spec};
+use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
+use crate::services::create_if_missing;
+use crate::services::mysql::{my_override_path, my_override_text};
 use crate::sync::lock;
 
 use super::projects::process_state;
@@ -493,6 +499,148 @@ impl Core {
         self.save_instances();
     }
 
+    /// Saves the config of an instance from dialog 2.8. A running instance restarts with it;
+    /// a stopped one uses it on its next start.
+    ///
+    /// * `name` - the instance.
+    /// * `config` - the new fields; its password is ignored.
+    /// * `password` - what happens to the Redis password.
+    pub(super) fn set_instance_config(
+        &mut self,
+        name: &str,
+        config: InstanceConfig,
+        password: PasswordChange,
+    ) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        if self.instances[index].busy.is_some() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} is busy. Save the config again once it has started or stopped."),
+            );
+            return;
+        }
+        let engine = self.instances[index].instance.engine;
+        if let Err(message) = config.validate(engine) {
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
+        let mut config = config;
+        config.password = self.instances[index].instance.config.password.clone();
+        if engine == Engine::Redis {
+            match password {
+                PasswordChange::Keep => {}
+                PasswordChange::Clear => config.password = None,
+                PasswordChange::Set(plain) => {
+                    if let Err(message) = validate_redis_password(&plain) {
+                        self.notify(NoticeLevel::Error, message);
+                        return;
+                    }
+                    if plain.is_empty() {
+                        config.password = None;
+                    } else {
+                        match Secret::protect(&plain) {
+                            Ok(secret) => config.password = Some(secret),
+                            Err(error) => {
+                                self.notify(
+                                    NoticeLevel::Error,
+                                    format!(
+                                        "Cannot encrypt the password with Windows DPAPI: {error}"
+                                    ),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            config.password = None;
+        }
+        if config == self.instances[index].instance.config {
+            return;
+        }
+        let running = self.instances[index].is_up();
+        self.instances[index].instance.config = config;
+        self.save_instances();
+        if engine == Engine::Redis {
+            // The service holds the old redis.conf and the old password for its stop, so it
+            // is built again: now when it runs, else at the next start.
+            let old = self.instances[index].redis.take();
+            if running && let Some(old) = old {
+                self.restart_redis_with_new_config(index, old);
+            }
+        } else if running {
+            self.restart_instance(name);
+        }
+        let text = if running {
+            format!("Saved the config of {name}. It restarts now.")
+        } else {
+            format!("Saved the config of {name}. It is used on the next start.")
+        };
+        self.notify(NoticeLevel::Success, text);
+    }
+
+    /// Stops a running Redis with its old service, then starts a new one built from the
+    /// saved config.
+    ///
+    /// * `index` - the instance's place in the list.
+    /// * `old` - the running service.
+    fn restart_redis_with_new_config(&mut self, index: usize, old: Arc<Service>) {
+        let instance = self.instances[index].instance.clone();
+        let spec = match redis_spec(&self.paths, &instance) {
+            Ok(spec) => spec,
+            Err(error) => {
+                self.instances[index].redis = Some(old);
+                self.notify(
+                    NoticeLevel::Error,
+                    format!(
+                        "{} keeps running with its old config. {error}",
+                        instance.name
+                    ),
+                );
+                return;
+            }
+        };
+        let service = Service::new(spec, self.clock());
+        let entry = &mut self.instances[index];
+        entry.redis = Some(Arc::clone(&service));
+        entry.busy = Some("Restarting".to_owned());
+        entry.started_ms = Some(now_ms());
+        let events = self.events.clone();
+        let id = instance.name.clone();
+        std::thread::spawn(move || {
+            let _ = old.stop();
+            let result = service.start();
+            let _ = events.send(Event::InstanceDone {
+                name: id,
+                result: result.map(|_| ()).map_err(|error| error.to_string()),
+                updated: None,
+            });
+        });
+    }
+
+    /// Opens the instance's override file in the editor, creating it first when missing.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn open_instance_override(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let instance = self.instances[index].instance.clone();
+        let path = instance_override_path(&self.paths, &instance);
+        let text = match instance.engine {
+            Engine::Mysql | Engine::Mariadb => my_override_text(&instance),
+            Engine::Redis => redis_override_text(&instance),
+        };
+        if let Err(error) = create_if_missing(&path, &text) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.open(OpenTarget::InEditor(path));
+    }
+
     /// Returns every port saved anywhere: projects, instances, the proxy and Mailpit.
     pub(super) fn reserved_ports(&self) -> Vec<Port> {
         let mut ports = Vec::new();
@@ -554,6 +702,7 @@ impl Core {
             });
         }
         let backups = entry.backups.clone();
+        let override_file = instance_override_path(&self.paths, &instance);
         InstanceView {
             instance,
             state,
@@ -564,6 +713,154 @@ impl Core {
             logs,
             backups,
             started_ms,
+            override_file,
         }
+    }
+}
+
+/// Returns the override file of an instance: `my.override.ini` or `redis.override.conf`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
+fn instance_override_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
+    match instance.engine {
+        Engine::Mysql | Engine::Mariadb => my_override_path(paths, instance),
+        Engine::Redis => redis_override_path(paths, instance),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::databases::config::Persistence;
+    use crate::databases::instance::load_instances;
+
+    fn instance(name: &str, engine: Engine, port: u16) -> Instance {
+        Instance {
+            name: name.to_owned(),
+            engine,
+            version: "1.0.0".to_owned(),
+            port: Port(port),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: InstanceConfig::default(),
+        }
+    }
+
+    /// Loads an engine on a test folder that holds a stopped MySQL and Redis instance and a
+    /// settings file with the old Database instances block.
+    fn test_core(name: &str) -> (std::path::PathBuf, Core) {
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-instance-config-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let list = vec![
+            instance("mysql-8.4", Engine::Mysql, 3307),
+            instance("redis-8", Engine::Redis, 6380),
+        ];
+        save_instances(paths.data(), &list).unwrap();
+        std::fs::write(
+            paths.data().join(crate::settings::SETTINGS_FILE),
+            r#"{"databases":{"innodb_buffer_pool_size":"256M","sql_mode":""}}"#,
+        )
+        .unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let repaint: super::super::Repaint = Arc::new(|| {});
+        (root, Core::load(paths, slot, repaint))
+    }
+
+    #[test]
+    fn loading_moves_the_old_settings_and_drops_them() {
+        let (root, core) = test_core("move");
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert_eq!(saved[0].config.innodb_buffer_pool_size, "256M");
+        assert_eq!(saved[1].config, InstanceConfig::default());
+        let settings =
+            std::fs::read_to_string(core.paths.data().join(crate::settings::SETTINGS_FILE))
+                .unwrap();
+        assert!(!settings.contains("databases"), "{settings}");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_saved_config_is_kept_and_a_bad_one_refused() {
+        let (root, mut core) = test_core("save");
+        let mut config = InstanceConfig {
+            max_connections: 0,
+            ..InstanceConfig::default()
+        };
+        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep);
+        assert_eq!(core.instances[0].instance.config.max_connections, 151);
+
+        config.max_connections = 500;
+        core.set_instance_config(
+            "mysql-8.4",
+            config.clone(),
+            PasswordChange::Set("x".to_owned()),
+        );
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert_eq!(saved[0].config.max_connections, 500);
+        assert!(
+            saved[0].config.password.is_none(),
+            "SQL instances keep no Redis password"
+        );
+
+        let redis = InstanceConfig {
+            maxmemory: "64M".to_owned(),
+            persistence: Persistence::Off,
+            ..InstanceConfig::default()
+        };
+        core.set_instance_config(
+            "redis-8",
+            redis.clone(),
+            PasswordChange::Set("two words".to_owned()),
+        );
+        assert!(
+            core.instances[1].instance.config.password.is_none(),
+            "refused"
+        );
+        core.set_instance_config(
+            "redis-8",
+            redis.clone(),
+            PasswordChange::Set("s3cret".to_owned()),
+        );
+        let secret = core.instances[1].instance.config.password.clone().unwrap();
+        assert_eq!(secret.reveal().unwrap(), "s3cret");
+        assert_eq!(
+            core.instances[1].instance.config.persistence,
+            Persistence::Off
+        );
+        core.set_instance_config("redis-8", redis.clone(), PasswordChange::Keep);
+        assert_eq!(core.instances[1].instance.config.password, Some(secret));
+        core.set_instance_config("redis-8", redis, PasswordChange::Clear);
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert!(saved[1].config.password.is_none());
+        assert_eq!(saved[1].config.maxmemory, "64M");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_override_file_is_made_before_it_opens() {
+        let (root, mut core) = test_core("override");
+        let index = core.instance_index("redis-8").unwrap();
+        let view = core.instance_view(index);
+        assert!(view.override_file.ends_with("redis.override.conf"));
+        assert!(!view.override_file.exists());
+        core.settings.editor = "pendevo-no-such-editor.exe".to_owned();
+        core.open_instance_override("redis-8");
+        let text = std::fs::read_to_string(&view.override_file).unwrap();
+        assert!(text.contains("requirepass"), "{text}");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

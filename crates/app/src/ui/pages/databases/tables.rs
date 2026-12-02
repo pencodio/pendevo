@@ -272,21 +272,38 @@ fn user_row(ui: &mut Ui, user: &str, access: &str) -> Rect {
     rect
 }
 
-/// Draws the card of a Redis instance, which has no databases or users to manage.
+/// Draws the card of a Redis instance, which has no databases or users to manage, with its
+/// password row when it has one.
 ///
 /// * `ui` - the detail area.
-pub fn redis_card(ui: &mut Ui) {
+/// * `view` - the instance.
+pub fn redis_card(ui: &mut Ui, view: &InstanceView) {
     let theme = theme();
+    let password = view.instance.config.password.as_ref();
+    let text = if password.is_some() {
+        "Redis keeps keys, not databases and users. Projects connect with the address below and this password."
+    } else {
+        "Redis keeps keys, not databases and users. Projects connect with the address below; there is no password. Set one in Config."
+    };
     pen::card(Margin::symmetric(16, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         pen::text(ui, "Keys", theme.bold(13.0), theme.ink);
         ui.add_space(4.0);
-        pen::wrapped(
-            ui,
-            "Redis keeps keys, not databases and users. Projects connect with the address below; there is no password.",
-            theme.body(12.0),
-            theme.ink2,
-        );
+        pen::wrapped(ui, text, theme.body(12.0), theme.ink2);
+        if let Some(secret) = password {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                pen::text(ui, "Password", theme.bold(12.0), theme.ink);
+                pen::text(ui, "••••••", theme.mono(12.0), theme.ink2);
+                if ui
+                    .add(PenButton::new("Copy").size(ButtonSize::Row))
+                    .clicked()
+                {
+                    ui.ctx().copy_text(secret.reveal().unwrap_or_default());
+                }
+            });
+        }
     });
 }
 

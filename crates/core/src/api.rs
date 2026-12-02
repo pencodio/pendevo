@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, RwLock};
 
 use crate::catalog::{ComponentKind, Release};
 use crate::databases::admin::Access;
+use crate::databases::config::InstanceConfig;
 use crate::databases::instance::{Engine, Instance};
 use crate::logs::tail::LogBuffer;
 use crate::paths::Paths;
@@ -386,6 +387,9 @@ pub struct InstanceView {
     /// PenDevo backups of this instance, newest first.
     pub backups: Vec<BackupInfo>,
     pub started_ms: Option<u64>,
+    /// The instance's override file (`my.override.ini` or `redis.override.conf`); it may not
+    /// exist before the first start.
+    pub override_file: PathBuf,
 }
 
 impl InstanceView {
@@ -773,6 +777,28 @@ pub enum OpenTarget {
     Url(String),
 }
 
+/// How Save in the Instance config dialog changes the Redis password.
+#[derive(Clone, PartialEq, Eq)]
+pub enum PasswordChange {
+    /// Keep the stored password, or no password.
+    Keep,
+    /// Remove the password.
+    Clear,
+    /// Use this password; empty is the same as Clear.
+    Set(String),
+}
+
+impl std::fmt::Debug for PasswordChange {
+    /// Never prints the password itself.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PasswordChange::Keep => formatter.write_str("Keep"),
+            PasswordChange::Clear => formatter.write_str("Clear"),
+            PasswordChange::Set(_) => formatter.write_str("Set(…)"),
+        }
+    }
+}
+
 /// What the UI asks the core to do. Commands are idempotent; the core rejects illegal ones.
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -828,6 +854,15 @@ pub enum Command {
         instance: String,
         on: bool,
     },
+    /// Save the config of an instance (dialog 2.8); a running instance restarts.
+    SetInstanceConfig {
+        instance: String,
+        /// The new fields; its `password` is ignored, `password` below says what changes.
+        config: InstanceConfig,
+        password: PasswordChange,
+    },
+    /// Open the instance's override file in the editor, creating it first when missing.
+    OpenInstanceOverride(String),
     CreateDatabase {
         instance: String,
         name: String,

@@ -36,6 +36,18 @@ pub fn covers(access: &Access, database: &str) -> bool {
 /// * `database` - the database, or `None` for any.
 /// * `reveal` - decrypt the password (for copying).
 pub fn login_for(instance: &Instance, database: Option<&str>, reveal: bool) -> Login {
+    if instance.engine == Engine::Redis {
+        // Redis has one password and no user name.
+        let password = match &instance.config.password {
+            Some(secret) if reveal => secret.reveal().unwrap_or_default(),
+            Some(_) => MASK.to_owned(),
+            None => String::new(),
+        };
+        return Login {
+            user: String::new(),
+            password,
+        };
+    }
     let user = instance.users.iter().find(|user| match database {
         Some(database) => covers(&user.access, database),
         None => true,
@@ -66,7 +78,8 @@ fn password_part(password: &str) -> String {
     }
 }
 
-/// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop`.
+/// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop` or
+/// `redis://:secret@127.0.0.1:6380`.
 ///
 /// * `instance` - the instance.
 /// * `login` - who connects.
@@ -74,7 +87,16 @@ fn password_part(password: &str) -> String {
 pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String {
     let port = instance.port.0;
     match instance.engine {
-        Engine::Redis => format!("redis://127.0.0.1:{port}"),
+        Engine::Redis => {
+            if login.password.is_empty() {
+                format!("redis://127.0.0.1:{port}")
+            } else {
+                format!(
+                    "redis://:{}@127.0.0.1:{port}",
+                    password_part(&login.password)
+                )
+            }
+        }
         // MariaDB speaks the MySQL protocol, and its drivers read mysql:// URLs too.
         Engine::Mysql | Engine::Mariadb => {
             let credentials = if login.password.is_empty() {
@@ -149,6 +171,28 @@ mod tests {
         assert_eq!(
             url(&instance, &login, Some("shop")),
             "mysql://root@127.0.0.1:3307/shop"
+        );
+    }
+
+    #[test]
+    fn redis_urls_carry_the_password_when_there_is_one() {
+        let mut redis = mysql();
+        redis.engine = Engine::Redis;
+        redis.port = Port(6380);
+        let none = login_for(&redis, None, true);
+        assert_eq!(url(&redis, &none, None), "redis://127.0.0.1:6380");
+        let login = Login {
+            user: String::new(),
+            password: "a@b".to_owned(),
+        };
+        assert_eq!(url(&redis, &login, None), "redis://:a%40b@127.0.0.1:6380");
+        let masked = Login {
+            user: String::new(),
+            password: MASK.to_owned(),
+        };
+        assert_eq!(
+            url(&redis, &masked, None),
+            format!("redis://:{MASK}@127.0.0.1:6380")
         );
     }
 

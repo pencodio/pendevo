@@ -572,6 +572,12 @@ impl Core {
             Command::SetInstanceStartOnOpen { instance, on } => {
                 self.set_instance_start_on_open(&instance, on);
             }
+            Command::SetInstanceConfig {
+                instance,
+                config,
+                password,
+            } => self.set_instance_config(&instance, config, password),
+            Command::OpenInstanceOverride(instance) => self.open_instance_override(&instance),
             Command::CreateDatabase {
                 instance,
                 name,

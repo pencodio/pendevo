@@ -421,7 +421,7 @@ fn instance_detail(
                 tables::users_card(ui, state, view);
                 ui.add_space(12.0);
             } else {
-                tables::redis_card(ui);
+                tables::redis_card(ui, view);
                 ui.add_space(12.0);
             }
             tables::connection_box(
