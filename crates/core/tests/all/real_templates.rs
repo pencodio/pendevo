@@ -52,6 +52,7 @@ fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour) -> Project {
     let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
     let downloader = Downloader::new();
     let creator = Creator {
+        task: 0,
         paths: &setup.paths,
         settings: &setup.settings,
         downloader: &downloader,
@@ -111,6 +112,7 @@ fn create_and_cancel(
     let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
     let downloader = Downloader::new();
     let creator = Creator {
+        task: 0,
         paths: &setup.paths,
         settings: &setup.settings,
         downloader: &downloader,
@@ -351,6 +353,7 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let project = build_project(&new, &PortRanges::default(), &[], &ports::is_free).unwrap();
     let downloader = Downloader::new();
     let creator = Creator {
+        task: 0,
         paths: &setup.paths,
         settings: &setup.settings,
         downloader: &downloader,

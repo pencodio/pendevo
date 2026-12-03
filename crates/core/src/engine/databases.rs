@@ -68,6 +68,9 @@ pub(super) struct AdminJob {
 /// SQL to run once a backup is made: dropping a database always backs it up first.
 struct DropPlan {
     statement: String,
+    /// Look at the server's connections first and refuse when another one uses the database
+    /// (MySQL and MariaDB; PostgreSQL closes them itself).
+    check_in_use: bool,
     /// REVOKE statements for users that had access to the database. They run after the
     /// drop and may fail without harm (a grant removed by hand).
     revokes: Vec<String>,
@@ -634,7 +637,11 @@ impl Core {
                 revokes.extend(statements);
             }
         }
-        let plan = DropPlan { statement, revokes };
+        let plan = DropPlan {
+            statement,
+            revokes,
+            check_in_use: !is_postgres,
+        };
         self.start_backup(instance, database, Some(plan));
     }
 
@@ -706,11 +713,8 @@ impl Core {
                 &events,
                 "Compressing",
             );
-            let mut run = |sql: &str| {
-                run_sql(&paths, &instance, sql)
-                    .map(|_| ())
-                    .map_err(|error| error.to_string())
-            };
+            let mut run =
+                |sql: &str| run_sql(&paths, &instance, sql).map_err(|error| error.to_string());
             let task = TaskRef {
                 id,
                 instance: &instance.name,
@@ -1116,6 +1120,11 @@ impl ImportSteps for ImportJob {
             let names: Vec<&str> = users.iter().map(String::as_str).collect();
             postgres::recreate_database(&self.database, &names).map_err(|error| error.0)
         } else {
+            // Nothing is dropped while another connection uses the database; see
+            // [`refuse_if_in_use`].
+            if let Ok(connections) = run_sql(&self.paths, &self.instance, PROCESS_LIST) {
+                refuse_if_in_use(&self.database, &connections)?;
+            }
             let (charset, collation) =
                 database_defaults(&self.paths, &self.instance, &self.database)
                     .map_err(|error| error.to_string())?;
@@ -1354,13 +1363,13 @@ struct TaskRef<'a> {
 /// * `made` - the backup file, or why there is none.
 /// * `then_drop` - the drop to run once the backup is safe.
 /// * `cancel` - the task's cancel flag.
-/// * `run` - runs SQL on the instance.
+/// * `run` - runs SQL on the instance and returns its output.
 fn end_backup(
     task: &TaskRef<'_>,
     made: Result<PathBuf, StepFailure>,
     then_drop: Option<DropPlan>,
     cancel: &AtomicBool,
-    run: &mut dyn FnMut(&str) -> Result<(), String>,
+    run: &mut dyn FnMut(&str) -> Result<String, String>,
 ) {
     let database = task.database;
     let finish = |state: TaskState| {
@@ -1405,6 +1414,17 @@ fn end_backup(
         );
         return;
     }
+    // MariaDB drops a database table by table, so a drop stopped by the lock wait can leave
+    // it half dropped: a database another connection uses is refused before anything goes.
+    if plan.check_in_use
+        && let Ok(connections) = run(PROCESS_LIST)
+        && let Err(message) = refuse_if_in_use(database, &connections)
+    {
+        finish(TaskState::Failed {
+            message: format!("{message} Its backup {file} was kept."),
+        });
+        return;
+    }
     let _ = task.events.send(Event::TaskProgress {
         id: task.id,
         step: DROPPING_STEP.to_owned(),
@@ -1431,6 +1451,37 @@ fn end_backup(
         job: false,
     }));
     finish(TaskState::Done);
+}
+
+/// Lists the connections of a MySQL or MariaDB server: Id, User, Host, db, Command, Time,
+/// State, Info (MariaDB adds Progress), one tab-separated row each.
+const PROCESS_LIST: &str = "SHOW PROCESSLIST;";
+
+/// Counts the connections whose current database is `database`.
+///
+/// * `process_list` - the output of [`PROCESS_LIST`] (no column names).
+/// * `database` - the database.
+fn connections_using(process_list: &str, database: &str) -> usize {
+    process_list
+        .lines()
+        .filter(|line| line.split('\t').nth(3) == Some(database))
+        .count()
+}
+
+/// Refuses to empty or drop a MySQL or MariaDB database that another connection uses (a
+/// running project). The time limit on the drop's lock wait stays as the last guard.
+///
+/// * `database` - the database.
+/// * `process_list` - the output of [`PROCESS_LIST`].
+///
+/// Returns the message when it is in use.
+fn refuse_if_in_use(database: &str, process_list: &str) -> Result<(), String> {
+    if connections_using(process_list, database) > 0 {
+        return Err(format!(
+            "A project is using {database}; stop it and try again."
+        ));
+    }
+    Ok(())
 }
 
 /// How long a MySQL or MariaDB drop waits for the table locks of a running project.
@@ -1778,6 +1829,7 @@ mod tests {
         DropPlan {
             statement: "DROP DATABASE shop;".to_owned(),
             revokes: Vec::new(),
+            check_in_use: false,
         }
     }
 
@@ -1803,7 +1855,7 @@ mod tests {
         let mut ran = Vec::new();
         let mut run = |sql: &str| {
             ran.push(sql.to_owned());
-            drop_result.clone()
+            drop_result.clone().map(|()| String::new())
         };
         end_backup(
             &task,
@@ -1814,6 +1866,61 @@ mod tests {
         );
         drop(sender);
         (ran, receiver.try_iter().collect())
+    }
+
+    /// A database another connection uses (a running project) is refused before anything is
+    /// dropped: MariaDB drops table by table, so the lock wait alone could leave it half gone.
+    #[test]
+    fn a_database_in_use_is_refused_before_anything_is_dropped() {
+        let list = "5\tshop\tlocalhost:50112\tshop\tSleep\t3\t\tNULL\n\
+                    9\tpendevo_admin\tlocalhost:50120\tNULL\tQuery\t0\tstarting\tSHOW PROCESSLIST\n";
+        assert_eq!(connections_using(list, "shop"), 1);
+        assert_eq!(connections_using(list, "blog"), 0);
+        assert_eq!(
+            refuse_if_in_use("shop", list).unwrap_err(),
+            "A project is using shop; stop it and try again."
+        );
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task = TaskRef {
+            id: 4,
+            instance: "mariadb-11",
+            database: "shop",
+            events: &sender,
+        };
+        let mut ran = Vec::new();
+        let mut run = |sql: &str| {
+            ran.push(sql.to_owned());
+            Ok(if sql == PROCESS_LIST {
+                list.to_owned()
+            } else {
+                String::new()
+            })
+        };
+        let plan = DropPlan {
+            check_in_use: true,
+            ..drop_plan()
+        };
+        end_backup(
+            &task,
+            Ok(PathBuf::from("shop-2026-12-03-0905.sql.gz")),
+            Some(plan),
+            &AtomicBool::new(false),
+            &mut run,
+        );
+        drop(sender);
+        assert_eq!(ran, [PROCESS_LIST]);
+        let events: Vec<Event> = receiver.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::TaskFinished { state: TaskState::Failed { message }, .. }
+                if message.starts_with("A project is using shop") && message.contains("was kept")
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::TaskProgress { .. }))
+        );
     }
 
     #[test]

@@ -240,7 +240,12 @@ impl Core {
     /// * `id` - the task.
     /// * `projects` - the projects that waited for it.
     /// * `php_dir` - the PHP build folder of the download.
-    fn switch_off_after_cancel(&mut self, id: u64, projects: &[ProjectId], php_dir: &Path) {
+    pub(super) fn switch_off_after_cancel(
+        &mut self,
+        id: u64,
+        projects: &[ProjectId],
+        php_dir: &Path,
+    ) {
         if self.closing.is_some() {
             return;
         }
@@ -269,6 +274,35 @@ impl Core {
                 ),
             );
         }
+    }
+
+    /// Cancel in a project's PHP tab: the project stops waiting for the Xdebug download and its
+    /// switch goes off at once. The download itself is cancelled only when no other project
+    /// waits for it any more.
+    ///
+    /// * `name` - the project.
+    pub(super) fn cancel_xdebug_for(&mut self, name: &ProjectId) {
+        let mut left = Vec::new();
+        for entry in &mut self.tasks {
+            if entry.task.state != TaskState::Running {
+                continue;
+            }
+            if let TaskKind::Xdebug {
+                projects, php_dir, ..
+            } = &mut entry.task.kind
+                && projects.contains(name)
+            {
+                projects.retain(|waiting| waiting != name);
+                left.push((entry.task.id, php_dir.clone(), projects.is_empty()));
+            }
+        }
+        for (id, php_dir, nobody_waits) in left {
+            if nobody_waits {
+                self.raise_cancel_flag(id);
+            }
+            self.switch_off_after_cancel(id, std::slice::from_ref(name), &php_dir);
+        }
+        self.dirty = true;
     }
 
     /// Returns whether a project still runs on a PHP build.
@@ -460,6 +494,103 @@ mod tests {
         assert!(!saved_xdebug(&core, &shop));
         let index = core.project_index(&shop).unwrap();
         assert!(!core.projects[index].project.xdebug);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cancel turns the waiting switches off at once, so a Start or Save before the download
+    /// has ended does not start it again.
+    #[test]
+    fn a_cancel_turns_the_switch_off_before_the_download_ends() {
+        let (root, mut core) = test_core("cancel-at-once");
+        let shop = add_project(&mut core, &root, "shop");
+        switch_on_without_dll(&mut core, &shop);
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        core.cancel_task(id);
+        assert_eq!(task_state(&core, id), TaskState::Running);
+        assert!(!saved_xdebug(&core, &shop));
+        let tasks_before = core.tasks.len();
+        core.ensure_xdebug_dll(&shop);
+        assert_eq!(core.tasks.len(), tasks_before, "the download started again");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Cancel in one project's PHP tab leaves the other project's download running; the
+    /// download stops once no project waits for it.
+    #[test]
+    fn a_cancel_in_one_project_keeps_the_download_for_the_other() {
+        let (root, mut core) = test_core("cancel-one");
+        let shop = add_project(&mut core, &root, "shop");
+        let blog = add_project(&mut core, &root, "blog");
+        switch_on_without_dll(&mut core, &shop);
+        switch_on_without_dll(&mut core, &blog);
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        assert!(core.add_xdebug_task(&blog, "8.4.15", &php_dir).is_none());
+
+        core.cancel_xdebug_for(&blog);
+        assert!(!core.is_cancel_asked(id));
+        assert!(!saved_xdebug(&core, &blog));
+        assert!(saved_xdebug(&core, &shop));
+        let waiting = match &core.tasks.last().unwrap().task.kind {
+            TaskKind::Xdebug { projects, .. } => projects.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(waiting, vec![shop.clone()]);
+
+        core.cancel_xdebug_for(&shop);
+        assert!(core.is_cancel_asked(id));
+        assert!(!saved_xdebug(&core, &shop));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PHP build that an Xdebug download or a PECL install writes into cannot be removed
+    /// until that task has ended.
+    #[test]
+    fn a_php_build_is_not_removed_while_a_download_writes_into_it() {
+        let (root, mut core) = test_core("remove-busy");
+        let shop = add_project(&mut core, &root, "shop");
+        // The second build: no project uses it, so only the task can hold its removal.
+        let php_dir = component_dir(&core.paths.bin(), ComponentKind::Php, "8.4.15-b");
+        assert_ne!(php_dir, self::php_dir(&core));
+        core.rescan_installed();
+        let row = core
+            .installed
+            .iter()
+            .find(|row| row.folder == php_dir)
+            .cloned()
+            .unwrap();
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        core.remove_component(ComponentKind::Php, &row.folder_name);
+        assert!(
+            php_dir.is_dir(),
+            "the build went while Xdebug downloaded into it"
+        );
+        assert!(
+            core.notices
+                .iter()
+                .any(|notice| notice.text.contains("while the Xdebug download runs"))
+        );
+        core.finish_task_quietly(id, TaskState::Cancelled);
+
+        let (pecl, _) = core.add_task(
+            TaskKind::PeclExtension {
+                php: row.id.clone().unwrap(),
+                extension: "redis".to_owned(),
+            },
+            "Downloading redis",
+        );
+        core.remove_component(ComponentKind::Php, &row.folder_name);
+        assert!(
+            php_dir.is_dir(),
+            "the build went while redis installed into it"
+        );
+        let said = core
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("while the redis install runs"));
+        assert!(said);
+        core.finish_task_quietly(pecl, TaskState::Cancelled);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -3,6 +3,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,15 @@ use crate::builds::component_folder;
 use crate::builds::detect::Detection;
 use crate::builds::manifest::{Manifest, read_manifest};
 use crate::catalog::ComponentKind;
+
+/// Lets one writer at a time at the registry: an install thread records its build while a scan
+/// on the engine thread may write the whole file, and both go through the same `.tmp` file.
+static WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Takes [`WRITE_LOCK`]; a thread that panicked while holding it leaves it usable.
+fn lock_writes() -> MutexGuard<'static, ()> {
+    WRITE_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Name of the registry in `<data>`.
 pub const REGISTRY_FILE: &str = "builds.json";
@@ -77,6 +87,14 @@ impl Registry {
     ///
     /// Returns the error of the write, if any.
     pub fn save(&self, bin: &Path) -> io::Result<()> {
+        let _writer = lock_writes();
+        self.write(bin)
+    }
+
+    /// Writes the registry through a temporary file; the caller holds [`WRITE_LOCK`].
+    ///
+    /// * `bin` - `<data>\bin`.
+    fn write(&self, bin: &Path) -> io::Result<()> {
         let path = registry_path(bin);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -94,10 +112,11 @@ impl Registry {
     ///
     /// Returns the error of the write, if any.
     pub fn record(bin: &Path, known: KnownBuild) -> io::Result<()> {
+        let _writer = lock_writes();
         let mut registry = Registry::load(bin);
         registry.builds.retain(|existing| existing.id != known.id);
         registry.builds.push(known);
-        registry.save(bin)
+        registry.write(bin)
     }
 
     /// Returns the folder name a build id was last seen under.
@@ -167,6 +186,36 @@ mod tests {
             checksum: None,
             added_at: 0,
         }
+    }
+
+    /// Installs recording builds while scans write the whole file never trip over each other's
+    /// temporary file, and no record is lost between installs.
+    #[test]
+    fn installs_and_scans_write_the_registry_one_at_a_time() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-registry-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let mut threads = Vec::new();
+        for thread in 0..6 {
+            let bin = bin.clone();
+            threads.push(std::thread::spawn(move || {
+                for number in 0..20 {
+                    let known = KnownBuild {
+                        id: format!("php-{thread}-{number}"),
+                        kind: ComponentKind::Php,
+                        folder: format!("php-{thread}-{number}"),
+                    };
+                    Registry::record(&bin, known).unwrap();
+                }
+            }));
+        }
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert_eq!(Registry::load(&bin).builds.len(), 120);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

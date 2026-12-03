@@ -47,6 +47,10 @@ pub struct Snapshot {
     pub components: Components,
     /// Downloads, imports, backups and project creation that are running or just ended.
     pub tasks: Vec<Task>,
+    /// The last project creates that ended (newest last), kept after their task has left
+    /// `tasks`, so New project still reads how its create ended when it was not drawn for a
+    /// while.
+    pub ended_creates: Vec<Task>,
     /// Messages for toasts, oldest first. The UI shows each id once.
     pub notices: Vec<Notice>,
     /// The latest notable event, shown in the footer line of the Projects screen.
@@ -1394,6 +1398,11 @@ pub enum Command {
     SetXdebug {
         project: ProjectId,
         on: bool,
+    },
+    /// Cancel of the Xdebug download in a project's PHP tab: only that project stops waiting
+    /// and its switch goes off; the download stops when no project waits for it any more.
+    CancelXdebug {
+        project: ProjectId,
     },
 
     StartInstance(String),

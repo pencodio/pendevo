@@ -3,15 +3,13 @@
 //! from a template on a worker thread, saving changed settings, deleting, new ports, and the
 //! Use this button.
 
-use std::sync::atomic::Ordering;
-
 use super::projects::ProjectEntry;
 use super::{Core, Event};
 use crate::api::{CreateProject, NoticeLevel, RuntimeRequest, TaskKind, TaskState};
 use crate::builds::version_of_pin;
 use crate::catalog::ComponentKind;
 use crate::catalog::download::Downloader;
-use crate::catalog::install::{Step, install, is_installed};
+use crate::catalog::install::{InstallError, Step, install, is_installed};
 use crate::catalog::{Catalog, Release};
 use crate::databases::tools::ADMINER_DOMAIN;
 use crate::paths::Paths;
@@ -36,6 +34,7 @@ pub(super) const DEFAULT_WORKERS: u16 = 4;
 fn describe_create(step: CreateStep) -> (String, u64, Option<u64>) {
     match step {
         CreateStep::Checking => ("Finding the latest release".to_owned(), 0, None),
+        CreateStep::Package(Step::Waiting) => ("Waiting for the download".to_owned(), 0, None),
         CreateStep::Package(Step::Downloading { done, total }) => {
             ("Downloading".to_owned(), done, total)
         }
@@ -147,6 +146,7 @@ fn run_create(
         let name = format!("{} {}", release.kind.display_name(), release.version);
         let mut progress = |step: Step| {
             let (text, done, total) = match step {
+                Step::Waiting => (format!("Waiting for the download of {name}"), 0, None),
                 Step::Downloading { done, total } => (format!("Downloading {name}"), done, total),
                 Step::Verifying => (format!("Checking {name}"), 0, None),
                 Step::Unpacking { done, total } => {
@@ -164,14 +164,7 @@ fn run_create(
             &mut progress,
             cancel,
         );
-        if let Err(error) = result {
-            let state = if cancel.load(Ordering::SeqCst) {
-                TaskState::Cancelled
-            } else {
-                TaskState::Failed {
-                    message: format!("{name} could not be installed. {error}"),
-                }
-            };
+        if let Some(state) = install_failure_state(&name, result) {
             let _ = events.send(Event::ProjectCreated {
                 id,
                 result: Err(state),
@@ -181,6 +174,7 @@ fn run_create(
         }
     }
     let creator = Creator {
+        task: id,
         paths: &job.paths,
         settings: &job.settings,
         downloader: &job.downloader,
@@ -190,8 +184,14 @@ fn run_create(
         let (text, done, total) = describe_create(step);
         send_progress(text, done, total);
     };
-    let result = creator
-        .create(&job.project, job.vite, &mut progress, cancel)
+    let result = creator.create(&job.project, job.vite, &mut progress, cancel);
+    if let Err(error @ TemplateError::LeftAfterCancel { .. }) = &result {
+        let _ = events.send(Event::Notice {
+            level: NoticeLevel::Warning,
+            text: error.to_string(),
+        });
+    }
+    let result = result
         .map(|()| Box::new(job.project))
         .map_err(create_failure_state);
     let _ = events.send(Event::ProjectCreated {
@@ -199,6 +199,28 @@ fn run_create(
         result,
         open_terminal: job.open_terminal,
     });
+}
+
+/// Returns how the install of a component a create needs ended, when it stopped the create.
+/// A build that is already installed (an install from Components finished first) is what the
+/// create needs, so it goes on. Like [`create_failure_state`], the cancel flag is not read
+/// again: a Cancel pressed after a failure leaves it a failure.
+///
+/// * `name` - the component and version, such as "PHP 8.4.15".
+/// * `result` - what the install returned.
+///
+/// Returns `None` when the create goes on, or the state it ends with.
+fn install_failure_state(
+    name: &str,
+    result: Result<crate::builds::Build, InstallError>,
+) -> Option<TaskState> {
+    match result {
+        Ok(_) | Err(InstallError::AlreadyInstalled { .. }) => None,
+        Err(error) if error.is_cancelled() => Some(TaskState::Cancelled),
+        Err(error) => Some(TaskState::Failed {
+            message: format!("{name} could not be installed. {error}"),
+        }),
+    }
 }
 
 /// Returns how a create that did not finish ended. [`Creator::create`] has already told a
@@ -880,6 +902,52 @@ mod tests {
         ));
         let cancelled = TemplateError::Download(crate::catalog::download::DownloadError::Cancelled);
         assert_eq!(create_failure_state(cancelled), TaskState::Cancelled);
+    }
+
+    /// A component install that failed stays a failure even when Cancel came after it, and a
+    /// build that an install from Components put in place first lets the create go on.
+    #[test]
+    fn a_component_install_ends_a_create_by_its_error() {
+        let failed = InstallError::CheckFailed {
+            program: std::path::PathBuf::from("php.exe"),
+            message: "it exited with code 1.".to_owned(),
+        };
+        assert!(matches!(
+            install_failure_state("PHP 8.4.15", Err(failed)),
+            Some(TaskState::Failed { message }) if message.starts_with("PHP 8.4.15 could not be installed.")
+        ));
+        assert_eq!(
+            install_failure_state("PHP 8.4.15", Err(InstallError::Cancelled)),
+            Some(TaskState::Cancelled)
+        );
+        let already = InstallError::AlreadyInstalled {
+            kind: ComponentKind::Php,
+            version: "8.4.15".to_owned(),
+            path: std::path::PathBuf::from("bin/php/php-8.4.15"),
+        };
+        assert_eq!(install_failure_state("PHP 8.4.15", Err(already)), None);
+    }
+
+    /// A create that fails at once is kept with its message after its task has left the
+    /// snapshot, so New project shows the failure instead of Creating….
+    #[test]
+    fn a_create_that_fails_at_once_is_kept_for_the_dialog() {
+        let root = test_root("ended-create");
+        let mut core = test_core(&root);
+        let runtime = RuntimeRequest::Php {
+            php: "9.9.9".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: None,
+        };
+        core.create_project(request("shop", &root.join("www").join("shop"), runtime));
+        core.tasks.clear();
+        let ended = core.ended_creates.last().expect("the create was not kept");
+        assert!(matches!(
+            &ended.state,
+            TaskState::Failed { message } if message.contains("9.9.9")
+        ));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

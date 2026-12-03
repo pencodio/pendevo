@@ -86,6 +86,11 @@ pub enum TemplateError {
         path: PathBuf,
         source: std::io::Error,
     },
+    /// A cancelled create could not delete everything it wrote in the project folder.
+    #[error(
+        "The create was cancelled, but PenDevo could not delete {left} in {folder}. Empty the folder before you create a project in it again."
+    )]
+    LeftAfterCancel { folder: PathBuf, left: String },
 }
 
 impl TemplateError {
@@ -94,9 +99,9 @@ impl TemplateError {
         matches!(
             self,
             TemplateError::Download(DownloadError::Cancelled)
-                | TemplateError::Install(InstallError::Cancelled)
                 | TemplateError::Run(RunError::OneShot(OneShotError::Cancelled))
-        )
+                | TemplateError::LeftAfterCancel { .. }
+        ) || matches!(self, TemplateError::Install(error) if error.is_cancelled())
     }
 }
 
@@ -412,6 +417,8 @@ struct FolderAtStart {
 
 /// Creates projects. Holds what every creation needs.
 pub struct Creator<'a> {
+    /// The create's task id; the files it downloads carry it, so two creates never share one.
+    pub task: u64,
     pub paths: &'a Paths,
     pub settings: &'a Settings,
     pub downloader: &'a Downloader,
@@ -434,8 +441,9 @@ impl Creator<'_> {
     /// * `cancel` - set to `true` to stop.
     ///
     /// Returns nothing on success, and [`DownloadError::Cancelled`] (inside
-    /// [`TemplateError::Download`]) when it was cancelled. Any other error is a failure, even
-    /// when Cancel was pressed after it.
+    /// [`TemplateError::Download`]) when it was cancelled, or [`TemplateError::LeftAfterCancel`]
+    /// when it was cancelled but files it wrote could not be deleted. Any other error is a
+    /// failure, even when Cancel was pressed after it.
     pub fn create(
         &self,
         project: &Project,
@@ -455,12 +463,17 @@ impl Creator<'_> {
         });
         match result {
             Ok(()) => Ok(()),
-            // The flag is read once here; the caller tells a Cancel from a failure by the
-            // error this returns, so a Cancel pressed later never turns a failure into one.
-            Err(error) if error.is_cancelled() || cancel.load(Ordering::SeqCst) => {
+            // The flag is not read here: each step tells a Cancel from a failure by the error
+            // it returns, so a Cancel pressed after a failure never turns it into one.
+            Err(error) if error.is_cancelled() => {
                 progress(CreateStep::RemovingFiles);
-                self.clean_up_cancelled(project, start);
-                Err(TemplateError::Download(DownloadError::Cancelled))
+                match self.clean_up_cancelled(project, start) {
+                    Some(left) => Err(TemplateError::LeftAfterCancel {
+                        folder: project.folder.clone(),
+                        left,
+                    }),
+                    None => Err(TemplateError::Download(DownloadError::Cancelled)),
+                }
             }
             Err(error) => Err(error),
         }
@@ -523,32 +536,17 @@ impl Creator<'_> {
     /// and runtime files; the code folder when this create made it; and everything inside the
     /// code folder when it was completely empty at the start (the folder itself stays). A
     /// scaffolder that was just stopped can hold its files for a moment, so the folder is
-    /// tried again for a few seconds. Failures are left as they are: the create already
-    /// reports Cancelled.
+    /// tried again for a few seconds.
     ///
     /// * `project` - the project being created.
     /// * `start` - how the create found the project folder.
-    fn clean_up_cancelled(&self, project: &Project, start: FolderAtStart) {
-        if start.made || start.was_empty {
-            for attempt in 0..CLEAN_UP_ATTEMPTS {
-                let removed = if start.made {
-                    match std::fs::remove_dir_all(&project.folder) {
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                        other => other,
-                    }
-                } else {
-                    empty_folder(&project.folder)
-                };
-                match removed {
-                    Ok(()) => break,
-                    Err(_) if attempt + 1 < CLEAN_UP_ATTEMPTS => {
-                        std::thread::sleep(CLEAN_UP_PAUSE);
-                    }
-                    Err(_) => {}
-                }
-            }
-        }
+    ///
+    /// Returns the names of the entries left in the code folder (such as "vendor, artisan"),
+    /// or `None` when everything was deleted.
+    fn clean_up_cancelled(&self, project: &Project, start: FolderAtStart) -> Option<String> {
+        let left = clean_up_folder(&project.folder, start, CLEAN_UP_ATTEMPTS, CLEAN_UP_PAUSE);
         let _ = delete_files(self.paths, &project.name);
+        left
     }
 
     /// Downloads or scaffolds the files of a template into its empty folder.
@@ -571,6 +569,7 @@ impl Creator<'_> {
                     self.paths,
                     self.downloader,
                     &release,
+                    self.task,
                     &project.folder,
                     &mut |step| progress(CreateStep::Package(step)),
                     cancel,
@@ -660,6 +659,62 @@ fn create_folder(folder: &Path) -> Result<bool, TemplateError> {
         }
         Err(error) => Err(io_error(error)),
     }
+}
+
+/// Deletes what a cancelled create wrote in the code folder: the folder itself when the create
+/// made it, everything inside it when it was completely empty at the start, else nothing.
+///
+/// * `folder` - the code folder.
+/// * `start` - how the create found it.
+/// * `attempts` - how many times to try while files are held.
+/// * `pause` - the pause between tries.
+///
+/// Returns the names of the entries left (at most five, then "and N more"), or `None` when
+/// nothing is left.
+fn clean_up_folder(
+    folder: &Path,
+    start: FolderAtStart,
+    attempts: u32,
+    pause: Duration,
+) -> Option<String> {
+    if !start.made && !start.was_empty {
+        return None;
+    }
+    for attempt in 0..attempts {
+        let removed = if start.made {
+            match std::fs::remove_dir_all(folder) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        } else {
+            empty_folder(folder)
+        };
+        if removed.is_ok() {
+            return None;
+        }
+        if attempt + 1 < attempts {
+            std::thread::sleep(pause);
+        }
+    }
+    let mut names: Vec<String> = match std::fs::read_dir(folder) {
+        Ok(entries) => entries
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    if names.is_empty() {
+        // Only the folder itself is left (it was made by this create): name it.
+        return folder.exists().then(|| "the folder".to_owned());
+    }
+    names.sort();
+    let more = names.len().saturating_sub(5);
+    names.truncate(5);
+    let mut text = names.join(", ");
+    if more > 0 {
+        text.push_str(&format!(" and {more} more"));
+    }
+    Some(text)
 }
 
 /// Deletes everything inside a folder and keeps the folder. A folder that is gone counts as
@@ -864,6 +919,7 @@ mod tests {
         let settings = Settings::default();
         let downloader = Downloader::new();
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -917,6 +973,7 @@ mod tests {
         let settings = Settings::default();
         let downloader = Downloader::new();
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -948,6 +1005,7 @@ mod tests {
             std::env::temp_dir().join(format!("pendevo-create-cancel-made-{}", std::process::id()));
         let (paths, settings, downloader) = cancel_setup(&root);
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -981,6 +1039,7 @@ mod tests {
             std::env::temp_dir().join(format!("pendevo-create-cancel-kept-{}", std::process::id()));
         let (paths, settings, downloader) = cancel_setup(&root);
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -1026,6 +1085,7 @@ mod tests {
         ));
         let (paths, settings, downloader) = cancel_setup(&root);
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -1079,6 +1139,7 @@ mod tests {
         ));
         let (paths, settings, downloader) = cancel_setup(&root);
         let creator = Creator {
+            task: 0,
             paths: &paths,
             settings: &settings,
             downloader: &downloader,
@@ -1098,5 +1159,72 @@ mod tests {
         assert!(!error.is_cancelled());
         assert!(new.folder.join("mine.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A step that fails while Cancel is already pressed is still a failure: the create reads
+    /// the error, not the cancel flag, and touches no file.
+    #[test]
+    fn a_failure_while_cancel_is_pressed_stays_a_failure() {
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-create-fail-while-cancel-{}",
+            std::process::id()
+        ));
+        let (paths, settings, downloader) = cancel_setup(&root);
+        let creator = Creator {
+            task: 0,
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(true);
+        let mut ignore = |_step: CreateStep| {};
+        let mut new = new_project("landing", Template::Blank, node_choice());
+        new.folder = root.join("www").join("landing");
+        std::fs::create_dir_all(&new.folder).unwrap();
+        std::fs::write(new.folder.join("mine.txt"), "keep").unwrap();
+        let blank = build(&new).unwrap();
+        let error = creator
+            .create(&blank, ViteFlavour::React, &mut ignore, &cancel)
+            .unwrap_err();
+        assert!(
+            matches!(error, TemplateError::FolderNotEmpty { .. }),
+            "{error}"
+        );
+        assert!(new.folder.join("mine.txt").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A clean-up that cannot delete a held file names what is left, so the create can say
+    /// the folder must be emptied before a new create.
+    #[test]
+    fn a_clean_up_that_gives_up_names_the_files_left() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-clean-up-left-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("vendor")).unwrap();
+        std::fs::write(folder.join("artisan"), "php").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.join("artisan"))
+            .unwrap();
+        let start = FolderAtStart {
+            made: false,
+            was_empty: true,
+        };
+        let left = clean_up_folder(&folder, start, 2, Duration::from_millis(10));
+        assert_eq!(left.as_deref(), Some("artisan"));
+        drop(held);
+        assert_eq!(clean_up_folder(&folder, start, 2, Duration::ZERO), None);
+        assert!(folder.is_dir() && is_empty(&folder).unwrap());
+        let error = TemplateError::LeftAfterCancel {
+            folder: folder.clone(),
+            left: "artisan".to_owned(),
+        };
+        assert!(error.is_cancelled());
+        assert!(error.to_string().contains("Empty the folder"), "{error}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

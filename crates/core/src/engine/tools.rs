@@ -245,6 +245,26 @@ impl Core {
             );
             return;
         };
+        let installing = self.tasks.iter().any(|entry| {
+            entry.task.state == crate::api::TaskState::Running
+                && matches!(
+                    entry.task.kind,
+                    crate::api::TaskKind::Install {
+                        kind: ComponentKind::Adminer,
+                        ..
+                    }
+                )
+        });
+        if installing {
+            self.notify(
+                NoticeLevel::Info,
+                format!(
+                    "Adminer is being installed already; {instance} opens in it once that install is done."
+                ),
+            );
+            self.adminer.pending = Some(instance.to_owned());
+            return;
+        }
         let folder = crate::catalog::install::component_dir(
             &self.paths.bin(),
             ComponentKind::Adminer,
@@ -474,6 +494,28 @@ mod tests {
         assert!(!old.folder.exists());
         assert!(new.folder.is_dir());
         assert!(core.adminer.replacing.is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Opening a PostgreSQL instance again while the replacement downloads says why no second
+    /// download starts, instead of doing nothing.
+    #[test]
+    fn a_second_adminer_replacement_says_why_it_waits() {
+        let (root, mut core) = test_core("adminer-twice");
+        let bin = core.paths.bin();
+        fake_build(&bin, ComponentKind::Adminer, "adminer-4.8.1", "4.8.1");
+        core.rescan_installed();
+        core.replace_mysql_only_adminer("pg-18", "4.8.1");
+        let (first, _) = core.adminer.replacing.clone().unwrap();
+        core.replace_mysql_only_adminer("pg-17", "4.8.1");
+        let said = core.notices.iter().any(|notice| {
+            notice
+                .text
+                .starts_with("Adminer is being installed already;")
+        });
+        assert!(said, "no notice for the second replacement");
+        assert_eq!(core.adminer.replacing.clone().unwrap().0, first);
+        assert_eq!(core.adminer.pending.as_deref(), Some("pg-17"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

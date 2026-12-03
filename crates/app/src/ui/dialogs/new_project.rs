@@ -529,18 +529,26 @@ fn newest_task_id(snapshot: &Snapshot) -> u64 {
     snapshot.tasks.iter().map(|task| task.id).max().unwrap_or(0)
 }
 
-/// Finds the task of the create the dialog started.
+/// Finds the task of the create the dialog started: among the tasks, or among the creates
+/// that ended and have left them already (a create that failed at once while the window was
+/// not drawn), so its message still reaches the dialog.
 ///
-/// * `snapshot` - the tasks.
+/// * `snapshot` - the tasks and the ended creates.
 /// * `name` - the project being created.
 /// * `after` - the newest task id when Create was clicked; older tasks are earlier creates.
 ///
 /// Returns the task, or `None` while the core has not taken the command yet.
 fn creation_task<'a>(snapshot: &'a Snapshot, name: &str, after: u64) -> Option<&'a Task> {
-    snapshot.tasks.iter().rev().find(|task| {
+    let is_this_create = |task: &&Task| {
         task.id > after
             && matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
-    })
+    };
+    snapshot
+        .tasks
+        .iter()
+        .rev()
+        .find(is_this_create)
+        .or_else(|| snapshot.ended_creates.iter().rev().find(is_this_create))
 }
 
 /// Reads the creation task of a project from the snapshot.
@@ -1651,6 +1659,37 @@ mod tests {
             full_domain("shop.localhost", "test").unwrap(),
             "shop.localhost"
         );
+    }
+
+    /// A create that failed at once and left the tasks before the dialog was drawn again is
+    /// read from the ended creates: the dialog shows its message instead of Creating….
+    #[test]
+    fn a_create_that_ended_unseen_shows_its_failure() {
+        let failed = Task {
+            id: 5,
+            kind: TaskKind::CreateProject {
+                name: "shop".to_owned(),
+            },
+            step: "Checking".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Failed {
+                message: "Port 8080 is used by another program.".to_owned(),
+            },
+        };
+        let snapshot = Snapshot {
+            ended_creates: vec![failed],
+            ..Snapshot::default()
+        };
+        match creation_state(&snapshot, "shop", 4, false) {
+            Creation::Failed(message) => assert!(message.contains("Port 8080"), "{message}"),
+            _ => panic!("the create was not read as failed"),
+        }
+        // An earlier create of the same name is not this one.
+        assert!(matches!(
+            creation_state(&snapshot, "shop", 5, false),
+            Creation::Running
+        ));
     }
 
     #[test]

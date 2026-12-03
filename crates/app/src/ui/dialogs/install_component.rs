@@ -230,6 +230,31 @@ fn missing_ca_bundle(snapshot: &Snapshot) -> Option<String> {
         .map(|release| release.version.clone())
 }
 
+/// Returns the running CA bundle download with its catalog release.
+///
+/// * `snapshot` - tasks and catalog.
+fn ca_bundle_download(snapshot: &Snapshot) -> Option<(&Task, &Release)> {
+    let task = snapshot.tasks.iter().rev().find(|task| {
+        task.state == TaskState::Running
+            && matches!(
+                task.kind,
+                TaskKind::Install {
+                    kind: ComponentKind::CaBundle,
+                    ..
+                }
+            )
+    })?;
+    let TaskKind::Install { version, arch, .. } = &task.kind else {
+        return None;
+    };
+    let release = snapshot.components.catalog.iter().find(|release| {
+        release.kind == ComponentKind::CaBundle
+            && release.version == *version
+            && release.arch == *arch
+    })?;
+    Some((task, release))
+}
+
 /// Draws Install component.
 ///
 /// * `ctx` - the egui context.
@@ -256,6 +281,11 @@ pub fn show(
     let can_install = chosen.is_some_and(|(_, installed, task)| !installed && task.is_none());
     let ca_bundle = if form.kind == ComponentKind::Php {
         missing_ca_bundle(snapshot)
+    } else {
+        None
+    };
+    let ca_download = if form.kind == ComponentKind::Php {
+        ca_bundle_download(snapshot)
     } else {
         None
     };
@@ -295,7 +325,12 @@ pub fn show(
                             progress(ui, task, release, &mut state.cancelling, core);
                         }
                     }
-                    if ca_bundle.is_some() {
+                    if let Some((task, release)) = ca_download {
+                        // The CA bundle started with an earlier PHP install: its progress
+                        // and Cancel where it was started.
+                        ui.add_space(10.0);
+                        progress(ui, task, release, &mut state.cancelling, core);
+                    } else if ca_bundle.is_some() {
                         ui.add_space(10.0);
                         pen::checkbox(
                             ui,
@@ -978,4 +1013,52 @@ fn progress(
         ui.painter()
             .rect_filled(filled, CornerRadius::same(3), theme.primary);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The CA bundle that a PHP install started shows its progress and Cancel on the PHP tab,
+    /// where its checkbox was.
+    #[test]
+    fn the_running_ca_bundle_download_is_found_with_its_release() {
+        let bundle = Release {
+            kind: ComponentKind::CaBundle,
+            version: "2026-11-05".to_owned(),
+            build: String::new(),
+            urls: vec!["https://curl.se/ca/cacert-2026-11-05.pem".to_owned()],
+            sha256: None,
+            sha256_source: None,
+            sha1: None,
+            archived: false,
+            arch: Arch::X64,
+            size: Some(230_000),
+            archive: pendevo_core::catalog::ArchiveKind::File,
+            root: None,
+            skip: Vec::new(),
+            file_name: Some("cacert.pem".to_owned()),
+            lts: false,
+            end_of_life: false,
+            note: None,
+        };
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![bundle];
+        assert!(ca_bundle_download(&snapshot).is_none());
+        snapshot.tasks.push(Task {
+            id: 3,
+            kind: TaskKind::Install {
+                kind: ComponentKind::CaBundle,
+                version: "2026-11-05".to_owned(),
+                arch: Arch::X64,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        });
+        let (task, release) = ca_bundle_download(&snapshot).unwrap();
+        assert_eq!(task.id, 3);
+        assert_eq!(release.version, "2026-11-05");
+    }
 }

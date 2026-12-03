@@ -12,6 +12,7 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::builds::manifest::{
@@ -40,15 +41,41 @@ const CHECK_CANCEL_POLL: Duration = Duration::from_millis(100);
 /// next start deletes.
 const CHECK_LOG: &str = "pendevo-check.log";
 
+/// How many times a staging folder is tried again when it cannot be deleted: a run check that
+/// was just killed can hold its files for a moment.
+const STAGING_DELETE_ATTEMPTS: u32 = 25;
+
+/// The pause between those tries.
+const STAGING_DELETE_PAUSE: Duration = Duration::from_millis(200);
+
+/// How often an install that waits for another download of the same build looks at Cancel.
+const WAIT_POLL: Duration = Duration::from_millis(100);
+
+/// The downloads that run now, by the file they download to. Two installs of one build (one
+/// from Components, one from New project) share that file and the staging folder, so the
+/// second one waits for the first.
+static RUNNING_DOWNLOADS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Wakes the installs that wait in [`RUNNING_DOWNLOADS`].
+static DOWNLOAD_ENDED: Condvar = Condvar::new();
+
 /// Exit code Windows uses when a program cannot load a DLL it needs.
 const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
 
 /// Where an install is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    Downloading { done: u64, total: Option<u64> },
+    /// Another install of the same build runs; this one waits for it to end.
+    Waiting,
+    Downloading {
+        done: u64,
+        total: Option<u64>,
+    },
     Verifying,
-    Unpacking { done: usize, total: usize },
+    Unpacking {
+        done: usize,
+        total: usize,
+    },
     Checking,
 }
 
@@ -97,6 +124,16 @@ pub enum InstallError {
     },
     #[error("The install was cancelled.")]
     Cancelled,
+}
+
+impl InstallError {
+    /// Returns whether this is how a cancelled install stops, rather than a failure.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            InstallError::Cancelled | InstallError::Download(DownloadError::Cancelled)
+        )
+    }
 }
 
 /// Returns the folder of the build a project or instance pins.
@@ -255,11 +292,16 @@ pub fn install_replacing(
     cancel: &AtomicBool,
 ) -> Result<Build, InstallError> {
     check_release(release)?;
+    let archive = downloads.join(download_file_name(release));
+    let (_slot, waited) = take_download_slot(&archive, progress, cancel)?;
     if let Some(existing) = find_installed_except(bin, release, replaces) {
+        // The install this one waited for put the build in place: it is this install's too.
+        if waited {
+            return Ok(existing);
+        }
         return Err(already_installed(release, &existing.folder));
     }
     create_dir(downloads)?;
-    let archive = downloads.join(download_file_name(release));
     let mut on_bytes = |done: u64, total: Option<u64>| progress(Step::Downloading { done, total });
     let downloaded = downloader.download(&release.urls, &archive, &mut on_bytes, cancel);
     if let Err(error) = downloaded {
@@ -268,6 +310,69 @@ pub fn install_replacing(
     let result = install_from_file_replacing(&archive, release, bin, replaces, progress, cancel);
     let _ = std::fs::remove_file(&archive);
     result
+}
+
+/// Holds the download file of an install, so a second install of the same build waits.
+/// Dropping it lets the next one go.
+struct DownloadSlot {
+    archive: PathBuf,
+}
+
+impl Drop for DownloadSlot {
+    fn drop(&mut self) {
+        let mut running = lock_downloads();
+        running.retain(|archive| *archive != self.archive);
+        drop(running);
+        DOWNLOAD_ENDED.notify_all();
+    }
+}
+
+/// Locks the list of running downloads; a thread that panicked while holding it leaves the
+/// list usable.
+fn lock_downloads() -> MutexGuard<'static, Vec<PathBuf>> {
+    RUNNING_DOWNLOADS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Takes the download file of an install, waiting while another install of the same build
+/// runs.
+///
+/// * `archive` - the file the install downloads to.
+/// * `progress` - told [`Step::Waiting`] while it waits.
+/// * `cancel` - set to `true` to stop waiting.
+///
+/// Returns the slot and whether the install had to wait for another one.
+fn take_download_slot(
+    archive: &Path,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<(DownloadSlot, bool), InstallError> {
+    let mut waited = false;
+    let mut running = lock_downloads();
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(InstallError::Cancelled);
+        }
+        if !running.iter().any(|other| other == archive) {
+            running.push(archive.to_path_buf());
+            let slot = DownloadSlot {
+                archive: archive.to_path_buf(),
+            };
+            return Ok((slot, waited));
+        }
+        if !waited {
+            waited = true;
+            drop(running);
+            progress(Step::Waiting);
+            running = lock_downloads();
+            continue;
+        }
+        running = DOWNLOAD_ENDED
+            .wait_timeout(running, WAIT_POLL)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
 }
 
 /// Returns the name of the file an install downloads into `<data>\downloads`:
@@ -366,27 +471,26 @@ fn install_from_file_replacing(
     create_dir(&parent)?;
     let wanted = install_folder_name(release);
     let staging = parent.join(format!("{TEMPORARY_PREFIX}{wanted}"));
-    if staging.exists() {
-        remove_dir(&staging)?;
-    }
+    // A staging folder left by an earlier try whose run check still held its files.
+    remove_dir_retrying(&staging)?;
     create_dir(&staging)?;
     let manifest = match fill_staging(archive, release, &staging, checksum, progress, cancel) {
         Ok(manifest) => manifest,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&staging);
+            let _ = remove_dir_retrying(&staging);
             return Err(error);
         }
     };
 
     // A Cancel pressed during the run check still leaves nothing behind.
     if cancel.load(Ordering::SeqCst) {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_dir_retrying(&staging);
         return Err(InstallError::Cancelled);
     }
     let name = free_folder_name(&parent, &wanted);
     let target = parent.join(&name);
     if let Err(source) = std::fs::rename(&staging, &target) {
-        let _ = std::fs::remove_dir_all(&staging);
+        let _ = remove_dir_retrying(&staging);
         return Err(io_error("move the new install to", &target, source));
     }
     let known = KnownBuild {
@@ -911,6 +1015,34 @@ fn create_dir(path: &Path) -> Result<(), InstallError> {
     }
 }
 
+/// Deletes a folder, trying again for a few seconds while its files are still held (a run
+/// check that was just killed). A folder that is not there counts as deleted.
+///
+/// * `path` - the folder.
+///
+/// Returns the last error when the folder could not be deleted.
+fn remove_dir_retrying(path: &Path) -> Result<(), InstallError> {
+    remove_dir_trying(path, STAGING_DELETE_ATTEMPTS, STAGING_DELETE_PAUSE)
+}
+
+/// Does [`remove_dir_retrying`] with a given number of tries.
+///
+/// * `path` - the folder.
+/// * `attempts` - how many times to try.
+/// * `pause` - the pause between tries.
+fn remove_dir_trying(path: &Path, attempts: u32, pause: Duration) -> Result<(), InstallError> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match std::fs::remove_dir_all(path) {
+            Ok(()) => return Ok(()),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(_) if attempt < attempts => std::thread::sleep(pause),
+            Err(source) => return Err(io_error("delete", path, source)),
+        }
+    }
+}
+
 fn remove_dir(path: &Path) -> Result<(), InstallError> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
@@ -973,6 +1105,113 @@ mod tests {
         assert_eq!(beside, vec![staging.clone()]);
         assert!(!staging.join(CHECK_LOG).exists());
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A release of Adminer installed from a local file, for the tests.
+    fn adminer_release(archive: &Path) -> Release {
+        Release {
+            kind: ComponentKind::Adminer,
+            version: "5.4.1".to_owned(),
+            build: String::new(),
+            urls: vec!["https://example.org/adminer-5.4.1.php".to_owned()],
+            sha256: Some(crate::catalog::verify::sha256_file(archive).unwrap()),
+            sha256_source: None,
+            sha1: None,
+            archived: false,
+            arch: crate::builds::Arch::X64,
+            size: None,
+            archive: ArchiveKind::File,
+            root: None,
+            skip: Vec::new(),
+            file_name: Some("adminer.php".to_owned()),
+            lts: false,
+            end_of_life: false,
+            note: None,
+        }
+    }
+
+    /// A second install of a build (New project while Components installs it) waits for the
+    /// first one and takes the build it made, without a download of its own.
+    #[test]
+    fn an_install_of_the_same_build_waits_and_takes_the_first_ones_build() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-same-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bin = folder.join("bin");
+        let downloads = folder.join("downloads");
+        let source = folder.join("adminer.php");
+        std::fs::write(&source, b"<?php // every driver").unwrap();
+        let release = adminer_release(&source);
+        let never = AtomicBool::new(false);
+        let archive = downloads.join(download_file_name(&release));
+        let (first, waited) = take_download_slot(&archive, &mut |_| {}, &never).unwrap();
+        assert!(!waited);
+
+        let second_release = release.clone();
+        let second_bin = bin.clone();
+        let second = std::thread::spawn(move || {
+            let mut steps = Vec::new();
+            let result = install(
+                &Downloader::new(),
+                &second_release,
+                &second_bin,
+                &downloads,
+                &mut |step| steps.push(step),
+                &AtomicBool::new(false),
+            );
+            (result, steps)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        let made = install_from_file(&source, &release, &bin, &mut |_| {}, &never).unwrap();
+        drop(first);
+        let (result, steps) = second.join().unwrap();
+        assert_eq!(result.unwrap().folder, made.folder);
+        assert_eq!(steps, vec![Step::Waiting]);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A Cancel stops an install that waits for another download of the same build.
+    #[test]
+    fn a_cancel_stops_the_wait_for_the_same_download() {
+        let archive = std::env::temp_dir().join(format!(
+            "pendevo-wait-cancel-{}.download",
+            std::process::id()
+        ));
+        let never = AtomicBool::new(false);
+        let (_first, _) = take_download_slot(&archive, &mut |_| {}, &never).unwrap();
+        let cancel = AtomicBool::new(true);
+        let second = take_download_slot(&archive, &mut |_| {}, &cancel);
+        assert!(matches!(second, Err(InstallError::Cancelled)));
+    }
+
+    /// A staging folder whose files a killed run check still holds is deleted once they are
+    /// let go, instead of failing with "Cannot delete".
+    #[test]
+    fn a_held_staging_folder_is_deleted_once_it_is_let_go() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = std::env::temp_dir().join(format!(
+            "pendevo-held-staging-{}/.tmp-php-8.4.15",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("php.exe");
+        std::fs::write(&file, b"MZ").unwrap();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        assert!(remove_dir_trying(&folder, 1, Duration::ZERO).is_err());
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            drop(held);
+        });
+        remove_dir_trying(&folder, 25, Duration::from_millis(100)).unwrap();
+        holder.join().unwrap();
+        assert!(!folder.exists());
+        let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
     #[test]

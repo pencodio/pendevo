@@ -11,7 +11,7 @@ use pendevo_core::api::{
     TaskKind, TaskState,
 };
 use pendevo_core::catalog::ComponentKind;
-use pendevo_core::project::{PhpOverrides, Runtime};
+use pendevo_core::project::{PhpOverrides, ProjectId, Runtime};
 use pendevo_core::settings::{PhpSettings, WebServerKind};
 
 use crate::app::UiState;
@@ -208,7 +208,7 @@ pub fn show(
             format::short_version(&draft_php, 2)
         ),
     );
-    xdebug_box(ui, view, snapshot, &mut state.cancelling, core);
+    xdebug_box(ui, view, snapshot, core);
     settings_table(ui, state, defaults);
     if let Some(draft) = &state.project.draft {
         kept_in_step(ui, draft, defaults);
@@ -526,15 +526,8 @@ fn pecl_row(
 /// * `ui` - where to draw.
 /// * `view` - the project.
 /// * `snapshot` - for the running Xdebug download.
-/// * `cancelling` - the tasks already asked to cancel.
 /// * `core` - for switching Xdebug, opening the guide and Cancel.
-fn xdebug_box(
-    ui: &mut Ui,
-    view: &ProjectView,
-    snapshot: &Snapshot,
-    cancelling: &mut Cancelling,
-    core: &CoreHandle,
-) {
+fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
     let on = view.project.xdebug;
     let download = snapshot.tasks.iter().find(|task| {
@@ -561,7 +554,7 @@ fn xdebug_box(
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             if let Some(task) = download {
-                                downloading(ui, task, cancelling, core);
+                                downloading(ui, task, &view.project.name, core);
                                 return;
                             }
                             let switch = switch(ui, on);
@@ -604,9 +597,10 @@ fn xdebug_box(
 ///
 /// * `ui` - where to draw.
 /// * `task` - the running download.
-/// * `cancelling` - the tasks already asked to cancel.
+/// * `project` - the project; Cancel takes only it out of the download, which goes on for
+///   other projects that wait for it.
 /// * `core` - for Cancel.
-fn downloading(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &CoreHandle) {
+fn downloading(ui: &mut Ui, task: &Task, project: &ProjectId, core: &CoreHandle) {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::hover());
     let spinner_rect =
@@ -633,7 +627,11 @@ fn downloading(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &Cor
                 theme.body(12.0),
                 theme.muted,
             );
-            cancel::link(ui, cancelling, core, task.id, 12.0);
+            if pen::link(ui, "Cancel", 12.0).clicked() {
+                core.send(Command::CancelXdebug {
+                    project: project.clone(),
+                });
+            }
         });
     });
 }

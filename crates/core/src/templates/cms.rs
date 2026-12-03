@@ -159,6 +159,7 @@ pub fn latest_wordpress(
 /// * `paths` - PenDevo's folders.
 /// * `downloader` - the HTTPS client.
 /// * `release` - from [`latest_joomla`] or [`latest_wordpress`]; it must have a checksum.
+/// * `task` - the create's task id, so two creates never share the zip.
 /// * `folder` - the project folder; it exists and is empty.
 /// * `progress` - told about the download and unpack.
 /// * `cancel` - set to `true` to stop.
@@ -168,6 +169,7 @@ pub fn install_release(
     paths: &Paths,
     downloader: &Downloader,
     release: &CmsRelease,
+    task: u64,
     folder: &Path,
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
@@ -184,13 +186,23 @@ pub fn install_release(
         path: downloads.clone(),
         source,
     })?;
-    let file_name = release.url.rsplit('/').next().unwrap_or("cms.zip");
-    let archive = downloads.join(format!("template-{file_name}"));
+    let archive = archive_path(&downloads, &release.url, task);
     let result = download_check_unpack(
         downloader, release, checksum, &archive, folder, progress, cancel,
     );
     let _ = std::fs::remove_file(&archive);
     result
+}
+
+/// Returns where a create downloads a Joomla or WordPress zip: "template-<task>-<file name>"
+/// in `<data>\downloads`.
+///
+/// * `downloads` - `<data>\downloads`.
+/// * `url` - the release's address.
+/// * `task` - the create's task id.
+fn archive_path(downloads: &Path, url: &str, task: u64) -> std::path::PathBuf {
+    let file_name = url.rsplit('/').next().unwrap_or("cms.zip");
+    downloads.join(format!("template-{task}-{file_name}"))
 }
 
 /// The body of [`install_release`]; the caller deletes the zip on every outcome.
@@ -255,6 +267,17 @@ pub fn add_wordpress_site_address(folder: &Path) -> Result<(), TemplateError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two creates of the same release (two WordPress projects at once) never share a zip.
+    #[test]
+    fn each_create_downloads_its_own_zip() {
+        let downloads = Path::new("C:\\pendevo\\data\\downloads");
+        let url = "https://wordpress.org/wordpress-6.9.zip";
+        let first = archive_path(downloads, url, 7);
+        let second = archive_path(downloads, url, 8);
+        assert_ne!(first, second);
+        assert_eq!(first, downloads.join("template-7-wordpress-6.9.zip"));
+    }
 
     #[test]
     fn joomla_picks_the_full_package_zip_and_its_digest() {

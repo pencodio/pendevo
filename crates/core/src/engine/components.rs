@@ -20,6 +20,9 @@ use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
 use crate::catalog::{Catalog, ComponentKind, save_cache};
 
+/// How many ended creates the snapshot keeps after their task has left it.
+const ENDED_CREATES_KEPT: usize = 8;
+
 /// A task and what the engine needs to manage it.
 pub(super) struct TaskEntry {
     pub task: Task,
@@ -87,6 +90,11 @@ fn log_if_cancelled(task: &Task, state: &TaskState) {
 /// * `step` - what the installer does now.
 fn describe(step: Step) -> (String, u64, Option<u64>) {
     match step {
+        Step::Waiting => (
+            "Waiting for another download of this build".to_owned(),
+            0,
+            None,
+        ),
         Step::Downloading { done, total } => ("Downloading".to_owned(), done, total),
         Step::Verifying => ("Checking SHA-256".to_owned(), 0, None),
         Step::Unpacking { done, total } => {
@@ -218,6 +226,28 @@ impl Core {
     ///
     /// * `id` - the task.
     pub(super) fn cancel_task(&mut self, id: u64) {
+        let mut xdebug = None;
+        if let Some(entry) = self.task_mut(id) {
+            entry.cancel.store(true, Ordering::SeqCst);
+            if entry.task.state == TaskState::Running
+                && let TaskKind::Xdebug {
+                    projects, php_dir, ..
+                } = &entry.task.kind
+            {
+                xdebug = Some((projects.clone(), php_dir.clone()));
+            }
+        }
+        // The waiting projects get their switch off at once, not when the download ends, so
+        // a Start or Save before that does not download it again.
+        if let Some((projects, php_dir)) = xdebug {
+            self.switch_off_after_cancel(id, &projects, &php_dir);
+        }
+    }
+
+    /// Sets a task's cancel flag, and nothing else.
+    ///
+    /// * `id` - the task.
+    pub(super) fn raise_cancel_flag(&mut self, id: u64) {
         if let Some(entry) = self.task_mut(id) {
             entry.cancel.store(true, Ordering::SeqCst);
         }
@@ -258,10 +288,21 @@ impl Core {
     /// * `id` - the task.
     /// * `state` - how it ended.
     pub(super) fn finish_task_quietly(&mut self, id: u64, state: TaskState) {
+        let mut ended_create = None;
         if let Some(entry) = self.task_mut(id) {
             log_if_cancelled(&entry.task, &state);
             entry.task.state = state;
             entry.finished = Some(Instant::now());
+            if matches!(entry.task.kind, TaskKind::CreateProject { .. }) {
+                ended_create = Some(entry.task.clone());
+            }
+        }
+        if let Some(task) = ended_create {
+            self.ended_creates.retain(|known| known.id != task.id);
+            self.ended_creates.push(task);
+            if self.ended_creates.len() > ENDED_CREATES_KEPT {
+                self.ended_creates.remove(0);
+            }
         }
         self.dirty = true;
     }
@@ -453,6 +494,15 @@ impl Core {
             );
             return;
         }
+        if let Some(task) = self.task_on_php_build(&row) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{folder} cannot be removed while {task} runs. Wait for it to end or cancel it, then try again."
+                ),
+            );
+            return;
+        }
         if self.adminer_runs_on(&row) {
             self.stop_adminer();
         }
@@ -466,6 +516,34 @@ impl Core {
             }
             Err(error) => self.notify(NoticeLevel::Error, error.to_string()),
         }
+    }
+
+    /// Names the running Xdebug download or PECL install that writes into a PHP build, for the
+    /// refusal of its removal: removing the build under it would leave a lone `ext` folder.
+    ///
+    /// * `row` - the build.
+    ///
+    /// Returns "the Xdebug download" or "the redis install", or `None` when none runs.
+    fn task_on_php_build(&self, row: &InstalledComponent) -> Option<String> {
+        if row.kind != ComponentKind::Php {
+            return None;
+        }
+        self.tasks.iter().find_map(|entry| {
+            if entry.task.state != TaskState::Running {
+                return None;
+            }
+            match &entry.task.kind {
+                TaskKind::Xdebug { php_dir, .. } if *php_dir == row.folder => {
+                    Some("the Xdebug download".to_owned())
+                }
+                TaskKind::PeclExtension { php, extension }
+                    if row.id.as_deref() == Some(php.as_str()) =>
+                {
+                    Some(format!("the {extension} install"))
+                }
+                _ => None,
+            }
+        })
     }
 
     /// Deletes the Xdebug DLL from every PHP build of a series, unless a project of that
@@ -556,7 +634,8 @@ impl Core {
     /// * `checked_at` - when the refresh ran, Unix seconds.
     pub(super) fn on_catalog_refreshed(&mut self, id: u64, report: RefreshReport, checked_at: u64) {
         self.refreshing = false;
-        if report.cancelled {
+        // A Cancel that came after the worker's last check still keeps the saved list.
+        if report.cancelled || self.is_cancel_asked(id) {
             // Nothing found before the Cancel is kept; the saved version list stays as it was.
             self.finish_task_quietly(id, TaskState::Cancelled);
             return;
@@ -888,6 +967,46 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Cancel of Check for new versions that comes after the worker's last check keeps the
+    /// saved version list and ends the task as Cancelled.
+    #[test]
+    fn a_late_cancel_of_the_version_check_saves_nothing() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-refresh-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let before = core.catalog.all().len();
+        let mut found = core.catalog.all().to_vec();
+        let mut new = found[0].clone();
+        new.version = "99.0.0".to_owned();
+        found.push(new);
+        let (id, _) = core.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
+        core.refreshing = true;
+        core.cancel_task(id);
+        let report = RefreshReport {
+            releases: found,
+            failures: Vec::new(),
+            cancelled: false,
+        };
+        core.on_catalog_refreshed(id, report, 1);
+        let state = &core
+            .tasks
+            .iter()
+            .find(|entry| entry.task.id == id)
+            .unwrap()
+            .task
+            .state;
+        assert_eq!(*state, TaskState::Cancelled);
+        assert_eq!(core.catalog.all().len(), before);
+        assert!(!core.refreshing);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_cancelled_task_is_named_for_the_log() {

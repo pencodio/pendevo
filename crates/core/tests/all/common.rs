@@ -272,6 +272,7 @@ pub fn create(
     }
     let downloader = PageDownloader::new();
     let creator = Creator {
+        task: 0,
         paths: &setup.paths,
         settings: &setup.settings,
         downloader: &downloader,

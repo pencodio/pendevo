@@ -180,6 +180,12 @@ fn box_contents(
             }
         }
 
+        // Downloads started elsewhere (the CA bundle that Install component adds to PHP)
+        // grey the Install button out too, so they are shown here with their own Cancel.
+        for task in other_downloads(snapshot, rows) {
+            other_download_row(ui, task, &mut state.cancelling, core);
+        }
+
         divider(ui);
         ui.add_space(12.0);
         let busy = snapshot.tasks.iter().any(|task| {
@@ -349,6 +355,75 @@ fn task_status(
     }
 }
 
+/// Returns the running downloads that are not one of the box's rows. The Web proxy's Nginx
+/// is left out: Install the Web proxy shows it, over this box.
+///
+/// * `snapshot` - the tasks.
+/// * `rows` - the box's rows.
+fn other_downloads<'a>(snapshot: &'a Snapshot, rows: &[Basic]) -> Vec<&'a Task> {
+    snapshot
+        .tasks
+        .iter()
+        .filter(|task| {
+            let TaskKind::Install {
+                kind,
+                version,
+                arch,
+            } = &task.kind
+            else {
+                return false;
+            };
+            let is_row = rows.iter().any(|row| {
+                row.release.kind == *kind
+                    && row.release.version == *version
+                    && row.release.arch == *arch
+            });
+            task.state == TaskState::Running && !is_row && *kind != ComponentKind::Nginx
+        })
+        .collect()
+}
+
+/// One line for a download that is not a row of the box: its name, the progress bar and
+/// Cancel.
+///
+/// * `ui` - the box.
+/// * `task` - the running download.
+/// * `cancelling` - the tasks already asked to cancel.
+/// * `core` - for Cancel.
+fn other_download_row(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &CoreHandle) {
+    let theme = theme();
+    divider(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 40.0), Sense::hover());
+    let name = match &task.kind {
+        TaskKind::Install { kind, version, .. } => {
+            format!("{} {version}", kind.display_name())
+        }
+        _ => String::new(),
+    };
+    ui.painter().text(
+        Pos2::new(rect.left() + 30.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        format!("{name} · {}", task.step),
+        theme.body(12.0),
+        theme.ink2,
+    );
+    let area = Rect::from_min_max(Pos2::new(rect.right() - 120.0, rect.top()), rect.max);
+    let mut right = ui.new_child(
+        UiBuilder::new()
+            .max_rect(area)
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    right.spacing_mut().item_spacing.x = 8.0;
+    cancel::link(&mut right, cancelling, core, task.id, 12.0);
+    let (bar, _) = right.allocate_exact_size(Vec2::new(60.0, 6.0), Sense::hover());
+    let painter = right.painter();
+    painter.rect_filled(bar, CornerRadius::same(3), theme.chip);
+    let fraction = task.fraction().unwrap_or(0.0).clamp(0.0, 1.0);
+    let mut done = bar;
+    done.set_width(bar.width() * fraction);
+    painter.rect_filled(done, CornerRadius::same(3), theme.primary);
+}
+
 /// Returns the latest task that downloads a release: same component, version and processor.
 fn task_of<'a>(snapshot: &'a Snapshot, release: &Release) -> Option<&'a Task> {
     snapshot.tasks.iter().rev().find(|task| match &task.kind {
@@ -448,6 +523,44 @@ mod tests {
             Arch::X64,
         );
         assert_eq!(found.map(|task| task.id), Some(1));
+    }
+
+    /// The CA bundle download that Install component started greys out Install N components,
+    /// so the box lists it with its progress and Cancel; a row's own download is not listed
+    /// twice.
+    #[test]
+    fn a_download_started_elsewhere_is_listed_in_the_box() {
+        use pendevo_core::builds::Arch;
+        let php = release(ComponentKind::Php, "8.4.15", "NTS x64", false);
+        let task = |id: u64, kind: ComponentKind, version: &str| Task {
+            id,
+            kind: TaskKind::Install {
+                kind,
+                version: version.to_owned(),
+                arch: Arch::X64,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        };
+        let snapshot = Snapshot {
+            tasks: vec![
+                task(1, ComponentKind::Php, "8.4.15"),
+                task(2, ComponentKind::CaBundle, "2026-11-05"),
+                task(3, ComponentKind::Nginx, "1.30.8"),
+            ],
+            ..Snapshot::default()
+        };
+        let rows = vec![Basic {
+            release: php,
+            purpose: "For PHP projects, with Composer",
+        }];
+        let listed: Vec<u64> = other_downloads(&snapshot, &rows)
+            .iter()
+            .map(|task| task.id)
+            .collect();
+        assert_eq!(listed, [2]);
     }
 
     #[test]

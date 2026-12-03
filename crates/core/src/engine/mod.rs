@@ -470,6 +470,9 @@ struct Core {
     /// Instances added before their version was installed; started once the install ends.
     waiting_for_install: Vec<String>,
     tasks: Vec<TaskEntry>,
+    /// The last creates that ended, kept after their task leaves the snapshot; see
+    /// [`Snapshot::ended_creates`].
+    ended_creates: Vec<crate::api::Task>,
     next_id: u64,
     notices: Vec<Notice>,
     tails: HashMap<PathBuf, LogTail>,
@@ -662,6 +665,7 @@ impl Core {
             vc_runtimes: Vec::new(),
             waiting_for_install: Vec::new(),
             tasks: Vec::new(),
+            ended_creates: Vec::new(),
             next_id: 1,
             notices: Vec::new(),
             tails: HashMap::new(),
@@ -954,6 +958,7 @@ impl Core {
             Command::StopAllForExit => self.stop_all_for_exit(),
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
+            Command::CancelXdebug { project } => self.cancel_xdebug_for(&project),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
             Command::CopyNotice {
                 text,
@@ -1295,6 +1300,7 @@ impl Core {
             cloudflare: self.cloudflare_view(),
             components,
             tasks,
+            ended_creates: self.ended_creates.clone(),
             notices: self.notices.clone(),
             footer: self.notices.last().cloned(),
             auto_terminal: self.auto_terminal.clone(),
