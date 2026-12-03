@@ -16,6 +16,7 @@ mod real_config;
 mod real_dns_rule;
 mod real_https;
 mod real_instance_config;
+mod real_links;
 mod real_old_node;
 mod real_pecl;
 mod real_postgres;
