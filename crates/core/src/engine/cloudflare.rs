@@ -5,17 +5,20 @@
 //! serves every named share; it is started again with a new ingress config whenever a named
 //! share starts or stops.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use super::{Core, Event};
-use crate::api::{CloudflareTask, CloudflareView, NoticeLevel, OpenTarget, ShareRequest};
+use crate::api::{
+    CloudflareTask, CloudflareView, NoticeLevel, OpenTarget, ShareRequest, TaskKind, TaskState,
+};
 use crate::paths::Paths;
 use crate::process::state::StateKind;
 use crate::process::supervisor::Service;
-use crate::runtime::cloudflare::{self, Account};
+use crate::runtime::cloudflare::{self, Account, MadeTunnel, TunnelError};
 use crate::runtime::tunnel;
 
 /// The Cloudflare account and the named tunnel's runner.
@@ -24,8 +27,6 @@ pub(super) struct CloudflareState {
     pub account: Option<Account>,
     task: Option<CloudflareTask>,
     login_url: Option<String>,
-    /// Set to stop waiting for the login.
-    cancel: Arc<AtomicBool>,
     /// The runner of the named tunnel while any named share runs.
     runner: Option<Arc<Service>>,
     /// Goes up with every runner start, so an older start's result is ignored.
@@ -41,7 +42,6 @@ impl CloudflareState {
             account: None,
             task: None,
             login_url: None,
-            cancel: Arc::new(AtomicBool::new(false)),
             runner: None,
             generation: 0,
             restarting: false,
@@ -67,7 +67,8 @@ impl Core {
         view
     }
 
-    /// Starts Connect Cloudflare: the login, then PenDevo's tunnel.
+    /// Starts Connect Cloudflare: the login, then PenDevo's tunnel. It runs as a task, so
+    /// Cancel and the closing of PenDevo stop it like any other task.
     pub(super) fn connect_cloudflare(&mut self) {
         if self.cloudflare.task.is_some() || self.cloudflare.account.is_some() {
             return;
@@ -79,25 +80,38 @@ impl Core {
             );
             return;
         };
-        self.cloudflare.task = Some(CloudflareTask::Connecting);
-        self.cloudflare.login_url = None;
-        self.cloudflare.cancel = Arc::new(AtomicBool::new(false));
-        self.dirty = true;
-        let paths = self.paths.clone();
-        let clock = self.clock();
-        let cancel = Arc::clone(&self.cloudflare.cancel);
-        let events = self.events.clone();
-        std::thread::spawn(move || {
-            let result = connect(&paths, &program, clock, &cancel, &events);
-            let _ = events.send(Event::CloudflareConnected { result });
-        });
+        let steps = CloudflaredSteps {
+            paths: self.paths.clone(),
+            program,
+            clock: self.clock(),
+        };
+        self.start_connect(Box::new(steps));
     }
 
-    /// Stops waiting for the Cloudflare login.
-    pub(super) fn cancel_cloudflare_connect(&mut self) {
-        if self.cloudflare.task == Some(CloudflareTask::Connecting) {
-            self.cloudflare.cancel.store(true, Ordering::SeqCst);
-        }
+    /// Adds the Connect task and runs its stages on a worker thread.
+    ///
+    /// * `steps` - what each stage runs (cloudflared, or a stand-in in tests).
+    fn start_connect(&mut self, steps: Box<dyn ConnectSteps>) {
+        let (id, cancel) = self.add_task(TaskKind::ConnectCloudflare, LOGIN_STEP);
+        self.cloudflare.task = Some(CloudflareTask::Connecting);
+        self.cloudflare.login_url = None;
+        self.dirty = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let progress = |step: &str| {
+                let _ = events.send(Event::TaskProgress {
+                    id,
+                    step: step.to_owned(),
+                    done: 0,
+                    total: None,
+                });
+            };
+            let login_url = |url: String| {
+                let _ = events.send(Event::CloudflareLoginUrl { url });
+            };
+            let end = connect(steps.as_ref(), &cancel, &progress, &login_url);
+            let _ = events.send(Event::CloudflareConnected { id, end });
+        });
     }
 
     /// Opens the login page the login printed.
@@ -112,15 +126,17 @@ impl Core {
         self.open(OpenTarget::Url(url));
     }
 
-    /// Applies the end of Connect.
+    /// Applies the end of Connect. A cancelled Connect ends quietly, like other tasks.
     ///
-    /// * `result` - the saved account, or why there is none.
-    pub(super) fn on_cloudflare_connected(&mut self, result: Result<Account, String>) {
+    /// * `id` - the Connect task.
+    /// * `end` - the saved account, a cancel, or why there is no account.
+    pub(super) fn on_cloudflare_connected(&mut self, id: u64, end: ConnectEnd) {
         self.cloudflare.task = None;
         self.cloudflare.login_url = None;
         self.dirty = true;
-        match result {
-            Ok(account) => {
+        match end {
+            ConnectEnd::Connected(account) => {
+                self.finish_task_quietly(id, TaskState::Done);
                 let message = match &account.domain {
                     Some(domain) => format!(
                         "Cloudflare is connected: projects can be shared on {domain} through the tunnel {}.",
@@ -134,7 +150,19 @@ impl Core {
                 self.cloudflare.account = Some(account);
                 self.notify(NoticeLevel::Success, message);
             }
-            Err(reason) => {
+            ConnectEnd::Cancelled { left } => {
+                self.finish_task_quietly(id, TaskState::Cancelled);
+                if let Some(left) = left {
+                    self.notify(NoticeLevel::Warning, left);
+                }
+            }
+            ConnectEnd::Failed(reason) => {
+                self.finish_task_quietly(
+                    id,
+                    TaskState::Failed {
+                        message: reason.clone(),
+                    },
+                );
                 self.notify(
                     NoticeLevel::Error,
                     format!("Cloudflare is not connected. {reason}"),
@@ -431,95 +459,576 @@ fn stop_runner_in_background(runner: Option<Arc<Service>>) {
     }
 }
 
-/// Runs the login and creates PenDevo's tunnel, on a worker thread.
+/// The task step while Connect waits for the login.
+const LOGIN_STEP: &str = "Waiting for the login";
+
+/// How often a stage that cannot see Cancel itself is checked for it.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
+
+/// How Connect ended.
+#[derive(Debug)]
+pub(super) enum ConnectEnd {
+    /// The account is saved.
+    Connected(Account),
+    /// Cancel stopped it and what it made was removed; `left` says what could not be.
+    Cancelled {
+        left: Option<String>,
+    },
+    Failed(String),
+}
+
+/// Why a stage of Connect stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Stop {
+    Cancelled,
+    Failed(String),
+}
+
+/// What each stage of Connect runs. The engine uses cloudflared; tests use a stand-in.
+pub(super) trait ConnectSteps: Send {
+    /// Makes the folders and removes a certificate and credentials left by an earlier
+    /// connect (they would make the login or the create refuse to start).
+    fn prepare(&self) -> Result<(), String>;
+
+    /// Runs the login until the certificate is saved, and stops cloudflared before it
+    /// returns, also on Cancel.
+    ///
+    /// * `cancel` - set when the user cancels.
+    /// * `login_url` - called once with the page the user must open.
+    fn login(&self, cancel: &AtomicBool, login_url: &dyn Fn(String)) -> Result<(), Stop>;
+
+    /// Creates PenDevo's tunnel, or fetches the one an earlier connect made; Cancel stops
+    /// cloudflared.
+    ///
+    /// * `name` - the tunnel name.
+    /// * `cancel` - set when the user cancels.
+    fn tunnel(&self, name: &str, cancel: &AtomicBool) -> Result<MadeTunnel, TunnelError>;
+
+    /// Returns the lookup of the domain picked at login, to run on a thread of its own; it
+    /// answers `None` when Cloudflare does not say.
+    fn domain_lookup(&self) -> Box<dyn FnOnce() -> Option<String> + Send>;
+
+    /// Deletes a tunnel this Connect created.
+    ///
+    /// * `id` - the tunnel.
+    fn delete_tunnel(&self, id: &str) -> Result<(), String>;
+
+    /// Saves the account file.
+    ///
+    /// * `account` - what to save.
+    fn save(&self, account: &Account) -> Result<(), String>;
+
+    /// Deletes the certificate, the credentials, the config and the account file.
+    fn forget(&self);
+}
+
+/// The stages of Connect run with cloudflared.
+struct CloudflaredSteps {
+    paths: Paths,
+    program: PathBuf,
+    clock: Arc<dyn crate::power::Clock>,
+}
+
+impl ConnectSteps for CloudflaredSteps {
+    fn prepare(&self) -> Result<(), String> {
+        let cert = cloudflare::cert_file(&self.paths);
+        let _ = std::fs::remove_file(&cert);
+        let _ = std::fs::remove_file(cloudflare::credentials_file(&self.paths));
+        let mut folders: Vec<PathBuf> = vec![self.paths.share_logs(), self.paths.cloudflared()];
+        if let Some(folder) = cert.parent() {
+            folders.push(folder.to_path_buf());
+        }
+        for folder in folders {
+            if let Err(error) = std::fs::create_dir_all(&folder) {
+                return Err(format!("Cannot create {}: {error}", folder.display()));
+            }
+        }
+        Ok(())
+    }
+
+    fn login(&self, cancel: &AtomicBool, login_url: &dyn Fn(String)) -> Result<(), Stop> {
+        login(
+            &self.paths,
+            &self.program,
+            Arc::clone(&self.clock),
+            cancel,
+            login_url,
+        )
+    }
+
+    fn tunnel(&self, name: &str, cancel: &AtomicBool) -> Result<MadeTunnel, TunnelError> {
+        cloudflare::ensure_tunnel(&self.paths, &self.program, name, cancel)
+    }
+
+    fn domain_lookup(&self) -> Box<dyn FnOnce() -> Option<String> + Send> {
+        let cert = cloudflare::cert_file(&self.paths);
+        Box::new(move || {
+            let text = std::fs::read_to_string(&cert).ok()?;
+            let token = cloudflare::read_cert_token(&text)?;
+            cloudflare::zone_name(&token).ok()
+        })
+    }
+
+    fn delete_tunnel(&self, id: &str) -> Result<(), String> {
+        cloudflare::delete_tunnel(&self.paths, &self.program, id)
+    }
+
+    fn save(&self, account: &Account) -> Result<(), String> {
+        cloudflare::save_account(&self.paths, account)
+    }
+
+    fn forget(&self) {
+        cloudflare::forget_account(&self.paths);
+    }
+}
+
+/// Runs `cloudflared tunnel login` until the certificate is saved, Cancel is clicked, the
+/// login ends or [`cloudflare::LOGIN_TIMEOUT`] passes. cloudflared is stopped in every case.
 ///
 /// * `paths` - the app folders.
 /// * `program` - `cloudflared.exe`.
 /// * `clock` - for the login service.
 /// * `cancel` - set when the user cancels.
-/// * `events` - to send the login page.
-///
-/// Returns the saved account, or why there is none.
-fn connect(
+/// * `login_url` - called once with the login page.
+fn login(
     paths: &Paths,
-    program: &std::path::Path,
+    program: &Path,
     clock: Arc<dyn crate::power::Clock>,
     cancel: &AtomicBool,
-    events: &std::sync::mpsc::Sender<Event>,
-) -> Result<Account, String> {
+    login_url: &dyn Fn(String),
+) -> Result<(), Stop> {
     let cert = cloudflare::cert_file(paths);
-    // A certificate left by an earlier connect would make the login refuse to start.
-    let _ = std::fs::remove_file(&cert);
-    let mut folders: Vec<PathBuf> = vec![paths.share_logs()];
-    if let Some(folder) = cert.parent() {
-        folders.push(folder.to_path_buf());
-    }
-    for folder in folders {
-        if let Err(error) = std::fs::create_dir_all(&folder) {
-            return Err(format!("Cannot create {}: {error}", folder.display()));
-        }
-    }
     let spec = cloudflare::login_spec(paths, program);
     let log = spec.log_file.clone();
     let from = tunnel::log_length(&log);
-    let login = Service::new(spec, clock);
-    if let Err(error) = login.start() {
-        return Err(error.to_string());
+    let service = Service::new(spec, clock);
+    if let Err(error) = service.start() {
+        return Err(Stop::Failed(error.to_string()));
     }
     let started = Instant::now();
     let mut sent_url = false;
     let outcome = loop {
+        if cancel.load(Ordering::SeqCst) {
+            break Err(Stop::Cancelled);
+        }
         if cert.is_file() {
+            // cloudflared writes the file and then exits; give it a moment before it is
+            // stopped.
+            std::thread::sleep(Duration::from_millis(500));
             break Ok(());
         }
         let text = tunnel::read_from(&log, from);
         if !sent_url && let Some(url) = cloudflare::find_login_url(&text) {
             sent_url = true;
-            let _ = events.send(Event::CloudflareLoginUrl { url });
+            login_url(url);
         }
-        if cancel.load(Ordering::SeqCst) {
-            break Err("Cancelled.".to_owned());
-        }
-        let kind = login.status().state.kind();
+        let kind = service.status().state.kind();
         if (kind == StateKind::Stopped || kind == StateKind::Crashed) && !cert.is_file() {
-            break Err(format!(
+            break Err(Stop::Failed(format!(
                 "The login ended without a certificate. See {}.",
                 log.display()
-            ));
+            )));
         }
         if started.elapsed() >= cloudflare::LOGIN_TIMEOUT {
-            break Err(
+            break Err(Stop::Failed(
                 "The login took too long. Connect again and pick a domain in the browser."
                     .to_owned(),
-            );
+            ));
         }
         std::thread::sleep(Duration::from_millis(500));
     };
-    // cloudflared writes the file and then exits; give it a moment before it is stopped.
-    std::thread::sleep(Duration::from_millis(500));
-    let _ = login.stop();
-    outcome?;
+    let _ = service.stop();
+    outcome
+}
+
+/// Runs a piece of work that cannot see Cancel on a thread of its own and waits for it, or
+/// for Cancel, whichever comes first. On Cancel the work is left to end by itself and its
+/// answer is dropped.
+///
+/// * `work` - what to run.
+/// * `cancel` - set when the user cancels.
+///
+/// Returns the work's answer (`None` when its thread ended without one), or `Err` on Cancel.
+fn wait_unless_cancelled<T: Send + 'static>(
+    work: Box<dyn FnOnce() -> T + Send>,
+    cancel: &AtomicBool,
+) -> Result<Option<T>, Stop> {
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(Stop::Cancelled);
+        }
+        match receiver.recv_timeout(CANCEL_CHECK) {
+            Ok(answer) => return Ok(Some(answer)),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+/// Undoes a cancelled Connect: deletes the tunnel it created and the files it wrote, so
+/// nothing of it is left and the next Connect starts clean.
+///
+/// * `steps` - the stages.
+/// * `created` - the tunnel this Connect created, if any.
+/// * `progress` - shows the step in the task.
+fn undo_connect(
+    steps: &dyn ConnectSteps,
+    created: Option<&str>,
+    progress: &dyn Fn(&str),
+) -> ConnectEnd {
+    let mut left = None;
+    if let Some(id) = created {
+        progress("Deleting the tunnel");
+        if let Err(reason) = steps.delete_tunnel(id) {
+            left = Some(format!(
+                "Connect Cloudflare was cancelled, but the tunnel it created could not be deleted ({reason}); delete it in the Cloudflare dashboard under Networks › Tunnels."
+            ));
+        }
+    }
+    steps.forget();
+    tracing::info!("Connect Cloudflare: cancelled; removed what it made");
+    ConnectEnd::Cancelled { left }
+}
+
+/// Runs the login and creates PenDevo's tunnel, on a worker thread. Cancel is checked at
+/// every stage; a Connect cancelled after the login deletes the tunnel it created and the
+/// files it wrote.
+///
+/// * `steps` - what each stage runs.
+/// * `cancel` - set when the user cancels.
+/// * `progress` - shows the current step in the task.
+/// * `login_url` - called once with the login page.
+///
+/// Returns how Connect ended.
+fn connect(
+    steps: &dyn ConnectSteps,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(&str),
+    login_url: &dyn Fn(String),
+) -> ConnectEnd {
+    if let Err(reason) = steps.prepare() {
+        return ConnectEnd::Failed(reason);
+    }
+    match steps.login(cancel, login_url) {
+        Ok(()) => {}
+        Err(Stop::Cancelled) => return undo_connect(steps, None, progress),
+        Err(Stop::Failed(reason)) => {
+            steps.forget();
+            return ConnectEnd::Failed(reason);
+        }
+    }
+    if cancel.load(Ordering::SeqCst) {
+        return undo_connect(steps, None, progress);
+    }
+    progress("Creating the tunnel");
     let name = cloudflare::tunnel_name(&cloudflare::computer_name());
-    let tunnel_id = match cloudflare::ensure_tunnel(paths, program, &name) {
-        Ok(id) => id,
-        Err(reason) => {
-            let _ = std::fs::remove_file(&cert);
-            return Err(reason);
+    let made = match steps.tunnel(&name, cancel) {
+        Ok(made) => made,
+        Err(TunnelError::Cancelled { created }) => {
+            return undo_connect(steps, created.as_deref(), progress);
+        }
+        Err(TunnelError::Failed(reason)) => {
+            steps.forget();
+            return ConnectEnd::Failed(reason);
         }
     };
-    let mut domain = None;
-    if let Ok(text) = std::fs::read_to_string(&cert)
-        && let Some(token) = cloudflare::read_cert_token(&text)
-        && let Ok(name) = cloudflare::zone_name(&token)
-    {
-        domain = Some(name);
+    let created = if made.created {
+        Some(made.id.as_str())
+    } else {
+        None
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return undo_connect(steps, created, progress);
+    }
+    progress("Reading the domain");
+    let domain = match wait_unless_cancelled(steps.domain_lookup(), cancel) {
+        Ok(domain) => domain.flatten(),
+        Err(_) => return undo_connect(steps, created, progress),
+    };
+    if cancel.load(Ordering::SeqCst) {
+        return undo_connect(steps, created, progress);
     }
     let account = Account {
         tunnel_name: name,
-        tunnel_id,
+        tunnel_id: made.id.clone(),
         domain,
         hostnames: std::collections::BTreeMap::new(),
     };
-    cloudflare::save_account(paths, &account)?;
-    Ok(account)
+    if let Err(reason) = steps.save(&account) {
+        return ConnectEnd::Failed(reason);
+    }
+    ConnectEnd::Connected(account)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// A stand-in for cloudflared that records what Connect asked of it.
+    struct FakeSteps {
+        /// Each call, in order: "login", "tunnel", "domain", "delete <id>", "save", "forget".
+        calls: Arc<Mutex<Vec<String>>>,
+        /// The Cancel flag of the Connect, so a stage can click Cancel while it runs.
+        cancel: Arc<AtomicBool>,
+        /// Click Cancel while the login runs, and wait for it like the real login.
+        cancel_in_login: bool,
+        /// What the tunnel stage answers; it clicks Cancel first when `cancel_in_tunnel`.
+        tunnel: Result<MadeTunnel, TunnelError>,
+        cancel_in_tunnel: bool,
+        /// How long the domain lookup takes.
+        domain_takes: Duration,
+        /// What deleting a tunnel answers.
+        delete: Result<(), String>,
+    }
+
+    impl FakeSteps {
+        fn new(calls: &Arc<Mutex<Vec<String>>>, cancel: &Arc<AtomicBool>) -> FakeSteps {
+            FakeSteps {
+                calls: Arc::clone(calls),
+                cancel: Arc::clone(cancel),
+                cancel_in_login: false,
+                tunnel: Ok(MadeTunnel {
+                    id: "t1".to_owned(),
+                    created: true,
+                }),
+                cancel_in_tunnel: false,
+                domain_takes: Duration::ZERO,
+                delete: Ok(()),
+            }
+        }
+
+        fn record(&self, call: &str) {
+            self.calls.lock().unwrap().push(call.to_owned());
+        }
+    }
+
+    impl ConnectSteps for FakeSteps {
+        fn prepare(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn login(&self, cancel: &AtomicBool, _login_url: &dyn Fn(String)) -> Result<(), Stop> {
+            self.record("login");
+            if !self.cancel_in_login {
+                return Ok(());
+            }
+            self.cancel.store(true, Ordering::SeqCst);
+            while !cancel.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(Stop::Cancelled)
+        }
+
+        fn tunnel(&self, _name: &str, _cancel: &AtomicBool) -> Result<MadeTunnel, TunnelError> {
+            self.record("tunnel");
+            if self.cancel_in_tunnel {
+                self.cancel.store(true, Ordering::SeqCst);
+            }
+            self.tunnel.clone()
+        }
+
+        fn domain_lookup(&self) -> Box<dyn FnOnce() -> Option<String> + Send> {
+            self.record("domain");
+            let takes = self.domain_takes;
+            Box::new(move || {
+                std::thread::sleep(takes);
+                Some("example.com".to_owned())
+            })
+        }
+
+        fn delete_tunnel(&self, id: &str) -> Result<(), String> {
+            self.record(&format!("delete {id}"));
+            self.delete.clone()
+        }
+
+        fn save(&self, _account: &Account) -> Result<(), String> {
+            self.record("save");
+            Ok(())
+        }
+
+        fn forget(&self) {
+            self.record("forget");
+        }
+    }
+
+    /// Runs Connect with a stand-in and returns how it ended and the calls it made.
+    fn run(steps: FakeSteps) -> (ConnectEnd, Vec<String>) {
+        let calls = Arc::clone(&steps.calls);
+        let cancel = Arc::clone(&steps.cancel);
+        let end = connect(&steps, &cancel, &|_| {}, &|_| {});
+        let calls = calls.lock().unwrap().clone();
+        (end, calls)
+    }
+
+    #[test]
+    fn connect_without_cancel_saves_the_account() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (end, calls) = run(FakeSteps::new(&calls, &cancel));
+        match end {
+            ConnectEnd::Connected(account) => {
+                assert_eq!(account.tunnel_id, "t1");
+                assert_eq!(account.domain.as_deref(), Some("example.com"));
+            }
+            other => panic!("not connected: {other:?}"),
+        }
+        assert_eq!(calls, ["login", "tunnel", "domain", "save"]);
+    }
+
+    /// Cancel after the login, while the tunnel is created: the tunnel this Connect created
+    /// is deleted and the files go, so nothing half made is left or saved.
+    #[test]
+    fn cancel_after_the_tunnel_was_created_deletes_it_and_saves_nothing() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut steps = FakeSteps::new(&calls, &cancel);
+        steps.cancel_in_tunnel = true;
+        let (end, calls) = run(steps);
+        assert!(
+            matches!(end, ConnectEnd::Cancelled { left: None }),
+            "{end:?}"
+        );
+        assert_eq!(calls, ["login", "tunnel", "delete t1", "forget"]);
+    }
+
+    /// Cancel stopped cloudflared in the middle of the create, after it wrote the
+    /// credentials: that tunnel is deleted too.
+    #[test]
+    fn cancel_during_the_create_deletes_the_tunnel_it_wrote() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut steps = FakeSteps::new(&calls, &cancel);
+        steps.cancel_in_tunnel = true;
+        steps.tunnel = Err(TunnelError::Cancelled {
+            created: Some("t2".to_owned()),
+        });
+        let (end, calls) = run(steps);
+        assert!(
+            matches!(end, ConnectEnd::Cancelled { left: None }),
+            "{end:?}"
+        );
+        assert_eq!(calls, ["login", "tunnel", "delete t2", "forget"]);
+    }
+
+    /// A tunnel left by an earlier connect is reused, so a Cancel does not delete it.
+    #[test]
+    fn cancel_keeps_a_tunnel_this_connect_did_not_create() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut steps = FakeSteps::new(&calls, &cancel);
+        steps.cancel_in_tunnel = true;
+        steps.tunnel = Ok(MadeTunnel {
+            id: "old".to_owned(),
+            created: false,
+        });
+        let (end, calls) = run(steps);
+        assert!(
+            matches!(end, ConnectEnd::Cancelled { left: None }),
+            "{end:?}"
+        );
+        assert_eq!(calls, ["login", "tunnel", "forget"]);
+    }
+
+    /// Cancel while Cloudflare is asked for the domain ends Connect at once, not after the
+    /// 20 s request, and deletes the tunnel.
+    #[test]
+    fn cancel_while_reading_the_domain_ends_at_once() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut steps = FakeSteps::new(&calls, &cancel);
+        steps.domain_takes = Duration::from_secs(30);
+        let clicker = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            clicker.store(true, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        let (end, calls) = run(steps);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "Connect waited for the domain"
+        );
+        assert!(
+            matches!(end, ConnectEnd::Cancelled { left: None }),
+            "{end:?}"
+        );
+        assert_eq!(calls, ["login", "tunnel", "domain", "delete t1", "forget"]);
+    }
+
+    /// A tunnel that cannot be deleted after a Cancel is named in a warning, with where to
+    /// delete it.
+    #[test]
+    fn a_tunnel_that_cannot_be_deleted_after_cancel_is_reported() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut steps = FakeSteps::new(&calls, &cancel);
+        steps.cancel_in_tunnel = true;
+        steps.delete = Err("network down".to_owned());
+        let (end, _) = run(steps);
+        match end {
+            ConnectEnd::Cancelled { left: Some(left) } => {
+                assert!(left.contains("network down"), "{left}");
+                assert!(left.contains("Networks › Tunnels"), "{left}");
+            }
+            other => panic!("no warning: {other:?}"),
+        }
+    }
+
+    /// Connect is a task: Cancel reaches it, it ends as Cancelled without an error toast, and
+    /// the closing of PenDevo cancels it and waits for it like any other task.
+    #[test]
+    fn a_cancelled_connect_ends_quietly_and_the_closing_waits_for_it() {
+        let root = std::env::temp_dir().join(format!("pendevo-cf-connect-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut steps = FakeSteps::new(&calls, &Arc::new(AtomicBool::new(false)));
+        steps.cancel_in_login = true;
+        core.start_connect(Box::new(steps));
+        let id = core
+            .tasks
+            .iter()
+            .find(|entry| entry.task.kind == TaskKind::ConnectCloudflare)
+            .map(|entry| entry.task.id)
+            .expect("Connect is not a task");
+        assert_eq!(core.cloudflare.task, Some(CloudflareTask::Connecting));
+        let notices = core.notices.len();
+
+        core.stop_all_for_exit();
+        assert!(core.is_cancel_asked(id));
+        assert!(core.closing_waits_for_tasks);
+        let started = Instant::now();
+        let mut ended = false;
+        while started.elapsed() < Duration::from_secs(5) && !ended {
+            if let Ok(event) = core.events_in.recv_timeout(Duration::from_millis(100)) {
+                ended = matches!(event, Event::CloudflareConnected { .. });
+                core.on_event(event);
+            }
+        }
+        assert!(ended, "Connect never ended");
+        let task = core.tasks.iter().find(|entry| entry.task.id == id).unwrap();
+        assert_eq!(task.task.state, TaskState::Cancelled);
+        assert_eq!(core.cloudflare.task, None);
+        assert!(core.cloudflare.account.is_none());
+        let errors = core.notices[notices..]
+            .iter()
+            .filter(|notice| notice.level == NoticeLevel::Error)
+            .count();
+        assert_eq!(errors, 0, "a cancelled Connect showed an error");
+        assert_eq!(*calls.lock().unwrap(), ["login", "forget"]);
+        core.continue_closing();
+        assert!(!core.closing_waits_for_tasks);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

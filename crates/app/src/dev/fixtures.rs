@@ -1454,7 +1454,7 @@ fn no_proxy_yet(snapshot: &mut Snapshot, screen: &str) {
 /// * `version` - the version found.
 /// * `folder_name` - the folder under `bin\<component>`.
 /// * `megabytes` - the size on disk.
-fn installed_build(
+pub(crate) fn installed_build(
     kind: ComponentKind,
     version: &str,
     folder_name: &str,

@@ -218,6 +218,8 @@ enum Event {
     /// A tunnel printed its public address, or failed to.
     ShareAddress {
         project: ProjectId,
+        /// Which share of the project it was, so a stopped share's late answer is ignored.
+        attempt: u64,
         result: Result<String, String>,
     },
     /// The Cloudflare login printed the page the user must open.
@@ -226,7 +228,9 @@ enum Event {
     },
     /// Connect Cloudflare ended.
     CloudflareConnected {
-        result: Result<crate::runtime::cloudflare::Account, String>,
+        /// The Connect task.
+        id: u64,
+        end: cloudflare::ConnectEnd,
     },
     /// Disconnect ended; `hosts` are the DNS records left in Cloudflare.
     CloudflareDisconnected {
@@ -236,6 +240,8 @@ enum Event {
     /// The DNS record of a named share was added, or why not.
     NamedRouted {
         project: ProjectId,
+        /// Which share of the project it was, so a stopped share's late answer is ignored.
+        attempt: u64,
         result: Result<(), String>,
     },
     /// The named tunnel's runner started with a new config, or why not.
@@ -780,7 +786,6 @@ impl Core {
             Command::StartShare { project, request } => self.start_share(&project, request),
             Command::StopShare(project) => self.stop_share(&project),
             Command::ConnectCloudflare => self.connect_cloudflare(),
-            Command::CancelCloudflareConnect => self.cancel_cloudflare_connect(),
             Command::DisconnectCloudflare => self.disconnect_cloudflare(),
             Command::SetCloudflareDomain(domain) => self.set_cloudflare_domain(&domain),
             Command::StartProject(name) => self.start_project(&name),
@@ -996,13 +1001,21 @@ impl Core {
                 open_terminal,
             } => self.on_project_created(id, result, open_terminal),
             Event::MailpitDone { result } => self.on_mailpit_done(result),
-            Event::ShareAddress { project, result } => self.on_share_address(&project, result),
+            Event::ShareAddress {
+                project,
+                attempt,
+                result,
+            } => self.on_share_address(&project, attempt, result),
             Event::CloudflareLoginUrl { url } => self.on_cloudflare_login_url(url),
-            Event::CloudflareConnected { result } => self.on_cloudflare_connected(result),
+            Event::CloudflareConnected { id, end } => self.on_cloudflare_connected(id, end),
             Event::CloudflareDisconnected { result, hosts } => {
                 self.on_cloudflare_disconnected(result, &hosts)
             }
-            Event::NamedRouted { project, result } => self.on_named_routed(&project, result),
+            Event::NamedRouted {
+                project,
+                attempt,
+                result,
+            } => self.on_named_routed(&project, attempt, result),
             Event::NamedRunnerDone { generation, result } => {
                 self.on_named_runner_done(generation, result)
             }

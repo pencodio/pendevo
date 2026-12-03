@@ -90,6 +90,67 @@ fn cancel_in_install_the_web_proxy_cancels_the_download() {
     harness.get_by_label("Cancelling…");
 }
 
+/// Cancel of Connect Cloudflare (Settings › Sharing) cancels its task and turns into a
+/// greyed Cancelling… until the task ends, like the Cancel of every other task.
+#[test]
+fn cancel_of_connect_cloudflare_waits_for_the_core() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{CloudflareTask, Command, Task, TaskKind, TaskState};
+
+    let connect = |state: TaskState| Task {
+        id: 950,
+        kind: TaskKind::ConnectCloudflare,
+        step: "Waiting for the login".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state,
+    };
+    let base = fixtures::snapshot("sharing");
+    let with = |task: Task, connecting: bool| {
+        let mut snapshot = base.clone();
+        snapshot.cloudflare = pendevo_core::api::CloudflareView::default();
+        snapshot
+            .components
+            .installed
+            .push(fixtures::installed_build(
+                pendevo_core::catalog::ComponentKind::Cloudflared,
+                "2026.11.2",
+                "cloudflared-2026.11.2",
+                53,
+            ));
+        if connecting {
+            snapshot.cloudflare.task = Some(CloudflareTask::Connecting);
+        }
+        snapshot.tasks.push(task);
+        Arc::new(snapshot)
+    };
+    let shared = Arc::new(RwLock::new(with(connect(TaskState::Running), true)));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("sharing", &mut app.state);
+    let size = fixtures::screen_size("sharing");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(950)));
+    assert!(cancelled, "Cancel did not send CancelTask(950)");
+    harness.get_by_label("Cancelling…");
+    assert!(harness.query_by_label("Cancel").is_none());
+
+    // The task ends: Connect Cloudflare is offered again.
+    *shared.write().unwrap() = with(connect(TaskState::Cancelled), false);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Cancelling…").is_none());
+    harness.get_by_label("Connect Cloudflare");
+}
+
 /// Not a design screen: 0.1b after Cancel was clicked.
 #[test]
 fn screen_0_1b_install_proxy_cancelling() {

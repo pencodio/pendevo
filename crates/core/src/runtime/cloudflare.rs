@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -18,7 +19,7 @@ use crate::ports::Port;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceSpec};
 use crate::runtime::env::Environment;
-use crate::runtime::oneshot::{self, OneShot};
+use crate::runtime::oneshot::{self, OneShot, OneShotError};
 use crate::runtime::project::arguments;
 use crate::runtime::tunnel::{cloudflared_home, log_length, read_from};
 
@@ -307,9 +308,15 @@ fn parse_zone_name(text: &str) -> Option<String> {
 /// * `paths` - the app folders.
 /// * `program` - `cloudflared.exe`.
 /// * `list` - the arguments.
+/// * `cancel` - set to `true` to stop the command early.
 ///
 /// Returns the exit code and what the command printed.
-fn run_command(paths: &Paths, program: &Path, list: &[&str]) -> Result<(u32, String), String> {
+fn run_command(
+    paths: &Paths,
+    program: &Path,
+    list: &[&str],
+    cancel: Option<&AtomicBool>,
+) -> Result<(u32, String), OneShotError> {
     let log = account_log(paths);
     let from = log_length(&log);
     let command = OneShot {
@@ -320,10 +327,8 @@ fn run_command(paths: &Paths, program: &Path, list: &[&str]) -> Result<(u32, Str
         log_file: log.clone(),
         timeout: COMMAND_TIMEOUT,
     };
-    match oneshot::run(&command, None) {
-        Ok(code) => Ok((code, read_from(&log, from))),
-        Err(error) => Err(error.to_string()),
-    }
+    let code = oneshot::run(&command, cancel)?;
+    Ok((code, read_from(&log, from)))
 }
 
 /// Returns the last line of a command's output, for an error message.
@@ -339,16 +344,41 @@ fn last_line(output: &str) -> String {
     last.to_owned()
 }
 
-/// Creates PenDevo's tunnel, or fetches the credentials of the one it created before, and
-/// returns its id.
+/// PenDevo's tunnel after [`ensure_tunnel`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MadeTunnel {
+    /// The tunnel's id (a UUID).
+    pub id: String,
+    /// This call created it; `false` when it was left by an earlier connect.
+    pub created: bool,
+}
+
+/// Why [`ensure_tunnel`] has no tunnel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelError {
+    /// Cancel stopped cloudflared. `created` is the id of a tunnel the stopped command had
+    /// already created (its credentials file was written), so it can be deleted again.
+    Cancelled {
+        created: Option<String>,
+    },
+    Failed(String),
+}
+
+/// Creates PenDevo's tunnel, or fetches the credentials of the one it created before.
 ///
 /// * `paths` - the app folders.
 /// * `program` - `cloudflared.exe`.
 /// * `name` - the tunnel name.
-pub fn ensure_tunnel(paths: &Paths, program: &Path, name: &str) -> Result<String, String> {
+/// * `cancel` - set to `true` to stop cloudflared early.
+pub fn ensure_tunnel(
+    paths: &Paths,
+    program: &Path,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<MadeTunnel, TunnelError> {
     let credentials = credentials_file(paths);
     let credentials_text = credentials.display().to_string();
-    let (code, output) = run_command(
+    let created = run_command(
         paths,
         program,
         &[
@@ -358,32 +388,76 @@ pub fn ensure_tunnel(paths: &Paths, program: &Path, name: &str) -> Result<String
             &credentials_text,
             name,
         ],
-    )?;
+        Some(cancel),
+    );
+    let (code, output) = match created {
+        Ok(answer) => answer,
+        Err(OneShotError::Cancelled) => {
+            return Err(TunnelError::Cancelled {
+                created: written_tunnel(paths),
+            });
+        }
+        Err(error) => return Err(TunnelError::Failed(error.to_string())),
+    };
+    let mut made_now = true;
     if code != 0 {
         if !output.contains("already exists") {
-            return Err(format!(
+            return Err(TunnelError::Failed(format!(
                 "cloudflared could not create the tunnel {name}: {}",
                 last_line(&output)
-            ));
+            )));
         }
         // Created on an earlier connect: fetch its credentials again.
-        let (code, output) = run_command(
+        made_now = false;
+        let fetched = run_command(
             paths,
             program,
             &["tunnel", "token", "--cred-file", &credentials_text, name],
-        )?;
+            Some(cancel),
+        );
+        let (code, output) = match fetched {
+            Ok(answer) => answer,
+            Err(OneShotError::Cancelled) => {
+                // The tunnel was there before: only its fetched credentials go.
+                let _ = std::fs::remove_file(&credentials);
+                return Err(TunnelError::Cancelled { created: None });
+            }
+            Err(error) => return Err(TunnelError::Failed(error.to_string())),
+        };
         if code != 0 {
-            return Err(format!(
+            return Err(TunnelError::Failed(format!(
                 "cloudflared could not read the tunnel {name}: {}",
                 last_line(&output)
-            ));
+            )));
         }
     }
     let text = match std::fs::read_to_string(&credentials) {
         Ok(text) => text,
-        Err(error) => return Err(format!("Cannot read {}: {error}", credentials.display())),
+        Err(error) => {
+            return Err(TunnelError::Failed(format!(
+                "Cannot read {}: {error}",
+                credentials.display()
+            )));
+        }
     };
-    tunnel_id_of(&text).ok_or_else(|| format!("{} has no tunnel id", credentials.display()))
+    match tunnel_id_of(&text) {
+        Some(id) => Ok(MadeTunnel {
+            id,
+            created: made_now,
+        }),
+        None => Err(TunnelError::Failed(format!(
+            "{} has no tunnel id",
+            credentials.display()
+        ))),
+    }
+}
+
+/// Returns the id in the tunnel's credentials file, when cloudflared has written it.
+///
+/// * `paths` - the app folders.
+pub fn written_tunnel(paths: &Paths) -> Option<String> {
+    let text = std::fs::read_to_string(credentials_file(paths)).ok()?;
+    tunnel_id_of(&text)
 }
 
 /// Reads `TunnelID` from a credentials file.
@@ -402,17 +476,24 @@ fn tunnel_id_of(text: &str) -> Option<String> {
 /// * `program` - `cloudflared.exe`.
 /// * `tunnel_id` - the tunnel.
 /// * `hostname` - the public hostname.
+/// * `cancel` - set to `true` to stop cloudflared early (Stop sharing while it runs).
 pub fn route_dns(
     paths: &Paths,
     program: &Path,
     tunnel_id: &str,
     hostname: &str,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let (code, output) = run_command(
+    let routed = run_command(
         paths,
         program,
         &["tunnel", "route", "dns", tunnel_id, hostname],
-    )?;
+        Some(cancel),
+    );
+    let (code, output) = match routed {
+        Ok(answer) => answer,
+        Err(error) => return Err(error.to_string()),
+    };
     if code == 0 {
         return Ok(());
     }
@@ -527,8 +608,12 @@ pub fn wait_for_connection(
 /// * `program` - `cloudflared.exe`.
 /// * `tunnel_id` - the tunnel.
 pub fn delete_tunnel(paths: &Paths, program: &Path, tunnel_id: &str) -> Result<(), String> {
-    let _ = run_command(paths, program, &["tunnel", "cleanup", tunnel_id]);
-    let (code, output) = run_command(paths, program, &["tunnel", "delete", "-f", tunnel_id])?;
+    let _ = run_command(paths, program, &["tunnel", "cleanup", tunnel_id], None);
+    let deleted = run_command(paths, program, &["tunnel", "delete", "-f", tunnel_id], None);
+    let (code, output) = match deleted {
+        Ok(answer) => answer,
+        Err(error) => return Err(error.to_string()),
+    };
     if code == 0 {
         Ok(())
     } else {
@@ -622,6 +707,24 @@ mod tests {
         assert_eq!(load_account(&paths), Some(account));
         forget_account(&paths);
         assert_eq!(load_account(&paths), None);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A create stopped by Cancel names the tunnel only when cloudflared wrote its
+    /// credentials, so Connect knows whether a tunnel is left to delete.
+    #[test]
+    fn a_cancelled_create_names_the_tunnel_it_wrote() {
+        let root = std::env::temp_dir().join(format!("pendevo-cf-written-{}", std::process::id()));
+        let paths = Paths::at(&root);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(written_tunnel(&paths), None);
+        std::fs::create_dir_all(paths.cloudflared()).unwrap();
+        std::fs::write(
+            credentials_file(&paths),
+            r#"{"AccountTag":"a","TunnelSecret":"s","TunnelID":"6ff4-1"}"#,
+        )
+        .unwrap();
+        assert_eq!(written_tunnel(&paths).as_deref(), Some("6ff4-1"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

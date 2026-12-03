@@ -512,6 +512,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     let mut sharing_state = SharingGroup {
         domain: std::mem::take(&mut state.settings.cloudflare_domain),
         install: false,
+        cancelling: std::mem::take(&mut state.cancelling),
     };
     ScrollArea::vertical()
         .id_salt(("settings", tab.name()))
@@ -536,6 +537,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             ui.add_space(8.0);
         });
     state.settings.cloudflare_domain = sharing_state.domain;
+    state.cancelling = sharing_state.cancelling;
     if orphans_clicked {
         state.dialog = Some(Dialog::Orphans);
     }
@@ -1577,12 +1579,17 @@ fn dns_rule(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
     });
 }
 
+/// The task step of Connect Cloudflare while it waits for the login (the core's text).
+const CONNECT_LOGIN_STEP: &str = "Waiting for the login";
+
 /// What the Sharing group changes besides commands.
 struct SharingGroup {
     /// The domain typed when Cloudflare did not say which one was picked.
     domain: String,
     /// Install cloudflared was clicked.
     install: bool,
+    /// The tasks whose Cancel was clicked, for Cancel of Connect Cloudflare.
+    cancelling: Cancelling,
 }
 
 /// Draws Sharing: what sharing does, and Connect or Disconnect Cloudflare for the user's own
@@ -1624,21 +1631,32 @@ fn sharing(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, card: &mut Shari
     }
     match cloudflare.task {
         Some(CloudflareTask::Connecting) => {
+            let task = snapshot.tasks.iter().find(|task| {
+                task.state == TaskState::Running && task.kind == TaskKind::ConnectCloudflare
+            });
+            // After the login, the line names the step Connect is on.
+            let text = match task {
+                Some(task) if task.step != CONNECT_LOGIN_STEP => format!("{}…", task.step),
+                _ => "Waiting for you to log in and pick a domain in the browser…".to_owned(),
+            };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                pen::text(
-                    ui,
-                    "Waiting for you to log in and pick a domain in the browser…",
-                    theme.body(13.0),
-                    theme.ink2,
-                );
+                pen::text(ui, &text, theme.body(13.0), theme.ink2);
                 if let Some(url) = &cloudflare.login_url
                     && ui.add(PenButton::new("Open the login page")).clicked()
                 {
                     core.send(Command::Open(OpenTarget::Url(url.clone())));
                 }
-                if ui.add(PenButton::new("Cancel")).clicked() {
-                    core.send(Command::CancelCloudflareConnect);
+                let asked = task.is_some_and(|task| card.cancelling.is_asked(task.id));
+                let button = if asked {
+                    PenButton::new("Cancelling…").enabled(false)
+                } else {
+                    PenButton::new("Cancel").enabled(task.is_some())
+                };
+                if ui.add(button).clicked()
+                    && let Some(task) = task
+                {
+                    card.cancelling.ask(core, task.id);
                 }
             });
             return;

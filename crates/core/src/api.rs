@@ -1180,6 +1180,8 @@ pub enum TaskKind {
         php: String,
         extension: String,
     },
+    /// Settings › Sharing › Connect Cloudflare: the login, then PenDevo's tunnel.
+    ConnectCloudflare,
 }
 
 /// Whether a [`Task`] still runs.
@@ -1340,8 +1342,6 @@ pub enum Command {
     StopShare(ProjectId),
     /// Settings › Sharing › Connect Cloudflare: log in, then create PenDevo's tunnel.
     ConnectCloudflare,
-    /// Stops waiting for the Cloudflare login.
-    CancelCloudflareConnect,
     /// Settings › Sharing › Disconnect: stops the named shares and deletes PenDevo's tunnel.
     DisconnectCloudflare,
     /// The domain of the connected account, typed when Cloudflare did not say which it is.

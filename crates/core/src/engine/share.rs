@@ -8,6 +8,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Core, Event};
 use crate::api::{NoticeLevel, ShareRequest, ShareState, ShareView};
@@ -29,6 +30,21 @@ pub(super) struct ShareEntry {
     /// A named share's DNS record is in place.
     routed: bool,
     log: PathBuf,
+    /// Tells this share apart from an earlier share of the same project, whose late answer
+    /// must not touch it.
+    attempt: u64,
+    /// Set when the share stops, to stop a DNS route that still runs.
+    cancel: Arc<AtomicBool>,
+}
+
+impl ShareEntry {
+    /// Stops what the share runs: the quick tunnel's process, and a DNS route in progress.
+    fn stop_in_background(self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        if let Some(service) = self.service {
+            stop_in_background(service);
+        }
+    }
 }
 
 impl Core {
@@ -84,6 +100,7 @@ impl Core {
             spec,
             Arc::clone(&self.clock) as Arc<dyn crate::power::Clock>,
         );
+        let attempt = self.next_share_attempt();
         self.shares.push(ShareEntry {
             project: project.clone(),
             request,
@@ -91,6 +108,8 @@ impl Core {
             address: None,
             routed: false,
             log: log.clone(),
+            attempt,
+            cancel: Arc::new(AtomicBool::new(false)),
         });
         let events = self.events.clone();
         let id = project.clone();
@@ -106,6 +125,7 @@ impl Core {
             };
             let _ = events.send(Event::ShareAddress {
                 project: id,
+                attempt,
                 result,
             });
         });
@@ -137,6 +157,8 @@ impl Core {
             );
             return;
         }
+        let attempt = self.next_share_attempt();
+        let cancel = Arc::new(AtomicBool::new(false));
         self.shares.push(ShareEntry {
             project: project.clone(),
             request: ShareRequest::Named {
@@ -146,6 +168,8 @@ impl Core {
             address: None,
             routed: false,
             log: crate::runtime::cloudflare::runner_log(&self.paths),
+            attempt,
+            cancel: Arc::clone(&cancel),
         });
         self.remember_hostname(project.as_str(), &host);
         self.dirty = true;
@@ -153,10 +177,16 @@ impl Core {
         let events = self.events.clone();
         let id = project.clone();
         std::thread::spawn(move || {
-            let result =
-                crate::runtime::cloudflare::route_dns(&paths, &program, &account.tunnel_id, &host);
+            let result = crate::runtime::cloudflare::route_dns(
+                &paths,
+                &program,
+                &account.tunnel_id,
+                &host,
+                &cancel,
+            );
             let _ = events.send(Event::NamedRouted {
                 project: id,
+                attempt,
                 result,
             });
         });
@@ -166,9 +196,15 @@ impl Core {
     /// is dropped.
     ///
     /// * `project` - the project.
+    /// * `attempt` - which share of the project it was.
     /// * `result` - why the record could not be added, if so.
-    pub(super) fn on_named_routed(&mut self, project: &ProjectId, result: Result<(), String>) {
-        let Some(index) = self.share_index(project) else {
+    pub(super) fn on_named_routed(
+        &mut self,
+        project: &ProjectId,
+        attempt: u64,
+        result: Result<(), String>,
+    ) {
+        let Some(index) = self.share_attempt_index(project, attempt) else {
             return;
         };
         match result {
@@ -221,6 +257,7 @@ impl Core {
         while index < self.shares.len() {
             if self.shares[index].service.is_none() {
                 let entry = self.shares.remove(index);
+                entry.cancel.store(true, Ordering::SeqCst);
                 was_live = was_live || entry.address.is_some();
                 dropped = true;
             } else {
@@ -273,19 +310,22 @@ impl Core {
     /// * `project` - the project.
     pub(super) fn remove_share_entry(&mut self, project: &ProjectId) {
         if let Some(index) = self.share_index(project) {
-            let entry = self.shares.remove(index);
-            if let Some(service) = entry.service {
-                stop_in_background(service);
-            }
+            self.shares.remove(index).stop_in_background();
         }
     }
 
     /// Applies the end of a tunnel start: the route goes live, or the share is dropped.
     ///
     /// * `project` - the project.
+    /// * `attempt` - which share of the project it was.
     /// * `result` - the public address, or why there is none.
-    pub(super) fn on_share_address(&mut self, project: &ProjectId, result: Result<String, String>) {
-        let Some(index) = self.share_index(project) else {
+    pub(super) fn on_share_address(
+        &mut self,
+        project: &ProjectId,
+        attempt: u64,
+        result: Result<String, String>,
+    ) {
+        let Some(index) = self.share_attempt_index(project, attempt) else {
             return;
         };
         match result {
@@ -298,10 +338,7 @@ impl Core {
                 );
             }
             Err(reason) => {
-                let entry = self.shares.remove(index);
-                if let Some(service) = entry.service {
-                    stop_in_background(service);
-                }
+                self.shares.remove(index).stop_in_background();
                 self.notify(
                     NoticeLevel::Error,
                     format!("Sharing {project} did not start. {reason}"),
@@ -319,14 +356,11 @@ impl Core {
         };
         let entry = self.shares.remove(index);
         let was_live = entry.address.is_some();
-        match entry.service {
-            Some(service) => stop_in_background(service),
-            // A named share: the runner starts again without its hostname.
-            None => {
-                if entry.routed {
-                    self.restart_named_runner();
-                }
-            }
+        // A named share: the runner starts again without its hostname.
+        let restart_runner = entry.service.is_none() && entry.routed;
+        entry.stop_in_background();
+        if restart_runner {
+            self.restart_named_runner();
         }
         if was_live {
             self.reload_proxy(true);
@@ -375,6 +409,7 @@ impl Core {
     /// Stops every tunnel on this thread, for PenDevo's exit.
     pub(super) fn stop_all_shares_now(&mut self) {
         for entry in self.shares.drain(..) {
+            entry.cancel.store(true, Ordering::SeqCst);
             if let Some(service) = entry.service {
                 let _ = service.stop();
             }
@@ -414,6 +449,26 @@ impl Core {
             url: entry.address.clone(),
             log: entry.log.clone(),
         })
+    }
+
+    /// Returns where a share is in the share list, when it is still the given attempt.
+    ///
+    /// * `project` - the project.
+    /// * `attempt` - which share of the project.
+    fn share_attempt_index(&self, project: &ProjectId, attempt: u64) -> Option<usize> {
+        let index = self.share_index(project)?;
+        if self.shares[index].attempt == attempt {
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    /// Returns a new share attempt number.
+    fn next_share_attempt(&mut self) -> u64 {
+        let attempt = self.next_id;
+        self.next_id += 1;
+        attempt
     }
 
     /// Returns where a project is in the share list.
@@ -462,4 +517,65 @@ fn stop_in_background(service: Arc<Service>) {
     std::thread::spawn(move || {
         let _ = service.stop();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Adds a share that is still starting, as `start_named_share` does.
+    fn starting_share(core: &mut Core, project: &ProjectId, attempt: u64) -> Arc<AtomicBool> {
+        let cancel = Arc::new(AtomicBool::new(false));
+        core.shares.push(ShareEntry {
+            project: project.clone(),
+            request: ShareRequest::Named {
+                hostname: "shop.example.com".to_owned(),
+            },
+            service: None,
+            address: None,
+            routed: false,
+            log: PathBuf::from("named-tunnel.log"),
+            attempt,
+            cancel: Arc::clone(&cancel),
+        });
+        cancel
+    }
+
+    /// Stop sharing while the DNS route runs stops cloudflared, and the late answer of that
+    /// share does not touch a new share of the same project.
+    #[test]
+    fn stop_sharing_stops_the_route_and_a_late_answer_is_ignored() {
+        let root = std::env::temp_dir().join(format!("pendevo-share-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let project = ProjectId::new("shop").unwrap();
+
+        let first = starting_share(&mut core, &project, 1);
+        core.stop_share(&project);
+        assert!(
+            first.load(Ordering::SeqCst),
+            "Stop sharing left the route running"
+        );
+        assert!(core.shares.is_empty());
+
+        let second = starting_share(&mut core, &project, 2);
+        let notices = core.notices.len();
+        core.on_named_routed(&project, 1, Err("Cancelled.".to_owned()));
+        core.on_share_address(&project, 1, Ok("https://old.trycloudflare.com".to_owned()));
+        assert_eq!(core.shares.len(), 1, "the old answer dropped the new share");
+        assert_eq!(core.shares[0].address, None);
+        assert_eq!(core.notices.len(), notices);
+        assert!(!second.load(Ordering::SeqCst));
+
+        // The closing stops a route that still runs.
+        core.stop_all_shares_now();
+        assert!(second.load(Ordering::SeqCst));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

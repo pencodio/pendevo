@@ -54,6 +54,7 @@ fn task_title(kind: &TaskKind) -> String {
         TaskKind::PeclExtension { php, extension } => {
             format!("PECL extension {extension} for PHP {php}")
         }
+        TaskKind::ConnectCloudflare => "Connect Cloudflare".to_owned(),
     }
 }
 

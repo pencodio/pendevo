@@ -561,7 +561,14 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
         .folder
         .join("cloudflared.exe");
     for host in &hosts {
-        cloudflare::route_dns(&paths, &program, &account.tunnel_id, host).unwrap();
+        cloudflare::route_dns(
+            &paths,
+            &program,
+            &account.tunnel_id,
+            host,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
     }
     std::fs::write(
         cloudflare::config_file(&paths),
