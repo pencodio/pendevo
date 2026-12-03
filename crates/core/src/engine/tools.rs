@@ -1,6 +1,7 @@
 //! Adminer and HeidiSQL in the engine (spec: "Database tools").
 
 use std::ffi::OsStr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,6 +34,9 @@ pub(super) struct AdminerEntry {
     busy: bool,
     /// The instance to open once Adminer is installed or has started.
     pending: Option<String>,
+    /// The install task that replaces the MySQL-only Adminer, and the old build's folder,
+    /// deleted only once the new build is installed.
+    replacing: Option<(u64, PathBuf)>,
 }
 
 impl AdminerEntry {
@@ -50,6 +54,7 @@ impl AdminerEntry {
             built_for: None,
             busy: false,
             pending: None,
+            replacing: None,
         }
     }
 
@@ -237,22 +242,22 @@ impl Core {
             );
             return;
         };
-        self.stop_adminer();
         let folder = crate::catalog::install::component_dir(
             &self.paths.bin(),
             ComponentKind::Adminer,
             old_version,
         );
-        if let Err(error) = std::fs::remove_dir_all(&folder) {
-            self.notify(
-                NoticeLevel::Error,
-                format!(
-                    "Adminer {old_version} has no PostgreSQL driver and cannot be replaced: {error}. Remove it in Components and open Adminer again."
-                ),
-            );
+        // The old build stays until the new one is installed, so a Cancel or a failed
+        // download keeps a working Adminer for MySQL.
+        let task = self.install_build(
+            ComponentKind::Adminer,
+            &new_version,
+            crate::builds::Arch::X64,
+            Some(folder.clone()),
+        );
+        let Some(task) = task else {
             return;
-        }
-        self.rescan_installed();
+        };
         self.notify(
             NoticeLevel::Info,
             format!(
@@ -260,11 +265,40 @@ impl Core {
             ),
         );
         self.adminer.pending = Some(instance.to_owned());
-        self.install(
-            ComponentKind::Adminer,
-            &new_version,
-            crate::builds::Arch::X64,
-        );
+        self.adminer.replacing = Some((task, folder));
+    }
+
+    /// Deletes the MySQL-only Adminer once its replacement is installed; a cancelled or
+    /// failed replacement keeps it.
+    ///
+    /// * `task` - the Adminer install task that ended.
+    /// * `installed` - whether it installed the new build.
+    ///
+    /// Returns false when the old build could not be deleted.
+    fn finish_adminer_replacement(&mut self, task: u64, installed: bool) -> bool {
+        let Some((replacing, old_folder)) = self.adminer.replacing.take() else {
+            return true;
+        };
+        if replacing != task {
+            self.adminer.replacing = Some((replacing, old_folder));
+            return true;
+        }
+        if !installed {
+            return true;
+        }
+        self.stop_adminer();
+        let removed = crate::catalog::install::remove_folder(&old_folder);
+        self.rescan_installed();
+        if let Err(error) = removed {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{error} The old Adminer has no PostgreSQL driver: remove it in Components and open Adminer again."
+                ),
+            );
+            return false;
+        }
+        true
     }
 
     /// Applies the end of an Adminer start: adds the proxy route and opens the waiting
@@ -287,14 +321,17 @@ impl Core {
         }
     }
 
-    /// Opens Adminer once an Adminer install finished, when a click was waiting for it.
+    /// Opens Adminer once an Adminer install finished, when a click was waiting for it. An
+    /// install that replaced the MySQL-only Adminer deletes the old build first.
     ///
+    /// * `task` - the install task.
     /// * `installed` - whether the install succeeded.
-    pub(super) fn on_adminer_installed(&mut self, installed: bool) {
+    pub(super) fn on_adminer_installed(&mut self, task: u64, installed: bool) {
+        let replaced = self.finish_adminer_replacement(task, installed);
         let Some(instance) = self.adminer.pending.take() else {
             return;
         };
-        if installed {
+        if installed && replaced {
             self.open_adminer(&instance);
         }
     }
@@ -374,5 +411,60 @@ impl Core {
             self.heidisql = found;
             self.dirty = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::TaskState;
+    use crate::builds::resolve::fake_build;
+    use crate::paths::Paths;
+
+    /// Loads an engine on an empty test folder whose downloads all fail at once (a proxy
+    /// that cannot be read), so no test reaches the network.
+    fn test_core(name: &str) -> (PathBuf, Core) {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-tools-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let repaint: super::super::Repaint = Arc::new(|| {});
+        let mut core = Core::load(paths, slot, repaint).0;
+        core.downloader = crate::catalog::download::Downloader::with_proxy("http://bad proxy:80");
+        (root, core)
+    }
+
+    #[test]
+    fn the_mysql_only_adminer_stays_until_its_replacement_is_installed() {
+        let (root, mut core) = test_core("adminer-replace");
+        let bin = core.paths.bin();
+        let old = fake_build(&bin, ComponentKind::Adminer, "adminer-4.8.1", "4.8.1");
+        core.rescan_installed();
+
+        // A cancelled replacement keeps the old Adminer.
+        core.replace_mysql_only_adminer("pg-18", "4.8.1");
+        let (task, folder) = core.adminer.replacing.clone().unwrap();
+        assert_eq!(folder, old.folder);
+        assert!(
+            old.folder.is_dir(),
+            "the old Adminer went before the download"
+        );
+        core.on_task_finished(task, TaskState::Cancelled);
+        assert!(old.folder.is_dir());
+        assert!(core.adminer.replacing.is_none());
+
+        // A finished replacement deletes it.
+        core.replace_mysql_only_adminer("pg-18", "4.8.1");
+        let (task, _) = core.adminer.replacing.clone().unwrap();
+        let new = fake_build(&bin, ComponentKind::Adminer, "adminer-5.4.1", "5.4.1");
+        core.on_task_finished(task, TaskState::Done);
+        assert!(!old.folder.exists());
+        assert!(new.folder.is_dir());
+        assert!(core.adminer.replacing.is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

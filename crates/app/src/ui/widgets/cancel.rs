@@ -111,6 +111,7 @@ mod tests {
             kind: TaskKind::Install {
                 kind: ComponentKind::Nginx,
                 version: "1.30.8".to_owned(),
+                arch: pendevo_core::builds::Arch::X64,
             },
             step: "Downloading".to_owned(),
             done_bytes: 0,

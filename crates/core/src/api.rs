@@ -1139,9 +1139,12 @@ impl Task {
 /// What a [`Task`] does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskKind {
+    /// A component download; the x64 and x86 builds of one version are separate tasks.
     Install {
         kind: ComponentKind,
         version: String,
+        /// The processor of the build.
+        arch: crate::builds::Arch,
     },
     CreateProject {
         name: String,
@@ -1159,6 +1162,8 @@ pub enum TaskKind {
         collation_changes: Vec<String>,
     },
     RefreshCatalog,
+    /// Check for updates: asks GitHub for the newest PenDevo release.
+    CheckForUpdates,
     /// The Xdebug DLL for a PHP version.
     Xdebug {
         php: String,

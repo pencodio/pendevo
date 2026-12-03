@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use eframe::egui::{
     self, Align, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui, UiBuilder, Vec2,
 };
-use pendevo_core::api::{CloudflareTask, Command, CoreHandle, OpenTarget, Snapshot};
+use pendevo_core::api::{
+    CloudflareTask, Command, CoreHandle, OpenTarget, Snapshot, TaskKind, TaskState,
+};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
@@ -22,6 +24,7 @@ use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// Forms keep at most this width (spec: UI rules 14).
 const MAX_WIDTH: f32 = 1000.0;
@@ -518,7 +521,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             ui.set_width(rect.width());
             match tab {
                 SettingsTab::General => {
-                    general_tab(ui, &mut form, snapshot, core, &mut orphans_clicked)
+                    let links = Links {
+                        orphans: &mut orphans_clicked,
+                        cancelling: &mut state.cancelling,
+                    };
+                    general_tab(ui, &mut form, snapshot, core, links)
                 }
                 SettingsTab::NewProjects => new_projects_tab(ui, &mut form, snapshot),
                 SettingsTab::WebAndDomains => {
@@ -943,14 +950,8 @@ fn build_row(
 /// * `form` - the draft.
 /// * `snapshot` - the folders and what Auto found.
 /// * `core` - for the links.
-/// * `orphans` - set when Clean up orphans was clicked; the caller opens the dialog.
-fn general_tab(
-    ui: &mut Ui,
-    form: &mut Form,
-    snapshot: &Snapshot,
-    core: &CoreHandle,
-    orphans: &mut bool,
-) {
+/// * `links` - what the links under Editor and logs change.
+fn general_tab(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle, links: Links) {
     let theme = theme();
     group(ui, "General", |ui| {
         rows(ui, |ui| {
@@ -1052,17 +1053,26 @@ fn general_tab(
             });
         });
         ui.add_space(10.0);
-        links(ui, snapshot, core, orphans);
+        links_row(ui, snapshot, core, links);
     });
 }
 
-/// Draws the links under Editor and logs.
+/// What the links under Editor and logs change in the UI state.
+struct Links<'a> {
+    /// Set when Clean up orphans was clicked; the caller opens the dialog.
+    orphans: &'a mut bool,
+    /// The tasks whose Cancel was clicked, for the running Check for updates.
+    cancelling: &'a mut Cancelling,
+}
+
+/// Draws the links under Editor and logs. While Check for updates runs, its link is a greyed
+/// "Checking for updates…" with a Cancel, like Check for new versions in Components.
 ///
 /// * `ui` - the group.
-/// * `snapshot` - the data folder.
+/// * `snapshot` - the data folder and the running tasks.
 /// * `core` - for the links.
-/// * `orphans` - set when Clean up orphans was clicked.
-fn links(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, orphans: &mut bool) {
+/// * `links` - what the links change.
+fn links_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, links: Links) {
     let theme = theme();
     let paths = snapshot.folders.paths();
     let logs = paths.logs();
@@ -1084,13 +1094,30 @@ fn links(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, orphans: &mut bool
             core.send(Command::CopyDiagnostics { scaling_percent });
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
-        if pen::link(ui, "Check for updates", 12.0).clicked() {
-            core.send(Command::CheckForUpdates);
+        let checking = snapshot.tasks.iter().find(|task| {
+            task.state == TaskState::Running && task.kind == TaskKind::CheckForUpdates
+        });
+        match checking {
+            Some(task) => {
+                pen::text(
+                    ui,
+                    "Checking for updates…",
+                    theme.body(12.0),
+                    theme.disabled,
+                );
+                pen::text(ui, " ", theme.body(12.0), theme.muted);
+                cancel::link(ui, links.cancelling, core, task.id, 12.0);
+            }
+            None => {
+                if pen::link(ui, "Check for updates", 12.0).clicked() {
+                    core.send(Command::CheckForUpdates);
+                }
+            }
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Clean up orphans", 12.0).clicked() {
             core.send(Command::FindOrphans);
-            *orphans = true;
+            *links.orphans = true;
         }
     });
 }

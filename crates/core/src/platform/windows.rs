@@ -1041,6 +1041,21 @@ pub fn unprotect_secret(protected: &[u8]) -> io::Result<Vec<u8>> {
 ///
 /// * `path` - the file.
 pub fn sha1_file(path: &Path) -> io::Result<String> {
+    let never = std::sync::atomic::AtomicBool::new(false);
+    let hash = sha1_file_unless_cancelled(path, &never)?;
+    Ok(hash.unwrap_or_default())
+}
+
+/// Computes the SHA-1 of a file like [`sha1_file`] and stops early when asked to.
+///
+/// * `path` - the file.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns the hash as lowercase hex, or `None` when it was cancelled.
+pub fn sha1_file_unless_cancelled(
+    path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<Option<String>> {
     let mut hash: BCRYPT_HASH_HANDLE = null_mut();
     // SAFETY: the SHA-1 pseudo-handle needs no open provider; `hash` receives a new handle
     // that is destroyed below on every path; no secret and no caller-owned hash object.
@@ -1060,7 +1075,7 @@ pub fn sha1_file(path: &Path) -> io::Result<String> {
             "BCryptCreateHash failed: {status:#x}"
         )));
     }
-    let result = hash_file_into(hash, path);
+    let result = hash_file_into(hash, path, cancel);
     // SAFETY: `hash` was created above and is destroyed exactly once.
     unsafe {
         BCryptDestroyHash(hash);
@@ -1068,12 +1083,20 @@ pub fn sha1_file(path: &Path) -> io::Result<String> {
     result
 }
 
-/// Feeds a file into a CNG hash and returns the digest as hex.
-fn hash_file_into(hash: BCRYPT_HASH_HANDLE, path: &Path) -> io::Result<String> {
+/// Feeds a file into a CNG hash and returns the digest as hex, or `None` when `cancel` was
+/// set before the end.
+fn hash_file_into(
+    hash: BCRYPT_HASH_HANDLE,
+    path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> io::Result<Option<String>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
+        if cancel.load(std::sync::atomic::Ordering::SeqCst) {
+            return Ok(None);
+        }
         let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -1099,7 +1122,7 @@ fn hash_file_into(hash: BCRYPT_HASH_HANDLE, path: &Path) -> io::Result<String> {
     for byte in digest {
         hex.push_str(&format!("{byte:02x}"));
     }
-    Ok(hex)
+    Ok(Some(hex))
 }
 
 /// Describes a byte slice for DPAPI. DPAPI never writes through the input pointer.

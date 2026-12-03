@@ -191,7 +191,7 @@ fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
         list.push(Row {
             release,
             installed: usable.iter().any(|build| build.version == release.version),
-            task: components::install_task(snapshot, release.kind, &release.version),
+            task: components::install_task(snapshot, release.kind, &release.version, release.arch),
         });
     }
     list.sort_by(|first, second| {

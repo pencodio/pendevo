@@ -573,6 +573,7 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             kind: TaskKind::Install {
                 kind: ComponentKind::Adminer,
                 version: "5.4.1".to_owned(),
+                arch: pendevo_core::builds::Arch::X64,
             },
             step: "Downloading".to_owned(),
             done_bytes: 300_000,
@@ -1405,6 +1406,7 @@ fn no_proxy_yet(snapshot: &mut Snapshot, screen: &str) {
             kind: TaskKind::Install {
                 kind: ComponentKind::Nginx,
                 version: "1.30.8".to_owned(),
+                arch: pendevo_core::builds::Arch::X64,
             },
             step: "Downloading".to_owned(),
             done_bytes: 880_000,
@@ -1577,6 +1579,7 @@ fn install_releases(snapshot: &mut Snapshot, screen: &str) {
             kind: TaskKind::Install {
                 kind: ComponentKind::Php,
                 version: "8.5.12".to_owned(),
+                arch: pendevo_core::builds::Arch::X64,
             },
             step: "Downloading".to_owned(),
             done_bytes: 15_100_000,

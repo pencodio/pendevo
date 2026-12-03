@@ -13,7 +13,7 @@ use crate::builds::detect::SystemDetector;
 use crate::builds::manifest::Source;
 use crate::builds::resolve::{id_for_pin, is_build_id};
 use crate::builds::scan::{ScanReport, clean_temporary_folders, scan_reporting};
-use crate::catalog::install::{Step, install, is_installed, remove_folder};
+use crate::catalog::install::{Step, install_replacing, is_installed, remove_folder};
 use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
 use crate::catalog::{Catalog, ComponentKind, save_cache};
@@ -36,9 +36,11 @@ fn now_unix() -> u64 {
 /// * `kind` - what the task does.
 fn task_title(kind: &TaskKind) -> String {
     match kind {
-        TaskKind::Install { kind, version } => {
-            format!("Install {} {version}", kind.display_name())
-        }
+        TaskKind::Install {
+            kind,
+            version,
+            arch,
+        } => format!("Install {}", install_name(*kind, version, *arch)),
         TaskKind::CreateProject { name } => format!("Create project {name}"),
         TaskKind::Backup { instance, database } => {
             format!("Backup of {database} on {instance}")
@@ -47,10 +49,23 @@ fn task_title(kind: &TaskKind) -> String {
             instance, database, ..
         } => format!("Import into {database} on {instance}"),
         TaskKind::RefreshCatalog => "Check for new versions".to_owned(),
+        TaskKind::CheckForUpdates => "Check for updates".to_owned(),
         TaskKind::Xdebug { php, .. } => format!("Xdebug download for PHP {php}"),
         TaskKind::PeclExtension { php, extension } => {
             format!("PECL extension {extension} for PHP {php}")
         }
+    }
+}
+
+/// Names a component download: "PHP 8.4.15", or "PHP 8.4.15 (x86)" for an x86 build.
+///
+/// * `kind` - the component.
+/// * `version` - its version.
+/// * `arch` - the processor of the build.
+fn install_name(kind: ComponentKind, version: &str, arch: crate::builds::Arch) -> String {
+    match arch {
+        crate::builds::Arch::X64 => format!("{} {version}", kind.display_name()),
+        crate::builds::Arch::X86 => format!("{} {version} (x86)", kind.display_name()),
     }
 }
 
@@ -120,31 +135,46 @@ impl Core {
         version: &str,
         arch: crate::builds::Arch,
     ) {
-        let already_running = self.tasks.iter().any(|entry| {
-            entry.task.state == TaskState::Running
-                && entry.task.kind
-                    == TaskKind::Install {
-                        kind,
-                        version: version.to_owned(),
-                    }
-        });
-        if already_running {
-            return;
-        }
+        self.install_build(kind, version, arch, None);
+    }
+
+    /// Downloads and installs a component version on a worker thread, possibly to replace an
+    /// installed build. The old build is not touched: the caller deletes it once the task
+    /// ends as Done.
+    ///
+    /// * `kind` - the component.
+    /// * `version` - a version from the catalog.
+    /// * `arch` - the processor of the build, when the catalog has more than one.
+    /// * `replaces` - the folder of the build the new one replaces, if any.
+    ///
+    /// Returns the task's id, or `None` when no install started.
+    pub(super) fn install_build(
+        &mut self,
+        kind: ComponentKind,
+        version: &str,
+        arch: crate::builds::Arch,
+        replaces: Option<PathBuf>,
+    ) -> Option<u64> {
         let Some(release) = self.catalog.find_build(kind, version, arch).cloned() else {
             self.notify(
                 NoticeLevel::Error,
                 format!("{kind} {version} is not in the catalog. Check for new versions first."),
             );
-            return;
+            return None;
         };
-        let (id, cancel) = self.add_task(
-            TaskKind::Install {
-                kind,
-                version: version.to_owned(),
-            },
-            "Downloading",
-        );
+        let task_kind = TaskKind::Install {
+            kind,
+            version: version.to_owned(),
+            arch: release.arch,
+        };
+        let already_running = self
+            .tasks
+            .iter()
+            .any(|entry| entry.task.state == TaskState::Running && entry.task.kind == task_kind);
+        if already_running {
+            return None;
+        }
+        let (id, cancel) = self.add_task(task_kind, "Downloading");
         let downloader = self.downloader.clone();
         let bin = self.paths.bin();
         let downloads = self.paths.downloads();
@@ -160,11 +190,12 @@ impl Core {
                     total,
                 });
             };
-            let result = install(
+            let result = install_replacing(
                 &downloader,
                 &release,
                 &bin,
                 &downloads,
+                replaces.as_deref(),
                 &mut progress,
                 &cancel,
             );
@@ -177,6 +208,7 @@ impl Core {
             };
             let _ = events.send(Event::TaskFinished { id, state });
         });
+        Some(id)
     }
 
     /// Asks a running task to stop.
@@ -186,6 +218,15 @@ impl Core {
         if let Some(entry) = self.task_mut(id) {
             entry.cancel.store(true, Ordering::SeqCst);
         }
+    }
+
+    /// Returns whether Cancel was asked for a task.
+    ///
+    /// * `id` - the task.
+    pub(super) fn is_cancel_asked(&self, id: u64) -> bool {
+        self.tasks
+            .iter()
+            .any(|entry| entry.task.id == id && entry.cancel.load(Ordering::SeqCst))
     }
 
     /// Ends a task without a toast; the caller shows its own message.
@@ -234,7 +275,11 @@ impl Core {
         entry.finished = Some(Instant::now());
         let kind = entry.task.kind.clone();
         let what = match &kind {
-            TaskKind::Install { kind, version } => format!("{} {version}", kind.display_name()),
+            TaskKind::Install {
+                kind,
+                version,
+                arch,
+            } => install_name(*kind, version, *arch),
             TaskKind::Backup { database, .. } => format!("The backup of {database}"),
             TaskKind::Import { database, .. } => format!("The import into {database}"),
             _ => "The task".to_owned(),
@@ -251,8 +296,13 @@ impl Core {
         {
             let installed = state == TaskState::Done;
             if state != TaskState::Running {
-                self.on_adminer_installed(installed);
+                self.on_adminer_installed(id, installed);
             }
+        }
+        if let TaskKind::Install { kind, version, .. } = &kind
+            && matches!(state, TaskState::Cancelled | TaskState::Failed { .. })
+        {
+            self.drop_instances_waiting_for(*kind, version);
         }
         match state {
             TaskState::Done => {
@@ -266,6 +316,48 @@ impl Core {
                 self.notify(NoticeLevel::Error, format!("{what} failed. {message}"));
             }
             TaskState::Cancelled | TaskState::Running => {}
+        }
+    }
+
+    /// Removes the instances that waited for an install that was cancelled or failed (the
+    /// first-run box adds MySQL's instance with its download). They never started, so they
+    /// have no data folder; Retry adds them again. Nothing is removed while another download
+    /// of the same version still runs.
+    ///
+    /// * `kind` - the component of the install that ended.
+    /// * `version` - its version.
+    fn drop_instances_waiting_for(&mut self, kind: ComponentKind, version: &str) {
+        let still_installing = self.tasks.iter().any(|entry| {
+            entry.task.state == TaskState::Running
+                && matches!(&entry.task.kind, TaskKind::Install { kind: task_kind, version: task_version, .. }
+                    if *task_kind == kind && task_version == version)
+        });
+        if still_installing {
+            return;
+        }
+        let mut names: Vec<String> = Vec::new();
+        for entry in &self.instances {
+            let instance = &entry.instance;
+            if self.waiting_for_install.contains(&instance.name)
+                && instance.engine.component() == kind
+                && instance.version == version
+                && !instance.initialized
+            {
+                names.push(instance.name.clone());
+            }
+        }
+        if names.is_empty() {
+            return;
+        }
+        self.instances
+            .retain(|entry| !names.contains(&entry.instance.name));
+        self.waiting_for_install
+            .retain(|name| !names.contains(name));
+        self.save_instances();
+        self.rescan_installed();
+        self.dirty = true;
+        for name in names {
+            tracing::info!("Removed instance {name}: the install it waited for did not finish");
         }
     }
 
@@ -779,8 +871,15 @@ mod tests {
         let install = TaskKind::Install {
             kind: ComponentKind::Php,
             version: "8.4.15".to_owned(),
+            arch: crate::builds::Arch::X64,
         };
         assert_eq!(task_title(&install), "Install PHP 8.4.15");
+        let x86 = TaskKind::Install {
+            kind: ComponentKind::Php,
+            version: "8.4.15".to_owned(),
+            arch: crate::builds::Arch::X86,
+        };
+        assert_eq!(task_title(&x86), "Install PHP 8.4.15 (x86)");
         assert_eq!(
             task_title(&TaskKind::RefreshCatalog),
             "Check for new versions"

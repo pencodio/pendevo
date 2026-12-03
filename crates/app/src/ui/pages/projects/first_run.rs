@@ -349,10 +349,14 @@ fn task_status(
     }
 }
 
-/// Returns the latest task that downloads a release.
+/// Returns the latest task that downloads a release: same component, version and processor.
 fn task_of<'a>(snapshot: &'a Snapshot, release: &Release) -> Option<&'a Task> {
     snapshot.tasks.iter().rev().find(|task| match &task.kind {
-        TaskKind::Install { kind, version } => *kind == release.kind && *version == release.version,
+        TaskKind::Install {
+            kind,
+            version,
+            arch,
+        } => *kind == release.kind && *version == release.version && *arch == release.arch,
         _ => false,
     })
 }
@@ -411,6 +415,39 @@ mod tests {
             end_of_life: false,
             note: None,
         }
+    }
+
+    #[test]
+    fn a_download_row_follows_only_the_task_of_its_processor() {
+        use pendevo_core::builds::Arch;
+        let mut x86 = release(ComponentKind::Php, "8.4.15", "NTS x86", false);
+        x86.arch = Arch::X86;
+        let x64 = release(ComponentKind::Php, "8.4.15", "NTS x64", false);
+        let task = |id: u64, arch: Arch| Task {
+            id,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Php,
+                version: "8.4.15".to_owned(),
+                arch,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        };
+        let snapshot = Snapshot {
+            tasks: vec![task(1, Arch::X64), task(2, Arch::X86)],
+            ..Snapshot::default()
+        };
+        assert_eq!(task_of(&snapshot, &x64).map(|task| task.id), Some(1));
+        assert_eq!(task_of(&snapshot, &x86).map(|task| task.id), Some(2));
+        let found = crate::ui::pages::components::install_task(
+            &snapshot,
+            ComponentKind::Php,
+            "8.4.15",
+            Arch::X64,
+        );
+        assert_eq!(found.map(|task| task.id), Some(1));
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Temporary files of database tasks: a guard that deletes a file when it goes out of scope,
-//! and the start-up clean-up of the files a killed or closed PenDevo left behind.
+//! Temporary files of tasks: a guard that deletes a file when it goes out of scope, and the
+//! start-up clean-up of the files a killed or closed PenDevo left behind.
 
 use std::path::{Path, PathBuf};
 
@@ -32,8 +32,10 @@ impl Drop for TempFile {
     }
 }
 
-/// Deletes what database tasks of an earlier PenDevo left behind when it was killed or closed
-/// in the middle: in `<data>\run`, the plain dumps of backups (`*-backup-<id>.sql`), the
+/// Deletes what tasks of an earlier PenDevo left behind when it was killed or closed in the
+/// middle: in `<data>\downloads`, the unfinished downloads of installs (`*.download`),
+/// Xdebug and PECL (`*.part`) and CMS templates (`template-*`); in each `<data>\bin\<kind>`,
+/// the run-check logs of older PenDevo versions (`.tmp-*.check.log`); in `<data>\run`, the plain dumps of backups (`*-backup-<id>.sql`), the
 /// unpacked `.zip` imports (`*-import-<id>.sql`), the SQL files and client output of
 /// `run_sql` (`*-sql-<pid>-<n>.sql` and `.out`, which can hold passwords) and the dump
 /// output (`*-dump-<pid>-<n>.out`); in each `<data>\backups\<instance>`, the unfinished
@@ -47,6 +49,14 @@ impl Drop for TempFile {
 /// Returns the number of files deleted.
 pub fn clean_task_leftovers(paths: &Paths) -> usize {
     let mut deleted = 0;
+    deleted += delete_matching(&paths.downloads(), is_unfinished_download);
+    if let Ok(entries) = std::fs::read_dir(paths.bin()) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                deleted += delete_matching(&entry.path(), is_old_check_log);
+            }
+        }
+    }
     deleted += delete_matching(&paths.run(), is_run_leftover);
     if let Ok(entries) = std::fs::read_dir(paths.backups()) {
         for entry in entries.flatten() {
@@ -92,6 +102,32 @@ fn is_run_leftover(name: &str) -> bool {
         return ends_with_numbers(stem, "-sql-", 2) || ends_with_numbers(stem, "-dump-", 2);
     }
     false
+}
+
+/// Returns whether a file in `<data>\downloads` is a download of a PenDevo task: an install
+/// (`php-8.4.15-x64.download`), an Xdebug or PECL DLL zip (`*.part`) or a CMS template
+/// (`template-wordpress-6.8.zip`).
+///
+/// * `name` - the file name.
+fn is_unfinished_download(name: &str) -> bool {
+    let has_stem = |suffix: &str| name.len() > suffix.len() && name.ends_with(suffix);
+    has_stem(".download") || has_stem(".part") || has_stem_after(name, "template-")
+}
+
+/// Returns whether a name starts with a prefix and has more after it.
+///
+/// * `name` - the file name.
+/// * `prefix` - the start.
+fn has_stem_after(name: &str, prefix: &str) -> bool {
+    name.len() > prefix.len() && name.starts_with(prefix)
+}
+
+/// Returns whether a file in a component folder is the run-check log of an older PenDevo,
+/// which wrote it beside the `.tmp-` staging folder (`.tmp-php-8.4.check.log`).
+///
+/// * `name` - the file name.
+fn is_old_check_log(name: &str) -> bool {
+    has_stem_after(name, ".tmp-") && name.ends_with(".check.log")
 }
 
 /// Returns whether a file in a backups folder is a backup that was never finished.
@@ -152,9 +188,18 @@ mod tests {
         let paths = Paths::at(&root);
         let run = paths.run();
         let backups = paths.instance_backups("mysql-8.4");
+        let downloads = paths.downloads();
+        let php = paths.bin().join("php");
         std::fs::create_dir_all(&run).unwrap();
         std::fs::create_dir_all(&backups).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&php).unwrap();
         let leftovers = [
+            downloads.join("php-8.4.15-x64.download"),
+            downloads.join("mysql-8.4.7.download"),
+            downloads.join("php_xdebug-3.4.7-8.4-nts-vs17-x86_64.dll.part"),
+            downloads.join("template-wordpress-6.8.3.zip"),
+            php.join(".tmp-php-8.4.check.log"),
             run.join("mysql-8.4-shop-backup-12.sql"),
             run.join("mysql-8.4-import-13.sql"),
             run.join("mysql-8.4-sql-4120-7.sql"),
@@ -163,6 +208,8 @@ mod tests {
             backups.join("shop-2026-12-03-0905.sql.gz.part"),
         ];
         let kept = [
+            downloads.join("notes.txt"),
+            php.join("php-8.4.15-nts-Win32-vs17-x64.zip"),
             run.join("mysql-8.4.pid"),
             run.join("mysql-8.4-init.sql"),
             run.join("pg-18-ready.out"),

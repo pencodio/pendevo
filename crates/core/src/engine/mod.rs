@@ -169,6 +169,8 @@ enum Event {
     },
     /// The update check ended: a newer release, none, or why it failed.
     UpdateChecked {
+        /// The check's task.
+        id: u64,
         result: Result<Option<support::NewRelease>, String>,
     },
     /// A watched file changed in a project folder.
@@ -480,8 +482,6 @@ struct Core {
     /// The latest text for the clipboard, and the id the next one gets.
     clipboard: Option<crate::api::ClipboardText>,
     clipboard_id: u64,
-    /// An update check is running.
-    checking_updates: bool,
     /// Which services were running, for crash toasts.
     crash_watch: crashes::CrashWatch,
     /// The service processes last written to `run\processes.json`, sorted.
@@ -557,12 +557,11 @@ impl Core {
         if let Err(error) = paths.create_folders() {
             problems.push(error.to_string());
         }
-        // No task runs yet, so what database tasks left behind can go.
+        // No task runs yet, so what unfinished tasks left behind (database files, partial
+        // downloads) can go.
         let leftovers = crate::runtime::temp_files::clean_task_leftovers(&paths);
         if leftovers > 0 {
-            tracing::info!(
-                "Deleted {leftovers} temporary file(s) left by unfinished database tasks"
-            );
+            tracing::info!("Deleted {leftovers} temporary file(s) left by unfinished tasks");
         }
         let mut settings_loaded = true;
         let settings = match Settings::load(paths.data()) {
@@ -665,7 +664,6 @@ impl Core {
             folder_watch,
             clipboard: None,
             clipboard_id: 0,
-            checking_updates: false,
             crash_watch: crashes::CrashWatch::default(),
             recorded: Vec::new(),
             leftovers: Vec::new(),
@@ -983,7 +981,7 @@ impl Core {
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
-            Event::UpdateChecked { result } => self.on_update_checked(result),
+            Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::MailpitCount { count } => self.on_mailpit_count(count),
             Event::XdebugDownloaded {
                 id,

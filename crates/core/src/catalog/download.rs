@@ -198,6 +198,37 @@ impl Downloader {
         url: &str,
         cancel: &AtomicBool,
     ) -> Result<String, DownloadError> {
+        self.get_text_with_limit(url, cancel, None)
+    }
+
+    /// Downloads a small text document like [`Downloader::get_text_unless_cancelled`], and
+    /// gives up when the whole request takes longer than `limit`.
+    ///
+    /// * `url` - the HTTPS address.
+    /// * `cancel` - set to `true` to stop.
+    /// * `limit` - the longest the request may take in all.
+    ///
+    /// Returns the text, Cancelled, or a Network error when the limit passed.
+    pub fn get_text_unless_cancelled_within(
+        &self,
+        url: &str,
+        cancel: &AtomicBool,
+        limit: Duration,
+    ) -> Result<String, DownloadError> {
+        self.get_text_with_limit(url, cancel, Some(limit))
+    }
+
+    /// The body of the cancellable text downloads.
+    ///
+    /// * `url` - the HTTPS address.
+    /// * `cancel` - set to `true` to stop.
+    /// * `limit` - the longest the request may take in all, if there is a limit.
+    fn get_text_with_limit(
+        &self,
+        url: &str,
+        cancel: &AtomicBool,
+        limit: Option<Duration>,
+    ) -> Result<String, DownloadError> {
         self.check_address(url)?;
         if cancel.load(Ordering::SeqCst) {
             return Err(DownloadError::Cancelled);
@@ -214,13 +245,23 @@ impl Downloader {
                 url: url.to_owned(),
                 message: error.to_string(),
             })?;
+        let started = Instant::now();
         loop {
             if cancel.load(Ordering::SeqCst) {
                 return Err(DownloadError::Cancelled);
             }
             match receiver.recv_timeout(CANCEL_POLL) {
                 Ok(result) => return result,
-                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Timeout) => {
+                    if let Some(limit) = limit
+                        && started.elapsed() >= limit
+                    {
+                        return Err(DownloadError::Network {
+                            url: url.to_owned(),
+                            message: format!("no answer within {} seconds", limit.as_secs()),
+                        });
+                    }
+                }
                 Err(RecvTimeoutError::Disconnected) => {
                     return Err(DownloadError::Network {
                         url: url.to_owned(),
@@ -648,6 +689,20 @@ mod tests {
         let waited = pressed.join().unwrap().elapsed();
         assert!(matches!(error, DownloadError::Cancelled), "{error}");
         assert!(waited < Duration::from_secs(1), "Cancel took {waited:?}");
+    }
+
+    #[test]
+    fn a_text_request_gives_up_after_its_overall_limit() {
+        let port = silent_server();
+        let cancel = AtomicBool::new(false);
+        let url = format!("https://127.0.0.1:{port}/releases/latest");
+        let started = Instant::now();
+        let error = Downloader::new()
+            .get_text_unless_cancelled_within(&url, &cancel, Duration::from_millis(500))
+            .unwrap_err();
+        let waited = started.elapsed();
+        assert!(matches!(error, DownloadError::Network { .. }), "{error}");
+        assert!(waited < Duration::from_secs(2), "the limit took {waited:?}");
     }
 
     #[test]

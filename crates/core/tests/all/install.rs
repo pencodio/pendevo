@@ -604,7 +604,8 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
             .join("mysqld.exe")
             .is_file()
     );
-    assert!(!downloads.join("php-8.4.download").exists());
+    let left = std::fs::read_dir(&downloads).map_or(0, |entries| entries.count());
+    assert_eq!(left, 0, "a download was left in {}", downloads.display());
     assert!(!bin.join(".downloads").exists());
     std::fs::remove_dir_all(&folder).unwrap();
 }

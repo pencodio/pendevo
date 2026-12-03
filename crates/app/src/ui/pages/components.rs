@@ -17,7 +17,7 @@ use pendevo_core::api::{
 };
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::DOWNLOAD_PAGE;
-use pendevo_core::builds::{main_file_name, series};
+use pendevo_core::builds::{Arch, main_file_name, series};
 use pendevo_core::catalog::{ComponentKind, Release, compare_versions};
 use pendevo_core::project::Runtime;
 use std::sync::Arc;
@@ -78,20 +78,23 @@ pub struct ComponentsState {
     pub search: String,
 }
 
-/// Returns the running install task of a version.
+/// Returns the running install task of a build: the x64 and x86 builds of one version are
+/// different tasks.
 ///
 /// * `snapshot` - the tasks.
 /// * `kind` - the component.
 /// * `version` - the version.
+/// * `arch` - the processor of the build.
 pub fn install_task<'a>(
     snapshot: &'a Snapshot,
     kind: ComponentKind,
     version: &str,
+    arch: Arch,
 ) -> Option<&'a Task> {
     snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
-            && matches!(&task.kind, TaskKind::Install { kind: task_kind, version: task_version }
-                if *task_kind == kind && task_version == version)
+            && matches!(&task.kind, TaskKind::Install { kind: task_kind, version: task_version, arch: task_arch }
+                if *task_kind == kind && task_version == version && *task_arch == arch)
     })
 }
 
@@ -258,7 +261,7 @@ fn lines<'a>(snapshot: &'a Snapshot, state: &ComponentsState) -> Vec<Line<'a>> {
         .iter()
         .filter(|task| {
             task.state == TaskState::Running
-                && matches!(&task.kind, TaskKind::Install { kind, version }
+                && matches!(&task.kind, TaskKind::Install { kind, version, .. }
                     if TABS.contains(kind)
                         && state.tab.is_none_or(|tab| tab == *kind)
                         && matches_search(&state.search, *kind, version, ""))
@@ -1360,7 +1363,7 @@ fn xdebug_line(ui: &mut Ui, core: &CoreHandle, row: &XdebugRow) {
 /// * `task` - the install task.
 fn download_row(ui: &mut Ui, core: &CoreHandle, cancelling: &mut Cancelling, task: &Task) {
     let theme = theme();
-    let TaskKind::Install { kind, version } = &task.kind else {
+    let TaskKind::Install { kind, version, .. } = &task.kind else {
         return;
     };
     let rect = take_row(ui, LINE_ROW_HEIGHT, None);

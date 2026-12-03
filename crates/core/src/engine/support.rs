@@ -3,8 +3,11 @@
 use super::{Core, Event};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use crate::api::{ClipboardText, NoticeAction, NoticeLevel, OpenTarget, Snapshot};
+use crate::api::{
+    ClipboardText, NoticeAction, NoticeLevel, OpenTarget, Snapshot, TaskKind, TaskState,
+};
 use crate::catalog::compare_versions;
 use crate::catalog::download::DownloadError;
 use crate::diagnostics::{Machine, log_errors, notice_report, report, tail_lines};
@@ -14,6 +17,8 @@ use crate::platform::windows::windows_version;
 const LATEST_RELEASE: &str = "https://api.github.com/repos/pencodio/pendevo/releases/latest";
 /// Release pages that may be opened from the answer.
 const RELEASE_PAGES: &str = "https://github.com/pencodio/pendevo/releases/";
+/// How long Check for updates may take in all before it gives up.
+const UPDATE_CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 /// How many lines of the related log a toast's report holds.
 const NOTICE_LOG_LINES: usize = 40;
 
@@ -168,31 +173,50 @@ impl Core {
         );
     }
 
-    /// Asks GitHub for the newest PenDevo release, on a worker thread. Runs only when the
-    /// user clicks Check for updates; nothing is downloaded.
+    /// Asks GitHub for the newest PenDevo release, as a task on a worker thread with a Cancel.
+    /// Runs only when the user clicks Check for updates; nothing is downloaded. A click while
+    /// a check runs is ignored: the link shows the running check.
     pub(super) fn check_for_updates(&mut self) {
-        if self.checking_updates {
+        let running = self.tasks.iter().any(|entry| {
+            entry.task.state == TaskState::Running && entry.task.kind == TaskKind::CheckForUpdates
+        });
+        if running {
             return;
         }
-        self.checking_updates = true;
+        let (id, cancel) = self.add_task(TaskKind::CheckForUpdates, "Checking for updates");
+        self.dirty = true;
         let downloader = self.downloader.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let result = match downloader.get_text(LATEST_RELEASE) {
+            let answer = downloader.get_text_unless_cancelled_within(
+                LATEST_RELEASE,
+                &cancel,
+                UPDATE_CHECK_TIMEOUT,
+            );
+            let result = match answer {
                 Ok(json) => newer_release(&json, env!("CARGO_PKG_VERSION")),
                 Err(DownloadError::Status { status: 404, .. }) => Ok(None),
                 Err(error) => Err(error.to_string()),
             };
-            let _ = events.send(Event::UpdateChecked { result });
+            let _ = events.send(Event::UpdateChecked { id, result });
         });
     }
 
     /// Tells the user what the update check found, and opens the release page of a newer
-    /// release.
+    /// release. A check whose Cancel was clicked ends quietly, whatever it found.
     ///
+    /// * `id` - the check's task.
     /// * `result` - the newer release, none, or why the check failed.
-    pub(super) fn on_update_checked(&mut self, result: Result<Option<NewRelease>, String>) {
-        self.checking_updates = false;
+    pub(super) fn on_update_checked(
+        &mut self,
+        id: u64,
+        result: Result<Option<NewRelease>, String>,
+    ) {
+        if self.is_cancel_asked(id) {
+            self.finish_task_quietly(id, TaskState::Cancelled);
+            return;
+        }
+        self.finish_task_quietly(id, TaskState::Done);
         match result {
             Ok(Some(release)) => {
                 self.notify(
@@ -222,6 +246,48 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Loads an engine on an empty test folder whose downloads all fail at once (a proxy
+    /// that cannot be read), so no test reaches the network.
+    fn test_core(name: &str) -> (PathBuf, Core) {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-support-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(Snapshot::default())));
+        let repaint: super::super::Repaint = Arc::new(|| {});
+        let mut core = Core::load(paths, slot, repaint).0;
+        core.downloader = crate::catalog::download::Downloader::with_proxy("http://bad proxy:80");
+        (root, core)
+    }
+
+    #[test]
+    fn check_for_updates_is_a_task_and_a_result_after_cancel_is_dropped() {
+        let (root, mut core) = test_core("update-cancel");
+        core.check_for_updates();
+        core.check_for_updates();
+        let checks: Vec<u64> = core
+            .tasks
+            .iter()
+            .filter(|entry| entry.task.kind == TaskKind::CheckForUpdates)
+            .map(|entry| entry.task.id)
+            .collect();
+        assert_eq!(checks.len(), 1, "a second click started another check");
+        let id = checks[0];
+        let notices = core.notices.len();
+        core.cancel_task(id);
+        // The answer arrives after the Cancel: no toast, no release page.
+        let late = NewRelease {
+            version: "9.9.9".to_owned(),
+            page: format!("{RELEASE_PAGES}latest"),
+        };
+        core.on_update_checked(id, Ok(Some(late)));
+        let task = core.tasks.iter().find(|entry| entry.task.id == id).unwrap();
+        assert_eq!(task.task.state, TaskState::Cancelled);
+        assert_eq!(core.notices.len(), notices);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn a_toast_without_a_service_finds_the_log_named_in_its_message() {

@@ -249,3 +249,194 @@ fn versions_saved_in_settings_are_rewritten_to_build_ids() {
     let text = std::fs::read_to_string(data.join("settings.json")).unwrap();
     assert!(text.contains("nginx-1a2b3c4d"), "{text}");
 }
+
+/// A server that accepts connections and never answers: a download from it runs until it is
+/// cancelled.
+///
+/// Returns its port.
+fn silent_server() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    port
+}
+
+/// A catalog release whose download comes from a local port.
+///
+/// * `kind` - the component.
+/// * `version` - its version.
+/// * `arch` - the processor of the build.
+/// * `port` - where the download is.
+fn local_release(
+    kind: pendevo_core::catalog::ComponentKind,
+    version: &str,
+    arch: pendevo_core::builds::Arch,
+    port: u16,
+) -> pendevo_core::catalog::Release {
+    pendevo_core::catalog::Release {
+        kind,
+        version: version.to_owned(),
+        build: arch.label().to_owned(),
+        urls: vec![format!(
+            "https://127.0.0.1:{port}/{}-{version}-{}.zip",
+            kind.folder_name(),
+            arch.label()
+        )],
+        sha256: Some("0".repeat(64)),
+        sha256_source: None,
+        sha1: None,
+        archived: false,
+        arch,
+        size: None,
+        archive: pendevo_core::catalog::ArchiveKind::Zip,
+        root: None,
+        skip: Vec::new(),
+        file_name: None,
+        lts: false,
+        end_of_life: false,
+        note: None,
+    }
+}
+
+/// Starts an engine on a fresh root folder whose catalog holds the given releases.
+///
+/// * `name` - a name for the folder.
+/// * `releases` - the catalog's extra releases.
+fn start_engine_with_catalog(
+    name: &str,
+    releases: &[pendevo_core::catalog::Release],
+) -> CoreHandle {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("engine-{name}-{}-{number}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let paths = Paths::at(&root);
+    paths.create_folders().unwrap();
+    pendevo_core::catalog::save_cache(paths.data(), releases, 1_796_083_200).unwrap();
+    let core = engine::start(paths, Arc::new(|| {})).unwrap();
+    wait_for(&core, |snapshot| snapshot.version >= 1);
+    core
+}
+
+/// Waits up to twenty seconds until a snapshot passes a check.
+///
+/// * `core` - the engine.
+/// * `check` - what the snapshot must show.
+fn wait_long(core: &CoreHandle, check: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            panic!("the engine never published the expected snapshot");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Install the basics (1.1h) sends Install and AddInstance for MySQL together: a Cancel of the
+/// download removes the instance that waited for it, so Retry can add it again.
+#[test]
+fn a_cancelled_mysql_download_removes_the_instance_that_waited_for_it() {
+    use pendevo_core::builds::Arch;
+    use pendevo_core::catalog::ComponentKind;
+    use pendevo_core::databases::instance::Engine;
+    let port = silent_server();
+    let release = local_release(ComponentKind::Mysql, "8.4.99", Arch::X64, port);
+    let core = start_engine_with_catalog("waiting-instance", &[release]);
+    let send_install_and_instance = || {
+        core.send(Command::Install {
+            kind: ComponentKind::Mysql,
+            version: "8.4.99".to_owned(),
+            arch: Arch::X64,
+        });
+        core.send(Command::AddInstance {
+            engine: Engine::Mysql,
+            name: "mysql-8.4".to_owned(),
+            version: "8.4.99".to_owned(),
+            port: Some(pendevo_core::ports::Port(3307)),
+            start_on_open: false,
+        });
+    };
+    let running_task = |snapshot: &Snapshot| {
+        snapshot
+            .tasks
+            .iter()
+            .find(|task| {
+                task.state == TaskState::Running && matches!(task.kind, TaskKind::Install { .. })
+            })
+            .map(|task| task.id)
+    };
+    let has_instance = |snapshot: &Snapshot| {
+        snapshot
+            .instances
+            .iter()
+            .any(|view| view.instance.name == "mysql-8.4")
+    };
+    for _ in 0..2 {
+        send_install_and_instance();
+        let snapshot = wait_for(&core, |snapshot| {
+            running_task(snapshot).is_some() && has_instance(snapshot)
+        });
+        core.send(Command::CancelTask(running_task(&snapshot).unwrap()));
+        let snapshot = wait_long(&core, |snapshot| {
+            running_task(snapshot).is_none() && !has_instance(snapshot)
+        });
+        // Retry adds the instance again instead of saying it already exists.
+        assert!(
+            !snapshot
+                .notices
+                .iter()
+                .any(|notice| notice.text.contains("already exists")),
+            "{:?}",
+            snapshot.notices
+        );
+    }
+}
+
+/// The x64 and x86 builds of one version are two downloads, each with its own task.
+#[test]
+fn the_x64_and_x86_builds_of_one_version_download_as_two_tasks() {
+    use pendevo_core::builds::Arch;
+    use pendevo_core::catalog::ComponentKind;
+    let port = silent_server();
+    let releases = [
+        local_release(ComponentKind::Php, "8.4.99", Arch::X64, port),
+        local_release(ComponentKind::Php, "8.4.99", Arch::X86, port),
+    ];
+    let core = start_engine_with_catalog("two-arches", &releases);
+    for arch in [Arch::X64, Arch::X86] {
+        core.send(Command::Install {
+            kind: ComponentKind::Php,
+            version: "8.4.99".to_owned(),
+            arch,
+        });
+    }
+    let installs = |snapshot: &Snapshot| -> Vec<(u64, Arch)> {
+        let mut list = Vec::new();
+        for task in &snapshot.tasks {
+            if let TaskKind::Install { arch, .. } = &task.kind
+                && task.state == TaskState::Running
+            {
+                list.push((task.id, *arch));
+            }
+        }
+        list
+    };
+    let snapshot = wait_for(&core, |snapshot| installs(snapshot).len() == 2);
+    let running = installs(&snapshot);
+    assert!(running.iter().any(|(_, arch)| *arch == Arch::X64));
+    assert!(running.iter().any(|(_, arch)| *arch == Arch::X86));
+    for (id, _) in running {
+        core.send(Command::CancelTask(id));
+    }
+    wait_long(&core, |snapshot| installs(snapshot).is_empty());
+}

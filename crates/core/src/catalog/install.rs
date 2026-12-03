@@ -23,12 +23,22 @@ use crate::builds::{Build, component_folder, list_builds, resolve};
 use crate::catalog::download::{DownloadError, Downloader};
 use crate::catalog::verify::sha256_file_unless_cancelled;
 use crate::catalog::{ArchiveKind, ComponentKind, Release, validate};
-use crate::platform::windows::{CommandLine, Job, SpawnRequest, Window, sha1_file, spawn};
+use crate::platform::windows::{
+    CommandLine, Job, SpawnRequest, Window, sha1_file_unless_cancelled, spawn,
+};
 
 pub use crate::builds::resolve::installed_versions;
 
 /// How long the "does it run" check may take.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How often the run check looks at Cancel while the program runs.
+const CHECK_CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// The file the run check writes the program's output to, inside the staging folder, so two
+/// installs never share it and a killed PenDevo leaves it only in a `.tmp-` folder that the
+/// next start deletes.
+const CHECK_LOG: &str = "pendevo-check.log";
 
 /// Exit code Windows uses when a program cannot load a DLL it needs.
 const STATUS_DLL_NOT_FOUND: u32 = 0xC000_0135;
@@ -122,8 +132,21 @@ pub fn is_installed(bin: &Path, kind: ComponentKind, pin: &str) -> bool {
 /// * `bin` - `<data>\bin`.
 /// * `release` - the catalog release.
 pub fn find_installed(bin: &Path, release: &Release) -> Option<Build> {
+    find_installed_except(bin, release, None)
+}
+
+/// Returns the build of a release that PenDevo installed before, like [`find_installed`],
+/// but never the build that an install replaces.
+///
+/// * `bin` - `<data>\bin`.
+/// * `release` - the catalog release.
+/// * `replaces` - the folder of the build the install replaces, if any.
+fn find_installed_except(bin: &Path, release: &Release, replaces: Option<&Path>) -> Option<Build> {
     let (build, _, _) = legacy_build_words(&release.build);
     for found in list_builds(bin, release.kind) {
+        if replaces.is_some_and(|folder| found.folder == folder) {
+            continue;
+        }
         let manifest = &found.manifest;
         let same_build = release.kind != ComponentKind::Php || manifest.build == build;
         if manifest.source == Source::Install
@@ -205,24 +228,60 @@ pub fn install(
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
 ) -> Result<Build, InstallError> {
+    install_replacing(downloader, release, bin, downloads, None, progress, cancel)
+}
+
+/// Downloads and installs a release that will replace an installed build. The old build is
+/// left as it is: the caller deletes it once the new one is in place, so a Cancel or a
+/// failure keeps the old build. The new build gets a folder of its own even when the old one
+/// has the same version.
+///
+/// * `downloader` - the HTTPS client.
+/// * `release` - what to install.
+/// * `bin` - `<data>\bin`.
+/// * `downloads` - `<data>\downloads`, where the file is kept until it is checked.
+/// * `replaces` - the folder of the build the new one replaces, if any.
+/// * `progress` - called at each step and while downloading.
+/// * `cancel` - set to `true` to stop; nothing is left behind.
+///
+/// Returns the new build.
+pub fn install_replacing(
+    downloader: &Downloader,
+    release: &Release,
+    bin: &Path,
+    downloads: &Path,
+    replaces: Option<&Path>,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<Build, InstallError> {
     check_release(release)?;
-    if let Some(existing) = find_installed(bin, release) {
+    if let Some(existing) = find_installed_except(bin, release, replaces) {
         return Err(already_installed(release, &existing.folder));
     }
     create_dir(downloads)?;
-    let archive = downloads.join(format!(
-        "{}-{}.download",
-        release.kind.folder_name(),
-        release.version
-    ));
+    let archive = downloads.join(download_file_name(release));
     let mut on_bytes = |done: u64, total: Option<u64>| progress(Step::Downloading { done, total });
     let downloaded = downloader.download(&release.urls, &archive, &mut on_bytes, cancel);
     if let Err(error) = downloaded {
         return Err(InstallError::Download(error));
     }
-    let result = install_from_file(&archive, release, bin, progress, cancel);
+    let result = install_from_file_replacing(&archive, release, bin, replaces, progress, cancel);
     let _ = std::fs::remove_file(&archive);
     result
+}
+
+/// Returns the name of the file an install downloads into `<data>\downloads`:
+/// "<kind>-<version>-<processor>.download", so the x64 and x86 builds of one version never
+/// share it.
+///
+/// * `release` - the catalog release.
+pub fn download_file_name(release: &Release) -> String {
+    format!(
+        "{}-{}-{}.download",
+        release.kind.folder_name(),
+        release.version,
+        release.arch.label()
+    )
 }
 
 /// Checks a downloaded file against the release's SHA-256, or its SHA-1 when that is all
@@ -242,7 +301,7 @@ fn verify_checksum(
         let actual = sha256_file_unless_cancelled(archive, cancel);
         ("SHA-256", "sha256", expected, actual)
     } else if let Some(expected) = &release.sha1 {
-        let actual = sha1_file(archive).map(Some);
+        let actual = sha1_file_unless_cancelled(archive, cancel);
         ("SHA-1", "sha1", expected, actual)
     } else {
         return Ok(None);
@@ -282,8 +341,21 @@ pub fn install_from_file(
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
 ) -> Result<Build, InstallError> {
+    install_from_file_replacing(archive, release, bin, None, progress, cancel)
+}
+
+/// Does [`install_from_file`] for an install that replaces a build; see
+/// [`install_replacing`].
+fn install_from_file_replacing(
+    archive: &Path,
+    release: &Release,
+    bin: &Path,
+    replaces: Option<&Path>,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<Build, InstallError> {
     check_release(release)?;
-    if let Some(existing) = find_installed(bin, release) {
+    if let Some(existing) = find_installed_except(bin, release, replaces) {
         return Err(already_installed(release, &existing.folder));
     }
 
@@ -353,16 +425,14 @@ fn fill_staging(
             // validate() made sure a single-file release has a plain file name.
             let name = release.file_name.as_deref().unwrap_or("download");
             let destination = staging.join(name);
-            if let Err(source) = std::fs::copy(archive, &destination) {
-                return Err(io_error("copy to", &destination, source));
-            }
+            copy_file_unless_cancelled(archive, &destination, cancel)?;
         }
     }
     if cancel.load(Ordering::SeqCst) {
         return Err(InstallError::Cancelled);
     }
     progress(Step::Checking);
-    check_runs(release.kind, staging)?;
+    check_runs(release.kind, staging, cancel)?;
     let (build, toolset, _) = legacy_build_words(&release.build);
     let is_php = release.kind == ComponentKind::Php;
     let manifest = Manifest {
@@ -453,6 +523,9 @@ pub fn unpack_zip(
     let mut names: Vec<PathBuf> = Vec::new();
     let mut is_dir: Vec<bool> = Vec::new();
     for index in 0..zip.len() {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(InstallError::Cancelled);
+        }
         let entry = match zip.by_index(index) {
             Ok(entry) => entry,
             Err(error) => return Err(unpack_error(archive, &error)),
@@ -523,6 +596,34 @@ pub fn unpack_zip(
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
+}
+
+/// Copies a single-file download into the staging folder in pieces, so a Cancel stops a
+/// large file too.
+///
+/// * `source` - the downloaded file.
+/// * `destination` - the file to write.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns nothing when the whole file was copied.
+fn copy_file_unless_cancelled(
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    let mut reader = match std::fs::File::open(source) {
+        Ok(reader) => reader,
+        Err(error) => return Err(io_error("open", source, error)),
+    };
+    let mut writer = match std::fs::File::create(destination) {
+        Ok(writer) => writer,
+        Err(error) => return Err(io_error("create", destination, error)),
+    };
+    match copy_unless_cancelled(&mut reader, &mut writer, cancel) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(InstallError::Cancelled),
+        Err(error) => Err(io_error("copy to", destination, error)),
+    }
 }
 
 /// Copies one zip entry to its file in pieces, so a Cancel stops a large file too.
@@ -643,7 +744,13 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
 
 /// Checks that the unpacked component has its files and that its program starts and exits
 /// cleanly. The program runs inside its own job with a minimal environment.
-fn check_runs(kind: ComponentKind, folder: &Path) -> Result<(), InstallError> {
+///
+/// * `kind` - the component.
+/// * `folder` - the staging folder.
+/// * `cancel` - set to `true` to stop; the program is killed.
+///
+/// Returns nothing when the program ran cleanly.
+fn check_runs(kind: ComponentKind, folder: &Path, cancel: &AtomicBool) -> Result<(), InstallError> {
     for file in required_files(kind) {
         let path = folder.join(file);
         if !path.is_file() {
@@ -663,18 +770,19 @@ fn check_runs(kind: ComponentKind, folder: &Path) -> Result<(), InstallError> {
             message: "the file is missing from the download".to_owned(),
         });
     }
-    let log = folder.with_extension("check.log");
+    let log = folder.join(CHECK_LOG);
     let _ = std::fs::remove_file(&log);
-    let output = run_check(&program, arguments, folder, &log);
+    let output = run_check(&program, arguments, folder, &log, cancel);
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let _ = std::fs::remove_file(&log);
     match output {
-        Ok(0) => Ok(()),
-        Ok(STATUS_DLL_NOT_FOUND) => Err(InstallError::CheckFailed {
+        Ok(None) => Err(InstallError::Cancelled),
+        Ok(Some(0)) => Ok(()),
+        Ok(Some(STATUS_DLL_NOT_FOUND)) => Err(InstallError::CheckFailed {
             program,
             message: "a DLL it needs is missing. Install the latest Microsoft Visual C++ Redistributable (x64) from Microsoft, then install again.".to_owned(),
         }),
-        Ok(code) => Err(InstallError::CheckFailed {
+        Ok(Some(code)) => Err(InstallError::CheckFailed {
             program,
             message: format!("it exited with code {code}. {}", text.trim()),
         }),
@@ -685,8 +793,22 @@ fn check_runs(kind: ComponentKind, folder: &Path) -> Result<(), InstallError> {
     }
 }
 
-/// Runs a program and waits for its exit code.
-fn run_check(program: &Path, arguments: &[&str], folder: &Path, log: &Path) -> io::Result<u32> {
+/// Runs a program and waits for its exit code, looking at Cancel meanwhile.
+///
+/// * `program` - the program.
+/// * `arguments` - its arguments.
+/// * `folder` - its working folder.
+/// * `log` - the file its output goes to.
+/// * `cancel` - set to `true` to stop; the program's job is killed.
+///
+/// Returns the exit code, or `None` when it was cancelled.
+fn run_check(
+    program: &Path,
+    arguments: &[&str],
+    folder: &Path,
+    log: &Path,
+    cancel: &AtomicBool,
+) -> io::Result<Option<u32>> {
     let job = Job::new()?;
     let mut argument_list = Vec::new();
     for argument in arguments {
@@ -702,14 +824,24 @@ fn run_check(program: &Path, arguments: &[&str], folder: &Path, log: &Path) -> i
         window: Window::Hidden,
     };
     let child = spawn(&request)?;
-    match child.wait(Some(CHECK_TIMEOUT))? {
-        Some(code) => Ok(code),
-        None => {
+    let started = std::time::Instant::now();
+    loop {
+        if let Some(code) = child.wait(Some(CHECK_CANCEL_POLL))? {
+            return Ok(Some(code));
+        }
+        if cancel.load(Ordering::SeqCst) {
             job.terminate(1)?;
-            Err(io::Error::other(format!(
+            // The output log is closed once the program is gone.
+            let _ = child.wait(Some(CHECK_CANCEL_POLL * 10));
+            return Ok(None);
+        }
+        if started.elapsed() >= CHECK_TIMEOUT {
+            job.terminate(1)?;
+            let _ = child.wait(Some(CHECK_CANCEL_POLL * 10));
+            return Err(io::Error::other(format!(
                 "it did not finish within {} seconds",
                 CHECK_TIMEOUT.as_secs()
-            )))
+            )));
         }
     }
 }
@@ -783,5 +915,158 @@ fn remove_dir(path: &Path) -> Result<(), InstallError> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),
         Err(source) => Err(io_error("delete", path, source)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn a_cancel_during_the_run_check_kills_the_program_at_once() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-check-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        // ping waits about 30 seconds: a check program that hangs.
+        let ping = system_root.join("System32").join("ping.exe");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&cancel);
+        let pressed = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+            std::time::Instant::now()
+        });
+        let log = folder.join(CHECK_LOG);
+        let result = run_check(&ping, &["-n", "30", "127.0.0.1"], &folder, &log, &cancel);
+        let waited = pressed.join().unwrap().elapsed();
+        assert_eq!(result.unwrap(), None);
+        assert!(waited < Duration::from_secs(2), "Cancel took {waited:?}");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_check_log_is_inside_the_staging_folder() {
+        let folder = std::env::temp_dir().join(format!("pendevo-check-log-{}", std::process::id()));
+        let staging = folder.join(".tmp-php-8.4.15-nts-Win32-vs17-x64");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&staging).unwrap();
+        // where.exe stands in for php.exe; it rejects -v, so the check fails and says why.
+        let system_root = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        std::fs::copy(
+            system_root.join("System32").join("where.exe"),
+            staging.join("php.exe"),
+        )
+        .unwrap();
+        std::fs::write(staging.join("php-cgi.exe"), b"MZ").unwrap();
+        std::fs::write(staging.join("php.ini-development"), b"").unwrap();
+        let never = AtomicBool::new(false);
+        let error = check_runs(ComponentKind::Php, &staging, &never).unwrap_err();
+        assert!(matches!(error, InstallError::CheckFailed { .. }), "{error}");
+        // Nothing beside the staging folder: two builds of one series never share a log.
+        let beside: Vec<PathBuf> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(beside, vec![staging.clone()]);
+        assert!(!staging.join(CHECK_LOG).exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_replacement_with_the_same_version_gets_its_own_folder() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-replace-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let bin = folder.join("bin");
+        let archive = folder.join("adminer.php");
+        std::fs::write(&archive, b"<?php // every driver").unwrap();
+        let release = Release {
+            kind: ComponentKind::Adminer,
+            version: "5.4.1".to_owned(),
+            build: String::new(),
+            urls: vec!["https://example.org/adminer-5.4.1.php".to_owned()],
+            sha256: Some(crate::catalog::verify::sha256_file(&archive).unwrap()),
+            sha256_source: None,
+            sha1: None,
+            archived: false,
+            arch: crate::builds::Arch::X64,
+            size: None,
+            archive: ArchiveKind::File,
+            root: None,
+            skip: Vec::new(),
+            file_name: Some("adminer.php".to_owned()),
+            lts: false,
+            end_of_life: false,
+            note: None,
+        };
+        let never = AtomicBool::new(false);
+        let old = install_from_file(&archive, &release, &bin, &mut |_| {}, &never).unwrap();
+        // A plain install of the same build is refused; a replacement is not.
+        assert!(install_from_file(&archive, &release, &bin, &mut |_| {}, &never).is_err());
+        let new = install_from_file_replacing(
+            &archive,
+            &release,
+            &bin,
+            Some(&old.folder),
+            &mut |_| {},
+            &never,
+        )
+        .unwrap();
+        assert_ne!(new.folder, old.folder);
+        assert!(old.folder.is_dir());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_sha1_check_and_the_single_file_copy_stop_on_cancel() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-sha1-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("wordpress.zip");
+        std::fs::write(&file, b"zip").unwrap();
+        let cancel = AtomicBool::new(true);
+        assert_eq!(sha1_file_unless_cancelled(&file, &cancel).unwrap(), None);
+        let copy = copy_file_unless_cancelled(&file, &folder.join("copy.zip"), &cancel);
+        assert!(matches!(copy, Err(InstallError::Cancelled)));
+        let never = AtomicBool::new(false);
+        assert_eq!(
+            sha1_file_unless_cancelled(&file, &never)
+                .unwrap()
+                .unwrap()
+                .len(),
+            40
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_download_file_names_the_processor() {
+        let mut release = Release {
+            kind: ComponentKind::Php,
+            version: "8.4.15".to_owned(),
+            build: "NTS x64 VS17".to_owned(),
+            urls: Vec::new(),
+            sha256: None,
+            sha256_source: None,
+            sha1: None,
+            archived: false,
+            arch: crate::builds::Arch::X64,
+            size: None,
+            archive: ArchiveKind::Zip,
+            root: None,
+            skip: Vec::new(),
+            file_name: None,
+            lts: false,
+            end_of_life: false,
+            note: None,
+        };
+        assert_eq!(download_file_name(&release), "php-8.4.15-x64.download");
+        release.arch = crate::builds::Arch::X86;
+        assert_eq!(download_file_name(&release), "php-8.4.15-x86.download");
     }
 }
