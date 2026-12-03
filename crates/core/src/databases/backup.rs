@@ -32,8 +32,9 @@ pub fn backup_name(database: &str, time: &LocalTime) -> String {
     )
 }
 
-/// Returns a path for a new backup in `folder` that does not exist yet. A second backup in
-/// the same minute gets `-2`, `-3` and so on before the ending.
+/// Returns a path for a new backup in `folder` that does not exist yet, finished or still
+/// being written (`.part`). A second backup in the same minute gets `-2`, `-3` and so on
+/// before the ending.
 ///
 /// * `folder` - `<data>\backups\<instance>`.
 /// * `database` - the database name.
@@ -43,7 +44,7 @@ pub fn new_backup_path(folder: &Path, database: &str, time: &LocalTime) -> PathB
     let mut path = folder.join(&name);
     let stem = name.trim_end_matches(BACKUP_SUFFIX).to_owned();
     let mut number = 2;
-    while path.exists() {
+    while path.exists() || partial_path(&path).exists() {
         path = folder.join(format!("{stem}-{number}{BACKUP_SUFFIX}"));
         number += 1;
     }
@@ -133,6 +134,15 @@ pub fn list_backups(folder: &Path) -> Vec<BackupInfo> {
     backups
 }
 
+/// Returns the `.part` file a backup is written to before it is complete.
+///
+/// * `target` - the backup file.
+fn partial_path(target: &Path) -> PathBuf {
+    let mut partial_name = target.as_os_str().to_owned();
+    partial_name.push(".part");
+    PathBuf::from(partial_name)
+}
+
 /// What stopped a compression.
 #[derive(Debug, thiserror::Error)]
 pub enum GzipError {
@@ -158,9 +168,7 @@ pub fn gzip_file(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(u64),
 ) -> Result<(), GzipError> {
-    let mut partial_name = target.as_os_str().to_owned();
-    partial_name.push(".part");
-    let partial = PathBuf::from(partial_name);
+    let partial = partial_path(target);
     let result = compress(source, &partial, cancel, progress);
     if let Err(error) = result {
         let _ = std::fs::remove_file(&partial);
@@ -264,6 +272,18 @@ mod tests {
         let folder = temp_folder("numbered");
         let first = new_backup_path(&folder, "shop", &time());
         std::fs::write(&first, b"x").unwrap();
+        let second = new_backup_path(&folder, "shop", &time());
+        assert_eq!(second.file_name().unwrap(), "shop-2026-12-01-0905-2.sql.gz");
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A backup still being written (its `.part`) holds its name, so a second backup of the
+    /// same database in the same minute never writes into the same file.
+    #[test]
+    fn a_backup_being_written_keeps_its_name() {
+        let folder = temp_folder("partial");
+        let first = new_backup_path(&folder, "shop", &time());
+        std::fs::write(partial_path(&first), b"x").unwrap();
         let second = new_backup_path(&folder, "shop", &time());
         assert_eq!(second.file_name().unwrap(), "shop-2026-12-01-0905-2.sql.gz");
         let _ = std::fs::remove_dir_all(&folder);

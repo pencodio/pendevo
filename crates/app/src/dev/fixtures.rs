@@ -740,6 +740,8 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 database: "shop".to_owned(),
                 after: 6,
                 seen: false,
+                cancel_asked: false,
+                close_when_asked: false,
             });
             state.dialogs.import_database = Some(form);
             Some(Dialog::ImportDatabase(

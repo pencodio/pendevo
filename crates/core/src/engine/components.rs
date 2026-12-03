@@ -85,6 +85,21 @@ fn log_if_cancelled(task: &Task, state: &TaskState) {
     }
 }
 
+/// Returns how an install task ended. The installer tells a Cancel from a failure by the error
+/// it returns, so the cancel flag is not read again: a Cancel pressed after a failure leaves it
+/// a failure.
+///
+/// * `result` - what the install returned.
+fn install_end_state<T>(result: Result<T, crate::catalog::install::InstallError>) -> TaskState {
+    match result {
+        Ok(_) => TaskState::Done,
+        Err(error) if error.is_cancelled() => TaskState::Cancelled,
+        Err(error) => TaskState::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
 /// Turns an install step into the task's step text and byte counts.
 ///
 /// * `step` - what the installer does now.
@@ -210,13 +225,7 @@ impl Core {
                 &mut progress,
                 &cancel,
             );
-            let state = match result {
-                Ok(_) => TaskState::Done,
-                Err(_) if cancel.load(Ordering::SeqCst) => TaskState::Cancelled,
-                Err(error) => TaskState::Failed {
-                    message: error.to_string(),
-                },
-            };
+            let state = install_end_state(result);
             let _ = events.send(Event::TaskFinished { id, state });
         });
         Some(id)
@@ -1006,6 +1015,25 @@ mod tests {
         assert_eq!(core.catalog.all().len(), before);
         assert!(!core.refreshing);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A real install failure stays Failed even when Cancel was pressed after it; only the
+    /// installer's own Cancelled error ends the task as Cancelled.
+    #[test]
+    fn an_install_failure_is_not_reported_as_cancelled() {
+        use crate::catalog::install::InstallError;
+        let failed = install_end_state::<()>(Err(InstallError::Unpack {
+            archive: PathBuf::from("php.zip"),
+            message: "bad header".to_owned(),
+        }));
+        assert!(matches!(failed, TaskState::Failed { .. }), "{failed:?}");
+        let cancelled = install_end_state::<()>(Err(InstallError::Cancelled));
+        assert_eq!(cancelled, TaskState::Cancelled);
+        let downloaded = install_end_state::<()>(Err(InstallError::Download(
+            crate::catalog::download::DownloadError::Cancelled,
+        )));
+        assert_eq!(downloaded, TaskState::Cancelled);
+        assert_eq!(install_end_state(Ok(())), TaskState::Done);
     }
 
     #[test]

@@ -407,12 +407,14 @@ pub enum CreateStep {
 }
 
 /// The project folder as a create found it, for the clean-up after a Cancel.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 struct FolderAtStart {
     /// This create made the folder.
     made: bool,
     /// The folder existed and was completely empty.
     was_empty: bool,
+    /// The parent folders this create made on the way, the deepest first.
+    parents_made: Vec<PathBuf>,
 }
 
 /// Creates projects. Holds what every creation needs.
@@ -508,7 +510,7 @@ impl Creator<'_> {
             }
             Template::Blank if is_php => {
                 start.was_empty = folder.is_dir() && is_empty(folder)?;
-                start.made = create_folder(folder)?;
+                create_folder(folder, start)?;
                 if is_empty(folder)? {
                     let index = folder.join("index.php");
                     std::fs::write(&index, BLANK_INDEX).map_err(|source| TemplateError::Io {
@@ -525,7 +527,7 @@ impl Creator<'_> {
                     });
                 }
                 start.was_empty = folder.is_dir();
-                start.made = create_folder(folder)?;
+                create_folder(folder, start)?;
                 self.fill(project, vite, progress, cancel)?;
             }
         }
@@ -534,7 +536,8 @@ impl Creator<'_> {
 
     /// Deletes what a cancelled create made: the project's settings, generated config, logs
     /// and runtime files; the code folder when this create made it; and everything inside the
-    /// code folder when it was completely empty at the start (the folder itself stays). A
+    /// code folder when it was completely empty at the start (the folder itself stays); and
+    /// the parent folders this create made, when they are empty. A
     /// scaffolder that was just stopped can hold its files for a moment, so the folder is
     /// tried again for a few seconds.
     ///
@@ -544,7 +547,7 @@ impl Creator<'_> {
     /// Returns the names of the entries left in the code folder (such as "vendor, artisan"),
     /// or `None` when everything was deleted.
     fn clean_up_cancelled(&self, project: &Project, start: FolderAtStart) -> Option<String> {
-        let left = clean_up_folder(&project.folder, start, CLEAN_UP_ATTEMPTS, CLEAN_UP_PAUSE);
+        let left = clean_up_folder(&project.folder, &start, CLEAN_UP_ATTEMPTS, CLEAN_UP_PAUSE);
         let _ = delete_files(self.paths, &project.name);
         left
     }
@@ -638,26 +641,44 @@ impl Creator<'_> {
     }
 }
 
-/// Creates a folder and its parents.
+/// Creates a folder and its parents, and records in `start` what this call made.
 ///
 /// * `folder` - the folder.
-///
-/// Returns `true` when this call made the folder, `false` when it already existed.
-fn create_folder(folder: &Path) -> Result<bool, TemplateError> {
+/// * `start` - gets whether this call made the folder, and the parents it made.
+fn create_folder(folder: &Path, start: &mut FolderAtStart) -> Result<(), TemplateError> {
     let io_error = |source| TemplateError::Io {
         action: "create",
         path: folder.to_path_buf(),
         source,
     };
     if let Some(parent) = folder.parent() {
+        let missing: Vec<PathBuf> = parent
+            .ancestors()
+            .take_while(|ancestor| !ancestor.as_os_str().is_empty() && !ancestor.exists())
+            .map(Path::to_path_buf)
+            .collect();
         std::fs::create_dir_all(parent).map_err(io_error)?;
+        start.parents_made = missing;
     }
     match std::fs::create_dir(folder) {
-        Ok(()) => Ok(true),
+        Ok(()) => start.made = true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && folder.is_dir() => {
-            Ok(false)
+            start.made = false;
         }
-        Err(error) => Err(io_error(error)),
+        Err(error) => return Err(io_error(error)),
+    }
+    Ok(())
+}
+
+/// Deletes the parent folders a cancelled create made, deepest first, as long as they are
+/// empty; a parent with anything in it (another project made meanwhile) stays.
+///
+/// * `parents` - the parents the create made, the deepest first.
+fn remove_parents_made(parents: &[PathBuf]) {
+    for parent in parents {
+        if std::fs::remove_dir(parent).is_err() {
+            return;
+        }
     }
 }
 
@@ -673,7 +694,7 @@ fn create_folder(folder: &Path) -> Result<bool, TemplateError> {
 /// nothing is left.
 fn clean_up_folder(
     folder: &Path,
-    start: FolderAtStart,
+    start: &FolderAtStart,
     attempts: u32,
     pause: Duration,
 ) -> Option<String> {
@@ -690,6 +711,9 @@ fn clean_up_folder(
             empty_folder(folder)
         };
         if removed.is_ok() {
+            if start.made {
+                remove_parents_made(&start.parents_made);
+            }
             return None;
         }
         if attempt + 1 < attempts {
@@ -1029,7 +1053,12 @@ mod tests {
         ));
         assert!(!new.folder.exists(), "the folder this create made stays");
         assert!(!logs.exists(), "the project's logs stay");
-        assert!(root.join("www").is_dir(), "the parent folder was removed");
+        // `www` did not exist before: this create made it, so it goes too.
+        assert!(
+            !root.join("www").exists(),
+            "the parent this create made stays"
+        );
+        assert!(root.is_dir(), "a folder that existed before was removed");
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1117,6 +1146,7 @@ mod tests {
         let start = FolderAtStart {
             made: false,
             was_empty: true,
+            parents_made: Vec::new(),
         };
         std::fs::create_dir_all(new.folder.join("vendor").join("pkg")).unwrap();
         std::fs::write(new.folder.join("vendor").join("pkg").join("a.php"), "x").unwrap();
@@ -1195,6 +1225,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A cancelled create removes the parent folders it made on the way, when they are empty;
+    /// a parent that existed before, or that got other files meanwhile, stays.
+    #[test]
+    fn a_cancelled_create_removes_the_parents_it_made() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-clean-up-parents-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let folder = root.join("sites").join("client").join("shop");
+        let mut start = FolderAtStart::default();
+        create_folder(&folder, &mut start).unwrap();
+        assert!(start.made);
+        assert_eq!(
+            start.parents_made,
+            [root.join("sites").join("client"), root.join("sites")]
+        );
+        std::fs::write(folder.join("index.php"), "x").unwrap();
+        assert_eq!(clean_up_folder(&folder, &start, 1, Duration::ZERO), None);
+        assert!(!root.join("sites").exists(), "the parents it made stay");
+        assert!(root.is_dir());
+
+        // A parent that got another folder meanwhile stays.
+        let mut start = FolderAtStart::default();
+        create_folder(&folder, &mut start).unwrap();
+        std::fs::create_dir_all(root.join("sites").join("blog")).unwrap();
+        assert_eq!(clean_up_folder(&folder, &start, 1, Duration::ZERO), None);
+        assert!(!root.join("sites").join("client").exists());
+        assert!(root.join("sites").join("blog").is_dir());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A clean-up that cannot delete a held file names what is left, so the create can say
     /// the folder must be emptied before a new create.
     #[test]
@@ -1213,11 +1274,12 @@ mod tests {
         let start = FolderAtStart {
             made: false,
             was_empty: true,
+            parents_made: Vec::new(),
         };
-        let left = clean_up_folder(&folder, start, 2, Duration::from_millis(10));
+        let left = clean_up_folder(&folder, &start, 2, Duration::from_millis(10));
         assert_eq!(left.as_deref(), Some("artisan"));
         drop(held);
-        assert_eq!(clean_up_folder(&folder, start, 2, Duration::ZERO), None);
+        assert_eq!(clean_up_folder(&folder, &start, 2, Duration::ZERO), None);
         assert!(folder.is_dir() && is_empty(&folder).unwrap());
         let error = TemplateError::LeftAfterCancel {
             folder: folder.clone(),

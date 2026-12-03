@@ -48,7 +48,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             ui.add_space(16.0);
             services_strip::show(ui, state, snapshot);
             ui.add_space(10.0);
-            if first_run::should_show(snapshot) {
+            if first_run::visible(&mut state.projects, snapshot) {
                 first_run::show(ui, state, snapshot, core);
                 return;
             }

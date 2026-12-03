@@ -34,6 +34,9 @@ pub(super) struct AdminerEntry {
     busy: bool,
     /// The instance to open once Adminer is installed or has started.
     pending: Option<String>,
+    /// The Adminer install task the pending instance waits for; `None` while it waits for
+    /// Adminer to start. Only the end of that task opens or drops it.
+    pending_install: Option<u64>,
     /// The install task that replaces the MySQL-only Adminer, and the old build's folder,
     /// deleted only once the new build is installed.
     replacing: Option<(u64, PathBuf)>,
@@ -54,6 +57,7 @@ impl AdminerEntry {
             built_for: None,
             busy: false,
             pending: None,
+            pending_install: None,
             replacing: None,
         }
     }
@@ -147,8 +151,18 @@ impl Core {
                 );
                 return;
             };
-            self.adminer.pending = Some(instance.to_owned());
-            self.install(ComponentKind::Adminer, &version, crate::builds::Arch::X64);
+            let task = self
+                .install_build(
+                    ComponentKind::Adminer,
+                    &version,
+                    crate::builds::Arch::X64,
+                    None,
+                )
+                .or_else(|| self.running_adminer_install());
+            if let Some(task) = task {
+                self.adminer.pending = Some(instance.to_owned());
+                self.adminer.pending_install = Some(task);
+            }
             return;
         };
         let Some(php_version) = newest(installed_versions(&bin, ComponentKind::Php)) else {
@@ -182,6 +196,7 @@ impl Core {
             self.stop_adminer();
         }
         self.adminer.pending = Some(instance.to_owned());
+        self.adminer.pending_install = None;
         if self.adminer.busy {
             return;
         }
@@ -245,17 +260,7 @@ impl Core {
             );
             return;
         };
-        let installing = self.tasks.iter().any(|entry| {
-            entry.task.state == crate::api::TaskState::Running
-                && matches!(
-                    entry.task.kind,
-                    crate::api::TaskKind::Install {
-                        kind: ComponentKind::Adminer,
-                        ..
-                    }
-                )
-        });
-        if installing {
+        if let Some(installing) = self.running_adminer_install() {
             self.notify(
                 NoticeLevel::Info,
                 format!(
@@ -263,6 +268,7 @@ impl Core {
                 ),
             );
             self.adminer.pending = Some(instance.to_owned());
+            self.adminer.pending_install = Some(installing);
             return;
         }
         let folder = crate::catalog::install::component_dir(
@@ -288,7 +294,23 @@ impl Core {
             ),
         );
         self.adminer.pending = Some(instance.to_owned());
+        self.adminer.pending_install = Some(task);
         self.adminer.replacing = Some((task, folder));
+    }
+
+    /// Returns the newest running Adminer install task, if any.
+    fn running_adminer_install(&self) -> Option<u64> {
+        self.tasks.iter().rev().find_map(|entry| {
+            let installs_adminer = entry.task.state == crate::api::TaskState::Running
+                && matches!(
+                    entry.task.kind,
+                    crate::api::TaskKind::Install {
+                        kind: ComponentKind::Adminer,
+                        ..
+                    }
+                );
+            installs_adminer.then_some(entry.task.id)
+        })
     }
 
     /// Deletes the MySQL-only Adminer once its replacement is installed; a cancelled or
@@ -331,7 +353,12 @@ impl Core {
     pub(super) fn on_adminer_done(&mut self, result: Result<(), String>) {
         self.adminer.busy = false;
         self.dirty = true;
-        let pending = self.adminer.pending.take();
+        // An instance that waits for an install is opened when that install ends.
+        let pending = if self.adminer.pending_install.is_none() {
+            self.adminer.pending.take()
+        } else {
+            None
+        };
         if let Err(message) = result {
             self.notify(
                 NoticeLevel::Error,
@@ -344,13 +371,18 @@ impl Core {
         }
     }
 
-    /// Opens Adminer once an Adminer install finished, when a click was waiting for it. An
-    /// install that replaced the MySQL-only Adminer deletes the old build first.
+    /// Opens Adminer once an Adminer install finished, when a click was waiting for that
+    /// install; the end of another Adminer install leaves the waiting click alone. An install
+    /// that replaced the MySQL-only Adminer deletes the old build first.
     ///
     /// * `task` - the install task.
     /// * `installed` - whether the install succeeded.
     pub(super) fn on_adminer_installed(&mut self, task: u64, installed: bool) {
         let replaced = self.finish_adminer_replacement(task, installed);
+        if self.adminer.pending_install != Some(task) {
+            return;
+        }
+        self.adminer.pending_install = None;
         let Some(instance) = self.adminer.pending.take() else {
             return;
         };
@@ -516,6 +548,40 @@ mod tests {
         assert!(said, "no notice for the second replacement");
         assert_eq!(core.adminer.replacing.clone().unwrap().0, first);
         assert_eq!(core.adminer.pending.as_deref(), Some("pg-17"));
+        assert_eq!(core.adminer.pending_install, Some(first));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A failed or cancelled Adminer install that the waiting click did not start leaves that
+    /// click waiting for its own install.
+    #[test]
+    fn another_adminer_install_does_not_drop_the_waiting_open() {
+        let (root, mut core) = test_core("adminer-other");
+        let bin = core.paths.bin();
+        fake_build(&bin, ComponentKind::Adminer, "adminer-4.8.1", "4.8.1");
+        core.rescan_installed();
+        core.replace_mysql_only_adminer("pg-18", "4.8.1");
+        let (own, _) = core.adminer.replacing.clone().unwrap();
+        let (other, _) = core.add_task(
+            crate::api::TaskKind::Install {
+                kind: ComponentKind::Adminer,
+                version: "4.8.0".to_owned(),
+                arch: crate::builds::Arch::X64,
+            },
+            "Downloading",
+        );
+        core.on_task_finished(
+            other,
+            TaskState::Failed {
+                message: "network".to_owned(),
+            },
+        );
+        assert_eq!(core.adminer.pending.as_deref(), Some("pg-18"));
+        assert_eq!(core.adminer.pending_install, Some(own));
+
+        core.on_task_finished(own, TaskState::Cancelled);
+        assert_eq!(core.adminer.pending, None);
+        assert_eq!(core.adminer.pending_install, None);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

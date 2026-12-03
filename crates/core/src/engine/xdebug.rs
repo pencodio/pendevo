@@ -187,19 +187,16 @@ impl Core {
                     return;
                 }
                 for name in &projects {
-                    if !self.uses_php_build(name, &php_dir) {
-                        continue;
-                    }
                     let Some(index) = self.project_index(name) else {
                         continue;
                     };
-                    if !self.projects[index].project.xdebug {
-                        self.apply_xdebug(name, true);
-                    } else if self.projects[index].is_up() {
-                        // The switch was already on (the PHP version changed): restart so the
-                        // new php.ini loads the DLL.
-                        self.restart_project(name);
+                    if self.projects[index].is_busy() {
+                        // A Save or restart now would be refused or lost: it is applied once
+                        // the start or stop has ended.
+                        self.projects[index].xdebug_pending = Some(php_dir.clone());
+                        continue;
                     }
+                    self.switch_xdebug_on(name, &php_dir);
                 }
             }
             Err(TaskState::Cancelled) => {
@@ -230,6 +227,42 @@ impl Core {
                 }
             }
         }
+    }
+
+    /// Turns Xdebug on in a project that waited for the DLL of a PHP build, or restarts it when
+    /// the switch was on already (the PHP version changed), so the new `php.ini` loads it.
+    ///
+    /// * `name` - the project; it is neither starting nor stopping.
+    /// * `php_dir` - the PHP build folder the DLL was downloaded into.
+    fn switch_xdebug_on(&mut self, name: &ProjectId, php_dir: &Path) {
+        if !self.uses_php_build(name, php_dir) || installed_dll(php_dir).is_none() {
+            return;
+        }
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if !self.projects[index].project.xdebug {
+            self.apply_xdebug(name, true);
+        } else if self.projects[index].is_up() {
+            self.restart_project(name);
+        }
+    }
+
+    /// Applies an Xdebug download that ended while the project was starting or stopping, once
+    /// it is neither.
+    ///
+    /// * `name` - the project.
+    pub(super) fn apply_pending_xdebug(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if self.projects[index].is_busy() {
+            return;
+        }
+        let Some(php_dir) = self.projects[index].xdebug_pending.take() else {
+            return;
+        };
+        self.switch_xdebug_on(name, &php_dir);
     }
 
     /// Turns the Xdebug switch off in the projects that waited for a cancelled download, so
@@ -591,6 +624,43 @@ mod tests {
             .any(|notice| notice.text.contains("while the redis install runs"));
         assert!(said);
         core.finish_task_quietly(pecl, TaskState::Cancelled);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A download that ends while its project starts or stops is not lost and asks for no
+    /// Save: the switch goes on once the start or stop has ended.
+    #[test]
+    fn a_download_that_ends_while_the_project_is_busy_is_applied_afterwards() {
+        let (root, mut core) = test_core("busy");
+        let shop = add_project(&mut core, &root, "shop");
+        let blog = add_project(&mut core, &root, "blog");
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        assert!(core.add_xdebug_task(&blog, "8.4.15", &php_dir).is_none());
+        let shop_index = core.project_index(&shop).unwrap();
+        let blog_index = core.project_index(&blog).unwrap();
+        core.projects[shop_index].set_busy_for_test(false);
+        core.projects[blog_index].set_busy_for_test(true);
+        put_dll(&php_dir);
+        core.on_xdebug_downloaded(id, Ok(()));
+        assert!(!saved_xdebug(&core, &shop));
+        assert!(!saved_xdebug(&core, &blog));
+        let asked_for_save = core
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("Save again"));
+        assert!(!asked_for_save, "a Save the user never pressed was refused");
+
+        core.on_project_stopped(&shop, false);
+        assert!(saved_xdebug(&core, &shop));
+        core.on_project_started(
+            &blog,
+            Err(super::super::projects::StartFailure {
+                message: "port in use".to_owned(),
+                install_exit: None,
+            }),
+        );
+        assert!(saved_xdebug(&core, &blog));
         let _ = std::fs::remove_dir_all(&root);
     }
 

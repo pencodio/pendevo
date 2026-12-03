@@ -35,6 +35,11 @@ pub struct ProjectsState {
     pub preview_hover: Option<ProjectId>,
     /// Components the user ticked in Install the basics.
     pub basics_ticked: Vec<ComponentKind>,
+    /// Rows of Install the basics whose download was cancelled (`true`) or failed (`false`)
+    /// in this session. They keep the box, with Retry, until the user retries or dismisses it.
+    pub basics_unfinished: Vec<(ComponentKind, bool)>,
+    /// Install the basics was shown on the last frame of the Projects screen.
+    pub basics_shown: bool,
 }
 
 impl ProjectsState {

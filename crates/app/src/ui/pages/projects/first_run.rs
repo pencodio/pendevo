@@ -14,6 +14,7 @@ use pendevo_core::databases::instance::Engine;
 
 use crate::app::{Page, UiState};
 use crate::ui::format::megabytes;
+use crate::ui::pages::projects::ProjectsState;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::cancel::{self, Cancelling};
@@ -88,6 +89,53 @@ pub fn should_show(snapshot: &Snapshot) -> bool {
     only_basics_of_pendevo || downloading
 }
 
+/// Returns whether the Projects screen shows the first-run box: when [`should_show`] says so,
+/// or while a row whose download was cancelled or failed in this session waits for Retry or
+/// Dismiss. A download that ends while the box is shown is remembered here, so the box does not
+/// vanish with the last running row.
+///
+/// * `projects` - the Projects screen state with the remembered rows.
+/// * `snapshot` - the core's snapshot.
+pub fn visible(projects: &mut ProjectsState, snapshot: &Snapshot) -> bool {
+    let rows = basics(snapshot);
+    for row in &rows {
+        let kind = row.release.kind;
+        let ended = match task_of(snapshot, &row.release).map(|task| &task.state) {
+            Some(TaskState::Cancelled) => Some(true),
+            Some(TaskState::Failed { .. }) => Some(false),
+            Some(TaskState::Running | TaskState::Done) => {
+                projects
+                    .basics_unfinished
+                    .retain(|(known, _)| *known != kind);
+                None
+            }
+            None => None,
+        };
+        if let Some(cancelled) = ended
+            && projects.basics_shown
+        {
+            projects
+                .basics_unfinished
+                .retain(|(known, _)| *known != kind);
+            projects.basics_unfinished.push((kind, cancelled));
+        }
+        let installed = snapshot
+            .components
+            .installed
+            .iter()
+            .any(|component| component.kind == kind);
+        if installed {
+            projects
+                .basics_unfinished
+                .retain(|(known, _)| *known != kind);
+        }
+    }
+    let kept = snapshot.projects.is_empty() && !projects.basics_unfinished.is_empty();
+    let shown = should_show(snapshot) || kept;
+    projects.basics_shown = shown;
+    shown
+}
+
 /// Draws the hatched empty state with the Install the basics box.
 ///
 /// * `ui` - the area under the Services strip.
@@ -97,33 +145,35 @@ pub fn should_show(snapshot: &Snapshot) -> bool {
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
     let size = Vec2::new(ui.available_width(), ui.available_height());
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let mut install = false;
-    let mut choose_versions = false;
+    let mut clicks = Clicks::default();
     let rows = basics(snapshot);
     empty_state::show(ui, rect, |ui| {
         pen::card(Margin::symmetric(22, 18)).show(ui, |ui| {
             ui.set_width(476.0);
-            box_contents(
-                ui,
-                state,
-                snapshot,
-                core,
-                &rows,
-                &mut install,
-                &mut choose_versions,
-            );
+            box_contents(ui, state, snapshot, core, &rows, &mut clicks);
         });
     });
-    if choose_versions {
+    if clicks.choose_versions {
         state.navigate(Page::Components);
     }
-    if install {
+    if clicks.dismiss {
+        state.projects.basics_unfinished.clear();
+    }
+    if clicks.install {
         for row in &rows {
             if state.projects.basics_ticked.contains(&row.release.kind) {
                 send_install(core, &row.release);
             }
         }
     }
+}
+
+/// The buttons of the box's footer that were clicked.
+#[derive(Debug, Default)]
+struct Clicks {
+    install: bool,
+    choose_versions: bool,
+    dismiss: bool,
 }
 
 /// The title, the rows and the footer of the box.
@@ -133,8 +183,7 @@ fn box_contents(
     snapshot: &Snapshot,
     core: &CoreHandle,
     rows: &[Basic],
-    install: &mut bool,
-    choose_versions: &mut bool,
+    clicks: &mut Clicks,
 ) {
     let theme = theme();
     ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -163,8 +212,23 @@ fn box_contents(
         let mut count = 0;
         for row in rows {
             let task = task_of(snapshot, &row.release);
+            // A download that ended and has left the tasks keeps its Cancelled or Failed row.
+            let ended = state
+                .projects
+                .basics_unfinished
+                .iter()
+                .find(|(kind, _)| *kind == row.release.kind)
+                .map(|(_, cancelled)| *cancelled);
             let mut ticked = state.projects.basics_ticked.contains(&row.release.kind);
-            if basic_row(ui, row, &mut ticked, task, &mut state.cancelling, core) {
+            if basic_row(
+                ui,
+                row,
+                &mut ticked,
+                task,
+                ended,
+                &mut state.cancelling,
+                core,
+            ) {
                 if ticked {
                     state.projects.basics_ticked.push(row.release.kind);
                 } else {
@@ -224,21 +288,30 @@ fn box_contents(
                 .add(PenButton::primary(label).enabled(!busy))
                 .clicked()
         {
-            *install = true;
+            clicks.install = true;
         }
         if buttons.add(PenButton::new("Choose versions…")).clicked() {
-            *choose_versions = true;
+            clicks.choose_versions = true;
+        }
+        // Only a box kept for its Cancelled or Failed rows can be dismissed.
+        if !should_show(snapshot)
+            && !state.projects.basics_unfinished.is_empty()
+            && buttons.add(PenButton::new("Dismiss")).clicked()
+        {
+            clicks.dismiss = true;
         }
     });
 }
 
 /// One row: checkbox, name, version, purpose, and the size or the download's progress.
-/// Returns whether the checkbox was clicked.
+/// `ended` is a download of this session that has left the tasks: `Some(true)` cancelled,
+/// `Some(false)` failed. Returns whether the checkbox was clicked.
 fn basic_row(
     ui: &mut Ui,
     row: &Basic,
     ticked: &mut bool,
     task: Option<&Task>,
+    ended: Option<bool>,
     cancelling: &mut Cancelling,
     core: &CoreHandle,
 ) -> bool {
@@ -247,7 +320,7 @@ fn basic_row(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
     let painter = ui.painter();
-    let locked = task.is_some();
+    let locked = task.is_some() || ended.is_some();
     let box_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Vec2::splat(16.0),
@@ -285,6 +358,15 @@ fn basic_row(
 
     let right = Rect::from_min_max(Pos2::new(rect.right() - 120.0, rect.top()), rect.max);
     match task {
+        None if ended.is_some() => {
+            let mut right = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(right)
+                    .layout(Layout::right_to_left(Align::Center)),
+            );
+            right.spacing_mut().item_spacing.x = 8.0;
+            retry(&mut right, ended == Some(true), &row.release, core);
+        }
         None => {
             let size = row.release.size.map(megabytes).unwrap_or_default();
             painter.text(
@@ -339,20 +421,32 @@ fn task_status(
             pen::text(&mut right, "Installed", theme.body(12.0), theme.ok);
         }
         TaskState::Failed { .. } | TaskState::Cancelled => {
-            if right
-                .add(PenButton::new("Retry").size(ButtonSize::Tiny))
-                .clicked()
-            {
-                send_install(core, release);
-            }
-            let word = if task.state == TaskState::Cancelled {
-                "Cancelled"
-            } else {
-                "Failed"
-            };
-            pen::text(&mut right, word, theme.body(12.0), theme.error_text);
+            retry(
+                &mut right,
+                task.state == TaskState::Cancelled,
+                release,
+                core,
+            );
         }
     }
+}
+
+/// Retry and the word "Cancelled" or "Failed" at the right of a row whose download ended.
+///
+/// * `right` - the right side of the row, laid out right to left.
+/// * `cancelled` - it was cancelled rather than failed.
+/// * `release` - what Retry downloads.
+/// * `core` - for Retry.
+fn retry(right: &mut Ui, cancelled: bool, release: &Release, core: &CoreHandle) {
+    let theme = theme();
+    if right
+        .add(PenButton::new("Retry").size(ButtonSize::Tiny))
+        .clicked()
+    {
+        send_install(core, release);
+    }
+    let word = if cancelled { "Cancelled" } else { "Failed" };
+    pen::text(right, word, theme.body(12.0), theme.error_text);
 }
 
 /// Returns the running downloads that are not one of the box's rows. The Web proxy's Nginx
@@ -604,6 +698,61 @@ mod tests {
             used_by_proxy: false,
             used_by_adminer: false,
         }
+    }
+
+    /// The last running row is cancelled while PHP is already installed: the box stays with the
+    /// Cancelled row (and Retry) after the task has left the snapshot, until a Retry runs or
+    /// the user dismisses it.
+    #[test]
+    fn a_cancelled_row_keeps_the_box_until_retry_or_dismiss() {
+        use pendevo_core::builds::Arch;
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![
+            release(ComponentKind::Php, "8.4.15", "NTS x64", false),
+            release(ComponentKind::Mysql, "8.4.7", "", false),
+        ];
+        snapshot.components.installed = vec![
+            installed(ComponentKind::Nginx),
+            installed(ComponentKind::Php),
+        ];
+        let mysql = |state: TaskState| Task {
+            id: 3,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Mysql,
+                version: "8.4.7".to_owned(),
+                arch: Arch::X64,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state,
+        };
+        let mut projects = ProjectsState::default();
+        snapshot.tasks = vec![mysql(TaskState::Running)];
+        assert!(visible(&mut projects, &snapshot));
+
+        snapshot.tasks = vec![mysql(TaskState::Cancelled)];
+        assert!(visible(&mut projects, &snapshot), "the box vanished");
+        snapshot.tasks.clear();
+        assert!(
+            visible(&mut projects, &snapshot),
+            "the box left with the task"
+        );
+        assert_eq!(projects.basics_unfinished, [(ComponentKind::Mysql, true)]);
+
+        // Retry: the row runs again and is no longer kept.
+        snapshot.tasks = vec![mysql(TaskState::Running)];
+        assert!(visible(&mut projects, &snapshot));
+        assert!(projects.basics_unfinished.is_empty());
+
+        // Failed, then dismissed.
+        snapshot.tasks = vec![mysql(TaskState::Failed {
+            message: "network".to_owned(),
+        })];
+        assert!(visible(&mut projects, &snapshot));
+        snapshot.tasks.clear();
+        projects.basics_unfinished.clear();
+        assert!(!visible(&mut projects, &snapshot));
     }
 
     #[test]

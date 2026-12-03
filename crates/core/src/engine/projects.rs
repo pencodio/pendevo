@@ -74,6 +74,9 @@ pub(super) struct ProjectEntry {
     pub wrong_port: Option<Port>,
     /// The framework read from `package.json` ("Next.js"), for Node and Bun projects.
     framework: Option<String>,
+    /// An Xdebug download for this PHP build folder ended while the project was starting or
+    /// stopping; the switch or restart is applied once it is idle again.
+    pub xdebug_pending: Option<std::path::PathBuf>,
 }
 
 impl ProjectEntry {
@@ -100,6 +103,7 @@ impl ProjectEntry {
             terminal_process: None,
             wrong_port: None,
             framework: None,
+            xdebug_pending: None,
         }
     }
 
@@ -195,6 +199,16 @@ impl ProjectEntry {
     /// Returns whether a start or stop is going on.
     pub fn is_busy(&self) -> bool {
         self.phase != Phase::Idle
+    }
+
+    /// Marks the project as starting (`true`) or stopping, for tests of what waits for it.
+    #[cfg(test)]
+    pub fn set_busy_for_test(&mut self, starting: bool) {
+        self.phase = if starting {
+            Phase::Starting
+        } else {
+            Phase::Stopping
+        };
     }
 
     /// Returns the suggested start command (with `{port}` in it), if there is one.
@@ -622,6 +636,7 @@ impl Core {
             );
         }
         self.save_running();
+        self.apply_pending_xdebug(name);
     }
 
     /// Takes over the running processes of a project left from the last session
@@ -852,6 +867,7 @@ impl Core {
             std::thread::spawn(move || runner.stop());
         }
         self.save_running();
+        self.apply_pending_xdebug(name);
     }
 
     /// Applies the end of a stop.
@@ -871,6 +887,10 @@ impl Core {
         }
         if !then_start {
             self.stop_share_with_project(name);
+        }
+        if !self.projects[index].delete_after_stop {
+            // Before a restart's start, so the start already loads Xdebug.
+            self.apply_pending_xdebug(name);
         }
         if self.projects[index].delete_after_stop {
             self.finish_delete(name);

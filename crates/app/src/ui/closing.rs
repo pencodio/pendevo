@@ -94,6 +94,9 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, limit_reached: bool) -> bool {
                 waiting.push((task_line(&task.kind), theme.warn));
             }
         }
+        if let Some(line) = crate::ui::dialogs::confirm_quit::https_line(snapshot) {
+            waiting.push((line, theme.warn));
+        }
     }
     for name in &closing.waiting_for {
         let starting = closing.still_starting.iter().any(|item| &item.name == name);

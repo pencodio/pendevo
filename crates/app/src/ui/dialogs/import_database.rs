@@ -45,6 +45,11 @@ pub struct Following {
     /// The import's task has been in a snapshot. A task leaves the snapshot a few seconds
     /// after it ends; once it was seen, its absence means the import has ended.
     pub seen: bool,
+    /// Cancel (or ✕) was clicked before the core took the command: the import is cancelled
+    /// as soon as its task appears, and the dialog shows Cancelling… meanwhile.
+    pub cancel_asked: bool,
+    /// It was ✕: the dialog closes once the import has been asked to cancel.
+    pub close_when_asked: bool,
 }
 
 impl Form {
@@ -134,6 +139,19 @@ fn followed_task<'a>(snapshot: &'a Snapshot, following: &Following) -> Option<&'
     })
 }
 
+/// Returns the running backup of a database, if any.
+///
+/// * `snapshot` - the tasks.
+/// * `instance` - the instance.
+/// * `database` - the database.
+fn running_backup<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
+    snapshot.tasks.iter().find(|task| {
+        task.state == TaskState::Running
+            && matches!(&task.kind, TaskKind::Backup { instance: task_instance, database: task_database }
+                if task_instance == instance && task_database == database)
+    })
+}
+
 /// Returns the newest running import of a database.
 ///
 /// * `snapshot` - the tasks.
@@ -196,6 +214,20 @@ pub fn show(
             form.following = None;
         }
     }
+    // A Cancel clicked before the core took the command reaches the import once it appears.
+    if let Some(following) = form.following.as_mut()
+        && following.cancel_asked
+        && let Some(task) = followed_task(snapshot, following)
+    {
+        following.cancel_asked = false;
+        if task.state == TaskState::Running && !state.cancelling.is_asked(task.id) {
+            state.cancelling.ask(core, task.id);
+        }
+        if following.close_when_asked {
+            dialogs::close(state);
+            return;
+        }
+    }
     let followed = form
         .following
         .as_ref()
@@ -208,8 +240,20 @@ pub fn show(
     let running_task = shown_task.filter(|task| task.state == TaskState::Running);
     let running = waiting || running_task.is_some();
     let finished = shown_task.is_some_and(|task| task.state == TaskState::Done);
-    let request = form.request(view);
-    let cancel_asked = running_task.is_some_and(|task| state.cancelling.is_asked(task.id));
+    // An import waits for a backup of the same database to end: both would write its file.
+    let request = match running_backup(snapshot, &form.instance, &form.database) {
+        Some(_) => Err(format!(
+            "{} is being backed up. Import once the backup has ended.",
+            form.database
+        )),
+        None => form.request(view),
+    };
+    let waiting_cancel = form
+        .following
+        .as_ref()
+        .is_some_and(|following| following.cancel_asked);
+    let cancel_asked =
+        waiting_cancel || running_task.is_some_and(|task| state.cancelling.is_asked(task.id));
     // While the tables are dropped there is nothing to cancel: the drop is the point of no
     // return. The step shows "Dropping… cannot be cancelled" and Cancel is hidden.
     let can_cancel = running_task.is_none_or(Task::can_cancel);
@@ -267,6 +311,8 @@ pub fn show(
             database: form.database.clone(),
             after: newest_task_id(snapshot),
             seen: false,
+            cancel_asked: false,
+            close_when_asked: false,
         });
         core.send(command);
     }
@@ -280,6 +326,12 @@ pub fn show(
         if closed {
             dialogs::close(state);
             return;
+        }
+    } else if waiting && (cancel || closed) {
+        // The core has not taken the command yet: the import is cancelled once it appears.
+        if let Some(following) = form.following.as_mut() {
+            following.cancel_asked = true;
+            following.close_when_asked |= closed;
         }
     } else if cancel || closed {
         dialogs::close(state);

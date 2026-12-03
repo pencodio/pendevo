@@ -304,6 +304,109 @@ fn import_follows_only_the_import_it_started() {
     assert_eq!(imports_sent(&receiver), 1);
 }
 
+/// Cancel in Import into a database (2.7) clicked before the core has taken the command is
+/// remembered: the dialog shows Cancelling… and the import is cancelled once its task appears.
+#[test]
+fn cancel_before_the_import_appears_cancels_it_once_it_does() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let import = |id: u64| Task {
+        id,
+        kind: TaskKind::Import {
+            instance: "mysql-8.4".to_owned(),
+            database: "shop".to_owned(),
+            file: "shop-live-2026-11-28.sql.gz".to_owned(),
+            collation_changes: Vec::new(),
+        },
+        step: "Backing up first".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    };
+    let mut base = fixtures::snapshot("2.7");
+    base.tasks
+        .retain(|task| !matches!(task.kind, TaskKind::Import { .. }));
+    let with_tasks = |tasks: Vec<Task>| {
+        let mut snapshot = base.clone();
+        snapshot.tasks.extend(tasks);
+        Arc::new(snapshot)
+    };
+    let shared = Arc::new(RwLock::new(with_tasks(Vec::new())));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+
+    // The core has not taken the command yet: Cancel is remembered, the dialog stays open.
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    harness.get_by_label("Cancelling…");
+    let sent_early = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(_)));
+    assert!(!sent_early, "a cancel was sent before the task existed");
+
+    // The task appears: it is cancelled at once.
+    *shared.write().unwrap() = with_tasks(vec![import(9)]);
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(9)));
+    assert!(cancelled, "the import was not cancelled once it appeared");
+    harness.get_by_label("Cancelling…");
+}
+
+/// While a backup of the picked database runs, Import into a database (2.7) keeps Import
+/// disabled and says why.
+#[test]
+fn import_waits_for_a_backup_of_the_same_database() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let mut snapshot = fixtures::snapshot("2.7");
+    snapshot
+        .tasks
+        .retain(|task| !matches!(task.kind, TaskKind::Import { .. }));
+    snapshot.tasks.push(Task {
+        id: 9,
+        kind: TaskKind::Backup {
+            instance: "mysql-8.4".to_owned(),
+            database: "shop".to_owned(),
+        },
+        step: "Dumping".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    });
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    if let Some(form) = app.state.dialogs.import_database.as_mut() {
+        form.following = None;
+    }
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label_contains("shop is being backed up.");
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    let sent = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::ImportDatabase { .. }));
+    assert!(!sent, "Import was sent during the backup");
+}
+
 /// Cancel in New project (1.4) keeps a greyed Cancelling… until the core reports the
 /// creation cancelled, and a create of the same name after it is followed, not mistaken for
 /// the cancelled one.

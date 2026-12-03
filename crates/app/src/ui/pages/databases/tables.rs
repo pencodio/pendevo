@@ -114,6 +114,8 @@ pub fn databases_card(
             );
             let backup_task = running_backup(snapshot, &name, &database.name);
             let backing_up = backup_task.is_some();
+            // A backup waits for an import into the same database to end.
+            let importing = running_import(snapshot, &name, &database.name);
             row_buttons(ui, rect, |ui| {
                 let drop = PenButton::new("Drop")
                     .kind(ButtonKind::DangerOutline)
@@ -128,7 +130,7 @@ pub fn databases_card(
                 };
                 let backup = PenButton::new(label)
                     .size(ButtonSize::Row)
-                    .enabled(!backing_up);
+                    .enabled(!backing_up && !importing);
                 if ui.add(backup).clicked() {
                     core.send(Command::BackupDatabase {
                         instance: name.clone(),
@@ -173,6 +175,19 @@ fn running_backup<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) ->
     snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
             && matches!(&task.kind, TaskKind::Backup { instance: task_instance, database: task_database }
+                if task_instance == instance && task_database == database)
+    })
+}
+
+/// Returns whether an import into a database runs.
+///
+/// * `snapshot` - the tasks.
+/// * `instance` - the instance.
+/// * `database` - the database.
+fn running_import(snapshot: &Snapshot, instance: &str, database: &str) -> bool {
+    snapshot.tasks.iter().any(|task| {
+        task.state == TaskState::Running
+            && matches!(&task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
                 if task_instance == instance && task_database == database)
     })
 }

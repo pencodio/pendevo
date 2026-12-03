@@ -31,9 +31,10 @@ pub const WINDOW_SIZE: [f32; 2] = [1100.0, 640.0];
 /// Windows scales it down to 16 to 32 pixels. pendevo.exe itself carries the full .ico.
 const WINDOW_ICON: &[u8] = include_bytes!("../assets/pendevo-64.png");
 
-/// How long the app waits for services to stop when it closes. MySQL may need a while to
-/// shut down gracefully.
-const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long the app waits for services to stop when it closes after its window: the closing
+/// view's limit, after which it offers Close anyway. MySQL may need a while to shut down
+/// gracefully, and a Set up HTTPS waits for Windows' trust dialog.
+const EXIT_TIMEOUT: Duration = ui::closing::LIMIT;
 
 /// How long a new start waits for a PenDevo that is still closing before it opens.
 const CLOSING_WAIT: Duration = Duration::from_secs(10);
@@ -211,8 +212,9 @@ fn main() -> eframe::Result {
     } else if closed_anyway.load(Ordering::SeqCst) {
         // Close anyway: what still runs ends with this process, through its Job Object.
         pendevo_core::applog::info(&closed_anyway_line(&exit_handle.snapshot()));
-    } else {
-        stop_services(&exit_handle);
+    } else if !stop_services(&exit_handle, EXIT_TIMEOUT) {
+        // The limit passed: like Close anyway, what still runs ends with this process.
+        pendevo_core::applog::info(&closed_anyway_line(&exit_handle.snapshot()));
     }
     drop(instance_lock);
     result
@@ -255,19 +257,52 @@ fn closed_anyway_line(snapshot: &pendevo_core::api::Snapshot) -> String {
 }
 
 /// Stops every service before the process exits (spec: "Shutdown order") and waits until
-/// the engine reports that all of them have stopped, or [`EXIT_TIMEOUT`] has passed.
+/// the engine reports that all of them have stopped, or the limit has passed.
 ///
 /// * `core` - the handle to the engine.
-fn stop_services(core: &CoreHandle) {
+/// * `limit` - how long to wait: [`EXIT_TIMEOUT`], the closing view's limit.
+///
+/// Returns whether everything stopped within the limit.
+fn stop_services(core: &CoreHandle, limit: Duration) -> bool {
     core.send(Command::StopAllForExit);
     let started = Instant::now();
-    while started.elapsed() < EXIT_TIMEOUT {
+    loop {
         let snapshot = core.snapshot();
         if let Some(closing) = &snapshot.closing
             && closing.done
         {
-            return;
+            return true;
+        }
+        if started.elapsed() >= limit {
+            return false;
         }
         std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The wait after the window has closed follows the closing view's 2-minute limit, and
+    /// says when it gave up, so the closing is logged like a Close anyway.
+    #[test]
+    fn the_exit_wait_follows_the_closing_limit() {
+        assert_eq!(EXIT_TIMEOUT, ui::closing::LIMIT);
+        let snapshot = Arc::new(std::sync::RwLock::new(Arc::new(
+            pendevo_core::api::Snapshot::default(),
+        )));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let core = CoreHandle::new(sender, Arc::clone(&snapshot));
+        assert!(!stop_services(&core, Duration::from_millis(50)));
+        assert!(matches!(receiver.try_recv(), Ok(Command::StopAllForExit)));
+
+        let mut done = pendevo_core::api::Snapshot::default();
+        done.closing = Some(pendevo_core::api::Closing {
+            done: true,
+            ..Default::default()
+        });
+        *snapshot.write().unwrap() = Arc::new(done);
+        assert!(stop_services(&core, Duration::from_millis(50)));
     }
 }

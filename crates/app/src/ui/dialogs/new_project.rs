@@ -522,11 +522,19 @@ enum Creation {
     Ended,
 }
 
-/// Returns the newest task id in the snapshot, or 0 when there is no task.
+/// Returns the newest task id in the snapshot, among the tasks and the creates that ended and
+/// have left them, or 0 when there is none. An older create of the same name kept in
+/// `ended_creates` is then never read as the new one.
 ///
-/// * `snapshot` - the tasks.
+/// * `snapshot` - the tasks and the ended creates.
 fn newest_task_id(snapshot: &Snapshot) -> u64 {
-    snapshot.tasks.iter().map(|task| task.id).max().unwrap_or(0)
+    snapshot
+        .tasks
+        .iter()
+        .chain(snapshot.ended_creates.iter())
+        .map(|task| task.id)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Finds the task of the create the dialog started: among the tasks, or among the creates
@@ -1690,6 +1698,60 @@ mod tests {
             creation_state(&snapshot, "shop", 5, false),
             Creation::Running
         ));
+    }
+
+    fn ended_create(id: u64, state: TaskState) -> Task {
+        Task {
+            id,
+            kind: TaskKind::CreateProject {
+                name: "shop".to_owned(),
+            },
+            step: "Checking".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state,
+        }
+    }
+
+    /// Cancel, wait until the task has left the tasks (more than 8 s), create again: the
+    /// cancelled create kept in the ended creates is not read as the new one.
+    #[test]
+    fn a_create_after_a_cancelled_one_that_left_the_tasks_is_followed() {
+        let snapshot = Snapshot {
+            ended_creates: vec![ended_create(5, TaskState::Cancelled)],
+            ..Snapshot::default()
+        };
+        let after = newest_task_id(&snapshot);
+        assert_eq!(after, 5);
+        assert!(matches!(
+            creation_state(&snapshot, "shop", after, false),
+            Creation::Running
+        ));
+    }
+
+    /// Create, delete the project, create again and fail: the first create's Done is not read
+    /// as the new one (which would close the dialog), and the new failure is shown.
+    #[test]
+    fn a_create_after_a_deleted_project_of_the_same_name_shows_its_failure() {
+        let mut snapshot = Snapshot {
+            ended_creates: vec![ended_create(5, TaskState::Done)],
+            ..Snapshot::default()
+        };
+        let after = newest_task_id(&snapshot);
+        assert!(matches!(
+            creation_state(&snapshot, "shop", after, false),
+            Creation::Running
+        ));
+        snapshot.ended_creates.push(ended_create(
+            6,
+            TaskState::Failed {
+                message: "Port 8080 is used by another program.".to_owned(),
+            },
+        ));
+        match creation_state(&snapshot, "shop", after, false) {
+            Creation::Failed(message) => assert!(message.contains("Port 8080"), "{message}"),
+            _ => panic!("the new create was not read as failed"),
+        }
     }
 
     #[test]

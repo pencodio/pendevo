@@ -149,7 +149,7 @@ impl Core {
         std::thread::spawn(move || {
             let result = match run_sql(&paths, &instance, &statements.join("\n")) {
                 Ok(_) => Ok(success),
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(explain_admin_error(&error.to_string())),
             };
             let _ = events.send(Event::AdminDone(AdminOutcome {
                 instance: instance.name.clone(),
@@ -675,6 +675,18 @@ impl Core {
         })
     }
 
+    /// Returns whether an import into a database runs.
+    ///
+    /// * `name` - the instance.
+    /// * `database` - the database.
+    fn import_runs(&self, name: &str, database: &str) -> bool {
+        self.tasks.iter().any(|entry| {
+            entry.task.state == TaskState::Running
+                && matches!(&entry.task.kind, TaskKind::Import { instance, database: task_database, .. }
+                    if instance == name && task_database == database)
+        })
+    }
+
     /// Starts the backup task, and the drop after it when asked.
     ///
     /// * `instance` - a running SQL instance.
@@ -688,6 +700,17 @@ impl Core {
             instance: instance.name.clone(),
             database: database.to_owned(),
         };
+        // A backup and an import of one database never run together: the import's own backup
+        // would race this one, and the dump would read a half imported database.
+        if self.import_runs(&instance.name, database) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{database} cannot be backed up while the import into {database} runs. Wait for it to end or cancel it, then try again."
+                ),
+            );
+            return;
+        }
         let already_running = self
             .tasks
             .iter()
@@ -786,6 +809,14 @@ impl Core {
             let database = job.database.clone();
             let cancel = Arc::clone(&job.cancel);
             let mut job = job;
+            if !job.path.is_file() {
+                let message = format!("{} does not exist.", job.path.display());
+                let _ = events.send(Event::TaskFinished {
+                    id,
+                    state: TaskState::Failed { message },
+                });
+                return;
+            }
             let result = run_import(&mut job, &cancel, backup_first, drop_tables);
             let (state, notice) = import_outcome(&database, result);
             let _ = events.send(Event::TaskFinished { id, state });
@@ -810,6 +841,13 @@ impl Core {
         path: &std::path::Path,
         drop_tables: bool,
     ) -> Result<(Instance, SourceKind), String> {
+        // A backup and an import of one database never run together: the import's own backup
+        // would race the other one for its file.
+        if let Some(task) = self.running_database_task(name, Some(database)) {
+            return Err(format!(
+                "{database} cannot be imported into while {task} runs. Wait for it to end or cancel it, then try again."
+            ));
+        }
         let Some(index) = self.instance_index(name) else {
             return Err(format!("There is no instance named {name}."));
         };
@@ -828,17 +866,8 @@ impl Core {
         let Some(kind) = SourceKind::of(path) else {
             return Err("Pick a .sql, .sql.gz or .zip file.".to_owned());
         };
-        if !path.is_file() {
-            return Err(format!("{} does not exist.", path.display()));
-        }
-        let busy = self.tasks.iter().any(|entry| {
-            entry.task.state == TaskState::Running
-                && matches!(&entry.task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
-                    if task_instance == name && task_database == database)
-        });
-        if busy {
-            return Err(format!("An import into {database} is running already."));
-        }
+        // Whether the file exists is checked by the worker: on a sleeping disk the check can
+        // take seconds, and the command thread must not wait for it.
         Ok((instance, kind))
     }
 
@@ -1425,6 +1454,15 @@ fn end_backup(
         });
         return;
     }
+    // A Cancel pressed during the in-use check still keeps the database.
+    if cancel.load(Ordering::SeqCst) {
+        finish(TaskState::Cancelled);
+        notice(
+            NoticeLevel::Warning,
+            format!("{database} was not dropped. Its backup {file} was kept."),
+        );
+        return;
+    }
     let _ = task.events.send(Event::TaskProgress {
         id: task.id,
         step: DROPPING_STEP.to_owned(),
@@ -1535,6 +1573,23 @@ fn mysql_emptying_statements(
 fn explain_drop_error(database: &str, error: &str) -> String {
     if error.contains("Lock wait timeout exceeded") {
         format!("A project is using {database}; stop it and try again.")
+    } else {
+        error.to_owned()
+    }
+}
+
+/// Turns the error of an SQL job into the message shown: a PostgreSQL statement that gave up
+/// waiting for a lock means a running project holds it.
+///
+/// * `error` - the client's error.
+///
+/// Returns the message.
+fn explain_admin_error(error: &str) -> String {
+    if error.contains(postgres::LOCK_TIMEOUT_ERROR) {
+        format!(
+            "A running project holds a lock this change needs, and PostgreSQL gave up after {} seconds. Stop the project and try again.",
+            postgres::LOCK_WAIT_SECONDS
+        )
     } else {
         error.to_owned()
     }
@@ -2097,6 +2152,115 @@ mod tests {
         assert_eq!(core.running_database_task("mysql-8.4", Some("shop")), None);
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Cancel pressed while the drop checks whether the database is in use keeps the
+    /// database: nothing is dropped and the task ends Cancelled.
+    #[test]
+    fn a_cancel_during_the_in_use_check_keeps_the_database() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task = TaskRef {
+            id: 4,
+            instance: "mariadb-11",
+            database: "shop",
+            events: &sender,
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ran = Vec::new();
+        let mut run = |sql: &str| {
+            ran.push(sql.to_owned());
+            if sql == PROCESS_LIST {
+                cancel.store(true, Ordering::SeqCst);
+            }
+            Ok(String::new())
+        };
+        let plan = DropPlan {
+            check_in_use: true,
+            ..drop_plan()
+        };
+        end_backup(
+            &task,
+            Ok(PathBuf::from("shop-2026-12-03-0905.sql.gz")),
+            Some(plan),
+            &cancel,
+            &mut run,
+        );
+        drop(sender);
+        assert_eq!(ran, [PROCESS_LIST]);
+        let events: Vec<Event> = receiver.try_iter().collect();
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::TaskFinished {
+                state: TaskState::Cancelled,
+                ..
+            }
+        )));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::TaskProgress { .. } | Event::AdminDone(_)))
+        );
+    }
+
+    /// An import is refused while a backup of the same database runs, and a backup while an
+    /// import into it runs, so the two never write the same backup file.
+    #[test]
+    fn a_backup_and_an_import_of_one_database_never_run_together() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-backup-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut instance = instance();
+        instance.name = "mysql-8.4".to_owned();
+        core.add_task(
+            TaskKind::Backup {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Dumping",
+        );
+        core.add_task(
+            TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "blog".to_owned(),
+                file: "blog.sql".to_owned(),
+                collation_changes: Vec::new(),
+            },
+            "Importing",
+        );
+        let refused = core
+            .check_import("mysql-8.4", "shop", std::path::Path::new("shop.sql"), false)
+            .unwrap_err();
+        assert!(
+            refused.starts_with("shop cannot be imported into while the backup of shop runs."),
+            "{refused}"
+        );
+        let tasks_before = core.tasks.len();
+        core.start_backup(instance, "blog", None);
+        assert_eq!(core.tasks.len(), tasks_before, "a backup started");
+        let said = core.notices.iter().any(|notice| {
+            notice
+                .text
+                .starts_with("blog cannot be backed up while the import into blog runs.")
+        });
+        assert!(said);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_postgres_lock_timeout_says_a_project_holds_the_lock() {
+        let text = explain_admin_error(
+            "PostgreSQL pg-18 refused the statement: ERROR:  canceling statement due to lock timeout",
+        );
+        assert!(text.starts_with("A running project holds a lock"), "{text}");
+        assert!(text.contains("30 seconds"), "{text}");
+        assert_eq!(explain_admin_error("other"), "other");
     }
 
     #[test]

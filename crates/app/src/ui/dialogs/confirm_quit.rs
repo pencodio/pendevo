@@ -94,7 +94,30 @@ pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
             ));
         }
     }
+    if let Some(line) = https_line(snapshot) {
+        items.push(line);
+    }
     items
+}
+
+/// Returns the line of a Set up or Remove HTTPS that waits for Windows' trust dialog, which
+/// the closing waits for: "Setting up HTTPS: waiting for Windows…".
+///
+/// * `snapshot` - the latest snapshot.
+///
+/// Returns the line, or `None` when neither runs.
+pub fn https_line(snapshot: &Snapshot) -> Option<String> {
+    if !snapshot.https.busy {
+        return None;
+    }
+    // Set up only runs while Windows does not trust the CA yet; Remove usually runs on a
+    // trusted one.
+    let action = if snapshot.https.is_on() {
+        "Removing HTTPS"
+    } else {
+        "Setting up HTTPS"
+    };
+    Some(format!("{action}: waiting for Windows…"))
 }
 
 /// Draws the question.
@@ -220,6 +243,19 @@ mod tests {
         assert_eq!(
             running_items(&snapshot),
             vec!["Creating project shop · cancelled on quit".to_owned()]
+        );
+    }
+
+    /// Set up HTTPS waiting for Windows counts as running, so closing shows the closing view
+    /// (which waits for it) instead of closing the window at once.
+    #[test]
+    fn set_up_https_counts_as_running() {
+        let mut snapshot = Snapshot::default();
+        assert!(running_items(&snapshot).is_empty());
+        snapshot.https.busy = true;
+        assert_eq!(
+            running_items(&snapshot),
+            vec!["Setting up HTTPS: waiting for Windows…".to_owned()]
         );
     }
 }

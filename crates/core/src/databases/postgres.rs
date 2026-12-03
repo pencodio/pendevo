@@ -72,6 +72,19 @@ fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// How long a statement that needs a lock waits for a running project to let go of it, like
+/// the MySQL drop.
+pub const LOCK_WAIT_SECONDS: u32 = 30;
+
+/// The part of PostgreSQL's error when a statement gave up waiting for a lock.
+pub const LOCK_TIMEOUT_ERROR: &str = "canceling statement due to lock timeout";
+
+/// Limits how long the statements of this connection wait for locks to
+/// [`LOCK_WAIT_SECONDS`]; it lasts until the next `\connect`.
+fn limit_lock_wait() -> String {
+    format!("SET lock_timeout = '{LOCK_WAIT_SECONDS}s';")
+}
+
 /// The `psql` line that switches to another database.
 fn connect(database: &str) -> String {
     format!("\\connect {}", identifier(database))
@@ -241,7 +254,9 @@ pub fn reset_password(user: &str, password: &str) -> Result<Vec<String>, Invalid
 
 /// Builds the statements that delete a user. What it owns in each database is handed to
 /// `postgres` first and its grants are removed, because PostgreSQL refuses to drop a role
-/// that still owns or may use something.
+/// that still owns or may use something. A running project that holds a lock on one of its
+/// tables would make REASSIGN OWNED wait, so each connection waits at most
+/// [`LOCK_WAIT_SECONDS`] for locks.
 ///
 /// * `user` - the user name.
 /// * `databases` - every database of the instance.
@@ -254,6 +269,7 @@ pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<String>, Inva
     for database in databases {
         validate_database_name(database)?;
         statements.push(connect(database));
+        statements.push(limit_lock_wait());
         statements.push(format!(
             "REASSIGN OWNED BY {role} TO {};",
             identifier(SUPERUSER)
@@ -261,6 +277,7 @@ pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<String>, Inva
         statements.push(format!("DROP OWNED BY {role};"));
     }
     statements.push(connect(MAINTENANCE_DATABASE));
+    statements.push(limit_lock_wait());
     statements.push(format!(
         "REASSIGN OWNED BY {role} TO {};",
         identifier(SUPERUSER)
@@ -273,6 +290,22 @@ pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<String>, Inva
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deleting a user waits at most 30 s for locks in each database it connects to.
+    #[test]
+    fn deleting_a_user_waits_at_most_30_seconds_for_locks() {
+        let statements = delete_user("shop", &["shop_db".to_owned()]).unwrap();
+        let connects: Vec<usize> = statements
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| line.starts_with("\\connect"))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(connects.len(), 2, "{statements:?}");
+        for index in connects {
+            assert_eq!(statements[index + 1], "SET lock_timeout = '30s';");
+        }
+    }
 
     #[test]
     fn names_are_checked() {
@@ -399,9 +432,11 @@ mod tests {
             statements,
             vec![
                 "\\connect \"shop\"",
+                "SET lock_timeout = '30s';",
                 "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
                 "DROP OWNED BY \"dev\";",
                 "\\connect \"postgres\"",
+                "SET lock_timeout = '30s';",
                 "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
                 "DROP OWNED BY \"dev\";",
                 "DROP ROLE IF EXISTS \"dev\";",
