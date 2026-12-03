@@ -429,6 +429,7 @@ fn base_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
     let mut environment = BTreeMap::new();
     environment.insert("PENDEVO_TEST".to_owned(), name.to_owned());
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),

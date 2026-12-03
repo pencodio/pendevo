@@ -40,6 +40,9 @@ pub(super) struct StartFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Idle,
+    /// The start waits for the database instances the project starts with (design updates
+    /// AE); none of its own processes run yet.
+    WaitingForLinks,
     Starting,
     Stopping,
     /// Some processes restart after a saved change; the others keep running.
@@ -77,6 +80,11 @@ pub(super) struct ProjectEntry {
     /// An Xdebug download for this PHP build folder ended while the project was starting or
     /// stopping; the switch or restart is applied once it is idle again.
     pub xdebug_pending: Option<std::path::PathBuf>,
+    /// While the start waits for linked instances: which ones, and since when.
+    pub waiting: Option<super::links::LinkWait>,
+    /// The linked instance that did not start, so the last start never reached the
+    /// project's processes.
+    pub failed_link: Option<String>,
 }
 
 impl ProjectEntry {
@@ -104,6 +112,8 @@ impl ProjectEntry {
             wrong_port: None,
             framework: None,
             xdebug_pending: None,
+            waiting: None,
+            failed_link: None,
         }
     }
 
@@ -185,7 +195,7 @@ impl ProjectEntry {
 
     /// Returns whether the project is starting or any of its services is up.
     pub fn is_up(&self) -> bool {
-        if self.phase == Phase::Starting {
+        if matches!(self.phase, Phase::Starting | Phase::WaitingForLinks) {
             return true;
         }
         self.statuses().iter().any(|status| {
@@ -199,6 +209,58 @@ impl ProjectEntry {
     /// Returns whether a start or stop is going on.
     pub fn is_busy(&self) -> bool {
         self.phase != Phase::Idle
+    }
+
+    /// Returns whether the start waits for the instances the project starts with.
+    pub fn is_waiting_for_links(&self) -> bool {
+        self.phase == Phase::WaitingForLinks
+    }
+
+    /// Begins a start that waits for linked instances before the project's processes.
+    ///
+    /// * `wait` - the instances it waits for.
+    pub fn begin_link_wait(&mut self, wait: super::links::LinkWait) {
+        self.phase = Phase::WaitingForLinks;
+        self.progress = Some(wait.progress_line());
+        self.waiting = Some(wait);
+        // The processes of an earlier run have all ended (a start begins only then); their
+        // states would show beside the waiting chips.
+        self.runner = None;
+        self.install_step = None;
+        self.installs_finished_ms = None;
+        self.install_failed = None;
+        self.error = None;
+        self.failed_link = None;
+        self.last_started_ms = Some(now_ms());
+        self.cancel = Arc::new(AtomicBool::new(false));
+    }
+
+    /// Ends the wait for linked instances; the project is idle again, and a start that goes
+    /// on begins from there.
+    pub fn end_link_wait(&mut self) {
+        if self.phase == Phase::WaitingForLinks {
+            self.phase = Phase::Idle;
+        }
+        self.waiting = None;
+        self.progress = None;
+    }
+
+    /// Ends the wait because a linked instance did not start: the project shows Crashed with
+    /// the message, and its processes were not started.
+    ///
+    /// * `instance` - the instance that did not start.
+    /// * `message` - "mysql-8.0 did not start: <reason>".
+    pub fn fail_link_wait(&mut self, instance: &str, message: String) {
+        self.end_link_wait();
+        self.error = Some(message);
+        self.failed_link = Some(instance.to_owned());
+    }
+
+    /// Updates the progress line of the wait ("Waiting for mysql-8.4…").
+    pub fn refresh_wait_progress(&mut self) {
+        if let Some(wait) = &self.waiting {
+            self.progress = Some(wait.progress_line());
+        }
     }
 
     /// Marks the project as starting (`true`) or stopping, for tests of what waits for it.
@@ -254,7 +316,9 @@ impl ProjectEntry {
     /// * `statuses` - its services' states.
     fn status(&self, statuses: &[ServiceStatus]) -> ProjectStatus {
         match self.phase {
-            Phase::Starting | Phase::Restarting => return ProjectStatus::Starting,
+            Phase::Starting | Phase::Restarting | Phase::WaitingForLinks => {
+                return ProjectStatus::Starting;
+            }
             Phase::Stopping => return ProjectStatus::Stopping,
             Phase::Idle => {}
         }
@@ -440,6 +504,26 @@ impl Core {
             self.notify(NoticeLevel::Warning, text);
             return;
         }
+        if self.wait_for_links(index) {
+            return;
+        }
+        self.start_project_processes(name);
+    }
+
+    /// Starts a project's own processes on a worker thread: installs, then every service in
+    /// order. The instances it starts with run already, or it has none.
+    ///
+    /// * `name` - the project.
+    pub(super) fn start_project_processes(&mut self, name: &ProjectId) {
+        if self.refuses_start_while_closing(name.as_str()) {
+            return;
+        }
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if self.projects[index].phase != Phase::Idle {
+            return;
+        }
         let clock = self.clock();
         let prepared = ProjectRunner::prepare(
             &self.paths,
@@ -473,6 +557,7 @@ impl Core {
         entry.installs_finished_ms = None;
         entry.install_failed = None;
         entry.error = None;
+        entry.failed_link = None;
         entry.last_started_ms = Some(now_ms());
         entry.cancel = Arc::clone(&cancel);
         let events = self.events.clone();
@@ -513,6 +598,19 @@ impl Core {
         }
         entry.cancel.store(true, Ordering::SeqCst);
         entry.error = None;
+        entry.failed_link = None;
+        if entry.phase == Phase::WaitingForLinks {
+            // Nothing of the project runs yet; the linked instances keep running or starting.
+            entry.end_link_wait();
+            if entry.delete_after_stop {
+                self.finish_delete(name);
+            } else if then_start {
+                self.start_project(name);
+            } else {
+                self.save_running();
+            }
+            return;
+        }
         let Some(runner) = entry.runner.clone() else {
             if then_start {
                 self.start_project(name);
@@ -922,6 +1020,10 @@ impl Core {
         let installs_finished_ms = entry.installs_finished_ms;
         let install_failed = entry.install_failed;
         let started_ms = entry.last_started_ms;
+        let waiting_for = entry
+            .waiting
+            .as_ref()
+            .and_then(|wait| wait.current().map(str::to_owned));
         let local_url = match (&entry.runner, status) {
             (Some(runner), ProjectStatus::Running)
                 if matches!(entry.project.runtime, Runtime::Js(_)) =>
@@ -987,6 +1089,13 @@ impl Core {
             if phase == Phase::Starting && state == ProcessState::Stopped {
                 state = ProcessState::Waiting {
                     on: previous_label.clone(),
+                };
+            }
+            if phase == Phase::WaitingForLinks
+                && let Some(instance) = &waiting_for
+            {
+                state = ProcessState::Waiting {
+                    on: instance.clone(),
                 };
             }
             let pid = match service_status {
@@ -1066,6 +1175,8 @@ impl Core {
             ),
             vite_hot: entry.project.template == crate::project::Template::Laravel
                 && entry.project.folder.join("public").join("hot").is_file(),
+            waiting_for,
+            failed_link: entry.failed_link.clone(),
         }
     }
 

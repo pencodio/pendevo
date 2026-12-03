@@ -134,6 +134,7 @@ fn soak_project(index: u16, php: &str, apache: &str, nginx: &str) -> Project {
     let mut environment = BTreeMap::new();
     environment.insert("PENDEVO_TEST".to_owned(), name.clone());
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(&name).unwrap(),

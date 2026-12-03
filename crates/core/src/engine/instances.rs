@@ -105,6 +105,12 @@ pub(super) struct InstanceEntry {
     pub databases: Vec<DatabaseSize>,
     /// The backups in `<data>\backups\<instance>`, newest first.
     pub backups: Vec<BackupInfo>,
+    /// Why the last start did not work, for a project that waited for it; cleared at each
+    /// start.
+    pub last_start_error: Option<String>,
+    /// Tests: the server counts as running without a process.
+    #[cfg(test)]
+    pub running_for_test: bool,
 }
 
 impl InstanceEntry {
@@ -141,6 +147,9 @@ impl InstanceEntry {
             disk_bytes,
             databases: Vec::new(),
             backups,
+            last_start_error: None,
+            #[cfg(test)]
+            running_for_test: false,
         }
     }
 
@@ -185,11 +194,22 @@ impl InstanceEntry {
         self.busy.as_deref()
     }
 
+    /// Marks the instance as busy with a worker ("Stopping").
+    ///
+    /// * `what` - what the worker does.
+    pub fn set_busy(&mut self, what: &str) {
+        self.busy = Some(what.to_owned());
+    }
+
     /// Returns whether the server is running and no start or stop is under way, so it can
     /// take SQL.
     pub fn is_running(&self) -> bool {
         if self.busy.is_some() {
             return false;
+        }
+        #[cfg(test)]
+        if self.running_for_test {
+            return true;
         }
         match self.status() {
             Some(status) => status.state.kind() == StateKind::Running,
@@ -199,6 +219,10 @@ impl InstanceEntry {
 
     /// Returns whether the server is starting or running.
     pub fn is_up(&self) -> bool {
+        #[cfg(test)]
+        if self.running_for_test {
+            return true;
+        }
         match self.status() {
             Some(status) => process_state(&status.state).is_up(),
             None => self.busy.is_some(),
@@ -230,9 +254,11 @@ impl Core {
             return;
         }
         if let Some(message) = self.missing_instance_build(&self.instances[index].instance) {
+            self.instances[index].last_start_error = Some(message.clone());
             self.notify(NoticeLevel::Error, message);
             return;
         }
+        self.instances[index].last_start_error = None;
         let events = self.events.clone();
         let paths = self.paths.clone();
         let entry = &mut self.instances[index];
@@ -272,6 +298,7 @@ impl Core {
                 }
                 Err(error) => {
                     let message = error.to_string();
+                    self.instances[index].last_start_error = Some(message.clone());
                     self.notify(
                         NoticeLevel::Error,
                         format!("{name} did not start. {message}"),
@@ -488,7 +515,7 @@ impl Core {
     /// * `action` - what cannot happen, such as "cannot stop".
     ///
     /// Returns `true` when the action was refused (an error toast names the task).
-    fn refuses_while_database_task(&mut self, name: &str, action: &str) -> bool {
+    pub(super) fn refuses_while_database_task(&mut self, name: &str, action: &str) -> bool {
         let Some(task) = self.running_database_task(name, None) else {
             return false;
         };
@@ -596,6 +623,7 @@ impl Core {
             self.save_instances();
         }
         if let Err(message) = result {
+            self.instances[index].last_start_error = Some(message.clone());
             self.notify(
                 NoticeLevel::Error,
                 format!("{name} did not start. {message}"),
@@ -989,6 +1017,8 @@ impl Core {
         }
         let backups = entry.backups.clone();
         let override_file = instance_override_path(&self.paths, &instance);
+        let linked_by = self.projects_linking(&instance.name);
+        let connection = crate::api::ConnectionDetails::for_instance(&instance, &databases);
         InstanceView {
             instance,
             state,
@@ -1001,6 +1031,8 @@ impl Core {
             backups,
             started_ms,
             override_file,
+            linked_by,
+            connection,
         }
     }
 }

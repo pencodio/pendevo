@@ -378,6 +378,10 @@ pub struct Project {
     pub proxy_read_timeout_secs: u32,
     #[serde(default)]
     pub behaviour: Behaviour,
+    /// The database instances started before this project, by instance name (design updates
+    /// AE). Stopping the project never stops them; a name with no instance is skipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub start_with: Vec<String>,
     #[serde(default)]
     pub xdebug: bool,
     /// Set when the Node major version or the engine changed: the next start reinstalls.
@@ -1002,6 +1006,7 @@ pub(crate) mod tests {
     /// A PHP project for tests.
     pub(crate) fn php_project(name: &str, backend: u16, fastcgi: u16) -> Project {
         Project {
+            start_with: Vec::new(),
             pinned_builds: Default::default(),
             schema: 1,
             name: ProjectId::new(name).unwrap(),

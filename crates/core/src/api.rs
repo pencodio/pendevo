@@ -521,6 +521,12 @@ pub struct ProjectView {
     /// A Laravel project has Vite's `public/hot` file: the dev server runs, and visitors of a
     /// shared address would get no CSS or JS.
     pub vite_hot: bool,
+    /// The linked instance the start waits for now (1.1m: "Waiting for mysql-8.4…"); its
+    /// processes wait until every linked instance runs.
+    pub waiting_for: Option<String>,
+    /// The linked instance that did not start, so the project was not started (1.1m); View
+    /// log opens that instance's log. `error` holds the message.
+    pub failed_link: Option<String>,
 }
 
 /// What the user asks for when sharing a project.
@@ -766,6 +772,60 @@ pub struct InstanceView {
     /// The instance's override file (`my.override.ini` or `redis.override.conf`); it may not
     /// exist before the first start.
     pub override_file: PathBuf,
+    /// The projects whose Start with lists this instance, for Remove instance (2.9).
+    pub linked_by: Vec<ProjectId>,
+    /// How a project connects to the instance, for the project page (1.3j).
+    pub connection: ConnectionDetails,
+}
+
+/// How a project connects to a database instance (1.3j). PenDevo shows these to copy and never
+/// writes them into project files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionDetails {
+    pub engine: Engine,
+    /// Always `127.0.0.1`.
+    pub host: String,
+    pub port: Port,
+    /// The user a project connects as when it has none of its own: `root` on MySQL and
+    /// MariaDB, `postgres` on PostgreSQL; `None` for engines without users (Redis).
+    pub user: Option<String>,
+    /// That user's password, still encrypted with DPAPI (the UI reveals it only for Copy);
+    /// `None` when there is none.
+    pub password: Option<crate::databases::secret::Secret>,
+    /// The databases of a SQL instance, as the Databases page reads them from the running
+    /// server; empty for Redis and while the instance is stopped.
+    pub databases: Vec<String>,
+}
+
+impl ConnectionDetails {
+    /// Returns how a project connects to an instance. Only the engine decides the user and
+    /// which password applies, so a new engine needs nothing here.
+    ///
+    /// * `instance` - the instance.
+    /// * `databases` - its databases as last read from the running server.
+    pub fn for_instance(instance: &Instance, databases: &[DatabaseInfo]) -> ConnectionDetails {
+        let names = if instance.engine.is_sql() {
+            databases
+                .iter()
+                .map(|database| database.name.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ConnectionDetails {
+            engine: instance.engine,
+            host: "127.0.0.1".to_owned(),
+            port: instance.port,
+            user: instance.engine.default_user().map(str::to_owned),
+            password: instance.default_password().cloned(),
+            databases: names,
+        }
+    }
+
+    /// Returns whether connecting needs a password.
+    pub fn has_password(&self) -> bool {
+        self.password.is_some()
+    }
 }
 
 /// The status of a database instance, as every page and the tray show it.
@@ -1388,6 +1448,8 @@ pub struct CreateProject {
     pub port: Option<Port>,
     /// Open a terminal in the folder after creating (Blank with Node.js or Bun).
     pub open_terminal: bool,
+    /// The database instances started before the project (Start with), by name.
+    pub start_with: Vec<String>,
 }
 
 /// The runtime chosen in New project. Versions that are not installed are downloaded first.
@@ -1540,6 +1602,18 @@ pub enum Command {
     },
     /// Open the instance's override file in the editor, creating it first when missing.
     OpenInstanceOverride(String),
+    /// Remove an instance (2.9): stop it when it runs, forget it, delete its config and logs
+    /// and unlink it from every project that starts with it. Its data folder is deleted only
+    /// with `delete_data`; its backups stay.
+    RemoveInstance {
+        instance: String,
+        delete_data: bool,
+    },
+    /// Change the instances a project starts with; saved at once and used at its next start.
+    SetProjectStartWith {
+        project: ProjectId,
+        instances: Vec<String>,
+    },
     CreateDatabase {
         instance: String,
         name: String,

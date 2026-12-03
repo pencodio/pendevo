@@ -700,6 +700,7 @@ impl Core {
             return;
         }
         self.save_running();
+        self.end_link_waits();
         self.dns = None;
         self.stop_all_shares_now();
         let plan = self.shutdown_plan();
@@ -810,6 +811,7 @@ impl Core {
         if self.closing.is_none() {
             self.save_running();
         }
+        self.end_link_waits();
         for entry in &self.projects {
             entry.cancel_start();
         }

@@ -31,6 +31,25 @@ pub enum Engine {
 }
 
 impl Engine {
+    /// Every engine, in the order lists group instances by engine (Start with, 1.4d). A new
+    /// engine is added here and in the matches below; nothing else needs to know it.
+    pub const ALL: [Engine; 4] = [
+        Engine::Mysql,
+        Engine::Mariadb,
+        Engine::Postgresql,
+        Engine::Redis,
+    ];
+
+    /// Returns the user a project connects as when it has none of its own: `root` on MySQL
+    /// and MariaDB, `postgres` on PostgreSQL, `None` for an engine without users (Redis).
+    pub fn default_user(self) -> Option<&'static str> {
+        match self {
+            Engine::Mysql | Engine::Mariadb => Some("root"),
+            Engine::Postgresql => Some("postgres"),
+            Engine::Redis => None,
+        }
+    }
+
     /// Returns the component that provides this engine.
     pub fn component(self) -> ComponentKind {
         match self {
@@ -111,6 +130,16 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Returns the password a project connects with when it has no user of its own: root's
+    /// on MySQL and MariaDB, the server password on Redis; `None` when there is none.
+    pub fn default_password(&self) -> Option<&Secret> {
+        match self.engine {
+            Engine::Mysql | Engine::Mariadb => self.root_password.as_ref(),
+            Engine::Redis => self.config.password.as_ref(),
+            Engine::Postgresql => None,
+        }
+    }
+
     /// Returns `<data>\databases\<instance>`.
     ///
     /// * `data_dir` - `<data>`.

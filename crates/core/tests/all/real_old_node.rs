@@ -70,6 +70,7 @@ fn node_release(version: &str) -> Release {
 /// * `version` - the Node.js version.
 fn node_project(name: &str, folder: &std::path::Path, version: &str) -> Project {
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),

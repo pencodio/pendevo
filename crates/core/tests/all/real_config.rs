@@ -118,6 +118,7 @@ fn project(
     let folder = root().join("www").join(name);
     std::fs::create_dir_all(folder.join("public")).unwrap();
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),

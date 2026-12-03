@@ -13,6 +13,7 @@ mod dns_rule;
 mod folder_watch;
 mod https;
 mod instances;
+mod links;
 mod open;
 mod pecl;
 mod project_edits;
@@ -124,6 +125,13 @@ enum Event {
         result: Result<(), String>,
         /// The instance after a MySQL start, which may have initialized it.
         updated: Option<Box<crate::databases::instance::Instance>>,
+    },
+    /// Remove instance stopped the instance and deleted its files.
+    InstanceRemoved {
+        name: String,
+        delete_data: bool,
+        /// The folders that could not be deleted.
+        result: Result<(), String>,
     },
     AdminDone(databases::AdminOutcome),
     DatabasesRead {
@@ -768,6 +776,7 @@ impl Core {
                 self.on_event(event);
                 self.dirty = true;
             }
+            self.advance_link_waits();
             self.continue_closing();
             self.forget_old_tasks();
             self.count_mail();
@@ -832,6 +841,13 @@ impl Core {
                 build,
             } => self.set_instance_config(&instance, config, password, build),
             Command::OpenInstanceOverride(instance) => self.open_instance_override(&instance),
+            Command::RemoveInstance {
+                instance,
+                delete_data,
+            } => self.remove_instance(&instance, delete_data),
+            Command::SetProjectStartWith { project, instances } => {
+                self.set_project_start_with(&project, &instances);
+            }
             Command::CreateDatabase {
                 instance,
                 name,
@@ -998,6 +1014,11 @@ impl Core {
                 result,
                 updated,
             } => self.on_instance_done(&name, result, updated),
+            Event::InstanceRemoved {
+                name,
+                delete_data,
+                result,
+            } => self.on_instance_removed(&name, delete_data, result),
             Event::AdminDone(outcome) => self.on_admin_done(outcome),
             Event::FolderSizes { sizes } => self.on_folder_sizes(&sizes),
             Event::DatabasesRead { instance, result } => {

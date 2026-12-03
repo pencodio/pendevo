@@ -359,6 +359,7 @@ impl Form {
             vite: self.vite,
             port,
             open_terminal: self.is_blank_js() && open_terminal,
+            start_with: Vec::new(),
         })
     }
 }

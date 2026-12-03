@@ -94,6 +94,9 @@ pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
     new.behaviour.start_on_open = false;
     old.needs_reinstall = false;
     new.needs_reinstall = false;
+    // Start with is used at the next start; the running processes do not change.
+    old.start_with.clear();
+    new.start_with.clear();
     old != new
 }
 
@@ -341,6 +344,7 @@ impl Core {
         if let Some(commands) = &request.commands {
             project.commands = commands.clone();
         }
+        project.start_with = self.known_instances(&request.start_with);
         check_conflicts(&project, &reservations).map_err(|error| error.to_string())?;
         Ok(project)
     }
@@ -1036,6 +1040,7 @@ mod tests {
 
     fn request(name: &str, folder: &std::path::Path, runtime: RuntimeRequest) -> CreateProject {
         CreateProject {
+            start_with: Vec::new(),
             name: name.to_owned(),
             folder: folder.to_path_buf(),
             domain: format!("{name}.localhost"),

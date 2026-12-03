@@ -507,6 +507,8 @@ mod tests {
 
     fn project(name: &str, status: ProjectStatus) -> ProjectView {
         ProjectView {
+            waiting_for: None,
+            failed_link: None,
             project: php_project(name, 8080, 9100),
             status,
             processes: Vec::new(),

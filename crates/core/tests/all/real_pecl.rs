@@ -107,6 +107,7 @@ fn project(setup: &Setup, name: &str, php_version: &str, backend: u16, fastcgi: 
         php.extensions.insert(extension.to_owned(), true);
     }
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),

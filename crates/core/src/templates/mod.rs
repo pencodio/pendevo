@@ -389,6 +389,7 @@ pub fn build_project(
     };
     let (commands, web_root) = default_commands(new.template, &runtime, &new.folder);
     Ok(Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name,

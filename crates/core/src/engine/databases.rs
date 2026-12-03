@@ -291,6 +291,19 @@ impl Core {
         !self.admin_running.is_empty() || !self.admin_waiting.is_empty()
     }
 
+    /// Returns whether an SQL job of one instance still runs or waits.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn has_admin_job_on(&self, name: &str) -> bool {
+        self.admin_running
+            .iter()
+            .any(|(running, _)| running == name)
+            || self
+                .admin_waiting
+                .iter()
+                .any(|job| job.instance.name == name)
+    }
+
     /// Starts the next waiting SQL job of an instance whose job has ended.
     ///
     /// * `name` - the instance.

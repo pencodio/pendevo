@@ -2303,6 +2303,7 @@ fn id(name: &str) -> ProjectId {
 /// A project with the settings every fixture shares.
 fn project(name: &str, template: Template, runtime: Runtime) -> Project {
     Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: id(name),
@@ -2370,6 +2371,8 @@ fn command(name: &str, command: &str) -> ProcessCommand {
 fn view(project: Project, status: ProjectStatus) -> ProjectView {
     let log_folder = Paths::at(Path::new(r"D:\PenDevo")).project_logs(project.name.as_str());
     ProjectView {
+        waiting_for: None,
+        failed_link: None,
         project,
         status,
         processes: Vec::new(),
@@ -2629,7 +2632,10 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         instance.name
     ));
     let status = InstanceStatus::from_parts(None, &state);
+    let connection = pendevo_core::api::ConnectionDetails::for_instance(&instance, &[]);
     InstanceView {
+        connection,
+        linked_by: Vec::new(),
         instance,
         state,
         pid: None,

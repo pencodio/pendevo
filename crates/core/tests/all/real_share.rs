@@ -305,6 +305,7 @@ fn share_php_through_engine(request: ShareRequest) {
     )
     .unwrap();
     let project = Project {
+        start_with: Vec::new(),
         pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
