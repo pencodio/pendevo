@@ -289,7 +289,7 @@ leaves open is listed in "MVP close-out" at the end of this file.
     - Existing folder: the folder must exist.
     - Blank with PHP: any folder; an empty one gets a one-line `index.php` (`phpinfo()`).
     - Every other template, Blank with Node.js or Bun included: the folder must be missing or empty, otherwise "... is not empty. Use Existing folder to add it as a project."
-    - On a failure nothing is saved and the files already written stay (PenDevo never deletes a code folder).
+    - On a failure nothing is saved and the files already written stay (PenDevo never deletes a code folder). Exception added later (design updates, section U): a Cancel deletes the folder when that create made it.
   - Scaffolders run through the project's runner, in its environment (the project's Node or PHP first on `PATH`), with output in the project's `create.log`, a 20-minute limit and cancel. None of them installs packages; the first Start does, as for any project.
     - Laravel: `composer create-project laravel/laravel . --no-interaction --prefer-dist`.
     - Next.js: `npx --yes create-next-app@latest . --yes --use-npm --skip-install --disable-git --no-agent-feedback`.

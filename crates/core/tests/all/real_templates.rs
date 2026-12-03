@@ -18,7 +18,7 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
@@ -93,6 +93,77 @@ fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour) -> Project {
         project.backend_port()
     );
     project
+}
+
+/// Creates a project into a missing folder and presses Cancel a few seconds after its
+/// scaffolder started, then checks that the create made nothing that stays.
+fn create_and_cancel(setup: &Setup, new: &NewProject) {
+    let _ = std::fs::remove_dir_all(&new.folder);
+    let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
+    let downloader = Downloader::new();
+    let creator = Creator {
+        paths: &setup.paths,
+        settings: &setup.settings,
+        downloader: &downloader,
+        clock: clock(),
+    };
+    let cancel = AtomicBool::new(false);
+    let scaffolder_started = AtomicBool::new(false);
+    let started = Instant::now();
+    let result = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !scaffolder_started.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            std::thread::sleep(Duration::from_secs(4));
+            println!(
+                "[{:>5.1}s] {} Cancel",
+                started.elapsed().as_secs_f32(),
+                new.name
+            );
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let result = creator.create(
+            &project,
+            ViteFlavour::React,
+            &mut |step| {
+                if let CreateStep::Running { label } = step {
+                    println!(
+                        "[{:>5.1}s] {} {label}",
+                        started.elapsed().as_secs_f32(),
+                        new.name
+                    );
+                    scaffolder_started.store(true, Ordering::SeqCst);
+                }
+            },
+            &cancel,
+        );
+        // Lets the canceller end when the create failed before its scaffolder.
+        scaffolder_started.store(true, Ordering::SeqCst);
+        result
+    });
+    println!(
+        "[{:>5.1}s] {} ended: {result:?}",
+        started.elapsed().as_secs_f32(),
+        new.name
+    );
+    assert!(result.is_err(), "{} was not cancelled", new.name);
+    assert!(
+        cancel.load(Ordering::SeqCst),
+        "{} failed before Cancel",
+        new.name
+    );
+    assert!(!new.folder.exists(), "{} folder stays", new.name);
+    let name = new.name.as_str();
+    assert!(!setup.paths.project_logs(name).exists(), "{name} logs stay");
+    assert!(
+        !setup.paths.project_etc(name).exists(),
+        "{name} config stays"
+    );
+    assert!(
+        !setup.paths.data().join("projects").join(name).exists(),
+        "{name} settings stay"
+    );
 }
 
 fn php_choice(setup: &Setup, kind: WebServerKind, node: Option<String>) -> RuntimeChoice {
@@ -574,4 +645,34 @@ fn node_templates_serve_their_home_pages() {
         );
         runner.stop();
     }
+}
+
+#[test]
+#[ignore = "runs Composer and npm; run with --ignored"]
+fn a_cancel_during_composer_or_npm_deletes_the_new_folder() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Composer, "")]);
+    let catalog = Catalog::built_in().unwrap();
+    let node = release(&catalog, ComponentKind::Node, "24.");
+    create_and_cancel(
+        &setup,
+        &new_project(
+            "tpl-cancel-laravel",
+            Template::Laravel,
+            php_choice(&setup, WebServerKind::Nginx, Some(node.version.clone())),
+        ),
+    );
+    create_and_cancel(
+        &setup,
+        &new_project(
+            "tpl-cancel-vite",
+            Template::Vite,
+            RuntimeChoice::Js {
+                engine: JsEngine::Node,
+                version: node.version,
+            },
+        ),
+    );
 }

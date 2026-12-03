@@ -396,6 +396,13 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   "Cancelling…" that cannot be clicked, until the task ends; then the view goes back as before
   (0.1b to 0.1, New project to its form with "Cancelled.", Import to its form with the
   cancelled progress). Closing Import with ✕ while it runs still cancels it and closes.
+  A cancelled New project deletes what PenDevo made for it in that create: its settings,
+  generated config, logs and runtime files, and the project folder when that create made it
+  (the folder did not exist when the create started). This is the one case where PenDevo
+  deletes a code folder: a folder the user picked that already existed (Existing folder, an
+  empty or non-empty folder for Blank PHP, an empty folder for another template) is never
+  touched, and a failed create still leaves its files. No proxy route or database is made
+  before the project is saved, so none is left to delete.
   Previews: `0.1b-cancelling`, `3.3c-cancelling`.
 
 ## V. Settings in tabs (4.1, 4.1b, 4.1c, 4.1d; roadmap milestone 24)
