@@ -27,7 +27,7 @@ How work is done here:
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
-| 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03 | Scope only |
+| 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03; decisions agreed on 2026-12-03 | Scope only |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
@@ -694,9 +694,13 @@ ones until removed by hand.
 - It also fixes the New project defaults card, where folder names are cut ("php-8.3.14-…")
   in three narrow columns since builds are chosen by folder (design updates T): a tab has room
   for one field per row or wider fields.
-- Open: whether Save and Reset stay at the top for all tabs or work per tab, a "changed" mark
-  on tabs with unsaved edits, and the design screens (4.1 and its variants dns, https,
-  orphans, suffix) to redraw.
+- Decisions (owner, 2026-12-03):
+  1. The tabs, in this order for now: General, New project defaults, Web proxy and domains,
+     PHP defaults, Port ranges, Network and logs, Sharing.
+  2. One Save and one Reset for all tabs, as today.
+  3. A tab with unsaved edits shows a small dot after its name.
+- Still to plan: the design screens to redraw (4.1 and its variants dns, https, orphans,
+  suffix) and the steps.
 - Also left from milestone 21 to check by hand: Remove from system PATH (UAC), a new terminal
   from the Start menu after a change, Put PenDevo first. And the narrow web server Version box
   in New project (1.4), which cuts "httpd-2.4.…".
