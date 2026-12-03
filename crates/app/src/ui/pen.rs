@@ -551,6 +551,7 @@ pub fn link(ui: &mut Ui, text: &str, size: f32) -> Response {
         .painter()
         .layout_no_wrap(text.to_owned(), theme.body(size), theme.primary);
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, text));
     let color = if response.hovered() {
         theme.primary_dark
     } else {

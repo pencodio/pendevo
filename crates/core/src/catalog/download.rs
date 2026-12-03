@@ -1,15 +1,36 @@
 //! HTTPS downloads (spec: "Downloads look like what they are").
 //!
 //! Only called after the user pressed Install or Check for new versions, and only from worker
-//! threads: every call blocks.
+//! threads: every call blocks. A file download runs its network part on a helper thread, so a
+//! Cancel stops it within a fraction of a second at any stage: connecting, waiting for the
+//! first byte or reading. A server that sends nothing for [`STALL_TIMEOUT`] fails the download.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
 
 /// The largest text response accepted (version lists).
 const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// How long resolving the server's name may take.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long connecting may take, the proxy and the TLS handshake included.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long the server may take to answer with its headers.
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// A download fails when the server sends nothing for this long.
+pub const STALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often a download looks at its cancel flag.
+const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// The size of one piece read from the network.
+const PIECE_SIZE: usize = 256 * 1024;
 
 /// A download that failed.
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +41,14 @@ pub enum DownloadError {
     Status { url: String, status: u16 },
     #[error("Cannot download {url}: {message}. Check the internet connection and try again.")]
     Network { url: String, message: String },
+    #[error(
+        "Cannot download {url}: the server sent nothing for {seconds} seconds. Check the internet connection and try again."
+    )]
+    Stalled { url: String, seconds: u64 },
+    #[error(
+        "The HTTP proxy for downloads ({proxy}) is not a valid address. Fix it in Settings › Network."
+    )]
+    BadProxy { proxy: String },
     #[error("Cannot write {path}: {source}")]
     Write {
         path: PathBuf,
@@ -33,6 +62,15 @@ pub enum DownloadError {
 #[derive(Debug, Clone)]
 pub struct Downloader {
     agent: ureq::Agent,
+    /// The proxy text when it could not be read; every download then fails with it.
+    bad_proxy: Option<String>,
+    /// The proxy text, kept to build the agent again with another stall timeout.
+    proxy: String,
+    /// A download fails when the server sends nothing for this long.
+    stall: Duration,
+    /// Unit tests talk plain HTTP to a local server.
+    #[cfg(test)]
+    allow_http: bool,
 }
 
 impl Default for Downloader {
@@ -42,18 +80,88 @@ impl Default for Downloader {
 }
 
 impl Downloader {
-    /// Creates a downloader that refuses plain HTTP, also on redirects.
+    /// Creates a downloader that connects directly and refuses plain HTTP, also on redirects.
     pub fn new() -> Downloader {
+        Downloader::with_proxy("")
+    }
+
+    /// Creates a downloader that goes through an HTTP proxy (Settings › Network).
+    ///
+    /// * `proxy` - the proxy, such as `http://127.0.0.1:8080`; empty to connect directly.
+    ///   A proxy that cannot be read makes every download fail with a message saying so.
+    ///
+    /// Returns the downloader.
+    pub fn with_proxy(proxy: &str) -> Downloader {
+        Downloader::build(proxy.trim(), STALL_TIMEOUT, false)
+    }
+
+    /// Returns the same downloader with another stall timeout, for tests.
+    ///
+    /// * `stall` - a download fails when the server sends nothing for this long.
+    pub fn with_stall_timeout(&self, stall: Duration) -> Downloader {
+        #[cfg(test)]
+        let allow_http = self.allow_http;
+        #[cfg(not(test))]
+        let allow_http = false;
+        Downloader::build(&self.proxy, stall, allow_http)
+    }
+
+    /// Builds the HTTP agent.
+    ///
+    /// * `proxy` - the proxy, empty to connect directly.
+    /// * `stall` - the longest wait for any byte.
+    /// * `allow_http` - only unit tests pass true.
+    fn build(proxy: &str, stall: Duration, allow_http: bool) -> Downloader {
+        let mut bad_proxy = None;
+        let proxy_config = if proxy.is_empty() {
+            None
+        } else {
+            match ureq::Proxy::new(proxy) {
+                Ok(parsed) => Some(parsed),
+                Err(_) => {
+                    bad_proxy = Some(proxy.to_owned());
+                    None
+                }
+            }
+        };
         let config = ureq::Agent::config_builder()
-            .https_only(true)
+            .https_only(!allow_http)
             .http_status_as_error(false)
-            .timeout_connect(Some(Duration::from_secs(20)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
+            .proxy(proxy_config)
+            .timeout_resolve(Some(RESOLVE_TIMEOUT))
+            .timeout_connect(Some(CONNECT_TIMEOUT))
+            .timeout_recv_response(Some(RESPONSE_TIMEOUT))
+            .timeout_per_read(Some(stall))
+            .timeout_per_write(Some(stall))
             .user_agent(concat!("PenDevo/", env!("CARGO_PKG_VERSION")))
             .build();
+        #[cfg(not(test))]
+        let _ = allow_http;
         Downloader {
             agent: ureq::Agent::new_with_config(config),
+            bad_proxy,
+            proxy: proxy.to_owned(),
+            stall,
+            #[cfg(test)]
+            allow_http,
         }
+    }
+
+    /// Creates a downloader that also accepts plain HTTP, for unit tests with a local server.
+    #[cfg(test)]
+    fn allowing_http() -> Downloader {
+        Downloader::build("", STALL_TIMEOUT, true)
+    }
+
+    /// Rejects anything that is not an HTTPS address (unit tests also allow HTTP).
+    ///
+    /// * `url` - the address.
+    fn check_address(&self, url: &str) -> Result<(), DownloadError> {
+        #[cfg(test)]
+        if self.allow_http && url.starts_with("http://") {
+            return Ok(());
+        }
+        check_https(url)
     }
 
     /// Downloads a small text document, such as a version list.
@@ -62,7 +170,7 @@ impl Downloader {
     ///
     /// Returns the text.
     pub fn get_text(&self, url: &str) -> Result<String, DownloadError> {
-        check_https(url)?;
+        self.check_address(url)?;
         // Pages are read once, so their connection is not kept: xdebug.org's historical page
         // leaves extra bytes behind, which broke the next request on a reused connection.
         let mut response = self.call(url, true)?;
@@ -73,10 +181,7 @@ impl Downloader {
             .read_to_string();
         match result {
             Ok(text) => Ok(text),
-            Err(error) => Err(DownloadError::Network {
-                url: url.to_owned(),
-                message: error.to_string(),
-            }),
+            Err(error) => Err(self.network_error(url, &error)),
         }
     }
 
@@ -96,7 +201,7 @@ impl Downloader {
         cancel: &AtomicBool,
     ) -> Result<(), DownloadError> {
         for url in urls {
-            check_https(url)?;
+            self.check_address(url)?;
         }
         let mut last_error = DownloadError::Network {
             url: String::new(),
@@ -118,6 +223,17 @@ impl Downloader {
         Err(last_error)
     }
 
+    /// Downloads one address into the destination file.
+    ///
+    /// The request and the reads run on a helper thread that hands over the pieces, so this
+    /// thread can look at `cancel` while the network is silent. After a Cancel the helper is
+    /// left to end on its own: its next piece finds nobody listening, and a silent server
+    /// ends it after the stall timeout.
+    ///
+    /// * `url` - the address.
+    /// * `destination` - the file to write.
+    /// * `progress` - called with the bytes done and the total.
+    /// * `cancel` - set to `true` to stop.
     fn download_one(
         &self,
         url: &str,
@@ -125,9 +241,21 @@ impl Downloader {
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<(), DownloadError> {
-        let response = self.call(url, false)?;
-        let total = response.body().content_length();
-        let mut reader = response.into_body().into_reader();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(4);
+        let fetcher = self.clone();
+        let address = url.to_owned();
+        std::thread::Builder::new()
+            .name("download".to_owned())
+            .spawn(move || fetcher.fetch(&address, &sender))
+            .map_err(|error| DownloadError::Network {
+                url: url.to_owned(),
+                message: error.to_string(),
+            })?;
+        let total = match self.next_piece(url, &receiver, cancel)? {
+            Piece::Started(total) => total,
+            Piece::Failed(error) => return Err(error),
+            Piece::Bytes(_) | Piece::End => None,
+        };
         let mut file = match std::fs::File::create(destination) {
             Ok(file) => file,
             Err(source) => {
@@ -137,32 +265,22 @@ impl Downloader {
                 });
             }
         };
-        let mut buffer = vec![0u8; 256 * 1024];
         let mut done: u64 = 0;
         progress(0, total);
         loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(DownloadError::Cancelled);
-            }
-            let read = match reader.read(&mut buffer) {
-                Ok(read) => read,
-                Err(error) => {
-                    return Err(DownloadError::Network {
-                        url: url.to_owned(),
-                        message: error.to_string(),
-                    });
-                }
+            let bytes = match self.next_piece(url, &receiver, cancel)? {
+                Piece::Bytes(bytes) => bytes,
+                Piece::End => break,
+                Piece::Failed(error) => return Err(error),
+                Piece::Started(_) => continue,
             };
-            if read == 0 {
-                break;
-            }
-            if let Err(source) = file.write_all(&buffer[..read]) {
+            if let Err(source) = file.write_all(&bytes) {
                 return Err(DownloadError::Write {
                     path: destination.to_path_buf(),
                     source,
                 });
             }
-            done += read as u64;
+            done += bytes.len() as u64;
             progress(done, total);
         }
         if let Some(expected) = total
@@ -182,24 +300,158 @@ impl Downloader {
         Ok(())
     }
 
+    /// Waits for the helper thread's next piece, looking at `cancel` meanwhile.
+    ///
+    /// * `url` - the address, for the errors.
+    /// * `receiver` - the helper thread's pieces.
+    /// * `cancel` - set to `true` to stop.
+    ///
+    /// Returns the piece, or Cancelled, or an error when the helper went silent for longer
+    /// than any of its own timeouts allow.
+    fn next_piece(
+        &self,
+        url: &str,
+        receiver: &Receiver<Piece>,
+        cancel: &AtomicBool,
+    ) -> Result<Piece, DownloadError> {
+        // The helper's own timeouts end every wait sooner; this only guards against a wait
+        // that none of them covers.
+        let limit = RESOLVE_TIMEOUT + CONNECT_TIMEOUT + RESPONSE_TIMEOUT + self.stall;
+        let waiting = Instant::now();
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DownloadError::Cancelled);
+            }
+            match receiver.recv_timeout(CANCEL_POLL) {
+                Ok(piece) => return Ok(piece),
+                Err(RecvTimeoutError::Timeout) => {
+                    if waiting.elapsed() > limit {
+                        return Err(DownloadError::Stalled {
+                            url: url.to_owned(),
+                            seconds: limit.as_secs(),
+                        });
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(DownloadError::Network {
+                        url: url.to_owned(),
+                        message: "the download stopped unexpectedly".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Sends the request and hands over the answer in pieces; runs on the helper thread.
+    ///
+    /// * `url` - the address.
+    /// * `sender` - where the pieces go; once nobody listens, the helper stops.
+    fn fetch(&self, url: &str, sender: &SyncSender<Piece>) {
+        let response = match self.call(url, false) {
+            Ok(response) => response,
+            Err(error) => {
+                let _ = sender.send(Piece::Failed(error));
+                return;
+            }
+        };
+        let total = response.body().content_length();
+        if sender.send(Piece::Started(total)).is_err() {
+            return;
+        }
+        let mut reader = response.into_body().into_reader();
+        let mut buffer = vec![0u8; PIECE_SIZE];
+        loop {
+            let piece = match reader.read(&mut buffer) {
+                Ok(0) => Piece::End,
+                Ok(read) => Piece::Bytes(buffer[..read].to_vec()),
+                Err(error) => Piece::Failed(self.read_error(url, &error)),
+            };
+            let last = !matches!(piece, Piece::Bytes(_));
+            if sender.send(piece).is_err() || last {
+                return;
+            }
+        }
+    }
+
+    /// Turns a failed read of the answer into a download error.
+    ///
+    /// * `url` - the address.
+    /// * `error` - the read error.
+    fn read_error(&self, url: &str, error: &std::io::Error) -> DownloadError {
+        let inner = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<ureq::Error>());
+        if let Some(inner) = inner {
+            return self.network_error(url, inner);
+        }
+        if error.kind() == std::io::ErrorKind::TimedOut {
+            return self.stalled(url);
+        }
+        DownloadError::Network {
+            url: url.to_owned(),
+            message: error.to_string(),
+        }
+    }
+
+    /// Turns a ureq error into a download error with a clear message for the timeouts.
+    ///
+    /// * `url` - the address.
+    /// * `error` - the error.
+    fn network_error(&self, url: &str, error: &ureq::Error) -> DownloadError {
+        let message = match error {
+            ureq::Error::Timeout(ureq::Timeout::PerRead | ureq::Timeout::PerWrite) => {
+                return self.stalled(url);
+            }
+            ureq::Error::Timeout(ureq::Timeout::Resolve) => format!(
+                "the server's name was not found within {} seconds",
+                RESOLVE_TIMEOUT.as_secs()
+            ),
+            ureq::Error::Timeout(ureq::Timeout::Connect) => {
+                format!("no connection within {} seconds", CONNECT_TIMEOUT.as_secs())
+            }
+            ureq::Error::Timeout(ureq::Timeout::RecvResponse) => format!(
+                "the server did not answer within {} seconds",
+                RESPONSE_TIMEOUT.as_secs()
+            ),
+            ureq::Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut => {
+                return self.stalled(url);
+            }
+            other => other.to_string(),
+        };
+        DownloadError::Network {
+            url: url.to_owned(),
+            message,
+        }
+    }
+
+    /// Returns the error of a server that went silent.
+    ///
+    /// * `url` - the address.
+    fn stalled(&self, url: &str) -> DownloadError {
+        DownloadError::Stalled {
+            url: url.to_owned(),
+            seconds: self.stall.as_secs().max(1),
+        }
+    }
+
     /// Sends a GET request and turns anything but HTTP 200 into an error.
     fn call(
         &self,
         url: &str,
         close: bool,
     ) -> Result<ureq::http::Response<ureq::Body>, DownloadError> {
+        if let Some(proxy) = &self.bad_proxy {
+            return Err(DownloadError::BadProxy {
+                proxy: proxy.clone(),
+            });
+        }
         let mut request = self.agent.get(url);
         if close {
             request = request.header("Connection", "close");
         }
         let response = match request.call() {
             Ok(response) => response,
-            Err(error) => {
-                return Err(DownloadError::Network {
-                    url: url.to_owned(),
-                    message: error.to_string(),
-                });
-            }
+            Err(error) => return Err(self.network_error(url, &error)),
         };
         let status = response.status().as_u16();
         if status != 200 {
@@ -210,6 +462,18 @@ impl Downloader {
         }
         Ok(response)
     }
+}
+
+/// What the helper thread of a file download hands over.
+enum Piece {
+    /// The server answered 200; the total size when it sent one.
+    Started(Option<u64>),
+    /// The next bytes of the file.
+    Bytes(Vec<u8>),
+    /// The whole file was read.
+    End,
+    /// The request or a read failed.
+    Failed(DownloadError),
 }
 
 /// Rejects anything that is not an HTTPS address.
@@ -225,7 +489,210 @@ fn check_https(url: &str) -> Result<(), DownloadError> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
     use super::*;
+
+    /// Starts a server that accepts connections and never sends a byte.
+    ///
+    /// Returns its port.
+    fn silent_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for stream in listener.incoming().flatten() {
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// Reads one request's head from a connection.
+    ///
+    /// * `stream` - the connection.
+    ///
+    /// Returns the request line.
+    fn read_request(stream: &TcpStream) -> String {
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).unwrap();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                break;
+            }
+        }
+        first.trim_end().to_owned()
+    }
+
+    /// Starts a plain HTTP server that announces 1000 bytes, sends 100 and then goes silent.
+    ///
+    /// Returns its port.
+    fn stalling_server() -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let mut held = Vec::new();
+            for mut stream in listener.incoming().flatten() {
+                read_request(&stream);
+                let head = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n";
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&[7u8; 100]).unwrap();
+                stream.flush().unwrap();
+                held.push(stream);
+            }
+        });
+        port
+    }
+
+    /// A destination file for one test, not there yet.
+    ///
+    /// * `name` - part of the file name.
+    fn destination(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "pendevo-download-{name}-{}.download",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// Sets the flag after a delay, and returns when it was set.
+    ///
+    /// * `cancel` - the flag.
+    /// * `after` - the delay.
+    fn cancel_later(cancel: &Arc<AtomicBool>, after: Duration) -> std::thread::JoinHandle<Instant> {
+        let cancel = Arc::clone(cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            cancel.store(true, Ordering::SeqCst);
+            Instant::now()
+        })
+    }
+
+    #[test]
+    fn a_cancel_stops_a_download_while_the_server_never_answers() {
+        let port = silent_server();
+        let target = destination("silent-cancel");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pressed = cancel_later(&cancel, Duration::from_millis(500));
+        let urls = vec![format!("https://127.0.0.1:{port}/nginx.zip")];
+        let error = Downloader::new()
+            .download(&urls, &target, &mut |_, _| {}, &cancel)
+            .unwrap_err();
+        let waited = pressed.join().unwrap().elapsed();
+        assert!(matches!(error, DownloadError::Cancelled), "{error}");
+        assert!(waited < Duration::from_secs(1), "Cancel took {waited:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_server_that_never_answers_fails_after_the_stall_timeout() {
+        let port = silent_server();
+        let target = destination("silent-stall");
+        let cancel = AtomicBool::new(false);
+        let downloader = Downloader::new().with_stall_timeout(Duration::from_secs(1));
+        let urls = vec![format!("https://127.0.0.1:{port}/nginx.zip")];
+        let started = Instant::now();
+        let error = downloader
+            .download(&urls, &target, &mut |_, _| {}, &cancel)
+            .unwrap_err();
+        let waited = started.elapsed();
+        assert!(matches!(error, DownloadError::Stalled { .. }), "{error}");
+        assert!(
+            error.to_string().contains("sent nothing for 1 seconds"),
+            "{error}"
+        );
+        assert!(waited < Duration::from_secs(5), "the stall took {waited:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_download_that_stalls_mid_body_fails_and_leaves_no_file() {
+        let port = stalling_server();
+        let target = destination("body-stall");
+        let cancel = AtomicBool::new(false);
+        let downloader = Downloader::allowing_http().with_stall_timeout(Duration::from_secs(1));
+        let urls = vec![format!("http://127.0.0.1:{port}/nginx.zip")];
+        let mut last = (0, None);
+        let started = Instant::now();
+        let error = downloader
+            .download(
+                &urls,
+                &target,
+                &mut |done, total| last = (done, total),
+                &cancel,
+            )
+            .unwrap_err();
+        let waited = started.elapsed();
+        assert!(matches!(error, DownloadError::Stalled { .. }), "{error}");
+        assert_eq!(last, (100, Some(1000)));
+        assert!(waited < Duration::from_secs(5), "the stall took {waited:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_cancel_stops_a_download_that_stalls_mid_body() {
+        let port = stalling_server();
+        let target = destination("body-cancel");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let downloader = Downloader::allowing_http();
+        let urls = vec![format!("http://127.0.0.1:{port}/nginx.zip")];
+        let received = Arc::new(AtomicU64::new(0));
+        let seen = Arc::clone(&received);
+        let flag = Arc::clone(&cancel);
+        let pressed = std::thread::spawn(move || {
+            while seen.load(Ordering::SeqCst) < 100 {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            flag.store(true, Ordering::SeqCst);
+            Instant::now()
+        });
+        let error = downloader
+            .download(
+                &urls,
+                &target,
+                &mut |done, _| received.store(done, Ordering::SeqCst),
+                &cancel,
+            )
+            .unwrap_err();
+        let waited = pressed.join().unwrap().elapsed();
+        assert!(matches!(error, DownloadError::Cancelled), "{error}");
+        assert!(waited < Duration::from_secs(1), "Cancel took {waited:?}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn downloads_go_through_the_proxy_from_the_settings() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            read_request(&stream)
+        });
+        let downloader = Downloader::with_proxy(&format!("http://127.0.0.1:{port}"));
+        let result = downloader.get_text("https://pendevo.invalid/versions.json");
+        assert!(result.is_err());
+        assert_eq!(
+            proxy.join().unwrap(),
+            "CONNECT pendevo.invalid:443 HTTP/1.1"
+        );
+    }
+
+    #[test]
+    fn a_proxy_that_cannot_be_read_is_named_in_the_error() {
+        let downloader = Downloader::with_proxy("http://bad proxy:80");
+        let error = downloader
+            .get_text("https://pendevo.invalid/versions.json")
+            .unwrap_err();
+        assert!(matches!(error, DownloadError::BadProxy { .. }), "{error}");
+        assert!(error.to_string().contains("http://bad proxy:80"));
+    }
 
     #[test]
     fn plain_http_is_refused_before_any_connection() {

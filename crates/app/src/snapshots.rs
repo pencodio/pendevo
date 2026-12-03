@@ -56,6 +56,37 @@ fn screen_0_1b_install_proxy_downloading() {
     check("0.1b");
 }
 
+/// Cancel in Install the Web proxy (0.1b) reaches the core as a Cancel of the Nginx install.
+#[test]
+fn cancel_in_install_the_web_proxy_cancels_the_download() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, TaskKind};
+
+    let snapshot = fixtures::snapshot("0.1b");
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| matches!(task.kind, TaskKind::Install { .. }))
+        .map(|task| task.id)
+        .unwrap();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("0.1b", &mut app.state);
+    let size = fixtures::screen_size("0.1b");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(id) if id == task));
+    assert!(cancelled, "Cancel did not send CancelTask({task})");
+}
+
 #[test]
 fn screen_0_1c_install_proxy_quit() {
     check("0.1c");

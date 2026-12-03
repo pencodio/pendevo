@@ -637,7 +637,7 @@ impl Core {
             memory: memory::MemoryCache::default(),
             events,
             events_in,
-            downloader: Downloader::new(),
+            downloader: Downloader::with_proxy(&settings.download_proxy),
             settings,
             catalog,
             installed: Vec::new(),
@@ -1074,7 +1074,8 @@ impl Core {
         self.dirty = true;
     }
 
-    /// Saves new settings and applies what changes at once (the log size limit).
+    /// Saves new settings and applies what changes at once (the log size limit, the HTTP
+    /// proxy for downloads).
     ///
     /// * `settings` - the new settings.
     fn save_settings(&mut self, settings: Settings) {
@@ -1097,6 +1098,9 @@ impl Core {
         let old_suffix = self.settings.proxy.domain_suffix.clone();
         let new_suffix = settings.proxy.domain_suffix.clone();
         let https_port_changed = self.settings.proxy.https_port != settings.proxy.https_port;
+        if self.settings.download_proxy != settings.download_proxy {
+            self.downloader = Downloader::with_proxy(&settings.download_proxy);
+        }
         self.settings = settings;
         if https_port_changed && self.https_authority.is_some() {
             self.reload_proxy(true);

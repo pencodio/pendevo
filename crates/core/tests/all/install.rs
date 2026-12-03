@@ -485,6 +485,55 @@ fn a_cancel_during_the_run_check_leaves_nothing() {
     cancel_at("cancel-check", is_checking);
 }
 
+/// A Cancel while the server accepts the connection but never answers stops the install
+/// within a second and leaves nothing in `bin` or the downloads folder.
+#[test]
+fn a_cancel_while_the_server_never_answers_leaves_nothing() {
+    let folder = temp_dir("cancel-silent");
+    let bin = folder.join("bin");
+    let downloads = folder.join("downloads");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for stream in listener.incoming().flatten() {
+            held.push(stream);
+        }
+    });
+    let archive = folder.join("unused.zip");
+    make_zip(&archive, &[("nginx.exe", b"MZ")]);
+    let mut release = release(ComponentKind::Nginx, "1.31.10", &archive);
+    release.urls = vec![format!("https://127.0.0.1:{port}/nginx-1.31.10.zip")];
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = std::sync::Arc::clone(&cancel);
+    let pressed = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        flag.store(true, Ordering::SeqCst);
+        std::time::Instant::now()
+    });
+    let error = install(
+        &Downloader::new(),
+        &release,
+        &bin,
+        &downloads,
+        &mut |_| {},
+        &cancel,
+    )
+    .unwrap_err();
+    let waited = pressed.join().unwrap().elapsed();
+    assert!(
+        matches!(
+            error,
+            InstallError::Download(pendevo_core::catalog::download::DownloadError::Cancelled)
+        ),
+        "{error}"
+    );
+    assert!(waited.as_millis() < 1000, "Cancel took {waited:?}");
+    assert_nothing_left(&bin, ComponentKind::Nginx, "1.31.10");
+    assert_eq!(std::fs::read_dir(&downloads).unwrap().count(), 0);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Milestone 3 "done when": PHP, Apache and MySQL install into bin\ on Windows. Downloads
 /// about 330 MB from the official sources.
 #[test]
