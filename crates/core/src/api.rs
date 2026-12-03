@@ -307,6 +307,9 @@ pub struct PathSlotView {
     pub found: Option<FoundCommand>,
     /// The chosen PHP build has a `php.ini` of the user's own, which PenDevo left alone.
     pub own_php_ini: bool,
+    /// The commands the slot gives, as typed in a terminal: `corepack` only when the chosen
+    /// Node.js build has it.
+    pub commands: Vec<&'static str>,
 }
 
 /// A build a Terminal PATH slot can point at.
@@ -1185,6 +1188,9 @@ pub struct InstalledComponent {
     pub php_extensions: Vec<PhpExtension>,
     /// PECL extensions PenDevo can install into this PHP build; empty for other components.
     pub pecl_offers: Vec<PeclOffer>,
+    /// A Node.js build that has corepack (`corepack.cmd` in its folder); false for other
+    /// components.
+    pub corepack: bool,
     pub size_bytes: u64,
     /// Projects that use this build.
     pub used_by_projects: Vec<String>,
@@ -1800,6 +1806,7 @@ mod tests {
             xdebug: None,
             php_extensions: Vec::new(),
             pecl_offers: Vec::new(),
+            corepack: false,
             size_bytes: 0,
             used_by_projects: Vec::new(),
             used_by_instances: Vec::new(),

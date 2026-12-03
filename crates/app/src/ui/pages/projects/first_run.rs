@@ -54,9 +54,15 @@ pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
         .into_iter()
         .find(|release| release.lts);
     if let Some(release) = node {
+        // Corepack ships only with some Node.js versions.
+        let purpose = if pendevo_core::node::release_has_corepack(&release.version) {
+            "For Node projects, with npm and corepack"
+        } else {
+            "For Node projects, with npm"
+        };
         list.push(Basic {
             release: release.clone(),
-            purpose: "For Node projects, with npm and corepack",
+            purpose,
         });
     }
     let mysql = components
@@ -768,6 +774,7 @@ mod tests {
             xdebug: None,
             php_extensions: Vec::new(),
             pecl_offers: Vec::new(),
+            corepack: false,
             size_bytes: 0,
             used_by_projects: Vec::new(),
             used_by_instances: Vec::new(),

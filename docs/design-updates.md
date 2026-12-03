@@ -149,6 +149,8 @@ The app tries three ways in order and moves to the next when one gives no answer
 
 The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before wrapping it. Node 10 has it only from 10.6, and still experimental there. Always load the preload with `--require`, never `--import`.
 
+Reading `dns.promises` prints "ExperimentalWarning: The dns.promises API is experimental" into the project's log on Node 10.6 to 11.13, so the preload wraps it only from Node 11.14 on (from `process.versions.node`); older Node keeps only the `dns.lookup` wrapper (roadmap 28.1).
+
 ## I. Domain field and the domain suffix
 
 1. **One suffix for the whole app.** The domain suffix is set only in Settings › Web proxy. Changing it moves every project to the new suffix (the "Change the domain suffix" dialog). There is no per-project suffix.
@@ -644,3 +646,12 @@ a Loading state instead of data.
   sources (a source that failed keeps its last list). Entries of components no check reads
   (Apache, Nginx, MySQL, MariaDB, PostgreSQL, the CA bundle) are ignored when the cache is
   read, so a stale cache never hides a corrected built-in entry.
+
+## AA. Old Node.js builds (1.1h, 1.3c, 1.4, 5.1; roadmap 28.1)
+
+1. **npm 6 installs once.** npm 6 (Node 10 to 14) writes no `node_modules/.package-lock.json`. After a successful `npm install` or `npm ci`, PenDevo writes `node_modules/.pendevo-npm-install`; when npm's own file is missing, that marker is compared with `package-lock.json` instead (spec: "install only when needed"). npm 7+ projects keep using npm's file, so nothing reinstalls.
+2. **Corepack only where it ships.** Corepack comes with Node 14.19+ and 16.9+ and is gone from Node 25 on.
+   - Install the basics (1.1h) says "For Node projects, with npm and corepack" only for a release that ships it, else "For Node projects, with npm".
+   - Terminal PATH (5.1) lists `corepack` under Node.js only when the chosen build has `corepack.cmd`.
+   - The Package manager note of a Node project (1.3c) says "Detected from the lockfile. This Node.js build has no corepack: install pnpm or yarn with npm install -g." when the project's build has none.
+3. **Templates need a minimum Node.js** (from their docs, 2026-12): Next.js 20.9+, Nuxt 22+, Vite 20.19+ or 22.12+ (also Laravel, whose dev server is Vite). New project (1.4) leaves older installed builds and catalog releases out of the Node.js version list, and passes over an older default (Settings › Defaults) for the newest build the template allows. When something was left out, the template note ends with "<Next.js / Nuxt / Vite> needs Node.js <minimum>; older builds are not offered." Blank and Existing folder take any Node.js. The design screens show only new builds, so they do not change.

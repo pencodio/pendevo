@@ -641,10 +641,18 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                         form::note_with_code(ui, &[("from ", false), (lockfile.as_str(), true)]);
                     }
                 });
-                form::note(
-                    ui,
-                    "Detected from the lockfile; pnpm and yarn run through corepack.",
-                );
+                // Corepack ships only with Node.js 14.19+ and 16.9+, and not from 25 on.
+                let without_corepack = runtime.engine == JsEngine::Node
+                    && snapshot
+                        .components
+                        .build(ComponentKind::Node, &runtime.version)
+                        .is_some_and(|build| !build.corepack);
+                let note = if without_corepack {
+                    "Detected from the lockfile. This Node.js build has no corepack: install pnpm or yarn with npm install -g."
+                } else {
+                    "Detected from the lockfile; pnpm and yarn run through corepack."
+                };
+                form::note(ui, note);
             },
         );
         if let Some(process) = commands.processes.first_mut()

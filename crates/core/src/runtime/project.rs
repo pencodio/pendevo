@@ -68,6 +68,9 @@ pub struct PlannedInstall {
     pub line: String,
     /// The folder is cleared first (a reinstall after a Node major or engine change).
     pub remove_node_modules: bool,
+    /// An npm install: PenDevo writes its own marker in `node_modules` when it succeeds, as
+    /// npm 6 (Node 10 to 14) writes no `node_modules/.package-lock.json`.
+    pub writes_npm_marker: bool,
 }
 
 /// What a start is doing, for the progress line.
@@ -692,6 +695,7 @@ impl ProjectRunner {
                         label: "composer install".to_owned(),
                         line: self.composer_line("install --no-interaction")?,
                         remove_node_modules: false,
+                        writes_npm_marker: false,
                     });
                 }
                 InstallStep::Node | InstallStep::Bun => {
@@ -708,6 +712,7 @@ impl ProjectRunner {
                     let line = install_command(folder, is_bun, reinstall);
                     installs.push(PlannedInstall {
                         label: line.clone(),
+                        writes_npm_marker: line.starts_with("npm "),
                         line,
                         remove_node_modules: reinstall,
                     });
@@ -898,6 +903,9 @@ impl ProjectRunner {
                     log: install_log,
                 });
             }
+            if install.writes_npm_marker {
+                write_npm_marker(&self.project.folder);
+            }
         }
         let mut started: Vec<&ProjectService> = Vec::new();
         for part in &self.services {
@@ -1076,7 +1084,8 @@ pub fn arguments<S: AsRef<str>>(list: &[S]) -> CommandLine {
 
 /// Returns the file a package manager writes into `node_modules` after an install, and the
 /// lockfile it is compared with (spec: "`npm install` when `node_modules/` is missing or
-/// `package-lock.json` is newer than `node_modules/.package-lock.json`").
+/// `package-lock.json` is newer than `node_modules/.package-lock.json`"). npm 6 writes no
+/// `.package-lock.json`, so PenDevo's own marker from [`write_npm_marker`] stands in for it.
 ///
 /// * `folder` - the project folder.
 fn node_install_marker(folder: &Path) -> (PathBuf, PathBuf) {
@@ -1097,10 +1106,31 @@ fn node_install_marker(folder: &Path) -> (PathBuf, PathBuf) {
             return (node_modules, folder.join(lockfile));
         }
     }
-    (
-        node_modules.join(".package-lock.json"),
-        folder.join("package-lock.json"),
-    )
+    // npm 7 and newer write .package-lock.json; npm 6 writes nothing, so PenDevo's own
+    // marker stands in for it. Without either, the install runs.
+    let npm_marker = node_modules.join(".package-lock.json");
+    let own_marker = node_modules.join(NPM_MARKER);
+    if !npm_marker.exists() && own_marker.exists() {
+        return (own_marker, folder.join("package-lock.json"));
+    }
+    (npm_marker, folder.join("package-lock.json"))
+}
+
+/// The file PenDevo writes in `node_modules` after a successful npm install.
+const NPM_MARKER: &str = ".pendevo-npm-install";
+
+/// Writes PenDevo's npm install marker, when the install left a `node_modules` folder. A
+/// marker that cannot be written only means the next start installs again.
+///
+/// * `folder` - the project folder.
+fn write_npm_marker(folder: &Path) {
+    let node_modules = folder.join("node_modules");
+    if node_modules.is_dir() {
+        let _ = std::fs::write(
+            node_modules.join(NPM_MARKER),
+            "Written by PenDevo after npm install.\n",
+        );
+    }
 }
 
 /// Returns the Composer vendor folder: `config.vendor-dir` of `composer.json` (Joomla uses
@@ -1359,6 +1389,37 @@ mod tests {
         std::thread::sleep(Duration::from_millis(20));
         std::fs::write(&lockfile, "{ }").unwrap();
         assert!(is_stale(&marker, &[lockfile]));
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_npm_6_install_is_remembered_by_pendevo_marker() {
+        let folder = std::env::temp_dir().join(format!("pendevo-npm6-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("node_modules")).unwrap();
+        std::fs::write(folder.join("package-lock.json"), "{}").unwrap();
+        let (marker, lockfile) = node_install_marker(&folder);
+        assert!(is_stale(&marker, std::slice::from_ref(&lockfile)));
+        // npm 6 left no .package-lock.json; PenDevo's marker counts instead.
+        std::thread::sleep(Duration::from_millis(20));
+        write_npm_marker(&folder);
+        let (marker, lockfile) = node_install_marker(&folder);
+        assert_eq!(marker, folder.join("node_modules").join(NPM_MARKER));
+        assert!(!is_stale(&marker, std::slice::from_ref(&lockfile)));
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&lockfile, "{ }").unwrap();
+        assert!(is_stale(&marker, std::slice::from_ref(&lockfile)));
+        // npm 7's own file wins when both are there.
+        std::fs::write(folder.join("node_modules").join(".package-lock.json"), "{}").unwrap();
+        let (marker, _) = node_install_marker(&folder);
+        assert_eq!(
+            marker,
+            folder.join("node_modules").join(".package-lock.json")
+        );
+        // No node_modules: nothing is written.
+        std::fs::remove_dir_all(folder.join("node_modules")).unwrap();
+        write_npm_marker(&folder);
+        assert!(!folder.join("node_modules").exists());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

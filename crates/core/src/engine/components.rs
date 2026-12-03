@@ -1058,6 +1058,8 @@ impl Core {
                 xdebug,
                 php_extensions,
                 pecl_offers,
+                corepack: found.kind == ComponentKind::Node
+                    && crate::node::has_corepack(&found.folder),
                 size_bytes: self.known_size(&found.folder),
                 used_by_projects,
                 used_by_instances,

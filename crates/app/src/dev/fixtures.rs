@@ -1566,6 +1566,7 @@ pub(crate) fn installed_build(
         xdebug: None,
         php_extensions: Vec::new(),
         pecl_offers: Vec::new(),
+        corepack: kind == ComponentKind::Node && pendevo_core::node::release_has_corepack(version),
         size_bytes: megabytes * 1024 * 1024,
         used_by_projects: Vec::new(),
         used_by_instances: Vec::new(),
@@ -1826,6 +1827,7 @@ fn terminal_path_page(snapshot: &mut Snapshot) {
         choices,
         found,
         own_php_ini: false,
+        commands: slot.commands_of(true),
     };
     snapshot.terminal_path = TerminalPathView {
         slots: vec![

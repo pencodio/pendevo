@@ -65,4 +65,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3i, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.
+Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3c, 1.3i, 1.4, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.

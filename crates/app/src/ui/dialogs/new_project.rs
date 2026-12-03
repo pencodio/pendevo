@@ -23,7 +23,9 @@ use pendevo_core::project::{
     Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProjectId, Runtime, Template, WebServer,
 };
 use pendevo_core::settings::WebServerKind;
-use pendevo_core::templates::{ViteFlavour, default_commands, needs_php, scaffold_line};
+use pendevo_core::templates::{
+    NodeMinimum, ViteFlavour, default_commands, needs_php, node_minimum, scaffold_line,
+};
 
 use crate::app::{Page, UiState};
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, on_start};
@@ -201,16 +203,19 @@ impl Form {
         }
         let defaults = &snapshot.settings.defaults;
         if self.php.is_empty() {
-            self.php = default_version(snapshot, ComponentKind::Php, &defaults.php);
+            self.php = default_version(snapshot, ComponentKind::Php, &defaults.php, None);
         }
         if self.server_version.is_empty() {
             self.server_version = default_server(snapshot, self.web_server);
         }
-        if self.node.is_empty() {
-            self.node = default_version(snapshot, ComponentKind::Node, &defaults.node);
+        // A template that needs a newer Node.js than the picked one gets the default among
+        // the builds it allows.
+        let minimum = node_minimum(self.template);
+        if self.node.is_empty() || !node_allowed(snapshot, &self.node, minimum) {
+            self.node = default_version(snapshot, ComponentKind::Node, &defaults.node, minimum);
         }
         if self.bun.is_empty() {
-            self.bun = default_version(snapshot, ComponentKind::Bun, &defaults.bun);
+            self.bun = default_version(snapshot, ComponentKind::Bun, &defaults.bun, None);
         }
     }
 
@@ -660,7 +665,7 @@ fn body(
         info_boxes(ui, form, snapshot, actions);
         ui.add_space(16.0);
     }
-    template_note(ui, form, &snapshot.settings.proxy.domain_suffix);
+    template_note(ui, form, snapshot);
 }
 
 /// Draws the eight template tiles in two rows.
@@ -952,6 +957,7 @@ fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
                     snapshot,
                     ComponentKind::Php,
                     &mut form.php,
+                    None,
                 );
                 field_row(ui, "Web server", "", |ui| {
                     let mut selected = match form.web_server {
@@ -972,7 +978,7 @@ fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
                     WebServerKind::Apache => ("Apache version", ComponentKind::Apache),
                     WebServerKind::Nginx => ("Nginx version", ComponentKind::Nginx),
                 };
-                version_row(ui, label, snapshot, kind, &mut form.server_version);
+                version_row(ui, label, snapshot, kind, &mut form.server_version, None);
             }
             RuntimeKind::Node => {
                 version_row(
@@ -981,6 +987,7 @@ fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
                     snapshot,
                     ComponentKind::Node,
                     &mut form.node,
+                    node_minimum(form.template),
                 );
             }
             RuntimeKind::Bun => {
@@ -990,6 +997,7 @@ fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
                     snapshot,
                     ComponentKind::Bun,
                     &mut form.bun,
+                    None,
                 );
             }
         }
@@ -1086,20 +1094,22 @@ fn field_row(ui: &mut Ui, label: &str, hint: &str, field: impl FnOnce(&mut Ui)) 
 /// * `snapshot` - the components.
 /// * `kind` - the component.
 /// * `current` - the picked version, changed on a pick.
+/// * `minimum` - the oldest Node.js the template runs on; older builds are left out.
 fn version_row(
     ui: &mut Ui,
     label: &str,
     snapshot: &Snapshot,
     kind: ComponentKind,
     current: &mut String,
+    minimum: Option<NodeMinimum>,
 ) {
-    let (values, choices) = version_choices(snapshot, kind);
+    let (values, choices) = version_choices(snapshot, kind, minimum);
     let hint = choices
         .get(picked_index(snapshot, kind, current, &values))
         .map(|choice| choice.detail.clone())
         .unwrap_or_default();
     field_row(ui, label, &hint, |ui| {
-        version_select(ui, label, snapshot, kind, current, SELECT_WIDTH);
+        version_select(ui, label, snapshot, kind, current, SELECT_WIDTH, minimum);
     });
 }
 
@@ -1135,6 +1145,7 @@ fn picked_index(
 /// * `kind` - the component.
 /// * `current` - the picked version, changed on a pick.
 /// * `width` - the dropdown's width.
+/// * `minimum` - the oldest Node.js the template runs on; older builds are left out.
 fn version_select(
     ui: &mut Ui,
     name: &str,
@@ -1142,8 +1153,9 @@ fn version_select(
     kind: ComponentKind,
     current: &mut String,
     width: f32,
+    minimum: Option<NodeMinimum>,
 ) {
-    let (values, labels) = version_choices(snapshot, kind);
+    let (values, labels) = version_choices(snapshot, kind, minimum);
     if values.is_empty() {
         let mut nothing = 0;
         form::build_select(
@@ -1170,22 +1182,31 @@ fn version_select(
 ///
 /// * `snapshot` - the components.
 /// * `kind` - the component.
+/// * `minimum` - the oldest Node.js the template runs on; older builds and releases are left
+///   out.
 ///
 /// Returns the values and the choices, in the same order.
 fn version_choices(
     snapshot: &Snapshot,
     kind: ComponentKind,
+    minimum: Option<NodeMinimum>,
 ) -> (Vec<String>, Vec<form::BuildChoice>) {
     let components = &snapshot.components;
+    let new_enough = |version: &str| minimum.is_none_or(|minimum| minimum.allows(version));
     let builds = components.usable_builds(kind);
     let mut values = Vec::new();
     let mut labels = Vec::new();
     for build in &builds {
+        if !new_enough(&build.version) {
+            continue;
+        }
         labels.push(form::BuildChoice::of_build(build));
         values.push(format::build_pin(build));
     }
     for release in components.releases(kind) {
-        if builds.iter().any(|build| build.version == release.version) {
+        if builds.iter().any(|build| build.version == release.version)
+            || !new_enough(&release.version)
+        {
             continue;
         }
         labels.push(form::BuildChoice::plain(&format!(
@@ -1205,13 +1226,20 @@ fn version_choices(
 /// * `kind` - the component.
 /// * `setting` - the default from Settings: a build id, an old version, or `None` for
 ///   Newest.
+/// * `minimum` - the oldest Node.js the template runs on; an older default is passed over.
 ///
 /// Returns the pin: a build id, or a version to download.
-fn default_version(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<String>) -> String {
-    let (values, _) = version_choices(snapshot, kind);
+fn default_version(
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+    setting: &Option<String>,
+    minimum: Option<NodeMinimum>,
+) -> String {
+    let (values, _) = version_choices(snapshot, kind, minimum);
     if let Some(saved) = setting {
         if let Some(build) = snapshot.components.build(kind, saved)
             && build.is_usable()
+            && values.contains(&format::build_pin(build))
         {
             return format::build_pin(build);
         }
@@ -1222,6 +1250,35 @@ fn default_version(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<St
     values.into_iter().next().unwrap_or_default()
 }
 
+/// Returns whether a picked Node.js build or version is new enough for the template.
+///
+/// * `snapshot` - the components.
+/// * `pin` - a build id, or a version to download.
+/// * `minimum` - the oldest Node.js the template runs on; `None` lets every version through.
+fn node_allowed(snapshot: &Snapshot, pin: &str, minimum: Option<NodeMinimum>) -> bool {
+    let Some(minimum) = minimum else {
+        return true;
+    };
+    minimum.allows(&snapshot.components.version_of(ComponentKind::Node, pin))
+}
+
+/// Returns whether the template leaves out Node.js builds or releases that are too old.
+///
+/// * `snapshot` - the components.
+/// * `minimum` - the oldest Node.js the template runs on.
+fn leaves_out_old_node(snapshot: &Snapshot, minimum: NodeMinimum) -> bool {
+    let components = &snapshot.components;
+    let old_build = components
+        .usable_builds(ComponentKind::Node)
+        .iter()
+        .any(|build| !minimum.allows(&build.version));
+    let old_release = components
+        .releases(ComponentKind::Node)
+        .iter()
+        .any(|release| !minimum.allows(&release.version));
+    old_build || old_release
+}
+
 /// Returns the default version of a web server.
 ///
 /// * `snapshot` - settings and components.
@@ -1229,8 +1286,12 @@ fn default_version(snapshot: &Snapshot, kind: ComponentKind, setting: &Option<St
 fn default_server(snapshot: &Snapshot, kind: WebServerKind) -> String {
     let defaults = &snapshot.settings.defaults;
     match kind {
-        WebServerKind::Apache => default_version(snapshot, ComponentKind::Apache, &defaults.apache),
-        WebServerKind::Nginx => default_version(snapshot, ComponentKind::Nginx, &defaults.nginx),
+        WebServerKind::Apache => {
+            default_version(snapshot, ComponentKind::Apache, &defaults.apache, None)
+        }
+        WebServerKind::Nginx => {
+            default_version(snapshot, ComponentKind::Nginx, &defaults.nginx, None)
+        }
     }
 }
 
@@ -1440,8 +1501,10 @@ fn info_box(
 ///
 /// * `ui` - the body.
 /// * `form` - the form.
-fn template_note(ui: &mut Ui, form: &Form, suffix: &str) {
+/// * `snapshot` - the domain suffix, and the Node.js builds the template leaves out.
+fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
     let theme = theme();
+    let suffix = &snapshot.settings.proxy.domain_suffix;
     let domain = format!("{}.{suffix}", form.domain);
     let engine = form.engine();
     let engine_name = format!(
@@ -1458,7 +1521,7 @@ fn template_note(ui: &mut Ui, form: &Form, suffix: &str) {
         "PenDevo creates an empty folder and opens a terminal with {engine_name} on PATH. Run any setup tool there, for example "
     );
     let scaffold = scaffold_line(form.template, engine, form.vite).unwrap_or_default();
-    let parts: Vec<(&str, Part)> = match form.template {
+    let mut parts: Vec<(&str, Part)> = match form.template {
         Template::Blank if form.runtime != RuntimeKind::Php => vec![
             (intro.as_str(), Part::Plain),
             (create_one, Part::Code),
@@ -1516,6 +1579,26 @@ fn template_note(ui: &mut Ui, form: &Form, suffix: &str) {
             Part::Plain,
         )],
     };
+    // Node.js builds older than the template needs are not offered; say why.
+    let reason = match node_minimum(form.template) {
+        Some(minimum)
+            if (form.template == Template::Laravel || form.runtime == RuntimeKind::Node)
+                && leaves_out_old_node(snapshot, minimum) =>
+        {
+            let who = match form.template {
+                Template::Laravel | Template::Vite => "Vite",
+                other => format::template_name(other),
+            };
+            format!(
+                " {who} needs Node.js {}; older builds are not offered.",
+                minimum.text
+            )
+        }
+        _ => String::new(),
+    };
+    if !reason.is_empty() {
+        parts.push((reason.as_str(), Part::Plain));
+    }
     egui::Frame::new()
         .fill(theme.subtle)
         .corner_radius(8)
@@ -1648,6 +1731,37 @@ fn parse_aliases(typed: &str, suffix: &str) -> Result<Vec<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Next.js needs Node.js 20.9: an older build is left out of the list and the picked
+    /// default moves to a build it allows, and the note says why.
+    #[test]
+    fn templates_leave_out_node_builds_older_than_they_need() {
+        use crate::dev::fixtures::installed_build;
+        let mut snapshot = Snapshot::default();
+        let old = installed_build(ComponentKind::Node, "18.20.8", "node-v18.20.8-win-x64", 30);
+        let new = installed_build(ComponentKind::Node, "24.11.0", "node-v24.11.0-win-x64", 30);
+        snapshot.components.installed = vec![old.clone(), new.clone()];
+        snapshot.settings.defaults.node = old.id.clone();
+
+        let (all, _) = version_choices(&snapshot, ComponentKind::Node, None);
+        assert_eq!(all.len(), 2);
+        let minimum = node_minimum(Template::NextJs);
+        let (allowed, _) = version_choices(&snapshot, ComponentKind::Node, minimum);
+        assert_eq!(allowed, [format::build_pin(&new)]);
+        assert!(leaves_out_old_node(&snapshot, minimum.unwrap()));
+
+        let mut blank = Form::new(Template::Blank);
+        blank.runtime = RuntimeKind::Node;
+        blank.fill(&snapshot);
+        assert_eq!(blank.node, format::build_pin(&old));
+        let mut next = Form::new(Template::NextJs);
+        next.fill(&snapshot);
+        assert_eq!(next.node, format::build_pin(&new));
+        // Switching to Next.js after picking the old build moves to the new one.
+        blank.set_template(Template::NextJs);
+        blank.fill(&snapshot);
+        assert_eq!(blank.node, format::build_pin(&new));
+    }
 
     #[test]
     fn domains_get_their_suffix() {

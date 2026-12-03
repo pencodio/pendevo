@@ -63,7 +63,16 @@ function lookup(hostname, options, callback) {
 
 dns.lookup = lookup;
 
-if (dns.promises && typeof dns.promises.lookup === 'function') {
+// Reading dns.promises prints an "experimental" warning into the project's log before
+// Node 11.14 (it does not exist before 10.6), so older Node keeps only dns.lookup.
+function promisesWithoutWarning() {
+  const parts = process.versions.node.split('.');
+  const major = Number(parts[0]);
+  const minor = Number(parts[1]);
+  return major > 11 || (major === 11 && minor >= 14);
+}
+
+if (promisesWithoutWarning() && dns.promises && typeof dns.promises.lookup === 'function') {
   const originalPromiseLookup = dns.promises.lookup;
   dns.promises.lookup = function promiseLookup(hostname, options) {
     if (!isLocalName(hostname)) {

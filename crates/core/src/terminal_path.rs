@@ -106,6 +106,19 @@ impl PathSlot {
         }
     }
 
+    /// Returns the commands a build in the slot gives: [`commands`](Self::commands) without
+    /// `corepack` for a Node.js build that does not have it (before 14.19 and 16.9, and from
+    /// 25 on).
+    ///
+    /// * `corepack` - the build has `corepack.cmd`.
+    pub fn commands_of(self, corepack: bool) -> Vec<&'static str> {
+        self.commands()
+            .iter()
+            .copied()
+            .filter(|command| corepack || *command != "corepack")
+            .collect()
+    }
+
     /// Returns the name of the slot's junction in `<data>\path`, or `None` for Composer,
     /// which is a shim.
     fn link_name(self) -> Option<&'static str> {
@@ -430,6 +443,16 @@ fn remove_file(file: &Path) -> Result<(), PathError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corepack_is_listed_only_for_a_node_build_that_has_it() {
+        assert_eq!(
+            PathSlot::Node.commands_of(true),
+            ["node", "npm", "npx", "corepack"]
+        );
+        assert_eq!(PathSlot::Node.commands_of(false), ["node", "npm", "npx"]);
+        assert_eq!(PathSlot::Bun.commands_of(false), ["bun", "bunx"]);
+    }
 
     /// A fresh app folder in the temp folder.
     fn temp_paths(name: &str) -> Paths {

@@ -251,7 +251,7 @@ fn slot_row(
         f32::from(ROW_PADDING_X),
         f32::from(ROW_PADDING_Y),
     )));
-    commands_cell(ui, commands, row.slot);
+    commands_cell(ui, commands, row);
     build_cell(ui, build, row, core);
     let problem = runs_cell(ui, runs, row);
     let notes = row_notes(row, php_on_path);
@@ -286,19 +286,19 @@ fn slot_row(
 ///
 /// * `ui` - the card.
 /// * `cell` - the Commands cell.
-/// * `slot` - the slot.
-fn commands_cell(ui: &mut Ui, cell: Rect, slot: PathSlot) {
+/// * `row` - the slot with the commands its chosen build gives.
+fn commands_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView) {
     let theme = theme();
     let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
     painter.text(
         Pos2::new(cell.left(), cell.center().y + 2.0),
         Align2::LEFT_BOTTOM,
-        slot.label(),
+        row.slot.label(),
         theme.bold(14.0),
         theme.ink,
     );
     let mut job = egui::text::LayoutJob::simple_singleline(
-        slot.commands().join(" · "),
+        row.commands.join(" · "),
         theme.mono(11.0),
         theme.muted,
     );

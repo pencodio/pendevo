@@ -181,6 +181,64 @@ pub fn needs_php(template: Template) -> Option<bool> {
     }
 }
 
+/// The oldest Node.js a template runs on, from the docs of what it runs: Next.js 20.9, Nuxt
+/// 22, Vite 20.19 or 22.12 (also for Laravel, whose dev server is Vite). Their scaffolders run
+/// with `npx --yes` or `npm create`, which need npm 7 (Node 15) anyway.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeMinimum {
+    /// The first supported `major.minor` of each supported major, oldest first. A major
+    /// between two entries is not supported; every major after the last entry is.
+    pub lines: &'static [(u32, u32)],
+    /// The minimum as shown to the user, such as "20.19+ or 22.12+".
+    pub text: &'static str,
+}
+
+impl NodeMinimum {
+    /// Returns whether a Node.js version is new enough. A version that cannot be read is
+    /// let through.
+    ///
+    /// * `version` - the version, such as "20.18.1".
+    pub fn allows(&self, version: &str) -> bool {
+        let Some((major, minor)) = crate::node::major_minor(version) else {
+            return true;
+        };
+        let Some(index) = self
+            .lines
+            .iter()
+            .rposition(|(line_major, _)| *line_major <= major)
+        else {
+            return false;
+        };
+        let (line_major, line_minor) = self.lines[index];
+        if line_major == major {
+            return minor >= line_minor;
+        }
+        index == self.lines.len() - 1
+    }
+}
+
+/// Returns the oldest Node.js a template runs on, or `None` when any version does.
+///
+/// * `template` - the template.
+pub fn node_minimum(template: Template) -> Option<NodeMinimum> {
+    const VITE: NodeMinimum = NodeMinimum {
+        lines: &[(20, 19), (22, 12)],
+        text: "20.19+ or 22.12+",
+    };
+    match template {
+        Template::NextJs => Some(NodeMinimum {
+            lines: &[(20, 9)],
+            text: "20.9+",
+        }),
+        Template::Nuxt => Some(NodeMinimum {
+            lines: &[(22, 0)],
+            text: "22+",
+        }),
+        Template::Vite | Template::Laravel => Some(VITE),
+        Template::Blank | Template::Joomla | Template::WordPress | Template::Existing => None,
+    }
+}
+
 /// Returns the On start commands and the web root a template starts with (spec: "Template
 /// defaults"). For Existing folder the folder is read: its lockfile picks the install step and
 /// its `package.json` the suggested start command.
@@ -816,6 +874,31 @@ pub fn suggested_runtime(folder: &Path) -> FolderRuntime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn node_templates_need_the_node_their_docs_name() {
+        let next = node_minimum(Template::NextJs).unwrap();
+        assert!(!next.allows("18.20.8"));
+        assert!(!next.allows("20.8.1"));
+        assert!(next.allows("20.9.0"));
+        assert!(next.allows("21.7.3"));
+        assert!(next.allows("24.11.0"));
+        let vite = node_minimum(Template::Vite).unwrap();
+        assert!(!vite.allows("14.21.3"));
+        assert!(!vite.allows("20.18.3"));
+        assert!(vite.allows("20.19.0"));
+        assert!(!vite.allows("21.7.3"));
+        assert!(!vite.allows("22.11.0"));
+        assert!(vite.allows("22.12.0"));
+        assert!(vite.allows("25.1.0"));
+        assert_eq!(node_minimum(Template::Laravel), Some(vite));
+        let nuxt = node_minimum(Template::Nuxt).unwrap();
+        assert!(!nuxt.allows("20.19.5"));
+        assert!(nuxt.allows("22.0.0"));
+        assert!(nuxt.allows(""));
+        assert_eq!(node_minimum(Template::Blank), None);
+        assert_eq!(node_minimum(Template::Existing), None);
+    }
     use crate::settings::WebServerKind;
 
     fn php_choice(node: Option<&str>) -> RuntimeChoice {

@@ -85,7 +85,7 @@ impl Core {
         self.refresh_terminal_path();
         match &row {
             Some(row) => {
-                let commands = slot.commands().join(", ");
+                let commands = slot.commands_of(row.corepack).join(", ");
                 self.notify(
                     NoticeLevel::Success,
                     format!(
@@ -419,8 +419,13 @@ impl Core {
             let chosen = self.settings.terminal_path.get(&slot).cloned();
             let own_php_ini = slot == PathSlot::Php
                 && chosen.as_deref().is_some_and(|id| self.has_own_php_ini(id));
+            let corepack = self
+                .installed
+                .iter()
+                .any(|row| row.id.is_some() && row.id == chosen && row.corepack);
             slots.push(PathSlotView {
                 slot,
+                commands: slot.commands_of(corepack),
                 chosen,
                 choices,
                 found: self.path.found.get(&slot).cloned(),
