@@ -28,7 +28,7 @@ How work is done here:
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 | 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03 | Scope only |
-| 25 | Installing components: nothing ticked by default, the Install button only once something is chosen, and Cancel stops the unzip too. Asked on 2026-12-03 | Scope only |
+| 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | In progress |
 
 ## Milestone 11: config of each database instance
 
@@ -702,14 +702,54 @@ ones until removed by hand.
   in New project (1.4), which cuts "httpd-2.4.…".
 
 ### Milestone 25: Installing components
-Asked by the owner on 2026-12-03.
-- **Nothing is ticked by default** where components are installed (the Install component
-  dialog 3.3, and the Install the basics box 1.1h, whose rows are ticked today): the user picks
-  what to install, and the **Install** button shows only once at least one component is
-  chosen.
-- **Cancel stops the whole install**, during the download and during the unzip, and leaves no
-  half-made build folder behind (today Cancel is checked while downloading; check whether the
-  unzip and the steps after it stop too).
-- Open: check the current behaviour of both places first (`catalog::install`, the install
-  tasks in `engine::components`, `dialogs/install_component.rs`,
-  `pages/projects/first_run.rs`), then agree the design changes (3.3, 1.1h) with the owner.
+Asked by the owner on 2026-12-03. Plan agreed on 2026-12-03. Done when: dialog 3.3 opens with
+no version picked and no Install button until one is picked; its progress box has a Cancel
+that stops the install; 1.1h opens with nothing ticked and no Install button; a PenDevo with
+no Nginx build asks to install the Web proxy at start and closes when the user says no; a
+Cancel at any step of an install (download, checksum, unzip, the run check) leaves no folder
+in `bin`.
+
+What the code does today (checked on 2026-12-03):
+- Dialog 3.3 picks the newest release that is not installed by itself. Install is always
+  shown (greyed out when nothing can be installed). The footer Cancel only closes the dialog;
+  the download goes on and is stopped from the Components page.
+- 1.1h ticks Nginx, PHP, Node.js and MySQL; Nginx is ticked and locked as required.
+- Cancel stops the download and the unzip (checked before each zip entry), and the `.tmp-`
+  folder is deleted. It is not checked while the SHA-256 is computed or while the program is
+  run as a check, so a Cancel pressed after the unzip still ends with an installed build.
+
+Decisions (owner, 2026-12-03):
+1. **Dialog 3.3**: no release is picked when it opens. The Install button, the notes and the
+   "Goes to bin\…" line show only once a release is picked.
+2. **Cancel in 3.3**: while the picked release installs, its progress box has a **Cancel**
+   link that stops the whole install. The footer button becomes **Close**: it only closes the
+   dialog, and the install goes on (with its progress on the Components page).
+3. **The Web proxy is asked for at start**: when PenDevo opens with no Nginx build, a dialog
+   asks to install the Web proxy (Nginx, the newest in the catalog). Yes downloads it, with
+   progress and Cancel in the dialog (Cancel goes back to the question; a failure shows the
+   error with Retry). No shows a warning that PenDevo cannot work without the Web proxy and
+   closes the app. Nginx leaves 1.1h.
+4. **1.1h**: PHP, Node.js and MySQL, nothing ticked; the Install button shows only once
+   something is ticked ("Install N components").
+5. **Cancel at every step**: the SHA-256 check stops on Cancel, and Cancel is checked once more
+   right before the finished folder is moved into `bin`, so a late Cancel leaves nothing.
+
+How it is built (Rust decisions, explained by their effect):
+- The question is a dialog over the Projects page that cannot be closed any other way than
+  its buttons. It shows whenever no Nginx build is installed, so a data folder without one
+  (a new data folder chosen in Settings, an Nginx folder deleted by hand) asks again.
+- No closes PenDevo the same way as Quit in the tray (nothing runs yet at that point).
+- 1.1h shows while there are no projects and nothing but Nginx and the CA bundle is
+  installed (today: nothing installed), since Nginx now comes first.
+- The catalog is built into the app, so the Nginx release is known even offline; the download
+  itself needs the internet, and a failed download says so with Retry.
+
+| Step | What | Status |
+|---|---|---|
+| 25.1 | Core: Cancel during the SHA-256 check and right before the move into `bin`. Unit tests: a cancel at each step leaves no folder | |
+| 25.2 | Design: 3.3 (nothing picked; the progress box with Cancel, Close), 1.1h (no Nginx, nothing ticked, no button), the new 0.1 Install the Web proxy (question, downloading, the warning on No); `design/INDEX.md`; section U in `docs/design-updates.md` | |
+| 25.3 | UI: dialog 3.3 | |
+| 25.4 | UI: 1.1h and when it shows | |
+| 25.5 | UI: dialog 0.1 at start, closing the app on No | |
+| 25.6 | Real tests: Cancel during the unzip of a real MySQL zip leaves nothing in `bin`; previews compared with the renders; the first start checked by hand on a new data folder | |
+| 25.7 | Docs: the spec (first run), this roadmap and the summary | |
