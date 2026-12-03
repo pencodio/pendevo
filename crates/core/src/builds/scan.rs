@@ -6,12 +6,15 @@
 //!   found and it runs, a manifest is written with `source: "hand"`.
 //! * Two folders with the same id (a copied folder): the one at the recorded path keeps it,
 //!   the other gets a new id.
+//! * A folder whose manifest was deleted keeps the id `builds.json` recorded for its name,
+//!   unless another folder of the component holds that id now, so its projects and instances
+//!   still find it.
 //! * Folders from older PenDevo versions (`bin\php\8.4.15` with `.pendevo-installed.json`)
 //!   get a manifest; the caller re-pins projects and instances from version to id.
 //!
 //! PenDevo never renames or deletes a user's folder here; only its own `.tmp-*` folders.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
@@ -236,14 +239,24 @@ pub fn scan_reporting(
 
     for (kind, folders) in folders_by_kind {
         let mut found_here: Vec<FoundBuild> = Vec::new();
-        for (name, folder) in folders {
+        // Read every manifest of the component first, so a folder that lost its manifest
+        // only takes back its recorded id when no other folder holds it.
+        let mut manifests: Vec<Option<Manifest>> = Vec::new();
+        let mut held_ids: HashSet<String> = HashSet::new();
+        for (_, folder) in &folders {
+            let manifest = read_manifest(folder);
+            if let Some(manifest) = &manifest {
+                held_ids.insert(manifest.id.clone());
+            }
+            manifests.push(manifest);
+        }
+        for ((name, folder), mut manifest) in folders.into_iter().zip(manifests) {
             if !on_folder(report.folders, total) {
                 report.stopped = true;
                 return report;
             }
             report.folders += 1;
             let main_exists = folder.join(main_file(kind)).is_file();
-            let mut manifest = read_manifest(&folder);
 
             if manifest.is_none()
                 && let Some(migrated) = migrate_legacy(kind, &name, &folder, now)
@@ -300,7 +313,8 @@ pub fn scan_reporting(
                 && let Some(version_source) = detection.version_source
             {
                 let new = Manifest {
-                    id: new_id(kind),
+                    id: recorded_id(&old_registry, kind, &name, &held_ids)
+                        .unwrap_or_else(|| new_id(kind)),
                     component: kind,
                     version,
                     build: detection.build.clone(),
@@ -362,6 +376,31 @@ pub fn scan_reporting(
             .push(format!("Cannot write the build list: {error}"));
     }
     report
+}
+
+/// Returns the id `builds.json` recorded for a folder that has no manifest now, so a deleted
+/// manifest does not cut the folder off from its projects and instances.
+///
+/// * `old_registry` - the registry from before this scan.
+/// * `kind` - the component.
+/// * `name` - the folder name.
+/// * `held_ids` - the ids the component's manifests hold now.
+///
+/// Returns the recorded id, or `None` when there is none or another folder holds it.
+fn recorded_id(
+    old_registry: &Registry,
+    kind: ComponentKind,
+    name: &str,
+    held_ids: &HashSet<String>,
+) -> Option<String> {
+    let known = old_registry
+        .builds
+        .iter()
+        .find(|known| known.kind == kind && known.folder == name)?;
+    if held_ids.contains(&known.id) {
+        return None;
+    }
+    Some(known.id.clone())
 }
 
 /// Turns an old marker folder into a manifest.
@@ -671,6 +710,60 @@ mod tests {
         let report = scan(&bin, &fake(PHP_8415), 200, false);
         assert_eq!(report.builds[0].detection.health, Health::MainFileMissing);
         assert!(report.builds[0].manifest.is_some());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_manifest_gives_the_folder_its_old_id_back() {
+        let root = root("deleted-manifest");
+        let bin = root.join("bin");
+        let folder = php_folder(&bin, "php-8.4.15-nts-Win32-vs17-x64");
+        let detector = fake(PHP_8415);
+        let first = scan(&bin, &detector, 100, false);
+        let id = first.builds[0].id().unwrap().to_owned();
+
+        std::fs::remove_file(folder.join(crate::builds::manifest::MANIFEST_FILE)).unwrap();
+        let second = scan(&bin, &detector, 200, false);
+        assert_eq!(second.builds[0].id(), Some(id.as_str()));
+        assert_eq!(read_manifest(&folder).unwrap().id, id);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_manifest_and_registry_give_a_new_id() {
+        let root = root("deleted-both");
+        let bin = root.join("bin");
+        let folder = php_folder(&bin, "php-8.4.15-nts-Win32-vs17-x64");
+        let detector = fake(PHP_8415);
+        let first = scan(&bin, &detector, 100, false);
+        let id = first.builds[0].id().unwrap().to_owned();
+
+        std::fs::remove_file(folder.join(crate::builds::manifest::MANIFEST_FILE)).unwrap();
+        std::fs::remove_file(crate::builds::registry::registry_path(&bin)).unwrap();
+        let second = scan(&bin, &detector, 200, false);
+        let new = second.builds[0].id().unwrap();
+        assert_ne!(new, id);
+        assert_eq!(read_manifest(&folder).unwrap().id, new);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_deleted_manifest_does_not_take_an_id_a_copy_holds() {
+        let root = root("deleted-copied");
+        let bin = root.join("bin");
+        let original = php_folder(&bin, "php-8.4.15-nts-Win32-vs17-x64");
+        let detector = fake(PHP_8415);
+        let first = scan(&bin, &detector, 100, false);
+        let id = first.builds[0].id().unwrap().to_owned();
+
+        // The user copies the folder, then deletes the original's manifest.
+        let copy = php_folder(&bin, "php84-copy");
+        write_manifest(&copy, &read_manifest(&original).unwrap()).unwrap();
+        std::fs::remove_file(original.join(crate::builds::manifest::MANIFEST_FILE)).unwrap();
+
+        scan(&bin, &detector, 200, false);
+        assert_eq!(read_manifest(&copy).unwrap().id, id);
+        assert_ne!(read_manifest(&original).unwrap().id, id);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
