@@ -369,10 +369,10 @@
       "version": "18.7",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-18.7-1-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-2-windows-x64-binaries.zip"
       ],
-      "sha256": "ead0bbc27fb678fa24dcf86b738981323042abd073c744103bf7f3aed23f9a33",
-      "size": 389515503,
+      "sha256": "74f3740a2e7844118857f297c2067d226f8f2b0652de96022ce54bb27cd60a79",
+      "size": 389514869,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -380,7 +380,6 @@
         "StackBuilder",
         "doc"
       ],
-      "sha256_source": "pendevo",
       "lts": false,
       "end_of_life": false
     },
@@ -389,10 +388,10 @@
       "version": "17.12",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-17.12-1-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64-binaries.zip"
       ],
-      "sha256": "a2cd8a774389347b70be7748ac4a37ef43cb6ee539c5fc3e85ae264b15e4a04c",
-      "size": 386263884,
+      "sha256": "520c8c6f19abb3b31fa83ec5e486e2f769eedd7593d94e60a7cda8a5bfb4df91",
+      "size": 386262342,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -400,7 +399,6 @@
         "StackBuilder",
         "doc"
       ],
-      "sha256_source": "pendevo",
       "lts": false,
       "end_of_life": false
     },
@@ -409,10 +407,10 @@
       "version": "16.16",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-16.16-1-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip"
       ],
-      "sha256": "5c0d06f3d26a929ecb36dd931409f1e51a4181355794a259b90aae8bffc57a9f",
-      "size": 378078504,
+      "sha256": "add1de261b150e6923266abee293f05050795e73f5356158aee4221a2170c073",
+      "size": 378075555,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -420,7 +418,6 @@
         "StackBuilder",
         "doc"
       ],
-      "sha256_source": "pendevo",
       "lts": false,
       "end_of_life": false
     },
@@ -429,10 +426,10 @@
       "version": "15.20",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-15.20-1-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-15.20-2-windows-x64-binaries.zip"
       ],
-      "sha256": "6fbe06a1c3d63494baa7a76ad6426968fa5b6cfdd37fbfd5c2febd3be748eb09",
-      "size": 376078775,
+      "sha256": "6a0b38e12a7e55eebc013eb4a17749409f4f8bb9bbeed867bed926f55e8ef038",
+      "size": 376093001,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -440,7 +437,6 @@
         "StackBuilder",
         "doc"
       ],
-      "sha256_source": "pendevo",
       "lts": false,
       "end_of_life": false
     },
@@ -449,10 +445,10 @@
       "version": "14.25",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-14.25-1-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-14.25-2-windows-x64-binaries.zip"
       ],
-      "sha256": "f48930bc4de670c8b75be546a1dafd9062ef54807bb81731c75d41acdbdb936d",
-      "size": 371609611,
+      "sha256": "1b27dfd62a1e1d5824d7ca64544a5c1ef668785e01e83a37020f928c16e55c47",
+      "size": 371610622,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -460,7 +456,6 @@
         "StackBuilder",
         "doc"
       ],
-      "sha256_source": "pendevo",
       "lts": false,
       "end_of_life": true,
       "archived": true
