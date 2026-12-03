@@ -78,12 +78,13 @@ use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBl
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateMutexW, CreateProcessW,
-    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess,
-    GetProcessHandleCount, GetProcessTimes, INFINITE, InitializeProcThreadAttributeList,
-    OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
-    PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, QueryFullProcessImageNameW, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
+    DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
+    GetExitCodeProcess, GetProcessHandleCount, GetProcessTimes, INFINITE,
+    InitializeProcThreadAttributeList, OpenProcess, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+    PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::Shell::{
     SEE_MASK_NOCLOSEPROCESS, SEE_MASK_NOZONECHECKS, SHELLEXECUTEINFOW, ShellExecuteExW,
@@ -649,6 +650,44 @@ pub fn process_identity(pid: u32) -> io::Result<ProcessIdentity> {
     }
     let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
     Ok(ProcessIdentity { created, program })
+}
+
+/// Returns how long ago Windows created this process (`GetProcessTimes`), so the start log
+/// can show the time spent before `main` (loading the program and its DLLs, slow on a cold
+/// disk cache).
+///
+/// Returns the time, or `None` when Windows does not answer or the clock went backwards.
+pub fn time_since_this_process_started() -> Option<std::time::Duration> {
+    let mut created = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut exited = created;
+    let mut kernel = created;
+    let mut user = created;
+    // SAFETY: plain call; it returns a pseudo handle that needs no closing.
+    let this_process = unsafe { GetCurrentProcess() };
+    // SAFETY: the pseudo handle of the current process is always valid with full access, and
+    // each pointer is a writable FILETIME that lives until the call returns.
+    let ok = unsafe {
+        GetProcessTimes(
+            this_process,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    };
+    if ok == 0 {
+        return None;
+    }
+    // A FILETIME counts 100-nanosecond steps since 1601; the Unix epoch is 11 644 473 600 s later.
+    const UNIX_EPOCH_IN_FILETIME: u64 = 11_644_473_600 * 10_000_000;
+    let created = (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime);
+    let since_unix_epoch = created.checked_sub(UNIX_EPOCH_IN_FILETIME)?;
+    let created_at = std::time::UNIX_EPOCH
+        + std::time::Duration::from_nanos(since_unix_epoch.saturating_mul(100));
+    std::time::SystemTime::now().duration_since(created_at).ok()
 }
 
 /// Returns whether a running process belongs to any Job Object (`IsProcessInJob`). Only
