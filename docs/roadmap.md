@@ -27,7 +27,7 @@ How work is done here:
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
-| 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | In progress |
+| 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | In progress |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
@@ -730,7 +730,17 @@ How it is built (Rust decisions, explained by their effect):
 | 24.1 | Design: 4.1 redrawn with the tab row, one screen per tab (4.1 General, 4.1b New projects, 4.1c Web and domains, 4.1d Ports and network); the variants https, dns, suffix and sharing move to Web and domains, orphans to General; the dot and the red dot; `design/INDEX.md`; section V in `docs/design-updates.md` | ✅ Done: the second General group is "Editor and logs" with the links; Save and Reset are greyed out with nothing changed, as in the app |
 | 24.2 | UI: the tab row and the four tabs in `pages/settings.rs`, the dots, the tab named in the error; previews, fixtures and snapshots for each tab and the moved variants | ✅ Done: six unit tests for the dots and the message; the unused `card_row` widget removed; the tall windows for sharing, dns and https dropped |
 | 24.3 | Design and UI: in New project (1.4) the runtime and web server fields are no longer split into columns: one field per row, full width, so build folder names (such as the web server Version, today cut to "httpd-2.4.…") show in full. Redraw 1.4 and its variants that show these fields, then the UI, previews and snapshots | ✅ Done: 1.4 and 1.4b redrawn; the body still scrolls in a 640-point window |
-| 24.4 | Checks and docs: previews compared with the renders, the spec's Settings section, this roadmap and the summary | |
+| 24.4 | Checks and docs: previews compared with the renders, the spec's Settings section, this roadmap and the summary | ✅ Done: spec updated; nine preview and render pairs match |
+
+**Summary (2026-12-03).** Built: Settings in four tabs (General, New projects, Web and
+domains, Ports and network) under the title, with one Save and Reset, a blue dot on a tab with
+unsaved edits, a red dot on a tab with a wrong field and the error naming that tab. New project
+defaults and the New project dialog (1.4) show one build per row with full folder names.
+Messages that named old Settings cards now name the tabs; Theme left the design (the app has
+only the light theme). Tests: 514 pass; six unit tests for the dots and the message; snapshots
+4.1 to 4.1d, 1.4, 1.4b, 1.3, 1.3h, 1.8b and the moved variants. Small differences left between
+designs and the app: a greyed Save is grey in the app and pale blue in the design; the
+Connected line is green in the app. Left to check by hand: the hand checks from milestone 21.
 
 ### Milestone 25: Installing components
 Asked by the owner on 2026-12-03. Plan agreed on 2026-12-03. Done when: dialog 3.3 opens with
