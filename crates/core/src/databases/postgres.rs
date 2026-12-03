@@ -252,59 +252,69 @@ pub fn reset_password(user: &str, password: &str) -> Result<Vec<String>, Invalid
     )])
 }
 
-/// Builds the statements that delete a user. What it owns in each database is handed to
+/// Builds the steps that delete a user. What it owns in each database is handed to
 /// `postgres` first and its grants are removed, because PostgreSQL refuses to drop a role
-/// that still owns or may use something. A running project that holds a lock on one of its
-/// tables would make REASSIGN OWNED wait, so each connection waits at most
+/// that still owns or may use something. Each step is one `psql` run in one transaction, so a
+/// step that fails changes nothing in its database. A running project that holds a lock on
+/// one of its tables would make REASSIGN OWNED wait, so each step waits at most
 /// [`LOCK_WAIT_SECONDS`] for locks.
 ///
 /// * `user` - the user name.
 /// * `databases` - every database of the instance.
 ///
-/// Returns the statements in order.
-pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<String>, InvalidInput> {
+/// Returns one step per database, in the order given, then the last step, which drops the
+/// role.
+pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<Vec<String>>, InvalidInput> {
     validate_user_name(user)?;
     let role = identifier(user);
-    let mut statements = Vec::new();
+    let hand_over = |database: &str| {
+        vec![
+            connect(database),
+            limit_lock_wait(),
+            "BEGIN;".to_owned(),
+            format!("REASSIGN OWNED BY {role} TO {};", identifier(SUPERUSER)),
+            format!("DROP OWNED BY {role};"),
+        ]
+    };
+    let mut steps = Vec::new();
     for database in databases {
         validate_database_name(database)?;
-        statements.push(connect(database));
-        statements.push(limit_lock_wait());
-        statements.push(format!(
-            "REASSIGN OWNED BY {role} TO {};",
-            identifier(SUPERUSER)
-        ));
-        statements.push(format!("DROP OWNED BY {role};"));
+        let mut step = hand_over(database);
+        step.push("COMMIT;".to_owned());
+        steps.push(step);
     }
-    statements.push(connect(MAINTENANCE_DATABASE));
-    statements.push(limit_lock_wait());
-    statements.push(format!(
-        "REASSIGN OWNED BY {role} TO {};",
-        identifier(SUPERUSER)
-    ));
-    statements.push(format!("DROP OWNED BY {role};"));
-    statements.push(format!("DROP ROLE IF EXISTS {role};"));
-    Ok(statements)
+    let mut last = hand_over(MAINTENANCE_DATABASE);
+    last.push(format!("DROP ROLE IF EXISTS {role};"));
+    last.push("COMMIT;".to_owned());
+    steps.push(last);
+    Ok(steps)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Deleting a user waits at most 30 s for locks in each database it connects to.
+    /// Deleting a user runs one step per database and one for the role, each in its own
+    /// transaction and waiting at most 30 s for locks.
     #[test]
-    fn deleting_a_user_waits_at_most_30_seconds_for_locks() {
-        let statements = delete_user("shop", &["shop_db".to_owned()]).unwrap();
-        let connects: Vec<usize> = statements
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| line.starts_with("\\connect"))
-            .map(|(index, _)| index)
-            .collect();
-        assert_eq!(connects.len(), 2, "{statements:?}");
-        for index in connects {
-            assert_eq!(statements[index + 1], "SET lock_timeout = '30s';");
+    fn deleting_a_user_runs_one_transaction_per_database() {
+        let steps = delete_user("shop", &["shop_db".to_owned(), "blog_db".to_owned()]).unwrap();
+        assert_eq!(steps.len(), 3, "{steps:?}");
+        assert_eq!(steps[0][0], "\\connect \"shop_db\"");
+        assert_eq!(steps[1][0], "\\connect \"blog_db\"");
+        assert_eq!(steps[2][0], "\\connect \"postgres\"");
+        for step in &steps {
+            assert_eq!(step[1], "SET lock_timeout = '30s';");
+            assert_eq!(step[2], "BEGIN;");
+            assert_eq!(step.last().map(String::as_str), Some("COMMIT;"));
         }
+        assert!(steps[2].contains(&"DROP ROLE IF EXISTS \"shop\";".to_owned()));
+        assert!(
+            steps[..2]
+                .iter()
+                .flatten()
+                .all(|line| !line.starts_with("DROP ROLE"))
+        );
     }
 
     #[test]
@@ -427,19 +437,27 @@ mod tests {
             reset_password("dev", "x").unwrap(),
             vec!["ALTER ROLE \"dev\" PASSWORD 'x';"]
         );
-        let statements = delete_user("dev", &["shop".to_owned()]).unwrap();
+        let steps = delete_user("dev", &["shop".to_owned()]).unwrap();
         assert_eq!(
-            statements,
+            steps,
             vec![
-                "\\connect \"shop\"",
-                "SET lock_timeout = '30s';",
-                "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
-                "DROP OWNED BY \"dev\";",
-                "\\connect \"postgres\"",
-                "SET lock_timeout = '30s';",
-                "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
-                "DROP OWNED BY \"dev\";",
-                "DROP ROLE IF EXISTS \"dev\";",
+                vec![
+                    "\\connect \"shop\"",
+                    "SET lock_timeout = '30s';",
+                    "BEGIN;",
+                    "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
+                    "DROP OWNED BY \"dev\";",
+                    "COMMIT;",
+                ],
+                vec![
+                    "\\connect \"postgres\"",
+                    "SET lock_timeout = '30s';",
+                    "BEGIN;",
+                    "REASSIGN OWNED BY \"dev\" TO \"postgres\";",
+                    "DROP OWNED BY \"dev\";",
+                    "DROP ROLE IF EXISTS \"dev\";",
+                    "COMMIT;",
+                ],
             ]
         );
     }

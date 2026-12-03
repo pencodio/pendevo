@@ -127,16 +127,24 @@ fn imports_into(task: &Task, instance: &str, database: &str) -> bool {
         if task_instance == instance && task_database == database)
 }
 
-/// Returns the task of the import the dialog started.
+/// Returns the task of the import the dialog started: among the tasks, or among the imports
+/// that ended and have left them already (an import that failed at once while the window was
+/// not drawn), so the dialog still reads how it ended.
 ///
-/// * `snapshot` - the tasks.
+/// * `snapshot` - the tasks and the ended imports.
 /// * `following` - the import that Import started.
 ///
 /// Returns the task, or `None` while the core has not taken the command yet.
 fn followed_task<'a>(snapshot: &'a Snapshot, following: &Following) -> Option<&'a Task> {
-    snapshot.tasks.iter().rev().find(|task| {
+    let is_this_import = |task: &&Task| {
         task.id > following.after && imports_into(task, &following.instance, &following.database)
-    })
+    };
+    snapshot
+        .tasks
+        .iter()
+        .rev()
+        .find(is_this_import)
+        .or_else(|| snapshot.ended_imports.iter().rev().find(is_this_import))
 }
 
 /// Returns the running backup of a database, if any.
@@ -165,11 +173,19 @@ fn running_import<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) ->
         .find(|task| task.state == TaskState::Running && imports_into(task, instance, database))
 }
 
-/// Returns the newest task id in the snapshot, or 0 when there is no task.
+/// Returns the newest task id in the snapshot, among the tasks and the imports that ended and
+/// have left them, or 0 when there is none. An older import kept in `ended_imports` is then
+/// never read as the new one.
 ///
-/// * `snapshot` - the tasks.
+/// * `snapshot` - the tasks and the ended imports.
 fn newest_task_id(snapshot: &Snapshot) -> u64 {
-    snapshot.tasks.iter().map(|task| task.id).max().unwrap_or(0)
+    snapshot
+        .tasks
+        .iter()
+        .chain(snapshot.ended_imports.iter())
+        .map(|task| task.id)
+        .max()
+        .unwrap_or(0)
 }
 
 /// Draws Import into a database.
@@ -623,4 +639,58 @@ fn progress(ui: &mut Ui, task: &Task) {
                 pen::wrapped(ui, status, theme.body(12.0), theme.muted);
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn import(id: u64, state: TaskState) -> Task {
+        Task {
+            id,
+            kind: TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+                file: "dump.sql".to_owned(),
+                collation_changes: Vec::new(),
+            },
+            step: "Starting".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state,
+        }
+    }
+
+    fn following(after: u64) -> Following {
+        Following {
+            instance: "mysql-8.4".to_owned(),
+            database: "shop".to_owned(),
+            after,
+            seen: false,
+            cancel_asked: true,
+            close_when_asked: false,
+        }
+    }
+
+    /// An import that failed at once and left the tasks before the dialog was drawn is still
+    /// found, so the dialog shows the failure and Cancel closes it instead of waiting.
+    #[test]
+    fn an_import_that_ended_unseen_is_still_followed() {
+        let failed = import(
+            5,
+            TaskState::Failed {
+                message: "dump.sql does not exist.".to_owned(),
+            },
+        );
+        let snapshot = Snapshot {
+            ended_imports: vec![failed],
+            ..Snapshot::default()
+        };
+        let task = followed_task(&snapshot, &following(4)).expect("the import was lost");
+        assert!(matches!(&task.state, TaskState::Failed { .. }));
+        // A new Import click never reads the old import as its own.
+        let after = newest_task_id(&snapshot);
+        assert_eq!(after, 5);
+        assert!(followed_task(&snapshot, &following(after)).is_none());
+    }
 }

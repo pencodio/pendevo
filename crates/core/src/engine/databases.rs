@@ -60,9 +60,61 @@ pub(super) struct AdminOutcome {
 #[derive(Debug)]
 pub(super) struct AdminJob {
     instance: Instance,
-    statements: Vec<String>,
+    /// The SQL, one client run per step, in order; the job stops at the first step that fails.
+    steps: Vec<Vec<String>>,
     success: String,
     changes: Vec<UserChange>,
+    /// Set for a user's deletion on PostgreSQL: what to save when a step fails.
+    stepwise: Option<StepwiseDelete>,
+}
+
+/// A user's deletion on PostgreSQL, run one database at a time. When a step fails, what the
+/// steps before it did stays done on the server, so it is saved too.
+#[derive(Debug)]
+struct StepwiseDelete {
+    user: String,
+    /// The user's access before the deletion.
+    access: Access,
+    /// The database of each step but the last, which drops the role.
+    databases: Vec<String>,
+}
+
+impl StepwiseDelete {
+    /// Returns the message and the changes to save when a step failed.
+    ///
+    /// * `failed` - the index of the step that failed.
+    /// * `error` - why it failed.
+    fn failed_at(&self, failed: usize, error: &str) -> (String, Vec<UserChange>) {
+        let user = &self.user;
+        let done = &self.databases[..failed.min(self.databases.len())];
+        if done.is_empty() {
+            return (format!("Could not delete user {user}: {error}"), Vec::new());
+        }
+        let message = match self.databases.get(failed) {
+            Some(database) => format!(
+                "Could not delete user {user}: it stopped in {database}. {error} What {user} owned in {} went to postgres and its rights there are gone; {user} itself is still there.",
+                done.join(", ")
+            ),
+            None => format!(
+                "Could not delete user {user}: {error} What {user} owned in every database went to postgres and its rights there are gone; {user} itself is still there."
+            ),
+        };
+        let mut changes = Vec::new();
+        if let Access::Databases(list) = &self.access {
+            let left: Vec<String> = list
+                .iter()
+                .filter(|name| !done.contains(name))
+                .cloned()
+                .collect();
+            if left.len() != list.len() {
+                changes.push(UserChange::Access {
+                    user: user.clone(),
+                    access: Access::Databases(left),
+                });
+            }
+        }
+        (message, changes)
+    }
 }
 
 /// SQL to run once a backup is made: dropping a database always backs it up first.
@@ -134,30 +186,73 @@ impl Core {
         success: String,
         changes: Vec<UserChange>,
     ) {
-        if self.admin_running.contains(&instance.name) {
-            self.admin_waiting.push_back(AdminJob {
-                instance,
-                statements,
-                success,
-                changes,
-            });
+        self.run_admin_job(AdminJob {
+            instance,
+            steps: vec![statements],
+            success,
+            changes,
+            stepwise: None,
+        });
+    }
+
+    /// Runs an SQL job of one or more steps, after the job before it on the same instance.
+    ///
+    /// * `job` - the job.
+    fn run_admin_job(&mut self, job: AdminJob) {
+        if self.admin_running.contains(&job.instance.name) {
+            self.admin_waiting.push_back(job);
             return;
         }
-        self.admin_running.push(instance.name.clone());
+        self.admin_running.push(job.instance.name.clone());
         let events = self.events.clone();
         let paths = self.paths.clone();
         std::thread::spawn(move || {
-            let result = match run_sql(&paths, &instance, &statements.join("\n")) {
-                Ok(_) => Ok(success),
-                Err(error) => Err(explain_admin_error(&error.to_string())),
+            let mut failure = None;
+            for (index, step) in job.steps.iter().enumerate() {
+                if let Err(error) = run_sql(&paths, &job.instance, &step.join("\n")) {
+                    failure = Some((index, explain_admin_error(&error.to_string())));
+                    break;
+                }
+            }
+            let (result, changes) = match (failure, &job.stepwise) {
+                (None, _) => (Ok(job.success), job.changes),
+                (Some((index, message)), Some(stepwise)) => {
+                    let (message, changes) = stepwise.failed_at(index, &message);
+                    (Err(message), changes)
+                }
+                (Some((_, message)), None) => (Err(message), Vec::new()),
             };
             let _ = events.send(Event::AdminDone(AdminOutcome {
-                instance: instance.name.clone(),
+                instance: job.instance.name.clone(),
                 result,
                 changes,
                 job: true,
             }));
         });
+    }
+
+    /// Refuses a change of a PostgreSQL user while a backup or import of the instance runs:
+    /// the change would wait for the locks of `pg_dump` or `psql`, and then give up.
+    ///
+    /// * `instance` - the instance.
+    /// * `what` - the change, for the message ("user shop").
+    ///
+    /// Returns whether the change was refused.
+    fn refuses_user_change(&mut self, instance: &Instance, what: &str) -> bool {
+        if instance.engine != Engine::Postgresql {
+            return false;
+        }
+        let Some(task) = self.running_database_task(&instance.name, None) else {
+            return false;
+        };
+        self.notify(
+            NoticeLevel::Warning,
+            format!(
+                "{what} cannot be changed on {} while {task} runs. Wait for it to end or cancel it, then try again.",
+                instance.name
+            ),
+        );
+        true
     }
 
     /// Returns whether an SQL job of [`Core::run_admin`] still runs or waits.
@@ -181,7 +276,7 @@ impl Core {
             .iter()
             .position(|job| job.instance.name == name);
         if let Some(job) = next.and_then(|position| self.admin_waiting.remove(position)) {
-            self.run_admin(job.instance, job.statements, job.success, job.changes);
+            self.run_admin_job(job);
         }
     }
 
@@ -192,19 +287,18 @@ impl Core {
         if outcome.job {
             self.run_next_admin_job(&outcome.instance);
         }
-        match outcome.result {
-            Ok(message) => {
-                if let Some(index) = self.instance_index(&outcome.instance)
-                    && !outcome.changes.is_empty()
-                {
-                    let instance = &mut self.instances[index].instance;
-                    for change in outcome.changes {
-                        apply_change(instance, change);
-                    }
-                    self.save_instances();
-                }
-                self.notify(NoticeLevel::Success, message);
+        // A job that failed part of the way reports what its done steps changed.
+        if let Some(index) = self.instance_index(&outcome.instance)
+            && !outcome.changes.is_empty()
+        {
+            let instance = &mut self.instances[index].instance;
+            for change in outcome.changes {
+                apply_change(instance, change);
             }
+            self.save_instances();
+        }
+        match outcome.result {
+            Ok(message) => self.notify(NoticeLevel::Success, message),
             Err(message) => self.notify(NoticeLevel::Error, message),
         }
         self.read_databases(&outcome.instance);
@@ -393,6 +487,9 @@ impl Core {
         let Some(instance) = self.ready_sql(name) else {
             return;
         };
+        if self.refuses_user_change(&instance, "Users") {
+            return;
+        }
         let mut statements = Vec::new();
         let Some(new_user) = self.new_user(&instance, user, password, &access, &mut statements)
         else {
@@ -435,6 +532,9 @@ impl Core {
         let Some(known) = self.known_user(&instance, user) else {
             return;
         };
+        if self.refuses_user_change(&instance, &format!("User {user}")) {
+            return;
+        }
         let changed = if instance.engine == Engine::Postgresql {
             postgres::change_access(user, &known.access, &access)
         } else {
@@ -504,6 +604,10 @@ impl Core {
         let Some(instance) = self.ready_sql(name) else {
             return;
         };
+        if self.refuses_user_change(&instance, &format!("User {user}")) {
+            return;
+        }
+        let mut stepwise = None;
         let deleted = if instance.engine == Engine::Postgresql {
             let mut databases = Vec::new();
             if let Some(index) = self.instance_index(name) {
@@ -511,20 +615,37 @@ impl Core {
                     databases.push(database.name.clone());
                 }
             }
-            postgres::delete_user(user, &databases)
+            // A user PenDevo did not create keeps no access list; what failed is still said.
+            let access = instance
+                .users
+                .iter()
+                .find(|known| known.name == user)
+                .map(|known| known.access.clone())
+                .unwrap_or(Access::Databases(Vec::new()));
+            let steps = postgres::delete_user(user, &databases);
+            stepwise = Some(StepwiseDelete {
+                user: user.to_owned(),
+                access,
+                databases,
+            });
+            steps
         } else {
-            admin::delete_user(user).map(|statement| vec![statement])
+            admin::delete_user(user).map(|statement| vec![vec![statement]])
         };
-        let statements = match deleted {
-            Ok(statements) => statements,
+        let steps = match deleted {
+            Ok(steps) => steps,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
                 return;
             }
         };
-        let success = format!("Deleted user {user} from {name}.");
-        let change = UserChange::Remove(user.to_owned());
-        self.run_admin(instance, statements, success, vec![change]);
+        self.run_admin_job(AdminJob {
+            instance,
+            steps,
+            success: format!("Deleted user {user} from {name}."),
+            changes: vec![UserChange::Remove(user.to_owned())],
+            stepwise,
+        });
     }
 
     /// Sets or changes root's password; an empty password removes it.
@@ -1636,6 +1757,143 @@ mod tests {
     use super::*;
     use crate::databases::instance::Engine;
     use crate::ports::Port;
+
+    /// An import that is refused at once, or that ends, is kept after its task leaves the
+    /// snapshot, so Import into a database still reads how it ended.
+    #[test]
+    fn ended_imports_are_kept_for_the_dialog() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-ended-imports-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        core.import_database(
+            "nowhere",
+            "shop",
+            ImportSource::File(root.join("dump.sql")),
+            true,
+            true,
+        );
+        let (id, _) = core.add_task(
+            TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+                file: "dump.sql".to_owned(),
+                collation_changes: Vec::new(),
+            },
+            "Starting",
+        );
+        core.on_task_finished(id, TaskState::Cancelled);
+        core.tasks.clear();
+        assert_eq!(core.ended_imports.len(), 2);
+        assert!(matches!(
+            &core.ended_imports[0].state,
+            TaskState::Failed { message } if message.contains("nowhere")
+        ));
+        assert_eq!(core.ended_imports[1].state, TaskState::Cancelled);
+        assert!(core.ended_creates.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PostgreSQL user is not changed while a backup of the instance runs, and the notice
+    /// names the backup; a MySQL user is.
+    #[test]
+    fn postgres_user_changes_wait_for_a_backup_of_the_instance() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-user-refused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut instance = Instance {
+            name: "pg-18".to_owned(),
+            engine: Engine::Postgresql,
+            version: "18.1".to_owned(),
+            port: Port(5432),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        assert!(!core.refuses_user_change(&instance, "User shop"));
+        let (id, _) = core.add_task(
+            TaskKind::Backup {
+                instance: "pg-18".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Backing up",
+        );
+        assert!(core.refuses_user_change(&instance, "User shop"));
+        let said = core
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("while the backup of shop runs"));
+        assert!(said);
+        instance.engine = Engine::Mysql;
+        assert!(!core.refuses_user_change(&instance, "User shop"));
+        core.finish_task_quietly(id, TaskState::Done);
+        instance.engine = Engine::Postgresql;
+        assert!(!core.refuses_user_change(&instance, "User shop"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PostgreSQL user's deletion that fails in its second database saves what the first
+    /// step did: the user stays, without the database whose rights are gone.
+    #[test]
+    fn a_user_deletion_that_fails_part_way_saves_what_was_done() {
+        let stepwise = StepwiseDelete {
+            user: "shop".to_owned(),
+            access: Access::Databases(vec!["shop_db".to_owned(), "blog_db".to_owned()]),
+            databases: vec!["shop_db".to_owned(), "blog_db".to_owned()],
+        };
+        let (message, changes) = stepwise.failed_at(0, "lock timeout");
+        assert!(changes.is_empty());
+        assert!(message.contains("lock timeout"), "{message}");
+
+        let (message, changes) = stepwise.failed_at(1, "lock timeout");
+        assert!(message.contains("stopped in blog_db"), "{message}");
+        assert!(message.contains("shop_db"), "{message}");
+        let mut instance = Instance {
+            name: "pg-18".to_owned(),
+            engine: Engine::Postgresql,
+            version: "18.1".to_owned(),
+            port: Port(5432),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: vec![DbUser {
+                name: "shop".to_owned(),
+                password: Secret::protect("x").unwrap(),
+                access: stepwise.access.clone(),
+            }],
+            config: Default::default(),
+        };
+        for change in changes {
+            apply_change(&mut instance, change);
+        }
+        assert_eq!(instance.users.len(), 1);
+        assert_eq!(
+            instance.users[0].access,
+            Access::Databases(vec!["blog_db".to_owned()])
+        );
+
+        // The last step (the role) failed: every database was handed over.
+        let (_, changes) = stepwise.failed_at(2, "error");
+        for change in changes {
+            apply_change(&mut instance, change);
+        }
+        assert_eq!(instance.users[0].access, Access::Databases(Vec::new()));
+    }
 
     /// SQL jobs on one instance run one after the other (two Root password changes end in
     /// the order they were asked for), and the closing waits for every job before it stops

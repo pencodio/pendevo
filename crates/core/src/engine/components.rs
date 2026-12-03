@@ -20,8 +20,9 @@ use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
 use crate::catalog::{Catalog, ComponentKind, save_cache};
 
-/// How many ended creates the snapshot keeps after their task has left it.
-const ENDED_CREATES_KEPT: usize = 8;
+/// How many ended creates, and how many ended imports, the snapshot keeps after their task
+/// has left it.
+const ENDED_TASKS_KEPT: usize = 8;
 
 /// A task and what the engine needs to manage it.
 pub(super) struct TaskEntry {
@@ -297,23 +298,38 @@ impl Core {
     /// * `id` - the task.
     /// * `state` - how it ended.
     pub(super) fn finish_task_quietly(&mut self, id: u64, state: TaskState) {
-        let mut ended_create = None;
+        let mut ended = None;
         if let Some(entry) = self.task_mut(id) {
             log_if_cancelled(&entry.task, &state);
             entry.task.state = state;
             entry.finished = Some(Instant::now());
-            if matches!(entry.task.kind, TaskKind::CreateProject { .. }) {
-                ended_create = Some(entry.task.clone());
-            }
+            ended = Some(entry.task.clone());
         }
-        if let Some(task) = ended_create {
-            self.ended_creates.retain(|known| known.id != task.id);
-            self.ended_creates.push(task);
-            if self.ended_creates.len() > ENDED_CREATES_KEPT {
-                self.ended_creates.remove(0);
-            }
+        if let Some(task) = ended {
+            self.keep_ended(task);
         }
         self.dirty = true;
+    }
+
+    /// Keeps a project create or an import that ended, after its task leaves the snapshot, so
+    /// the dialog that started it still reads how it ended (see [`Snapshot::ended_creates`]
+    /// and [`Snapshot::ended_imports`]). Other tasks are not kept.
+    ///
+    /// * `task` - the task that ended.
+    fn keep_ended(&mut self, task: Task) {
+        if task.state == TaskState::Running {
+            return;
+        }
+        let kept = match task.kind {
+            TaskKind::CreateProject { .. } => &mut self.ended_creates,
+            TaskKind::Import { .. } => &mut self.ended_imports,
+            _ => return,
+        };
+        kept.retain(|known| known.id != task.id);
+        kept.push(task);
+        if kept.len() > ENDED_TASKS_KEPT {
+            kept.remove(0);
+        }
     }
 
     /// Applies a progress report of a task.
@@ -347,6 +363,7 @@ impl Core {
         log_if_cancelled(&entry.task, &state);
         entry.task.state = state.clone();
         entry.finished = Some(Instant::now());
+        let ended = entry.task.clone();
         let kind = entry.task.kind.clone();
         let what = match &kind {
             TaskKind::Install {
@@ -361,6 +378,7 @@ impl Core {
             TaskKind::Import { database, .. } => format!("The import into {database}"),
             _ => "The task".to_owned(),
         };
+        self.keep_ended(ended);
         if let TaskKind::Backup { instance, .. } | TaskKind::Import { instance, .. } = &kind {
             let instance = instance.clone();
             self.refresh_backups(&instance);

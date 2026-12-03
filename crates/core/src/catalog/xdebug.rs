@@ -99,6 +99,13 @@ pub enum XdebugError {
     },
 }
 
+impl XdebugError {
+    /// Returns whether this is how a cancelled download stops, rather than a failure.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, XdebugError::Download(DownloadError::Cancelled))
+    }
+}
+
 /// Returns the PHP series of a version, "8.4" for "8.4.15".
 ///
 /// * `php` - the PHP version.

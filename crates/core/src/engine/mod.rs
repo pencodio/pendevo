@@ -473,6 +473,8 @@ struct Core {
     /// The last creates that ended, kept after their task leaves the snapshot; see
     /// [`Snapshot::ended_creates`].
     ended_creates: Vec<crate::api::Task>,
+    /// The last imports that ended; see [`Snapshot::ended_imports`].
+    ended_imports: Vec<crate::api::Task>,
     next_id: u64,
     notices: Vec<Notice>,
     tails: HashMap<PathBuf, LogTail>,
@@ -666,6 +668,7 @@ impl Core {
             waiting_for_install: Vec::new(),
             tasks: Vec::new(),
             ended_creates: Vec::new(),
+            ended_imports: Vec::new(),
             next_id: 1,
             notices: Vec::new(),
             tails: HashMap::new(),
@@ -1301,6 +1304,7 @@ impl Core {
             components,
             tasks,
             ended_creates: self.ended_creates.clone(),
+            ended_imports: self.ended_imports.clone(),
             notices: self.notices.clone(),
             footer: self.notices.last().cloned(),
             auto_terminal: self.auto_terminal.clone(),

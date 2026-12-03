@@ -4,14 +4,14 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use super::{Core, Event};
 use crate::api::{NoticeLevel, TaskKind, TaskState};
 use crate::builds::version_of_pin;
 use crate::catalog::ComponentKind;
 use crate::catalog::install::component_dir;
-use crate::catalog::xdebug::{download, installed_dll};
+use crate::catalog::xdebug::{XdebugError, download, installed_dll};
 use crate::project::{self, ProjectId, Runtime};
 
 impl Core {
@@ -107,16 +107,9 @@ impl Core {
                 &mut progress,
                 &cancel,
             );
-            let outcome = match result {
-                Ok(_) => Ok(()),
-                Err(_) if cancel.load(Ordering::SeqCst) => Err(TaskState::Cancelled),
-                Err(error) => Err(TaskState::Failed {
-                    message: error.to_string(),
-                }),
-            };
             let _ = events.send(Event::XdebugDownloaded {
                 id,
-                result: outcome,
+                result: download_end(result),
             });
         });
     }
@@ -241,6 +234,21 @@ impl Core {
         let Some(index) = self.project_index(name) else {
             return;
         };
+        if self.closing.is_some() {
+            // While PenDevo closes, nothing restarts: the switch is only saved, so the next
+            // start loads Xdebug.
+            if !self.projects[index].project.xdebug {
+                let mut changed = self.projects[index].project.clone();
+                changed.xdebug = true;
+                if let Err(error) = project::save(self.paths.data(), &changed) {
+                    self.notify(NoticeLevel::Error, error.to_string());
+                    return;
+                }
+                self.projects[index].project = changed;
+                self.dirty = true;
+            }
+            return;
+        }
         if !self.projects[index].project.xdebug {
             self.apply_xdebug(name, true);
         } else if self.projects[index].is_up() {
@@ -362,6 +370,21 @@ impl Core {
                 && entry.task.state == TaskState::Running
                 && matches!(&entry.task.kind, TaskKind::Xdebug { projects, .. } if projects.contains(name))
         })
+    }
+}
+
+/// Returns how an Xdebug download ended. The download tells a Cancel from a failure by the
+/// error it returns, so the cancel flag is not read again: a Cancel pressed after a failure
+/// leaves it a failure.
+///
+/// * `result` - what the download returned.
+fn download_end<T>(result: Result<T, XdebugError>) -> Result<(), TaskState> {
+    match result {
+        Ok(_) => Ok(()),
+        Err(error) if error.is_cancelled() => Err(TaskState::Cancelled),
+        Err(error) => Err(TaskState::Failed {
+            message: error.to_string(),
+        }),
     }
 }
 
@@ -661,6 +684,52 @@ mod tests {
             }),
         );
         assert!(saved_xdebug(&core, &blog));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A download that failed stays a failure even when Cancel was pressed after it; only the
+    /// download's own Cancelled error reads as a Cancel.
+    #[test]
+    fn a_failed_download_stays_failed_after_a_late_cancel() {
+        let failed = download_end::<()>(Err(XdebugError::NoBuild {
+            php: "8.4".to_owned(),
+        }));
+        assert!(
+            matches!(failed, Err(TaskState::Failed { .. })),
+            "{failed:?}"
+        );
+        let cancelled = download_end::<()>(Err(XdebugError::Download(
+            crate::catalog::download::DownloadError::Cancelled,
+        )));
+        assert_eq!(cancelled, Err(TaskState::Cancelled));
+        assert_eq!(download_end(Ok(())), Ok(()));
+    }
+
+    /// While PenDevo closes, a download that ends only saves the switch: no project is saved
+    /// through a restart and nothing asks for a Save.
+    #[test]
+    fn a_download_that_ends_while_closing_only_saves_the_switch() {
+        let (root, mut core) = test_core("closing");
+        let shop = add_project(&mut core, &root, "shop");
+        let blog = add_project(&mut core, &root, "blog");
+        let php_dir = php_dir(&core);
+        put_dll(&php_dir);
+        core.closing = Some(crate::api::Closing::default());
+        // A project still marked as starting would be restarted, or asked to Save again.
+        let blog_index = core.project_index(&blog).unwrap();
+        core.projects[blog_index].set_busy_for_test(true);
+        core.switch_xdebug_on(&blog, &php_dir);
+        core.switch_xdebug_on(&shop, &php_dir);
+        assert!(saved_xdebug(&core, &shop));
+        assert!(saved_xdebug(&core, &blog));
+        let shop_index = core.project_index(&shop).unwrap();
+        assert!(!core.projects[shop_index].is_busy());
+        assert!(core.projects[blog_index].is_busy());
+        let asked_for_save = core
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("Save again"));
+        assert!(!asked_for_save);
         let _ = std::fs::remove_dir_all(&root);
     }
 

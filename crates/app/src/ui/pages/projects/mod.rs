@@ -40,6 +40,9 @@ pub struct ProjectsState {
     pub basics_unfinished: Vec<(ComponentKind, bool)>,
     /// Install the basics was shown on the last frame of the Projects screen.
     pub basics_shown: bool,
+    /// The cancelled or failed downloads whose rows the user dismissed: they no longer keep
+    /// the box, even while their task is still in the snapshot.
+    pub basics_dismissed: Vec<u64>,
 }
 
 impl ProjectsState {

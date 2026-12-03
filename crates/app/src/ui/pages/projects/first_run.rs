@@ -97,10 +97,25 @@ pub fn should_show(snapshot: &Snapshot) -> bool {
 /// * `projects` - the Projects screen state with the remembered rows.
 /// * `snapshot` - the core's snapshot.
 pub fn visible(projects: &mut ProjectsState, snapshot: &Snapshot) -> bool {
+    // Once a project exists, the rows kept for Retry are no longer relevant.
+    if !snapshot.projects.is_empty() {
+        projects.basics_unfinished.clear();
+    }
     let rows = basics(snapshot);
     for row in &rows {
         let kind = row.release.kind;
-        let ended = match task_of(snapshot, &row.release).map(|task| &task.state) {
+        // An installed component is neither ticked nor kept for Retry.
+        if kind_installed(snapshot, kind) {
+            projects
+                .basics_unfinished
+                .retain(|(known, _)| *known != kind);
+            projects.basics_ticked.retain(|known| *known != kind);
+            continue;
+        }
+        // A dismissed download keeps the box no more, even while its task is still shown.
+        let task = task_of(snapshot, &row.release)
+            .filter(|task| !projects.basics_dismissed.contains(&task.id));
+        let ended = match task.map(|task| &task.state) {
             Some(TaskState::Cancelled) => Some(true),
             Some(TaskState::Failed { .. }) => Some(false),
             Some(TaskState::Running | TaskState::Done) => {
@@ -113,21 +128,12 @@ pub fn visible(projects: &mut ProjectsState, snapshot: &Snapshot) -> bool {
         };
         if let Some(cancelled) = ended
             && projects.basics_shown
+            && snapshot.projects.is_empty()
         {
             projects
                 .basics_unfinished
                 .retain(|(known, _)| *known != kind);
             projects.basics_unfinished.push((kind, cancelled));
-        }
-        let installed = snapshot
-            .components
-            .installed
-            .iter()
-            .any(|component| component.kind == kind);
-        if installed {
-            projects
-                .basics_unfinished
-                .retain(|(known, _)| *known != kind);
         }
     }
     let kept = snapshot.projects.is_empty() && !projects.basics_unfinished.is_empty();
@@ -157,13 +163,60 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         state.navigate(Page::Components);
     }
     if clicks.dismiss {
-        state.projects.basics_unfinished.clear();
+        dismiss(&mut state.projects, snapshot, &rows);
     }
     if clicks.install {
-        for row in &rows {
-            if state.projects.basics_ticked.contains(&row.release.kind) {
-                send_install(core, &row.release);
-            }
+        for row in installable_ticked(&state.projects, snapshot, &rows) {
+            send_install(core, &row.release);
+        }
+    }
+}
+
+/// Returns whether a build of a component is installed.
+///
+/// * `snapshot` - the installed builds.
+/// * `kind` - the component.
+fn kind_installed(snapshot: &Snapshot, kind: ComponentKind) -> bool {
+    snapshot
+        .components
+        .installed
+        .iter()
+        .any(|component| component.kind == kind)
+}
+
+/// Returns the ticked rows that Install sends: an installed component is never installed
+/// again.
+///
+/// * `projects` - the ticked components.
+/// * `snapshot` - the installed builds.
+/// * `rows` - the box's rows.
+fn installable_ticked<'a>(
+    projects: &ProjectsState,
+    snapshot: &Snapshot,
+    rows: &'a [Basic],
+) -> Vec<&'a Basic> {
+    rows.iter()
+        .filter(|row| {
+            projects.basics_ticked.contains(&row.release.kind)
+                && !kind_installed(snapshot, row.release.kind)
+        })
+        .collect()
+}
+
+/// Dismiss: the cancelled and failed rows no longer keep the box, also while their task is
+/// still in the snapshot.
+///
+/// * `projects` - the remembered rows.
+/// * `snapshot` - the tasks.
+/// * `rows` - the box's rows.
+fn dismiss(projects: &mut ProjectsState, snapshot: &Snapshot, rows: &[Basic]) {
+    projects.basics_unfinished.clear();
+    for row in rows {
+        if let Some(task) = task_of(snapshot, &row.release)
+            && matches!(task.state, TaskState::Cancelled | TaskState::Failed { .. })
+            && !projects.basics_dismissed.contains(&task.id)
+        {
+            projects.basics_dismissed.push(task.id);
         }
     }
 }
@@ -219,16 +272,14 @@ fn box_contents(
                 .iter()
                 .find(|(kind, _)| *kind == row.release.kind)
                 .map(|(_, cancelled)| *cancelled);
-            let mut ticked = state.projects.basics_ticked.contains(&row.release.kind);
-            if basic_row(
-                ui,
-                row,
-                &mut ticked,
+            let installed = kind_installed(snapshot, row.release.kind);
+            let mut ticked = !installed && state.projects.basics_ticked.contains(&row.release.kind);
+            let shown = RowState {
                 task,
                 ended,
-                &mut state.cancelling,
-                core,
-            ) {
+                installed,
+            };
+            if basic_row(ui, row, &mut ticked, shown, &mut state.cancelling, core) {
                 if ticked {
                     state.projects.basics_ticked.push(row.release.kind);
                 } else {
@@ -303,24 +354,40 @@ fn box_contents(
     });
 }
 
+/// What a row of the box shows besides its release.
+struct RowState<'a> {
+    /// The latest download of the row's release.
+    task: Option<&'a Task>,
+    /// A download of this session that has left the tasks: `Some(true)` cancelled,
+    /// `Some(false)` failed.
+    ended: Option<bool>,
+    /// A build of the component is installed: the row cannot be ticked.
+    installed: bool,
+}
+
 /// One row: checkbox, name, version, purpose, and the size or the download's progress.
-/// `ended` is a download of this session that has left the tasks: `Some(true)` cancelled,
-/// `Some(false)` failed. Returns whether the checkbox was clicked.
+/// Returns whether the checkbox was clicked.
 fn basic_row(
     ui: &mut Ui,
     row: &Basic,
     ticked: &mut bool,
-    task: Option<&Task>,
-    ended: Option<bool>,
+    shown: RowState,
     cancelling: &mut Cancelling,
     core: &CoreHandle,
 ) -> bool {
     let theme = theme();
+    let RowState {
+        task,
+        ended,
+        installed,
+    } = shown;
     divider(ui);
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
     let painter = ui.painter();
-    let locked = task.is_some() || ended.is_some();
+    // An installed component offers no Retry: only a download still running is shown.
+    let task = task.filter(|task| !installed || task.state == TaskState::Running);
+    let locked = task.is_some() || ended.is_some() || installed;
     let box_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Vec2::splat(16.0),
@@ -358,6 +425,15 @@ fn basic_row(
 
     let right = Rect::from_min_max(Pos2::new(rect.right() - 120.0, rect.top()), rect.max);
     match task {
+        None if installed => {
+            painter.text(
+                Pos2::new(rect.right(), rect.center().y),
+                Align2::RIGHT_CENTER,
+                "Installed",
+                theme.body(12.0),
+                theme.ok,
+            );
+        }
         None if ended.is_some() => {
             let mut right = ui.new_child(
                 UiBuilder::new()
@@ -753,6 +829,83 @@ mod tests {
         snapshot.tasks.clear();
         projects.basics_unfinished.clear();
         assert!(!visible(&mut projects, &snapshot));
+    }
+
+    /// A kind installed after it was ticked drops out of the ticked set, so Install sends no
+    /// install for it again.
+    #[test]
+    fn an_installed_component_is_never_installed_again() {
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![
+            release(ComponentKind::Php, "8.4.15", "NTS x64", false),
+            release(ComponentKind::Mysql, "8.4.7", "", false),
+        ];
+        snapshot.components.installed = vec![installed(ComponentKind::Nginx)];
+        let mut projects = ProjectsState {
+            basics_ticked: vec![ComponentKind::Php, ComponentKind::Mysql],
+            ..ProjectsState::default()
+        };
+        let rows = basics(&snapshot);
+        assert_eq!(installable_ticked(&projects, &snapshot, &rows).len(), 2);
+        snapshot
+            .components
+            .installed
+            .push(installed(ComponentKind::Php));
+        let sent: Vec<ComponentKind> = installable_ticked(&projects, &snapshot, &rows)
+            .iter()
+            .map(|row| row.release.kind)
+            .collect();
+        assert_eq!(sent, [ComponentKind::Mysql]);
+        visible(&mut projects, &snapshot);
+        assert_eq!(projects.basics_ticked, [ComponentKind::Mysql]);
+    }
+
+    /// Dismiss hides the box at once, even while the cancelled task is still in the snapshot;
+    /// a project clears the rows kept for Retry.
+    #[test]
+    fn dismiss_hides_the_box_while_the_cancelled_task_is_still_shown() {
+        use pendevo_core::builds::Arch;
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![release(ComponentKind::Mysql, "8.4.7", "", false)];
+        snapshot.components.installed = vec![
+            installed(ComponentKind::Nginx),
+            installed(ComponentKind::Php),
+        ];
+        snapshot.tasks = vec![Task {
+            id: 3,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Mysql,
+                version: "8.4.7".to_owned(),
+                arch: Arch::X64,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        }];
+        let mut projects = ProjectsState::default();
+        assert!(visible(&mut projects, &snapshot));
+        snapshot.tasks[0].state = TaskState::Cancelled;
+        assert!(visible(&mut projects, &snapshot));
+        let rows = basics(&snapshot);
+        dismiss(&mut projects, &snapshot, &rows);
+        assert!(!visible(&mut projects, &snapshot), "Dismiss did nothing");
+        assert!(!visible(&mut projects, &snapshot));
+        assert!(projects.basics_unfinished.is_empty());
+
+        // A failed download that is kept, then a project is created: the kept row goes.
+        snapshot.tasks[0].id = 4;
+        snapshot.tasks[0].state = TaskState::Failed {
+            message: "network".to_owned(),
+        };
+        projects.basics_shown = true;
+        assert!(visible(&mut projects, &snapshot));
+        assert!(!projects.basics_unfinished.is_empty());
+        snapshot.tasks.clear();
+        snapshot.projects = crate::dev::fixtures::snapshot("1.1").projects;
+        assert!(!snapshot.projects.is_empty());
+        assert!(!visible(&mut projects, &snapshot));
+        assert!(projects.basics_unfinished.is_empty());
     }
 
     #[test]

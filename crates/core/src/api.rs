@@ -51,6 +51,10 @@ pub struct Snapshot {
     /// `tasks`, so New project still reads how its create ended when it was not drawn for a
     /// while.
     pub ended_creates: Vec<Task>,
+    /// The last imports that ended (newest last), kept after their task has left `tasks`, so
+    /// Import into a database still reads how its import ended when it was not drawn for a
+    /// while.
+    pub ended_imports: Vec<Task>,
     /// Messages for toasts, oldest first. The UI shows each id once.
     pub notices: Vec<Notice>,
     /// The latest notable event, shown in the footer line of the Projects screen.

@@ -255,15 +255,10 @@ fn series_runs(prefix: &str, port: u16) {
         format!("café,tea:{user}")
     );
 
-    // A user's removal takes what it owns with it.
-    run_sql(
-        paths,
-        &instance,
-        &postgres::delete_user(user, &["shop".to_owned(), "shop_copy".to_owned()])
-            .unwrap()
-            .join("\n"),
-    )
-    .unwrap();
+    // A user's removal takes what it owns with it, one step after the other.
+    for step in postgres::delete_user(user, &["shop".to_owned(), "shop_copy".to_owned()]).unwrap() {
+        run_sql(paths, &instance, &step.join("\n")).unwrap();
+    }
     assert_eq!(
         value(
             paths,
