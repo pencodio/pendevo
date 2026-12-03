@@ -1448,7 +1448,8 @@ fn blank_states(snapshot: &mut Snapshot, now: u64) {
     });
 }
 
-/// 1.1h: only the Web proxy's Nginx installed; the catalog offers the basics.
+/// 1.1h: only the Web proxy's Nginx installed, and the proxy running since that install; the
+/// catalog offers the basics.
 fn first_run(snapshot: &mut Snapshot, now: u64) {
     snapshot.projects.clear();
     snapshot.instances.clear();
@@ -1459,8 +1460,14 @@ fn first_run(snapshot: &mut Snapshot, now: u64) {
         "nginx-1.30.8",
         2,
     )];
+    // The install from 0.1 starts the proxy as soon as it finishes (roadmap 26.9).
     snapshot.proxy = SharedService {
+        state: ProcessState::Running,
+        pid: Some(4120),
+        port: Some(Port(80)),
         version: Some("1.30.8".to_owned()),
+        started_ms: Some(now - 60_000),
+        count: Some(0),
         ..SharedService::default()
     };
     snapshot.mailpit = SharedService::default();

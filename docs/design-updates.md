@@ -374,7 +374,8 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   says "Tick what you need". With nothing ticked the footer says "Nothing ticked yet" and has
   only Choose versions…; ticking shows "N components · about X MB" and Install N components.
   Nginx is no longer a row: it is installed first, by 0.1. The box shows while there are no
-  projects and nothing but Nginx and the CA bundle is installed.
+  projects and nothing but Nginx and the CA bundle is installed. The Services strip shows
+  "Web proxy · :80" running, since the install from 0.1 starts the proxy.
 - **Install the Web proxy (0.1)** opens over the Projects page (1.1h dimmed behind it) whenever
   PenDevo starts, or runs, with no Nginx build the Web proxy can run on. It has no ✕ and Esc does nothing. It names the newest Nginx in
   the catalog, its size and the folder it goes to, with **Quit PenDevo** and **Install Nginx
