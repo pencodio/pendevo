@@ -27,7 +27,7 @@ How work is done here:
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
-| 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03; decisions agreed on 2026-12-03 | Scope only |
+| 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | In progress |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
@@ -694,16 +694,42 @@ ones until removed by hand.
 - It also fixes the New project defaults card, where folder names are cut ("php-8.3.14-…")
   in three narrow columns since builds are chosen by folder (design updates T): a tab has room
   for one field per row or wider fields.
-- Decisions (owner, 2026-12-03):
-  1. The tabs, in this order for now: General, New project defaults, Web proxy and domains,
-     PHP defaults, Port ranges, Network and logs, Sharing.
-  2. One Save and one Reset for all tabs, as today.
-  3. A tab with unsaved edits shows a small dot after its name.
-- Still to plan: the design screens to redraw (4.1 and its variants dns, https, orphans,
-  suffix) and the steps.
 - Also left from milestone 21 to check by hand: Remove from system PATH (UAC), a new terminal
-  from the Start menu after a change, Put PenDevo first. And the narrow web server Version box
-  in New project (1.4), which cuts "httpd-2.4.…".
+  from the Start menu after a change, Put PenDevo first.
+
+Done when: Settings shows four tabs in a row under its title; each card's fields sit in their
+tab; New project defaults shows full folder names; a tab with unsaved edits shows a dot; Save
+and Reset work across tabs; the web server Version box in New project (1.4) shows the full
+folder name; the previews match their renders.
+
+Decisions (owner, 2026-12-03):
+1. **Four tabs**, in this order (first asked as seven, merged on 2026-12-03):
+   - **General**: data and projects folders, theme, restart projects, when the window is
+     closed, terminal, editor, max log size and the log and diagnostics links.
+   - **New projects**: the default builds (PHP, web server, Node.js, Apache, Nginx, Bun) and
+     the PHP defaults, under their own small headings.
+   - **Web and domains**: the Web proxy port and Nginx, the domain suffix and its DNS rule,
+     local HTTPS, Sharing (Cloudflare).
+   - **Ports and network**: the port ranges and the HTTP proxy for downloads.
+2. **Horizontal tabs** in a row under the Settings title, the open tab underlined.
+3. One Save and one Reset for all tabs, as today.
+4. A tab with unsaved edits shows a small dot after its name.
+
+How it is built (Rust decisions, explained by their effect):
+- Inside a tab each group keeps a small heading, and fields get one per row or wide columns,
+  so folder names are no longer cut.
+- A field typed wrong in another tab keeps Save disabled as today; the message names the tab,
+  and that tab's dot turns red.
+- The open tab is remembered while PenDevo runs; Settings opens on General after a restart.
+- Dialogs opened from Settings (Change the domain suffix, Orphans, Install cloudflared) work as
+  today from their tab.
+
+| Step | What | Status |
+|---|---|---|
+| 24.1 | Design: 4.1 redrawn with the tab row, one screen per tab (4.1 General, 4.1b New projects, 4.1c Web and domains, 4.1d Ports and network); the variants https, dns, suffix and sharing move to Web and domains, orphans to General; the dot and the red dot; `design/INDEX.md`; section V in `docs/design-updates.md` | |
+| 24.2 | UI: the tab row and the four tabs in `pages/settings.rs`, the dots, the tab named in the error; previews, fixtures and snapshots for each tab and the moved variants | |
+| 24.3 | UI: the web server Version box in New project (1.4) wide enough for the folder name | |
+| 24.4 | Checks and docs: previews compared with the renders, the spec's Settings section, this roadmap and the summary | |
 
 ### Milestone 25: Installing components
 Asked by the owner on 2026-12-03. Plan agreed on 2026-12-03. Done when: dialog 3.3 opens with
