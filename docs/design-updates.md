@@ -385,3 +385,46 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
     proxy and closes now; **Go back** returns to 0.1, **Close PenDevo** closes the app (an
     install still running is cancelled first).
   - When the install is done the dialog closes and 1.1h shows.
+
+## V. Settings in tabs (4.1, 4.1b, 4.1c, 4.1d; roadmap milestone 24)
+
+- **Four tabs** in a row under the Settings title and its subtitle, in this order: **General**,
+  **New projects**, **Web and domains**, **Ports and network**. The row is drawn like the log
+  tabs of 3.4: a 1-point line under the row, the open tab in SemiBold ink with a 2-point
+  underline in the accent colour (`primary`), the other tabs in `muted`. Save and Reset stay at
+  the right of the header and work across all tabs. Settings opens on General after a restart;
+  the open tab is kept while PenDevo runs.
+- **Save and Reset are greyed out while nothing is changed** (4.1, 4.1c), as the app already
+  does; the old 4.1 drew them enabled.
+- **Inside a tab** each former card is a white group with a small heading (14 SemiBold). Most
+  fields sit one per row: the label on the left (180 points), the field (up to 300 points) and a
+  grey hint on the right. Short values (PHP defaults, port ranges) keep columns with the label
+  above the field. Build folder names such as `php-8.3.14-nts-Win32-vs17-x64` and
+  `httpd-2.4.71-250101-win64-VS18` show in full, with their version and build ("8.3.14 · NTS
+  x64") in grey beside the dropdown.
+- **What goes where**:
+  - **General (4.1)**: group General (data and projects folders, theme, restart projects, when
+    the window is closed, terminal) and group Editor and logs (editor, max size of one log file
+    in MB, and the links Open PenDevo log, Show logs folder, Copy diagnostics, Check for updates,
+    Clean up orphans). The hints that sat under Network and logs are split beside their fields.
+  - **New projects (4.1b)**: group Default builds (PHP, web server, Node.js, Apache version,
+    Nginx version, Bun) and group PHP defaults (each project can override).
+  - **Web and domains (4.1c)**: group Web proxy and domains (Web proxy port, Proxy Nginx, Domain
+    suffix; the DNS part for a suffix other than `.localhost` sits under the suffix in this
+    group, as in Q), group Local HTTPS (M) and group Sharing (O.7).
+  - **Ports and network (4.1d)**: group Port ranges (first port tried), seven fields in four
+    columns, and group Network (HTTP proxy for downloads, with "Leave it empty to connect
+    directly." beside it).
+- **Unsaved edits**: a tab with a changed field shows a small blue dot (7 points, `primary`) after
+  its name. 4.1b shows it with memory_limit changed from 512M to 1G.
+- **A field typed wrong**: that tab's dot turns red (`error_dot`), Save stays greyed out and the
+  message left of Reset names the tab first ("Web and domains: the HTTPS port must differ from
+  the Web proxy port.", `error_text`, wrapped to two lines when long). 4.1d shows it while
+  another tab is open.
+- **Preview variants** (no design file of their own; they are `--preview` names in
+  `crates/app/src/dev/fixtures.rs`): `https` (M.1), `dns` and `suffix` (I, M.7, Q) and
+  `sharing` (O.7) open on Web and domains (4.1c); `orphans` (the Clean up orphans dialog over
+  Settings) opens on General (4.1). With the tabs they no longer need a tall window to reach
+  their part of the page.
+- **Dialogs** opened from Settings (Change the domain suffix, Orphans, Install cloudflared) work
+  as before from their tab.

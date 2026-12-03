@@ -51,10 +51,13 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 3.3b | Install component · old build warning (PHP 5.6) | [`screens/3.3b-install-component-old-build.html`](screens/3.3b-install-component-old-build.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs`, `widgets/hint_box.rs` |
 | 3.3c | Install component · installing, with Cancel | [`screens/3.3c-install-component-installing.html`](screens/3.3c-install-component-installing.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
 | 3.4 | Service log dialog (Web proxy) | [`screens/3.4-service-log.html`](screens/3.4-service-log.html) | 1100×640 | `crates/app/src/ui/dialogs/service_log.rs` |
-| 4.1 | Settings | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1 | Settings · General tab | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1b | Settings · New projects tab, with an unsaved edit (dot) | [`screens/4.1b-settings-new-projects.html`](screens/4.1b-settings-new-projects.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1c | Settings · Web and domains tab | [`screens/4.1c-settings-web-and-domains.html`](screens/4.1c-settings-web-and-domains.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1d | Settings · Ports and network tab, with a field typed wrong in Web and domains (red dot) | [`screens/4.1d-settings-ports-and-network.html`](screens/4.1d-settings-ports-and-network.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 | 5.1 | Terminal PATH · XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1 and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
+Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.
