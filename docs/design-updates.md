@@ -436,3 +436,52 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   version", "Nginx version"), Framework for Vite, and the Backend or App port. Folder names such
   as `httpd-2.4.71-250207-win64-VS17` show in full. The body scrolls as before; the dialog keeps
   its height.
+
+## W. Loading at start (1.1j, 1.1k; roadmap milestone 26)
+
+The window opens before the engine has loaded. Until the first Snapshot arrives the app shows
+a Loading state instead of data.
+
+- **Sidebar as usual.** Every page can be opened from it; the Projects page shows first.
+- **Projects page (1.1j, 1.1k).** The title stays; the subtitle reads "Loading…" instead of the
+  counts. The Services strip shows three blank grey chips (`subtle`) and no Manage link. The
+  status tabs show no counts. The list keeps its header row; under it a status line names the
+  stage that runs now (13, `ink2`) with a thin bar under it (320 × 4 points, `chip` track,
+  `primary` fill), then seven placeholder rows: a light dot and grey bars (`chip`) where the
+  name, domain, runtime, server and status go, with no buttons.
+- **Disabled meanwhile.** Everything that sends a command or needs data is greyed out
+  (opacity 0.55 as elsewhere): New project, Search, the status tabs, Filter and Sort. Keyboard
+  shortcuts such as Ctrl+N do nothing. Placeholder rows cannot be clicked.
+- **The stages.** Before the first Snapshot the engine sends the stage it is in; the screen
+  shows it as text. The names are the ones the start's log line uses (roadmap step 26.2), so the
+  log and the screen match:
+
+  | Log name | Shown as |
+  |---|---|
+  | settings | Reading settings… |
+  | projects | Reading projects (12)… |
+  | databases | Reading databases (3)… |
+  | https | Checking HTTPS… |
+  | tools | Looking for tools… |
+  | leftovers | Looking for services left running… |
+  | bin scan | Scanning components in bin (5 of 14)… |
+  | repin | Updating version pins… |
+  | components | Listing components… |
+  | path slots | Checking the terminal PATH… |
+  | snapshot | Preparing the pages… |
+
+  The numbers in brackets are counts the engine knows at that point (projects found, database
+  instances, build folders done of all folders); a stage without a count shows its text alone.
+- **The bar moves by stage, not by time.** Each of the eleven stages is an equal part of the
+  bar; during the bin scan the bar also moves with each folder done (1.1k: six stages done and
+  5 of 14 folders, 58%). There is no spinner and no animation of its own: the bar and the text
+  only change when the engine reports a new stage or folder.
+- **A fast start stays quiet.** The placeholders show at once; the status line and the bar show
+  only when loading takes longer than 0.3 s, so a start under a second is barely noticed. When
+  the first Snapshot arrives the page swaps to its data in one frame, without a fade.
+- **Other pages during loading.** Databases, Services, Components and Terminal PATH show their
+  title with "Loading…" as the subtitle, the same status line and bar at the top of their list,
+  and placeholder rows; their buttons (Add instance, Start, Install, Rescan, the PATH slot
+  pickers) are greyed out. Settings shows its title and tabs with "Loading…" in place of the
+  fields, and Save and Reset greyed out. A project page cannot be opened, as there are no rows
+  yet. When the first Snapshot arrives the page that is open shows its data.
