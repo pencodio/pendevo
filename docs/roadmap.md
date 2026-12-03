@@ -699,8 +699,8 @@ ones until removed by hand.
 
 Done when: Settings shows four tabs in a row under its title; each card's fields sit in their
 tab; New project defaults shows full folder names; a tab with unsaved edits shows a dot; Save
-and Reset work across tabs; the web server Version box in New project (1.4) shows the full
-folder name; the previews match their renders.
+and Reset work across tabs; New project (1.4) shows the runtime and web server fields one per
+row, with full folder names; the previews match their renders.
 
 Decisions (owner, 2026-12-03):
 1. **Four tabs**, in this order (first asked as seven, merged on 2026-12-03):
@@ -728,7 +728,7 @@ How it is built (Rust decisions, explained by their effect):
 |---|---|---|
 | 24.1 | Design: 4.1 redrawn with the tab row, one screen per tab (4.1 General, 4.1b New projects, 4.1c Web and domains, 4.1d Ports and network); the variants https, dns, suffix and sharing move to Web and domains, orphans to General; the dot and the red dot; `design/INDEX.md`; section V in `docs/design-updates.md` | |
 | 24.2 | UI: the tab row and the four tabs in `pages/settings.rs`, the dots, the tab named in the error; previews, fixtures and snapshots for each tab and the moved variants | |
-| 24.3 | UI: the web server Version box in New project (1.4) wide enough for the folder name | |
+| 24.3 | Design and UI: in New project (1.4) the runtime and web server fields are no longer split into columns: one field per row, full width, so build folder names (such as the web server Version, today cut to "httpd-2.4.…") show in full. Redraw 1.4 and its variants that show these fields, then the UI, previews and snapshots | |
 | 24.4 | Checks and docs: previews compared with the renders, the spec's Settings section, this roadmap and the summary | |
 
 ### Milestone 25: Installing components
