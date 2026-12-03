@@ -906,6 +906,6 @@ Decisions (owner, 2026-12-03):
 
 | Step | What | Status |
 |---|---|---|
-| 30.1 | Design: 1.4 with "Start with" (closed and open), the project page field, the Remove instance question; owner approves | |
+| 30.1 | Design: 1.4 with "Start with" (closed and open), the project page field, the Remove instance question; owner approves | ✅ Done (01df6cb), approved 2026-12-04. Owner decisions: "Remove instance…" (red) at the bottom of the instance Config dialog; the data folder is kept unless "Also delete the data folder" (off by default) is ticked; a project whose linked instance fails to start shows Crashed; Redis gets a Connection details block (host, port, password if set). New project gets shorter: the Database and Mail cards become one short note line (1.4, 1.4c-e redrawn) |
 | 30.2 | Core: links saved per project (by instance name, kept when an instance is renamed if renaming exists), start order and waiting, Start when PenDevo opens, unlink on remove; tests | |
 | 30.3 | UI: the multi-select widget, New project, project page, connection details to copy; previews and snapshots | |
