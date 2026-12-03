@@ -459,6 +459,45 @@
       "end_of_life": false
     },
     {
+      "kind": "redis",
+      "version": "8.10.3",
+      "build": "x64 msys2 (redis-windows)",
+      "urls": [
+        "https://github.com/redis-windows/redis-windows/releases/download/8.10.3/Redis-8.10.3-Windows-x64-msys2.zip"
+      ],
+      "sha256": "af16df340525b431e9ec8dabfd625d5e7a233f82805b5418819904ea909c447f",
+      "size": 14036243,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "redis",
+      "version": "8.10.2",
+      "build": "x64 msys2 (redis-windows)",
+      "urls": [
+        "https://github.com/redis-windows/redis-windows/releases/download/8.10.2/Redis-8.10.2-Windows-x64-msys2.zip"
+      ],
+      "sha256": "7c8cebd50347eaa1d9e784da842ed47a4f33394637835531d6614777b950ee85",
+      "size": 13938657,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mailpit",
+      "version": "1.34.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-windows-amd64.zip"
+      ],
+      "sha256": "6a562cb4d37d5806fa024e0614de7513e0b132934d47bd9b249bed1ff31eced3",
+      "size": 11348991,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "mailpit",
       "version": "1.34.0",
       "build": "windows amd64",
@@ -467,6 +506,19 @@
       ],
       "sha256": "8f080d41374bf22686606374a0a483c8563c1bf29ae078179792392ff8c911d7",
       "size": 11288840,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mailpit",
+      "version": "1.33.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/axllent/mailpit/releases/download/v1.33.1/mailpit-windows-amd64.zip"
+      ],
+      "sha256": "0bcf8f1e7c21005b30c206064ff2f37dac602ef66774e558379d326f5673d652",
+      "size": 11186131,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -554,31 +606,17 @@
     },
     {
       "kind": "node",
-      "version": "26.13.1",
+      "version": "26.14.0",
       "build": "win x64",
       "urls": [
-        "https://nodejs.org/dist/v26.13.1/node-v26.13.1-win-x64.zip"
+        "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
       ],
-      "sha256": "e2edda75bfb089654705cf65a13b58933bfd5f57148e8ebda916f58a2474f1f7",
+      "sha256": "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c",
       "size": null,
       "archive": "zip",
       "lts": true,
       "end_of_life": false,
       "note": "Lithium"
-    },
-    {
-      "kind": "node",
-      "version": "24.22.3",
-      "build": "win x64",
-      "urls": [
-        "https://nodejs.org/dist/v24.22.3/node-v24.22.3-win-x64.zip"
-      ],
-      "sha256": "e612af99f626ab415ea225af6bce5c971feb448cb5cae250bb1c3fa50c5f7d9f",
-      "size": null,
-      "archive": "zip",
-      "lts": true,
-      "end_of_life": false,
-      "note": "Krypton"
     },
     {
       "kind": "node",
@@ -593,6 +631,20 @@
       "lts": false,
       "end_of_life": true,
       "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "24.23.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip"
+      ],
+      "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": false,
+      "note": "Krypton"
     },
     {
       "kind": "node",
@@ -828,15 +880,29 @@
     },
     {
       "kind": "ca_bundle",
-      "version": "2026-11-05",
+      "version": "2026-12-03",
       "build": "Mozilla CA bundle (curl.se)",
       "urls": [
-        "https://curl.se/ca/cacert-2026-11-05.pem"
+        "https://curl.se/ca/cacert-2026-12-03.pem"
       ],
-      "sha256": "427c064216761a1e72a8b30f0d954d08cb6e4435a82091fb865afd20c8497285",
+      "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
       "size": null,
       "archive": "file",
       "file_name": "cacert.pem",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "cloudflared",
+      "version": "2026.12.0",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba",
+      "size": 55584112,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
       "lts": false,
       "end_of_life": false
     },
@@ -855,6 +921,20 @@
       "end_of_life": false
     },
     {
+      "kind": "cloudflared",
+      "version": "2026.11.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35",
+      "size": 55483112,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "adminer",
       "version": "6.3.1",
       "build": "All drivers, all languages",
@@ -863,6 +943,34 @@
       ],
       "sha256": "a9aed04e4e68c4e46283804a69ee70cad4fbf23203b46470b760868b2fd9bd76",
       "size": 586294,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.3.0",
+      "build": "All drivers, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.3.0/adminer-6.3.0.php"
+      ],
+      "sha256": "641e1a31e8cc333a309e202ef9446e1fd38c2069ed5f9ee509b80d70089d0503",
+      "size": 584036,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.2.0",
+      "build": "All drivers, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.2.0/adminer-6.2.0.php"
+      ],
+      "sha256": "9047c00dfc8258c6046c6720d7d201eaa0ca016fa0fc554bf0c4c137306e1c16",
+      "size": 580795,
       "archive": "file",
       "file_name": "adminer.php",
       "lts": false,

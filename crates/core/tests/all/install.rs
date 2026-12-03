@@ -697,6 +697,32 @@ fn the_official_version_lists_can_be_read() {
     }
 }
 
+/// Runs the same refresh as Check for new versions and writes what it found to
+/// `target/tmp/catalog-refresh.json`, the source for updating the refreshed components in
+/// `assets/catalog.json` (roadmap 28.4). Run with `--ignored`.
+#[test]
+#[ignore = "uses the network; run with --ignored"]
+fn write_the_refreshed_releases_for_the_built_in_catalog() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let report = pendevo_core::catalog::refresh::refresh(
+        &Downloader::new(),
+        now,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog-refresh.json");
+    let text = serde_json::to_string_pretty(&report.releases).unwrap();
+    std::fs::write(&path, text).unwrap();
+    println!(
+        "wrote {} releases to {}",
+        report.releases.len(),
+        path.display()
+    );
+}
+
 /// Release checklist: every built-in release still downloads from its official source and
 /// matches the SHA-256 and size in the catalog. Where the source publishes a SHA-256 (PHP
 /// releases.json, Node SHASUMS256.txt, Composer .sha256sum, GitHub asset digests), the catalog
