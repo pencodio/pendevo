@@ -385,7 +385,10 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   - Quit PenDevo (0.1c) asks once more: a red box says PenDevo cannot work without the Web
     proxy and closes now; **Go back** returns to 0.1, **Close PenDevo** closes the app (an
     install still running is cancelled first).
-  - When the install is done the dialog closes and 1.1h shows.
+  - When the install is done the dialog closes and 1.1h shows, and the Web proxy starts at
+    once (roadmap 26.9), whatever "Start when PenDevo opens" says. Only this install starts
+    it: a Cancel, a failed install or closing PenDevo during the download starts nothing, and
+    an Nginx install from Components never starts or restarts the proxy.
 - **Cancel and Cancelling… on every background task (0.1b, 1.1h, 1.3, 1.3h, 1.4, 2.1, 2.7,
   3.2, 3.3c; milestone 26 follow-up).** Every task the core runs can be cancelled from where
   its progress shows: installs (0.1b, 1.1h, 3.3c, the Components download row, the Adminer

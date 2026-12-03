@@ -163,8 +163,8 @@ fn show_question(
         },
     );
     if install && let Some(release) = release {
-        core.send(Command::Install {
-            kind: release.kind,
+        // Marked as the proxy's install: the Web proxy starts as soon as it is done.
+        core.send(Command::InstallProxy {
             version: release.version.clone(),
             arch: release.arch,
         });

@@ -1619,6 +1619,13 @@ pub enum Command {
         version: String,
         arch: crate::builds::Arch,
     },
+    /// Download and install Nginx for the Web proxy, from Install the Web proxy (0.1): the
+    /// proxy starts as soon as this install is done. A Cancel, a failure or the closing of
+    /// PenDevo starts nothing; an Nginx install from Components never starts the proxy.
+    InstallProxy {
+        version: String,
+        arch: crate::builds::Arch,
+    },
     CancelTask(u64),
     /// Delete a build folder, unless a project, an instance or the Web proxy uses it.
     RemoveComponent {

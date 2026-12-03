@@ -343,6 +343,15 @@ impl Core {
         });
     }
 
+    /// Starts the proxy after the Nginx install of Install the Web proxy (0.1) is done, unless
+    /// PenDevo is closing or the proxy runs already.
+    pub(super) fn start_proxy_after_install(&mut self) {
+        if self.closing.is_some() || self.proxy.is_up() || self.proxy_nginx().is_none() {
+            return;
+        }
+        self.start_proxy();
+    }
+
     /// Stops the proxy on a worker thread.
     pub(super) fn stop_proxy(&mut self) {
         if self.proxy.busy {
@@ -850,5 +859,96 @@ mod tests {
         assert_eq!(parse_message_total(ok), Some(12));
         let error = "HTTP/1.1 404 Not Found\r\n\r\n{\"total\":1}";
         assert_eq!(parse_message_total(error), None);
+    }
+
+    /// Ends an Nginx install and returns whether the proxy began to start.
+    ///
+    /// * `case` - names the data folder of this case.
+    /// * `from_proxy_dialog` - the install was started by Install the Web proxy (0.1).
+    /// * `closing` - PenDevo is closing when the install ends.
+    /// * `end` - how the install ends.
+    fn proxy_starts_after_install(
+        case: &str,
+        from_proxy_dialog: bool,
+        closing: bool,
+        end: crate::api::TaskState,
+    ) -> bool {
+        use crate::api::{Snapshot, TaskKind};
+        use crate::builds::resolve::fake_build;
+        use std::sync::RwLock;
+
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-proxy-install-{case}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        fake_build(
+            &core.paths.bin(),
+            ComponentKind::Nginx,
+            "nginx-1.30.8",
+            "1.30.8",
+        );
+        let (id, _) = core.add_task(
+            TaskKind::Install {
+                kind: ComponentKind::Nginx,
+                version: "1.30.8".to_owned(),
+                arch: crate::builds::Arch::X64,
+            },
+            "Downloading",
+        );
+        if from_proxy_dialog {
+            core.proxy_install = Some(id);
+        }
+        if closing {
+            core.stop_all_for_exit();
+        }
+        core.on_task_finished(id, end);
+        let started = core.proxy.busy;
+        assert!(
+            core.proxy_install.is_none(),
+            "the mark outlived its install"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+        started
+    }
+
+    /// The Nginx install of Install the Web proxy (0.1) starts the proxy once it is done; a
+    /// Cancel, a failure, the closing of PenDevo and an Nginx install from Components do not.
+    #[test]
+    fn only_a_finished_install_from_the_proxy_dialog_starts_the_proxy() {
+        use crate::api::TaskState;
+        let failed = TaskState::Failed {
+            message: "The checksum does not match.".to_owned(),
+        };
+        assert!(proxy_starts_after_install(
+            "done",
+            true,
+            false,
+            TaskState::Done
+        ));
+        assert!(!proxy_starts_after_install(
+            "components",
+            false,
+            false,
+            TaskState::Done
+        ));
+        assert!(!proxy_starts_after_install(
+            "cancelled",
+            true,
+            false,
+            TaskState::Cancelled
+        ));
+        assert!(!proxy_starts_after_install("failed", true, false, failed));
+        assert!(!proxy_starts_after_install(
+            "closing",
+            true,
+            true,
+            TaskState::Done
+        ));
     }
 }

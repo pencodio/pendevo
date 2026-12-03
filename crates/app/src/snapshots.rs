@@ -56,6 +56,41 @@ fn screen_0_1b_install_proxy_downloading() {
     check("0.1b");
 }
 
+/// Install Nginx in Install the Web proxy (0.1) sends the install marked as the proxy's, so the
+/// Web proxy starts once it is done; it never sends a plain Install.
+#[test]
+fn install_in_install_the_web_proxy_marks_the_install_for_the_proxy() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let snapshot = fixtures::snapshot("0.1");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("0.1", &mut app.state);
+    let size = fixtures::screen_size("0.1");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label_contains("Install Nginx").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::InstallProxy { .. })),
+        "Install Nginx did not send InstallProxy"
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::Install { .. })),
+        "Install Nginx sent a plain Install"
+    );
+}
+
 /// Cancel in Install the Web proxy (0.1b) reaches the core as a Cancel of the Nginx install.
 #[test]
 fn cancel_in_install_the_web_proxy_cancels_the_download() {

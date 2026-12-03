@@ -190,6 +190,16 @@ impl Core {
         self.install_build(kind, version, arch, None);
     }
 
+    /// Installs Nginx for the Web proxy (0.1), marked so the proxy starts once it is done.
+    ///
+    /// * `version` - an Nginx version from the catalog.
+    /// * `arch` - the processor of the build.
+    pub(super) fn install_proxy(&mut self, version: &str, arch: crate::builds::Arch) {
+        if let Some(id) = self.install_build(ComponentKind::Nginx, version, arch, None) {
+            self.proxy_install = Some(id);
+        }
+    }
+
     /// Downloads and installs a component version on a worker thread, possibly to replace an
     /// installed build. The old build is not touched: the caller deletes it once the task
     /// ends as Done.
@@ -382,6 +392,10 @@ impl Core {
     /// * `id` - the task.
     /// * `state` - how it ended.
     pub(super) fn on_task_finished(&mut self, id: u64, state: TaskState) {
+        let proxy_install_ended = self.proxy_install == Some(id) && state != TaskState::Running;
+        if proxy_install_ended {
+            self.proxy_install = None;
+        }
         let Some(entry) = self.task_mut(id) else {
             return;
         };
@@ -431,6 +445,9 @@ impl Core {
                     self.notify(NoticeLevel::Success, format!("{what} installed."));
                 }
                 self.start_waiting_instances();
+                if proxy_install_ended {
+                    self.start_proxy_after_install();
+                }
             }
             TaskState::Failed { message } => {
                 self.notify(NoticeLevel::Error, format!("{what} failed. {message}"));

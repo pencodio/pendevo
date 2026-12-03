@@ -466,6 +466,9 @@ struct Core {
     vc_runtimes: Vec<(crate::builds::vcruntime::VcRuntime, crate::builds::Arch)>,
     /// Instances added before their version was installed; started once the install ends.
     waiting_for_install: Vec<String>,
+    /// The Nginx install started by Install the Web proxy (0.1); the proxy starts when it is
+    /// done.
+    proxy_install: Option<u64>,
     tasks: Vec<TaskEntry>,
     /// The last creates that ended, kept after their task leaves the snapshot; see
     /// [`Snapshot::ended_creates`].
@@ -663,6 +666,7 @@ impl Core {
             refreshing: false,
             vc_runtimes: Vec::new(),
             waiting_for_install: Vec::new(),
+            proxy_install: None,
             tasks: Vec::new(),
             ended_creates: Vec::new(),
             ended_imports: Vec::new(),
@@ -909,6 +913,7 @@ impl Core {
                 version,
                 arch,
             } => self.install(kind, &version, arch),
+            Command::InstallProxy { version, arch } => self.install_proxy(&version, arch),
             Command::CancelTask(id) => self.cancel_task(id),
             Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
             Command::RescanComponents => self.rescan_builds(true),
