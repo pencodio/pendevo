@@ -750,6 +750,6 @@ How it is built (Rust decisions, explained by their effect):
 | 25.2 | Design: 3.3 (nothing picked; the progress box with Cancel, Close), 1.1h (no Nginx, nothing ticked, no button), the new 0.1 Install the Web proxy (question, downloading, the warning on No); `design/INDEX.md`; section U in `docs/design-updates.md` | ✅ Done: 0.1, 0.1b, 0.1c, 3.3c new; 1.1h, 3.3, 3.3b changed |
 | 25.3 | UI: dialog 3.3 | ✅ Done: preview and snapshot 3.3c added |
 | 25.4 | UI: 1.1h and when it shows | ✅ Done |
-| 25.5 | UI: dialog 0.1 at start, closing the app on No | |
+| 25.5 | UI: dialog 0.1 at start, closing the app on No | ✅ Done: `dialogs/install_proxy.rs`, `dialogs::fixed_frame` (no ✕, no Escape); shows while the Snapshot has no proxy version; Close PenDevo cancels a running Nginx install and quits like the tray's Quit; previews and snapshots 0.1, 0.1b, 0.1c |
 | 25.6 | Real tests: Cancel during the unzip of a real MySQL zip leaves nothing in `bin`; previews compared with the renders; the first start checked by hand on a new data folder | |
 | 25.7 | Docs: the spec (first run), this roadmap and the summary | |

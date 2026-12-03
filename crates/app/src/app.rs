@@ -165,6 +165,8 @@ pub struct UiState {
     pub hide_requested: bool,
     /// "Don't ask again" in Quit PenDevo?.
     pub quit_dont_ask: bool,
+    /// Install the Web proxy shows its warning after Quit PenDevo (0.1c).
+    pub proxy_quit_warning: bool,
 }
 
 impl Default for UiState {
@@ -186,6 +188,7 @@ impl Default for UiState {
             tray_available: false,
             hide_requested: false,
             quit_dont_ask: false,
+            proxy_quit_warning: false,
         }
     }
 }
@@ -393,13 +396,18 @@ impl PenDevoApp {
             // A page wider than the window (a wide table) must not move dialogs and toasts
             // off centre: they are placed on the visible part only.
             .intersect(ui.ctx().content_rect());
-        if !snapshot.leftovers.is_empty()
-            && !self.state.leftovers_answered
-            && self.state.dialog.is_none()
-        {
-            self.state.dialog = Some(Dialog::Leftovers);
+        if ui::dialogs::install_proxy::is_needed(snapshot) {
+            // Nothing else can be used before the Web proxy is installed (design updates U).
+            ui::dialogs::install_proxy::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
+        } else {
+            if !snapshot.leftovers.is_empty()
+                && !self.state.leftovers_answered
+                && self.state.dialog.is_none()
+            {
+                self.state.dialog = Some(Dialog::Leftovers);
+            }
+            ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
         }
-        ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
         let clicked = ui::notifications::show(ui.ctx(), &mut self.state.toasts, snapshot, page);
         if let Some(clicked) = clicked {
             ui::notifications::act(clicked, &mut self.state, &self.core);

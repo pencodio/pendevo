@@ -17,6 +17,7 @@ pub mod duplicate_project;
 pub mod edit_access;
 pub mod import_database;
 pub mod install_component;
+pub mod install_proxy;
 pub mod instance_config;
 pub mod leftovers;
 pub mod new_project;
@@ -129,10 +130,7 @@ pub fn show(
     let Some(dialog) = state.dialog.clone() else {
         return;
     };
-    let theme = theme();
-    let scrim = LayerId::new(Order::Middle, Id::unique("dialog-scrim"));
-    ctx.layer_painter(scrim)
-        .rect_filled(page, CornerRadius::ZERO, theme.overlay);
+    dim_page(ctx, page);
     match dialog {
         Dialog::NewProject => new_project::show(ctx, page, state, snapshot, core),
         Dialog::Leftovers => leftovers::show(ctx, page, state, snapshot, core),
@@ -199,6 +197,16 @@ pub fn show(
     }
 }
 
+/// Dims the page under a dialog.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area.
+pub fn dim_page(ctx: &egui::Context, page: Rect) {
+    let scrim = LayerId::new(Order::Middle, Id::unique("dialog-scrim"));
+    ctx.layer_painter(scrim)
+        .rect_filled(page, CornerRadius::ZERO, theme().overlay);
+}
+
 /// Closes the open dialog and forgets its form.
 ///
 /// * `state` - the UI state.
@@ -233,6 +241,83 @@ pub fn frame<T>(
     body: impl FnOnce(&mut Ui, &mut T),
     footer: impl FnOnce(&mut Ui, &mut T),
 ) -> bool {
+    let parts = FrameParts {
+        id,
+        title,
+        width,
+        closable: true,
+    };
+    draw_frame(ctx, page, &parts, data, body, footer)
+}
+
+/// Draws a dialog that only its own buttons can close: no ✕, and Escape does nothing.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `id` - a name unique among the dialogs.
+/// * `title` - the title.
+/// * `width` - the dialog's width.
+/// * `data` - what the body and the footer both read or change.
+/// * `body` - draws the body, inside 24 × 18 points of padding.
+/// * `footer` - draws the footer, laid out right to left: the primary button first.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every dialog passes the same frame parts; a struct would only rename them"
+)]
+pub fn fixed_frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    id: &str,
+    title: &str,
+    width: f32,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) {
+    let parts = FrameParts {
+        id,
+        title,
+        width,
+        closable: false,
+    };
+    draw_frame(ctx, page, &parts, data, body, footer);
+}
+
+/// What a dialog frame shows around its body and footer.
+#[derive(Clone, Copy)]
+struct FrameParts<'a> {
+    /// A name unique among the dialogs.
+    id: &'a str,
+    title: &'a str,
+    width: f32,
+    /// Whether the ✕ button and Escape close it.
+    closable: bool,
+}
+
+/// Draws a dialog frame for [`frame`] and [`fixed_frame`].
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `parts` - the id, title, width and whether it can be closed.
+/// * `data` - what the body and the footer both read or change.
+/// * `body` - draws the body.
+/// * `footer` - draws the footer.
+///
+/// Returns true when the close button or Escape asked to close the dialog.
+fn draw_frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    parts: &FrameParts<'_>,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) -> bool {
+    let FrameParts {
+        id,
+        title,
+        width,
+        closable,
+    } = *parts;
     let theme = theme();
     let modal_id = Id::unique(("dialog", id));
     let offset = page.center() - ctx.content_rect().center();
@@ -259,9 +344,14 @@ pub fn frame<T>(
                         Vec2::new(width - 48.0, 32.0),
                         Layout::right_to_left(Align::Center),
                         |ui| {
-                            let button = PenButton::new("").icon(icon::X).min_width(32.0);
-                            if ui.add(button).accessible_name("Close").clicked() {
-                                close = true;
+                            if closable {
+                                let button = PenButton::new("").icon(icon::X).min_width(32.0);
+                                if ui.add(button).accessible_name("Close").clicked() {
+                                    close = true;
+                                }
+                            } else {
+                                // Keeps the title bar as tall as with the ✕ button.
+                                ui.allocate_exact_size(Vec2::new(0.0, 32.0), Sense::hover());
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 pen::text(ui, title, theme.bold(20.0), theme.ink);
@@ -297,7 +387,7 @@ pub fn frame<T>(
                 });
             close
         });
-    let escape = ctx.input(|input| input.key_pressed(Key::Escape));
+    let escape = closable && ctx.input(|input| input.key_pressed(Key::Escape));
     response.inner || escape
 }
 

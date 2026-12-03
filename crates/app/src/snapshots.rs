@@ -47,6 +47,21 @@ fn check(screen: &str) {
 }
 
 #[test]
+fn screen_0_1_install_proxy() {
+    check("0.1");
+}
+
+#[test]
+fn screen_0_1b_install_proxy_downloading() {
+    check("0.1b");
+}
+
+#[test]
+fn screen_0_1c_install_proxy_quit() {
+    check("0.1c");
+}
+
+#[test]
 fn screen_1_1_projects() {
     check("1.1");
 }

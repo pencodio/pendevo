@@ -145,6 +145,10 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
+        "0.1" | "0.1b" | "0.1c" => {
+            first_run(&mut snapshot, now);
+            no_proxy_yet(&mut snapshot, screen);
+        }
         _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
         "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
         "1.7" => components(&mut snapshot, now),
@@ -1334,6 +1338,28 @@ fn first_run(snapshot: &mut Snapshot, now: u64) {
     });
 }
 
+/// 0.1: the first start, before the Web proxy's Nginx is installed; 0.1b while it downloads.
+///
+/// * `snapshot` - the 1.1h snapshot to change.
+/// * `screen` - "0.1", "0.1b" or "0.1c".
+fn no_proxy_yet(snapshot: &mut Snapshot, screen: &str) {
+    snapshot.components.installed.clear();
+    snapshot.proxy = SharedService::default();
+    if screen == "0.1b" {
+        snapshot.tasks.push(Task {
+            id: 3,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Nginx,
+                version: "1.30.8".to_owned(),
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 880_000,
+            total_bytes: Some(2_100_000),
+            state: TaskState::Running,
+        });
+    }
+}
+
 /// Returns an installed build for the fixtures: recognised, runs, installed by PenDevo, unused.
 ///
 /// * `kind` - the component.
@@ -1838,6 +1864,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             settings.proxy.domain_suffix = "test".to_owned();
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
+        "0.1c" => state.proxy_quit_warning = true,
         "3.3" | "3.3b" | "3.3c" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Php);
