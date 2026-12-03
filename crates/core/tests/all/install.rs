@@ -674,7 +674,11 @@ fn a_cancel_during_a_real_mysql_install_leaves_nothing() {
 #[ignore = "uses the network; run with --ignored"]
 fn the_official_version_lists_can_be_read() {
     let downloader = Downloader::new();
-    let report = pendevo_core::catalog::refresh::refresh(&downloader, 1_796_083_200);
+    let report = pendevo_core::catalog::refresh::refresh(
+        &downloader,
+        1_796_083_200,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
     assert!(report.failures.is_empty(), "{:?}", report.failures);
     for kind in [
         ComponentKind::Php,
@@ -705,7 +709,11 @@ fn every_built_in_release_downloads_and_matches_its_checksum() {
     let cancel = AtomicBool::new(false);
     let mut problems: Vec<String> = Vec::new();
 
-    let published = pendevo_core::catalog::refresh::refresh(&downloader, 1_796_083_200);
+    let published = pendevo_core::catalog::refresh::refresh(
+        &downloader,
+        1_796_083_200,
+        &std::sync::atomic::AtomicBool::new(false),
+    );
     for release in catalog.all() {
         let name = format!("{} {}", release.kind, release.version);
         let source = published

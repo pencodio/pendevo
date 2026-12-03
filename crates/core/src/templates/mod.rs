@@ -7,7 +7,7 @@ pub mod detect;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::catalog::download::{DownloadError, Downloader};
@@ -439,6 +439,10 @@ impl Creator<'_> {
                 self.fill(project, vite, progress, cancel)?;
             }
         }
+        // A Cancel pressed during the last step still saves no project.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(TemplateError::Download(DownloadError::Cancelled));
+        }
         save(self.paths.data(), project)?;
         Ok(())
     }
@@ -455,9 +459,9 @@ impl Creator<'_> {
             Template::Joomla | Template::WordPress => {
                 progress(CreateStep::Checking);
                 let release = if project.template == Template::Joomla {
-                    cms::latest_joomla(self.downloader)?
+                    cms::latest_joomla(self.downloader, cancel)?
                 } else {
-                    cms::latest_wordpress(self.downloader)?
+                    cms::latest_wordpress(self.downloader, cancel)?
                 };
                 cms::install_release(
                     self.paths,
@@ -730,5 +734,33 @@ mod tests {
             Err(TemplateError::FolderMissing { .. })
         ));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_create_saves_no_project() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-create-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let settings = Settings::default();
+        let downloader = Downloader::new();
+        let creator = Creator {
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(true);
+        let mut ignore = |_step: CreateStep| {};
+        let mut new = new_project("hello", Template::Blank, php_choice(None));
+        new.folder = root.join("www").join("hello");
+        let blank = build(&new).unwrap();
+        let result = creator.create(&blank, ViteFlavour::React, &mut ignore, &cancel);
+        assert!(matches!(
+            result,
+            Err(TemplateError::Download(DownloadError::Cancelled))
+        ));
+        assert!(!root.join("data").join("projects").join("hello").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

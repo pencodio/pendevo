@@ -1,6 +1,6 @@
-// 0.1b, 1.1h, 3.2, 3.3c: Cancel on an install's progress, and Cancelling… after it.
+// 0.1b, 1.1h, 1.3h, 2.1, 3.2, 3.3c: Cancel on a task's progress, and Cancelling… after it.
 
-//! Cancel on a running install (design updates U). Once clicked, the link turns into a greyed
+//! Cancel on a running background task (design updates U). Once clicked, the link turns into a greyed
 //! "Cancelling…" that cannot be clicked, until the snapshot shows the task has ended.
 
 use std::collections::HashSet;

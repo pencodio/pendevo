@@ -5,6 +5,8 @@
 //! Runs only when the user presses Check for new versions. The parsers are plain functions,
 //! tested with saved samples; [`refresh`] does the network part.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -39,25 +41,45 @@ pub struct RefreshReport {
     pub releases: Vec<Release>,
     /// Sources that could not be read, with the reason. The other sources still count.
     pub failures: Vec<(ComponentKind, String)>,
+    /// The refresh was cancelled; the releases found so far must not be used.
+    pub cancelled: bool,
 }
 
 /// Reads every official version list.
 ///
 /// * `downloader` - the HTTPS client.
 /// * `now_unix` - the current time in Unix seconds, for PHP end-of-life dates.
+/// * `cancel` - set to `true` to stop; the request under way gives up at once.
 ///
-/// Returns the releases found and the sources that failed.
-pub fn refresh(downloader: &Downloader, now_unix: u64) -> RefreshReport {
+/// Returns the releases found and the sources that failed, or a report marked cancelled.
+pub fn refresh(downloader: &Downloader, now_unix: u64, cancel: &AtomicBool) -> RefreshReport {
+    let cancelled = RefreshReport {
+        cancelled: true,
+        ..RefreshReport::default()
+    };
     let mut report = RefreshReport::default();
     let today = date_from_unix(now_unix);
 
     let php = downloader
-        .get_text("https://windows.php.net/downloads/releases/releases.json")
+        .get_text_unless_cancelled(
+            "https://windows.php.net/downloads/releases/releases.json",
+            cancel,
+        )
         .map_err(|error| error.to_string())
         .and_then(|text| parse_php_releases(&text, &today));
     add(&mut report, ComponentKind::Php, php);
+    if cancel.load(Ordering::SeqCst) {
+        return cancelled;
+    }
 
-    add(&mut report, ComponentKind::Node, refresh_node(downloader));
+    add(
+        &mut report,
+        ComponentKind::Node,
+        refresh_node(downloader, cancel),
+    );
+    if cancel.load(Ordering::SeqCst) {
+        return cancelled;
+    }
 
     let github_sources = [
         (ComponentKind::Redis, "redis-windows/redis-windows"),
@@ -69,17 +91,23 @@ pub fn refresh(downloader: &Downloader, now_unix: u64) -> RefreshReport {
     for (kind, repository) in github_sources {
         let url = format!("https://api.github.com/repos/{repository}/releases?per_page=10");
         let releases = downloader
-            .get_text(&url)
+            .get_text_unless_cancelled(&url, cancel)
             .map_err(|error| error.to_string())
             .and_then(|text| parse_github_releases(&text, kind));
         add(&mut report, kind, releases);
+        if cancel.load(Ordering::SeqCst) {
+            return cancelled;
+        }
     }
 
     add(
         &mut report,
         ComponentKind::Composer,
-        refresh_composer(downloader),
+        refresh_composer(downloader, cancel),
     );
+    if cancel.load(Ordering::SeqCst) {
+        return cancelled;
+    }
     report
 }
 
@@ -97,15 +125,15 @@ fn add(report: &mut RefreshReport, kind: ComponentKind, result: Result<Vec<Relea
     }
 }
 
-fn refresh_node(downloader: &Downloader) -> Result<Vec<Release>, String> {
+fn refresh_node(downloader: &Downloader, cancel: &AtomicBool) -> Result<Vec<Release>, String> {
     let index = downloader
-        .get_text("https://nodejs.org/dist/index.json")
+        .get_text_unless_cancelled("https://nodejs.org/dist/index.json", cancel)
         .map_err(|error| error.to_string())?;
     let mut releases = Vec::new();
     for choice in choose_node_versions(&index)? {
         let shasums_url = format!("https://nodejs.org/dist/v{}/SHASUMS256.txt", choice.version);
         let shasums = downloader
-            .get_text(&shasums_url)
+            .get_text_unless_cancelled(&shasums_url, cancel)
             .map_err(|error| error.to_string())?;
         let file_name = format!("node-v{}-win-x64.zip", choice.version);
         let Some(sha256) = find_checksum(&shasums, &file_name) else {
@@ -137,15 +165,15 @@ fn refresh_node(downloader: &Downloader) -> Result<Vec<Release>, String> {
     Ok(releases)
 }
 
-fn refresh_composer(downloader: &Downloader) -> Result<Vec<Release>, String> {
+fn refresh_composer(downloader: &Downloader, cancel: &AtomicBool) -> Result<Vec<Release>, String> {
     let versions = downloader
-        .get_text("https://getcomposer.org/versions")
+        .get_text_unless_cancelled("https://getcomposer.org/versions", cancel)
         .map_err(|error| error.to_string())?;
     let mut releases = Vec::new();
     for version in parse_composer_versions(&versions)? {
         let base = format!("https://getcomposer.org/download/{version}/composer.phar");
         let sha_text = downloader
-            .get_text(&format!("{base}.sha256sum"))
+            .get_text_unless_cancelled(&format!("{base}.sha256sum"), cancel)
             .map_err(|error| error.to_string())?;
         let Some(sha256) = find_checksum(&sha_text, "composer.phar") else {
             continue;
@@ -512,6 +540,16 @@ pub fn date_from_unix(seconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cancelled_refresh_reads_nothing_and_says_so() {
+        let cancel = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        let report = refresh(&Downloader::new(), 1_796_083_200, &cancel);
+        assert!(report.cancelled);
+        assert!(report.releases.is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
 
     const PHP_SAMPLE: &str = r#"{
       "8.1": {"version": "8.1.34",

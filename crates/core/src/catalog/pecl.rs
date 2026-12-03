@@ -323,7 +323,8 @@ pub fn install(
     result
 }
 
-/// Takes the extension DLL, and for imagick ImageMagick, out of a checked zip.
+/// Takes the extension DLL, and for imagick ImageMagick, out of a checked zip. When it is
+/// cancelled or fails part way, the files it already wrote are deleted again.
 ///
 /// * `zip_path` - the zip.
 /// * `extension` - the extension name.
@@ -336,6 +337,37 @@ fn unpack(
     extension: &str,
     php_dir: &Path,
     cancel: &AtomicBool,
+) -> Result<PathBuf, PeclError> {
+    let library_dir = imagick_dir(php_dir);
+    let library_was_there = library_dir.exists();
+    let mut written = Vec::new();
+    let result = unpack_files(zip_path, extension, php_dir, cancel, &mut written);
+    if result.is_err() {
+        for path in &written {
+            let _ = std::fs::remove_file(path);
+        }
+        if !library_was_there && library_dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&library_dir);
+        }
+    }
+    result
+}
+
+/// The body of [`unpack`]: writes the files and lists each one in `written`.
+///
+/// * `zip_path` - the zip.
+/// * `extension` - the extension name.
+/// * `php_dir` - the PHP build folder.
+/// * `cancel` - set to `true` to stop.
+/// * `written` - gets the path of every file written.
+///
+/// Returns the path of the extension DLL.
+fn unpack_files(
+    zip_path: &Path,
+    extension: &str,
+    php_dir: &Path,
+    cancel: &AtomicBool,
+    written: &mut Vec<PathBuf>,
 ) -> Result<PathBuf, PeclError> {
     let unpack_error = |error: zip::result::ZipError| PeclError::Unpack {
         extension: extension.to_owned(),
@@ -373,6 +405,7 @@ fn unpack(
             .read_to_end(&mut bytes)
             .map_err(io_error("read", zip_path))?;
         write_file(&destination, &bytes)?;
+        written.push(destination);
     }
     if !found_dll {
         return Err(PeclError::NoDll {
@@ -482,6 +515,30 @@ mod tests {
         remove(&php_dir, "imagick").unwrap();
         assert!(!dll.exists());
         assert!(!library.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn an_unpack_that_stops_part_way_leaves_no_files() {
+        let root = std::env::temp_dir().join(format!("pendevo-pecl-stop-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        // The libraries come first and the extension DLL is missing, so the unpack stops
+        // after it has written files, as a Cancel between two entries does.
+        let zip_path = root.join("imagick.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in ["CORE_RL_MagickCore_.dll", "config/policy.xml"] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"x").unwrap();
+        }
+        writer.finish().unwrap();
+        let php_dir = root.join("php");
+        let cancel = AtomicBool::new(false);
+        let error = unpack(&zip_path, "imagick", &php_dir, &cancel).unwrap_err();
+        assert!(matches!(error, PeclError::NoDll { .. }), "{error}");
+        assert!(!imagick_dir(&php_dir).exists());
+        assert!(!extension_dll(&php_dir, "imagick").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

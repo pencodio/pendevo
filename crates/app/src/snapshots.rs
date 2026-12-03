@@ -96,6 +96,34 @@ fn screen_0_1b_install_proxy_cancelling() {
     check("0.1b-cancelling");
 }
 
+/// Cancel in Import into a database (2.7) stops the import and keeps the dialog open, with a
+/// greyed Cancelling… until the import has ended.
+#[test]
+fn cancel_in_import_keeps_the_dialog_with_cancelling() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let snapshot = fixtures::snapshot("2.7");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(7)));
+    assert!(cancelled, "Cancel did not send CancelTask(7)");
+    harness.get_by_label("Cancelling…");
+    assert!(harness.query_by_label("Cancel").is_none());
+}
+
 #[test]
 fn screen_0_1c_install_proxy_quit() {
     check("0.1c");

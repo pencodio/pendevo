@@ -149,6 +149,8 @@ pub fn show(
     let shown_task = task.filter(|task| form.started || task.state == TaskState::Running);
     let finished = shown_task.is_some_and(|task| task.state == TaskState::Done);
     let request = form.request(view);
+    let running_task = task.filter(|_| running);
+    let cancel_asked = running_task.is_some_and(|task| state.cancelling.is_asked(task.id));
     let mut import = false;
     let mut cancel = false;
     let closed = dialogs::frame(
@@ -176,7 +178,16 @@ pub fn show(
             if ui.add(button).clicked() {
                 import = true;
             }
-            if ui.add(PenButton::new("Cancel")).clicked() {
+            let (cancel_label, cancel_button) = if cancel_asked {
+                ("Cancelling…", PenButton::new("Cancelling…").enabled(false))
+            } else {
+                ("Cancel", PenButton::new("Cancel"))
+            };
+            if ui
+                .add(cancel_button)
+                .accessible_name(cancel_label)
+                .clicked()
+            {
                 cancel = true;
             }
             if !running {
@@ -189,11 +200,17 @@ pub fn show(
         core.send(command);
         form.started = true;
     }
-    if cancel || closed {
+    if let Some(task) = running_task
+        && (cancel || closed)
+    {
         // Cancel stops a running import; the backup made first can restore the database.
-        if running && let Some(task) = task {
-            core.send(Command::CancelTask(task.id));
+        // The dialog stays open with Cancelling… until the import has stopped; ✕ closes it.
+        state.cancelling.ask(core, task.id);
+        if closed {
+            dialogs::close(state);
+            return;
         }
+    } else if cancel || closed {
         dialogs::close(state);
         return;
     }

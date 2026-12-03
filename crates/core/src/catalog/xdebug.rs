@@ -3,7 +3,7 @@
 //! `bin\php\<version>\ext\`, and checks its SHA-256.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::catalog::compare_versions;
 use crate::catalog::download::{DownloadError, Downloader};
@@ -286,7 +286,10 @@ pub fn download(
     let series = php_series(php);
     let mut from_page = None;
     for page in [DOWNLOAD_PAGE, HISTORICAL_PAGE] {
-        if let Ok(html) = downloader.get_text(page) {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(XdebugError::Download(DownloadError::Cancelled));
+        }
+        if let Ok(html) = downloader.get_text_unless_cancelled(page, cancel) {
             from_page = parse_download_page(&html, &series);
         }
         if from_page.is_some() {
@@ -314,6 +317,11 @@ pub fn download(
             expected: build.sha256,
             actual,
         });
+    }
+    // A Cancel pressed while the file was checked still leaves nothing behind.
+    if cancel.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(XdebugError::Download(DownloadError::Cancelled));
     }
     let ext = php_dir.join("ext");
     std::fs::create_dir_all(&ext).map_err(io_error("create", &ext))?;
@@ -363,6 +371,31 @@ mod tests {
         assert!(parse_download_page(page, "7.1").is_none());
         assert_eq!(built_in("7.1").unwrap().version, "2.9.8");
         assert_eq!(php_series("8.4.15"), "8.4");
+    }
+
+    #[test]
+    fn a_cancelled_download_reads_nothing_and_leaves_nothing() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-xdebug-cancel-{}", std::process::id()));
+        let php_dir = root.join("php").join("8.4.15");
+        let cancel = AtomicBool::new(true);
+        let started = std::time::Instant::now();
+        let error = download(
+            &Downloader::new(),
+            "8.4.15",
+            &php_dir,
+            &root.join("downloads"),
+            &mut |_, _| {},
+            &cancel,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(error, XdebugError::Download(DownloadError::Cancelled)),
+            "{error}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        assert!(installed_dll(&php_dir).is_none());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -112,8 +112,12 @@ pub fn wordpress_sha1_url(zip_url: &str) -> String {
 /// Finds the latest Joomla release.
 ///
 /// * `downloader` - the HTTPS client.
-pub fn latest_joomla(downloader: &Downloader) -> Result<CmsRelease, TemplateError> {
-    let json = downloader.get_text(JOOMLA_RELEASES)?;
+/// * `cancel` - set to `true` to stop; the request gives up at once.
+pub fn latest_joomla(
+    downloader: &Downloader,
+    cancel: &AtomicBool,
+) -> Result<CmsRelease, TemplateError> {
+    let json = downloader.get_text_unless_cancelled(JOOMLA_RELEASES, cancel)?;
     parse_joomla(&json).map_err(|message| TemplateError::Release {
         cms: "Joomla",
         message,
@@ -123,13 +127,17 @@ pub fn latest_joomla(downloader: &Downloader) -> Result<CmsRelease, TemplateErro
 /// Finds the latest WordPress release and its SHA-1.
 ///
 /// * `downloader` - the HTTPS client.
-pub fn latest_wordpress(downloader: &Downloader) -> Result<CmsRelease, TemplateError> {
-    let json = downloader.get_text(WORDPRESS_VERSION_CHECK)?;
+/// * `cancel` - set to `true` to stop; the request gives up at once.
+pub fn latest_wordpress(
+    downloader: &Downloader,
+    cancel: &AtomicBool,
+) -> Result<CmsRelease, TemplateError> {
+    let json = downloader.get_text_unless_cancelled(WORDPRESS_VERSION_CHECK, cancel)?;
     let mut release = parse_wordpress(&json).map_err(|message| TemplateError::Release {
         cms: "WordPress",
         message,
     })?;
-    let text = downloader.get_text(&wordpress_sha1_url(&release.url))?;
+    let text = downloader.get_text_unless_cancelled(&wordpress_sha1_url(&release.url), cancel)?;
     let sha1 = text
         .split_whitespace()
         .next()

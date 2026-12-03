@@ -30,7 +30,6 @@ use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonSize, PenButton, Segment};
 use crate::ui::theme::theme;
-
 /// Width of the dialog.
 const WIDTH: f32 = 760.0;
 
@@ -393,6 +392,14 @@ pub fn show(
     let mut open_terminal = state.dialogs.open_terminal;
     let request = form.request(snapshot, open_terminal);
     let busy = form.creating.is_some();
+    // The running creation, so Cancel can stop it.
+    let creation_task = form.creating.as_ref().and_then(|name| {
+        snapshot.tasks.iter().rev().find(|task| {
+            task.state == TaskState::Running
+                && matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
+        })
+    });
+    let cancel_asked = creation_task.is_some_and(|task| state.cancelling.is_asked(task.id));
     let mut actions = Actions::default();
     let mut create = false;
     let mut cancel = false;
@@ -418,7 +425,12 @@ pub fn show(
             if ui.add(button).clicked() {
                 create = true;
             }
-            if ui.add(PenButton::new("Cancel").enabled(!busy)).clicked() {
+            let cancel_button = if cancel_asked {
+                PenButton::new("Cancelling…").enabled(false)
+            } else {
+                PenButton::new("Cancel").enabled(!busy || creation_task.is_some())
+            };
+            if ui.add(cancel_button).clicked() {
                 cancel = true;
             }
             ui.add_space(4.0);
@@ -449,6 +461,9 @@ pub fn show(
     } else if (closed || cancel) && !busy {
         dialogs::close(state);
         return;
+    } else if cancel && let Some(task) = creation_task {
+        // The dialog stays open; the creation ends as Cancelled and the form can be used again.
+        state.cancelling.ask(core, task.id);
     }
 
     if actions.edit_commands {

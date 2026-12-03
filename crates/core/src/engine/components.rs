@@ -381,12 +381,12 @@ impl Core {
             return;
         }
         self.refreshing = true;
-        let (id, _) = self.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
+        let (id, cancel) = self.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
         let downloader = self.downloader.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
             let checked_at = now_unix();
-            let report = refresh(&downloader, checked_at);
+            let report = refresh(&downloader, checked_at, &cancel);
             let _ = events.send(Event::CatalogRefreshed {
                 id,
                 report,
@@ -402,6 +402,11 @@ impl Core {
     /// * `checked_at` - when the refresh ran, Unix seconds.
     pub(super) fn on_catalog_refreshed(&mut self, id: u64, report: RefreshReport, checked_at: u64) {
         self.refreshing = false;
+        if report.cancelled {
+            // Nothing found before the Cancel is kept; the saved version list stays as it was.
+            self.finish_task_quietly(id, TaskState::Cancelled);
+            return;
+        }
         let mut catalog = self.catalog.clone();
         catalog.merge(report.releases);
         if let Err(error) = save_cache(self.paths.data(), catalog.all(), checked_at) {

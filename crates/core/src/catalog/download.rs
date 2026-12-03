@@ -185,6 +185,52 @@ impl Downloader {
         }
     }
 
+    /// Downloads a small text document like [`Downloader::get_text`], but gives up as soon
+    /// as `cancel` is set, even while the server is silent. The request runs on a helper
+    /// thread that is left to end on its own after a Cancel.
+    ///
+    /// * `url` - the HTTPS address.
+    /// * `cancel` - set to `true` to stop.
+    ///
+    /// Returns the text, or Cancelled.
+    pub fn get_text_unless_cancelled(
+        &self,
+        url: &str,
+        cancel: &AtomicBool,
+    ) -> Result<String, DownloadError> {
+        self.check_address(url)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(DownloadError::Cancelled);
+        }
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let fetcher = self.clone();
+        let address = url.to_owned();
+        std::thread::Builder::new()
+            .name("get-text".to_owned())
+            .spawn(move || {
+                let _ = sender.send(fetcher.get_text(&address));
+            })
+            .map_err(|error| DownloadError::Network {
+                url: url.to_owned(),
+                message: error.to_string(),
+            })?;
+        loop {
+            if cancel.load(Ordering::SeqCst) {
+                return Err(DownloadError::Cancelled);
+            }
+            match receiver.recv_timeout(CANCEL_POLL) {
+                Ok(result) => return result,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(DownloadError::Network {
+                        url: url.to_owned(),
+                        message: "the request stopped unexpectedly".to_owned(),
+                    });
+                }
+            }
+        }
+    }
+
     /// Downloads a file, trying each address in turn until one answers.
     ///
     /// * `urls` - the addresses, all HTTPS.
@@ -588,6 +634,20 @@ mod tests {
         assert!(matches!(error, DownloadError::Cancelled), "{error}");
         assert!(waited < Duration::from_secs(1), "Cancel took {waited:?}");
         assert!(!target.exists());
+    }
+
+    #[test]
+    fn a_cancel_stops_a_text_request_while_the_server_never_answers() {
+        let port = silent_server();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pressed = cancel_later(&cancel, Duration::from_millis(500));
+        let url = format!("https://127.0.0.1:{port}/releases.json");
+        let error = Downloader::new()
+            .get_text_unless_cancelled(&url, &cancel)
+            .unwrap_err();
+        let waited = pressed.join().unwrap().elapsed();
+        assert!(matches!(error, DownloadError::Cancelled), "{error}");
+        assert!(waited < Duration::from_secs(1), "Cancel took {waited:?}");
     }
 
     #[test]

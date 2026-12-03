@@ -428,6 +428,7 @@ fn instance_detail(
                 snapshot.heidisql.is_some(),
                 tables::adminer_installed(snapshot),
                 tables::adminer_download(snapshot),
+                &mut state.cancelling,
             );
             ui.add_space(24.0);
         });

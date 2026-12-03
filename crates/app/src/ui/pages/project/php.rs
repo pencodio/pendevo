@@ -19,6 +19,7 @@ use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// Address of the PhpStorm guide that PhpStorm help opens.
 const PHPSTORM_HELP: &str = "https://www.jetbrains.com/help/phpstorm/configuring-xdebug.html";
@@ -207,7 +208,7 @@ pub fn show(
             format::short_version(&draft_php, 2)
         ),
     );
-    xdebug_box(ui, view, snapshot, core);
+    xdebug_box(ui, view, snapshot, &mut state.cancelling, core);
     settings_table(ui, state, defaults);
     if let Some(draft) = &state.project.draft {
         kept_in_step(ui, draft, defaults);
@@ -376,10 +377,20 @@ fn extensions_card(
                 ui.add_space(2.0);
                 let build_id = build.id.clone().unwrap_or_default();
                 for offer in &build.pecl_offers {
-                    pecl_row(ui, &build_id, &offer.name, Some(offer), snapshot, core);
+                    let row = PeclRow {
+                        php: &build_id,
+                        name: &offer.name,
+                        offer: Some(offer),
+                    };
+                    pecl_row(ui, &row, snapshot, &mut state.cancelling, core);
                 }
                 for extension in installed_pecl {
-                    pecl_row(ui, &build_id, &extension.name, None, snapshot, core);
+                    let row = PeclRow {
+                        php: &build_id,
+                        name: &extension.name,
+                        offer: None,
+                    };
+                    pecl_row(ui, &row, snapshot, &mut state.cancelling, core);
                 }
             });
     });
@@ -415,24 +426,33 @@ fn extension_box(ui: &mut Ui, extension: &PhpExtension, php: &mut PhpOverrides) 
     response.on_hover_text(tip);
 }
 
+/// One PECL extension line of the Extensions card.
+struct PeclRow<'a> {
+    /// The PHP build id.
+    php: &'a str,
+    /// The extension.
+    name: &'a str,
+    /// What can be installed, or `None` when it is installed.
+    offer: Option<&'a PeclOffer>,
+}
+
 /// Draws one PECL extension: Install with its size when the build lacks it, a progress line
-/// while it downloads, or Remove when it is installed.
+/// and Cancel while it downloads, or Remove when it is installed.
 ///
 /// * `ui` - where to draw.
-/// * `php` - the PHP build id.
-/// * `name` - the extension.
-/// * `offer` - what can be installed, or `None` when it is installed.
+/// * `row` - the build, the extension and its offer.
 /// * `snapshot` - for the running install.
-/// * `core` - for Install and Remove.
+/// * `cancelling` - the tasks already asked to cancel.
+/// * `core` - for Install, Remove and Cancel.
 fn pecl_row(
     ui: &mut Ui,
-    php: &str,
-    name: &str,
-    offer: Option<&PeclOffer>,
+    row: &PeclRow<'_>,
     snapshot: &Snapshot,
+    cancelling: &mut Cancelling,
     core: &CoreHandle,
 ) {
     let theme = theme();
+    let (php, name, offer) = (row.php, row.name, row.offer);
     let task = snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
             && matches!(&task.kind, TaskKind::PeclExtension { php: build, extension } if build == php && extension == name)
@@ -444,12 +464,14 @@ fn pecl_row(
             .max_rect(row)
             .layout(egui::Layout::right_to_left(egui::Align::Center)),
     );
-    if task.is_some() {
+    if let Some(task) = task {
+        button_ui.spacing_mut().item_spacing.x = 10.0;
         button_ui.add(
             PenButton::new("Installing…")
                 .size(ButtonSize::Row)
                 .enabled(false),
         );
+        cancel::link(&mut button_ui, cancelling, core, task.id, 12.0);
     } else {
         match offer {
             Some(offer) => {
@@ -504,8 +526,15 @@ fn pecl_row(
 /// * `ui` - where to draw.
 /// * `view` - the project.
 /// * `snapshot` - for the running Xdebug download.
-/// * `core` - for switching Xdebug and opening the guide.
-fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
+/// * `cancelling` - the tasks already asked to cancel.
+/// * `core` - for switching Xdebug, opening the guide and Cancel.
+fn xdebug_box(
+    ui: &mut Ui,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    cancelling: &mut Cancelling,
+    core: &CoreHandle,
+) {
     let theme = theme();
     let on = view.project.xdebug;
     let download = snapshot.tasks.iter().find(|task| {
@@ -532,7 +561,7 @@ fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreH
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 12.0;
                             if let Some(task) = download {
-                                downloading(ui, task);
+                                downloading(ui, task, cancelling, core);
                                 return;
                             }
                             let switch = switch(ui, on);
@@ -575,7 +604,9 @@ fn xdebug_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, core: &CoreH
 ///
 /// * `ui` - where to draw.
 /// * `task` - the running download.
-fn downloading(ui: &mut Ui, task: &Task) {
+/// * `cancelling` - the tasks already asked to cancel.
+/// * `core` - for Cancel.
+fn downloading(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &CoreHandle) {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::hover());
     let spinner_rect =
@@ -595,12 +626,16 @@ fn downloading(ui: &mut Ui, task: &Task) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         pen::text(ui, "Xdebug · downloading…", theme.bold(13.0), theme.ink);
-        pen::text(
-            ui,
-            format!("PHP {php}{progress} · turns on when done"),
-            theme.body(12.0),
-            theme.muted,
-        );
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            pen::text(
+                ui,
+                format!("PHP {php}{progress} · turns on when done"),
+                theme.body(12.0),
+                theme.muted,
+            );
+            cancel::link(ui, cancelling, core, task.id, 12.0);
+        });
     });
 }
 

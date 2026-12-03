@@ -26,7 +26,7 @@ use crate::app::{Dialog, UiState};
 use crate::ui::format::{self, now_ms};
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
-use crate::ui::widgets::cancel::Cancelling;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// The components that have a tab, in the order of the tabs.
 const TABS: [ComponentKind; 13] = [
@@ -460,6 +460,12 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             };
             if ui.add(check).clicked() {
                 core.send(Command::RefreshCatalog);
+            }
+            let refresh = snapshot.tasks.iter().find(|task| {
+                task.state == TaskState::Running && task.kind == TaskKind::RefreshCatalog
+            });
+            if let Some(task) = refresh {
+                cancel::link(ui, &mut state.cancelling, core, task.id, 12.0);
             }
         },
         |ui| {

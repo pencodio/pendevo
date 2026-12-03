@@ -22,6 +22,7 @@ use crate::ui::format;
 use crate::ui::pages::databases::connection;
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// Height of a table row.
 const ROW_HEIGHT: f32 = 45.0;
@@ -111,7 +112,8 @@ pub fn databases_card(
                 theme.body(12.0),
                 theme.ink2,
             );
-            let backing_up = backup_running(snapshot, &name, &database.name);
+            let backup_task = running_backup(snapshot, &name, &database.name);
+            let backing_up = backup_task.is_some();
             row_buttons(ui, rect, |ui| {
                 let drop = PenButton::new("Drop")
                     .kind(ButtonKind::DangerOutline)
@@ -132,6 +134,9 @@ pub fn databases_card(
                         instance: name.clone(),
                         name: database.name.clone(),
                     });
+                }
+                if let Some(task) = backup_task {
+                    cancel::link(ui, &mut state.cancelling, core, task.id, 12.0);
                 }
                 if ui
                     .add(PenButton::new("Copy .env").size(ButtonSize::Row))
@@ -154,13 +159,13 @@ pub fn databases_card(
     });
 }
 
-/// Returns whether a backup of a database is running.
+/// Returns the running backup of a database, if any.
 ///
 /// * `snapshot` - the tasks.
 /// * `instance` - the instance.
 /// * `database` - the database.
-fn backup_running(snapshot: &Snapshot, instance: &str, database: &str) -> bool {
-    snapshot.tasks.iter().any(|task| {
+fn running_backup<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
+    snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
             && matches!(&task.kind, TaskKind::Backup { instance: task_instance, database: task_database }
                 if task_instance == instance && task_database == database)
@@ -366,6 +371,7 @@ pub fn adminer_download(snapshot: &Snapshot) -> Option<&Task> {
 /// * `adminer_installed` - whether an Adminer build is installed; without one the button
 ///   downloads it first.
 /// * `adminer_download` - the running Adminer download, started by the first Adminer click.
+/// * `cancelling` - the tasks already asked to cancel.
 pub fn connection_box(
     ui: &mut Ui,
     core: &CoreHandle,
@@ -373,6 +379,7 @@ pub fn connection_box(
     heidisql_installed: bool,
     adminer_installed: bool,
     adminer_download: Option<&Task>,
+    cancelling: &mut Cancelling,
 ) {
     let theme = theme();
     let instance = &view.instance;
@@ -405,6 +412,7 @@ pub fn connection_box(
                     };
                     ui.add(PenButton::new(&label).enabled(false));
                     ui.add(egui::Spinner::new().size(16.0).color(theme.primary));
+                    cancel::link(ui, cancelling, core, task.id, 12.0);
                 } else {
                     let label = if adminer_installed { "Adminer" } else { "Adminer ↓" };
                     let mut adminer = ui.add(PenButton::new(label).enabled(running));
