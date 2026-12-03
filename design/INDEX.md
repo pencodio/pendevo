@@ -37,6 +37,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.8 | Share project · on your own domain, Laravel with Vite running | [`screens/1.8-share-project.html`](screens/1.8-share-project.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
 | 1.8b | Share project · quick link, WordPress with a fixed address | [`screens/1.8b-share-project-quick.html`](screens/1.8b-share-project-quick.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
 | 2.1 | Databases | [`screens/2.1-databases.html`](screens/2.1-databases.html) | 1100×640 | `crates/app/src/ui/pages/databases.rs` |
+| 2.1x | Databases · Adminer downloading | [`screens/2.1x-databases-adminer-downloading.html`](screens/2.1x-databases-adminer-downloading.html) | 1100×760 | `crates/app/src/ui/pages/databases/tables.rs` |
 | 2.1p | Databases · a PostgreSQL instance | [`screens/2.1p-databases-postgresql.html`](screens/2.1p-databases-postgresql.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.3 | Create database | [`screens/2.3-create-database.html`](screens/2.3-create-database.html) | 1100×640 | `crates/app/src/ui/dialogs/create_database.rs` |
@@ -62,4 +63,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.
+Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.

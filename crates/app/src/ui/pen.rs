@@ -478,6 +478,42 @@ pub fn status_dot(ui: &mut Ui, diameter: f32, color: Color32, style: DotStyle) -
     response
 }
 
+/// Draws a busy spinner: a three-quarter ring that turns once a second. Unlike egui's
+/// spinner its arc keeps its length, so it never shrinks to a dot (also not in a still
+/// screenshot).
+///
+/// * `ui` - where to draw.
+/// * `size` - its width and height.
+/// * `color` - the ring's colour.
+///
+/// Returns the response of its area.
+pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::new(egui::Role::ProgressIndicator));
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint();
+        let stroke_width = 1.5;
+        let radius = size / 2.0 - stroke_width;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the part of a turn is between 0 and 1"
+        )]
+        let turn = ui.input(|input| input.time).fract() as f32;
+        let start = turn * std::f32::consts::TAU;
+        let sweep = 270_f32.to_radians();
+        let point_count = 24;
+        let points: Vec<Pos2> = (0..=point_count)
+            .map(|index| {
+                let angle = start + sweep * index as f32 / point_count as f32;
+                rect.center() + radius * Vec2::new(angle.cos(), angle.sin())
+            })
+            .collect();
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(stroke_width, color)));
+    }
+    response
+}
+
 /// Paints hatching (1 pt lines at 45°, 7 points apart) clipped to a rectangle. Only for
 /// empty states.
 ///

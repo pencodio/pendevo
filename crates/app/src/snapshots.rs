@@ -312,6 +312,11 @@ fn screen_2_1_databases() {
 }
 
 #[test]
+fn screen_2_1x_databases_adminer_downloading() {
+    check("2.1x");
+}
+
+#[test]
 fn screen_2_2_add_instance() {
     check("2.2");
 }

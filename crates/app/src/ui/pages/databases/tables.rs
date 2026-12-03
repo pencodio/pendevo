@@ -1,4 +1,4 @@
-// 2.1: the Databases and Users cards and the connection box.
+// 2.1, 2.1x: the Databases and Users cards and the connection box.
 
 //! The cards under an instance's header (spec: 2.1): its databases with Copy URL, Copy .env,
 //! Backup and Drop; its users with their access; and the connection string with Copy,
@@ -332,7 +332,35 @@ pub fn redis_card(ui: &mut Ui, view: &InstanceView) {
     });
 }
 
-/// Draws the connection box: who connects, the masked connection string, Copy, and for
+/// Draws the line under the connection row while Adminer downloads: a spinner, "Downloading
+/// Adminer · 60%" and Cancel (Cancelling… once clicked), at the right under the Adminer button.
+///
+/// * `ui` - the connection box.
+/// * `core` - for the cancel.
+/// * `task` - the Adminer download.
+/// * `cancelling` - the tasks already asked to cancel.
+fn adminer_progress(ui: &mut Ui, core: &CoreHandle, task: &Task, cancelling: &mut Cancelling) {
+    let theme = theme();
+    let label = match task.fraction() {
+        Some(part) => format!(
+            "Downloading Adminer · {}%",
+            crate::ui::format::percent(part)
+        ),
+        None => "Downloading Adminer…".to_owned(),
+    };
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        Vec2::new(width, 20.0),
+        Layout::right_to_left(Align::Center),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            cancel::link(ui, cancelling, core, task.id, 12.0);
+            pen::text(ui, &label, theme.body(12.0), theme.muted);
+            pen::spinner(ui, 14.0, theme.primary);
+        },
+    );
+}
+
 /// Returns whether a usable Adminer build is installed.
 ///
 /// * `snapshot` - the installed builds.
@@ -361,6 +389,7 @@ pub fn adminer_download(snapshot: &Snapshot) -> Option<&Task> {
     })
 }
 
+/// Draws the connection box: who connects, the masked connection string, Copy, and for
 /// MySQL the Adminer and HeidiSQL buttons (Install HeidiSQL when it is missing), with the
 /// 127.0.0.1 hint.
 ///
@@ -405,14 +434,10 @@ pub fn connection_box(
                 } else if ui.add(PenButton::new("Install HeidiSQL")).clicked() {
                     core.send(Command::Open(OpenTarget::Url(HEIDISQL_DOWNLOAD.to_owned())));
                 }
-                if let Some(task) = adminer_download {
-                    let label = match task.fraction() {
-                        Some(part) => format!("Downloading Adminer · {}%", crate::ui::format::percent(part)),
-                        None => "Downloading Adminer…".to_owned(),
-                    };
-                    ui.add(PenButton::new(&label).enabled(false));
-                    ui.add(egui::Spinner::new().size(16.0).color(theme.primary));
-                    cancel::link(ui, cancelling, core, task.id, 12.0);
+                if adminer_download.is_some() {
+                    // The progress shows on its own line below, so the address keeps its room.
+                    ui.add(PenButton::new("Adminer ↓").enabled(false))
+                        .on_disabled_hover_text("Adminer is downloading; it opens when the download ends.");
                 } else {
                     let label = if adminer_installed { "Adminer" } else { "Adminer ↓" };
                     let mut adminer = ui.add(PenButton::new(label).enabled(running));
@@ -459,6 +484,10 @@ pub fn connection_box(
                 );
             });
         });
+        if is_mysql && let Some(task) = adminer_download {
+            ui.add_space(8.0);
+            adminer_progress(ui, core, task, cancelling);
+        }
         ui.add_space(8.0);
         pen::wrapped(
             ui,

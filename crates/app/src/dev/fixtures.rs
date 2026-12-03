@@ -563,7 +563,11 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             .retain(|build| build.kind != ComponentKind::Adminer);
     }
     if screen == "2.1x" {
-        // Not a design screen: the Adminer button while Adminer downloads.
+        // The connection box while the first Adminer click downloads Adminer.
+        snapshot
+            .components
+            .installed
+            .retain(|build| build.kind != ComponentKind::Adminer);
         snapshot.tasks.push(Task {
             id: 8,
             kind: TaskKind::Install {
@@ -1818,6 +1822,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "1.3h" || screen == "1.3h-switch" {
         // The PHP tab down to the Extensions card.
         [1100.0, 1250.0]
+    } else if screen == "2.1x" {
+        // Down to the connection box with its Adminer download line.
+        [1100.0, 760.0]
     } else if screen == "suffix" {
         // Tall enough to show the WordPress choice at the bottom of the Change the domain
         // suffix confirmation.
