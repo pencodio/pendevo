@@ -987,6 +987,12 @@ fn closing_lists_the_tasks_it_cancels() {
     check("closing-tasks");
 }
 
+/// The closing waits for a Cloudflare Disconnect that still deletes the tunnel.
+#[test]
+fn closing_waits_for_a_cloudflare_disconnect() {
+    check("closing-cloudflare");
+}
+
 /// After the time limit the closing view offers Close anyway.
 #[test]
 fn closing_offers_close_anyway_after_the_limit() {

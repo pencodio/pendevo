@@ -70,7 +70,10 @@ impl Core {
     /// Starts Connect Cloudflare: the login, then PenDevo's tunnel. It runs as a task, so
     /// Cancel and the closing of PenDevo stop it like any other task.
     pub(super) fn connect_cloudflare(&mut self) {
-        if self.cloudflare.task.is_some() || self.cloudflare.account.is_some() {
+        if self.cloudflare.task.is_some()
+            || self.cloudflare.account.is_some()
+            || self.refuses_start_while_closing("Connect Cloudflare")
+        {
             return;
         }
         let Some(program) = self.cloudflared_program() else {
@@ -171,9 +174,25 @@ impl Core {
         }
     }
 
-    /// Starts Disconnect: stops the named shares and deletes PenDevo's tunnel.
+    /// Starts Disconnect: stops the named shares and deletes PenDevo's tunnel with
+    /// cloudflared.
     pub(super) fn disconnect_cloudflare(&mut self) {
-        if self.cloudflare.task.is_some() {
+        let program = self.cloudflared_program();
+        let paths = self.paths.clone();
+        self.start_disconnect(Box::new(move |tunnel_id: &str| match program {
+            Some(program) => cloudflare::delete_tunnel(&paths, &program, tunnel_id),
+            None => Err("cloudflared is not installed".to_owned()),
+        }));
+    }
+
+    /// Stops the named shares and runs Disconnect on a worker thread: stops the runner,
+    /// deletes the tunnel, then forgets the account. The account files are deleted only once
+    /// the delete has ended, so a Disconnect cut short by Close anyway keeps the account and
+    /// the next start shows Cloudflare as connected. The closing of PenDevo waits for it.
+    ///
+    /// * `delete` - deletes the tunnel by its id (cloudflared, or a stand-in in tests).
+    fn start_disconnect(&mut self, delete: DeleteTunnel) {
+        if self.cloudflare.task.is_some() || self.refuses_start_while_closing("Disconnect") {
             return;
         }
         let Some(account) = self.cloudflare.account.clone() else {
@@ -200,20 +219,21 @@ impl Core {
                 hosts.push(host.clone());
             }
         }
-        let program = self.cloudflared_program();
         let paths = self.paths.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
             if let Some(runner) = runner {
                 let _ = runner.stop();
             }
-            let result = match program {
-                Some(program) => cloudflare::delete_tunnel(&paths, &program, &account.tunnel_id),
-                None => Err("cloudflared is not installed".to_owned()),
-            };
+            let result = delete(&account.tunnel_id);
             cloudflare::forget_account(&paths);
             let _ = events.send(Event::CloudflareDisconnected { result, hosts });
         });
+    }
+
+    /// Returns whether Disconnect is still deleting the tunnel.
+    pub(super) fn cloudflare_disconnecting(&self) -> bool {
+        self.cloudflare.task == Some(CloudflareTask::Disconnecting)
     }
 
     /// Applies the end of Disconnect.
@@ -458,6 +478,9 @@ fn stop_runner_in_background(runner: Option<Arc<Service>>) {
         });
     }
 }
+
+/// Deletes PenDevo's tunnel by its id, for Disconnect: cloudflared, or a stand-in in tests.
+type DeleteTunnel = Box<dyn FnOnce(&str) -> Result<(), String> + Send>;
 
 /// The task step while Connect waits for the login.
 const LOGIN_STEP: &str = "Waiting for the login";
@@ -1029,6 +1052,136 @@ mod tests {
         core.continue_closing();
         assert!(!core.closing_waits_for_tasks);
         drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Loads an engine in a new folder with a saved Cloudflare account.
+    ///
+    /// * `name` - the folder's name under the temp folder.
+    ///
+    /// Returns the folder and the engine.
+    fn connected_core(name: &str) -> (PathBuf, Core) {
+        let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let account = Account {
+            tunnel_name: "pendevo-test".to_owned(),
+            tunnel_id: "t1".to_owned(),
+            domain: Some("example.com".to_owned()),
+            hostnames: std::collections::BTreeMap::new(),
+        };
+        for file in [
+            cloudflare::cert_file(&paths),
+            cloudflare::credentials_file(&paths),
+        ] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "test").unwrap();
+        }
+        cloudflare::save_account(&paths, &account).unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        assert!(
+            core.cloudflare.account.is_some(),
+            "the account was not loaded"
+        );
+        (root, core)
+    }
+
+    /// Returns a stand-in delete that waits until `release` is sent, and names the tunnel it
+    /// deleted on `deleted`.
+    fn held_delete(release: mpsc::Receiver<()>, deleted: mpsc::Sender<String>) -> DeleteTunnel {
+        Box::new(move |id: &str| {
+            let _ = release.recv();
+            let _ = deleted.send(id.to_owned());
+            Ok(())
+        })
+    }
+
+    /// The closing of PenDevo waits for a Disconnect that is still deleting the tunnel, and
+    /// stops the services once it has ended; the account files go only after the delete.
+    #[test]
+    fn the_closing_waits_for_disconnect() {
+        let (root, mut core) = connected_core("pendevo-cf-disconnect-close");
+        let (release, held) = mpsc::channel();
+        let (deleted, deleted_in) = mpsc::channel();
+        core.start_disconnect(held_delete(held, deleted));
+        assert_eq!(core.cloudflare.task, Some(CloudflareTask::Disconnecting));
+
+        core.stop_all_for_exit();
+        assert!(core.closing_waits_for_tasks, "the closing did not wait");
+        core.continue_closing();
+        assert!(core.closing_waits_for_tasks);
+        assert!(cloudflare::account_file(&core.paths).is_file());
+
+        release.send(()).unwrap();
+        assert_eq!(
+            deleted_in.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "t1"
+        );
+        let started = Instant::now();
+        let mut ended = false;
+        while started.elapsed() < Duration::from_secs(5) && !ended {
+            if let Ok(event) = core.events_in.recv_timeout(Duration::from_millis(100)) {
+                ended = matches!(event, Event::CloudflareDisconnected { .. });
+                core.on_event(event);
+            }
+        }
+        assert!(ended, "Disconnect never ended");
+        assert_eq!(core.cloudflare.task, None);
+        assert!(!cloudflare::account_file(&core.paths).is_file());
+        core.continue_closing();
+        assert!(!core.closing_waits_for_tasks, "the services stop now");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Close anyway ends PenDevo while Disconnect still deletes the tunnel: the account file
+    /// is still there, so the next start shows Cloudflare as connected and Disconnect can be
+    /// pressed again. Nothing new starts while closing: neither Connect nor another Disconnect.
+    #[test]
+    fn close_anyway_during_disconnect_keeps_the_account() {
+        let (root, mut core) = connected_core("pendevo-cf-disconnect-anyway");
+        let (release, held) = mpsc::channel();
+        let (deleted, deleted_in) = mpsc::channel();
+        core.start_disconnect(held_delete(held, deleted));
+        core.stop_all_for_exit();
+        assert!(core.closing_waits_for_tasks);
+
+        // While closing, Connect and Disconnect start nothing.
+        core.cloudflare.task = None;
+        core.cloudflare.account = None;
+        core.connect_cloudflare();
+        assert_eq!(core.cloudflare.task, None, "Connect started while closing");
+        assert!(core.tasks.is_empty(), "Connect started while closing");
+        core.cloudflare.account = cloudflare::load_account(&core.paths);
+        core.disconnect_cloudflare();
+        assert_eq!(
+            core.cloudflare.task, None,
+            "Disconnect started while closing"
+        );
+
+        // Close anyway: PenDevo ends while the delete still runs; it never reaches the
+        // account files.
+        assert!(cloudflare::account_file(&core.paths).is_file());
+        let paths = core.paths.clone();
+        drop(core);
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (next, _) = Core::load(paths, slot, Arc::new(|| {}));
+        assert!(
+            next.cloudflare_view().connected,
+            "the next start is not connected"
+        );
+        drop(next);
+
+        // Let the held delete end so its thread does not outlive the test folder.
+        drop(release);
+        let _ = deleted_in.recv_timeout(Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(100));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

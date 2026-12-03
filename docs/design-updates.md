@@ -564,6 +564,16 @@ a Loading state instead of data.
   `Downloading Xdebug for PHP 8.4`, `Installing the redis extension for <PHP build>`). Close
   PenDevo in the Install the Web proxy warning (0.1c) takes the same path. Preview:
   `closing-tasks`.
+- **Closing during a Cloudflare Disconnect** (roadmap 26.10). Disconnect is not a task and is
+  not cancelled: deleting the tunnel can take minutes, and cutting it would leave the tunnel
+  half deleted. It counts as running, so Close/Quit asks first and Quit PenDevo? lists
+  `Disconnecting Cloudflare: deleting the tunnel…`; the "Stopping services" list shows the
+  same line with a `warn` dot after the tasks (and after `Setting up HTTPS: waiting for
+  Windows…`), and the services stop once it has ended, within the same 2-minute limit. The
+  account files are deleted only after the delete has ended, so a Disconnect cut by Close
+  anyway keeps the account: the next start shows Cloudflare as connected and Disconnect can be
+  pressed again. Nothing new (Connect, Disconnect) starts while closing. Preview:
+  `closing-cloudflare`.
 - **Time limit: Close anyway.** After 2 minutes on the "Stopping services" view (room for a
   data folder creation on a hard disk, 75 s seen, followed by MySQL's 20 s or PostgreSQL's
   30 s clean stop), the card adds under the list, in `ink2` 13 px: "This takes longer than 2

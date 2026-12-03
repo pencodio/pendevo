@@ -8,7 +8,7 @@
 //! saves the choice as the setting. With nothing running PenDevo closes at once.
 
 use eframe::egui::{self, Rect};
-use pendevo_core::api::{Command, CoreHandle, ProjectStatus, Snapshot, TaskState};
+use pendevo_core::api::{CloudflareTask, Command, CoreHandle, ProjectStatus, Snapshot, TaskState};
 use pendevo_core::settings::CloseAction;
 
 use crate::app::UiState;
@@ -97,7 +97,23 @@ pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
     if let Some(line) = https_line(snapshot) {
         items.push(line);
     }
+    if let Some(line) = cloudflare_line(snapshot) {
+        items.push(line);
+    }
     items
+}
+
+/// Returns the line of a Cloudflare Disconnect that still deletes the tunnel, which the
+/// closing waits for: "Disconnecting Cloudflare: deleting the tunnel…".
+///
+/// * `snapshot` - the latest snapshot.
+///
+/// Returns the line, or `None` when no Disconnect runs.
+pub fn cloudflare_line(snapshot: &Snapshot) -> Option<String> {
+    if snapshot.cloudflare.task != Some(CloudflareTask::Disconnecting) {
+        return None;
+    }
+    Some("Disconnecting Cloudflare: deleting the tunnel…".to_owned())
 }
 
 /// Returns the line of a Set up or Remove HTTPS that waits for Windows' trust dialog, which
@@ -256,6 +272,20 @@ mod tests {
         assert_eq!(
             running_items(&snapshot),
             vec!["Setting up HTTPS: waiting for Windows…".to_owned()]
+        );
+    }
+
+    /// A Cloudflare Disconnect that still deletes the tunnel counts as running, so closing
+    /// shows the closing view (which waits for it); Connect is a task and is listed as one.
+    #[test]
+    fn a_cloudflare_disconnect_counts_as_running() {
+        let mut snapshot = Snapshot::default();
+        snapshot.cloudflare.task = Some(CloudflareTask::Connecting);
+        assert!(running_items(&snapshot).is_empty());
+        snapshot.cloudflare.task = Some(CloudflareTask::Disconnecting);
+        assert_eq!(
+            running_items(&snapshot),
+            vec!["Disconnecting Cloudflare: deleting the tunnel…".to_owned()]
         );
     }
 }

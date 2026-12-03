@@ -194,6 +194,17 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 state: TaskState::Running,
             });
         }
+        "closing-cloudflare" => {
+            // Closing while Disconnect deletes the tunnel: the closing waits for it.
+            pin_mysql_instances_to_builds(&mut snapshot);
+            snapshot.closing = Some(Closing {
+                waiting_for: vec!["mysql-8.4".to_owned(), "shop-api".to_owned()],
+                ..Default::default()
+            });
+            snapshot.cloudflare.connected = true;
+            snapshot.cloudflare.tunnel = Some("pendevo-desktop".to_owned());
+            snapshot.cloudflare.task = Some(pendevo_core::api::CloudflareTask::Disconnecting);
+        }
         "closing-long" => {
             let mut waiting_for = vec!["mysql-8.4".to_owned()];
             for number in 1..=30 {
@@ -2009,7 +2020,8 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         | "closing-long"
         | "closing-starting"
         | "closing-initializing"
-        | "closing-tasks" => {
+        | "closing-tasks"
+        | "closing-cloudflare" => {
             state.closing = true;
         }
         "closing-limit" => {

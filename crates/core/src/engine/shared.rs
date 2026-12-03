@@ -712,12 +712,13 @@ impl Core {
         }
         // Running tasks are cancelled first; the services stop once each task has run its
         // clean-up and reported its end (see `continue_closing`).
-        // SQL jobs and Set up HTTPS are not cancelled: they are short, and stopping them in
-        // the middle would lose a password change or leave HTTPS half set up.
+        // SQL jobs, Set up HTTPS and a Cloudflare Disconnect are not cancelled: stopping them
+        // in the middle would lose a password change, leave HTTPS half set up or leave the
+        // tunnel half deleted.
         let cancelled = self.cancel_all_tasks();
         if cancelled > 0 || self.closing_has_work() {
             tracing::info!(
-                "Closing: cancelled {cancelled} running task(s); services stop once every task, SQL job and HTTPS set-up has ended"
+                "Closing: cancelled {cancelled} running task(s); services stop once every task, SQL job, HTTPS set-up and Cloudflare Disconnect has ended"
             );
             self.closing_waits_for_tasks = true;
             return;
@@ -742,9 +743,13 @@ impl Core {
     }
 
     /// Returns whether the closing must still wait before it stops the services: a task, an
-    /// SQL job or an HTTPS set-up (Windows' trust dialog) has not ended yet.
+    /// SQL job, an HTTPS set-up (Windows' trust dialog) or a Cloudflare Disconnect (deleting
+    /// the tunnel) has not ended yet.
     fn closing_has_work(&self) -> bool {
-        self.has_running_tasks() || self.has_admin_jobs() || self.https_busy
+        self.has_running_tasks()
+            || self.has_admin_jobs()
+            || self.https_busy
+            || self.cloudflare_disconnecting()
     }
 
     /// Returns whether PenDevo is closing, when nothing new may start (an instance, a project,
