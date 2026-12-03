@@ -30,7 +30,7 @@ How work is done here:
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | ✅ Done |
 | 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature) | Scope only |
-| 28 | Older component versions where the source publishes official hashes (Node.js 10+ first, then Composer, Bun, MariaDB), Node fixes for old and new Node, and a fresh built-in catalog. Agreed on 2026-12-03; done before 27 | Planned |
+| 28 | Older component versions where the source publishes official hashes (Node.js 10+ first, then Composer, Bun, MariaDB), Node fixes for old and new Node, and a fresh built-in catalog. Agreed on 2026-12-03; done before 27 | ✅ Done |
 | 29 | PHP projects with Node.js: New project offers an optional Node.js version for every PHP template (None by default; Laravel requires one; Existing folder with package.json suggests one); npm install on start when package.json exists; Laravel runs npm install and npm run build once at creation and no longer runs Vite (the owner runs npm run dev in a terminal); a terminal icon next to Share on running rows opens a terminal with the project's PHP, Composer and Node; a warning with Remove when public/hot is left by a stopped Vite. Bun is not offered for PHP projects (owner, 2026-12-03). Open: a Laravel version choice (owner still deciding) | Scope only |
 | 30 | Databases linked to projects: a multi-select "Start with" of database instances in New project and on the project page; starting a project starts its linked instances first and waits for them; Start when PenDevo opens covers them. Agreed on 2026-12-03; after 28, before 27 | Planned |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
@@ -885,6 +885,15 @@ of Redis, Mailpit, Adminer and cloudflared do not.
 | 28.4 | Refresh the built-in assets/catalog.json to the newest releases of every component, with official hashes or PenDevo-computed ones where the source has none (as today) | ✅ Done (b58bd06): built-in list written from the real refresh (ignored test write_the_refreshed_releases_for_the_built_in_catalog); Node 26.14.0/24.23.0, Mailpit 1.34.1, cloudflared 2026.12.0, CA bundle 2026-12-03; no newer Nginx, Apache, MySQL, PostgreSQL builds in existing lines |
 | 28.5 | PostgreSQL 19 added to the built-in catalog (owner, 2026-12-04) with a real test (create, start, query, stop an instance); PostgreSQL 14 (end of life since November 2026) moves to the end-of-life group | ✅ Done (01a7874): 19.0 build 2 with EDB's official .sha256; postgresql.conf names pg_hosts.conf for 19+; 14 end of life; real test postgresql_19_runs passed. Follow-up: switch the other PostgreSQL entries to EDB's official hashes and take 18.7 build 2 |
 
+Summary (closed 2026-12-04): Install component lists older Node.js majors (10 up), Bun lines,
+Composer 2.x and 1.x, and MariaDB series (maintained ones plus end-of-life LTS), all with
+official hashes; no "Show older versions" switch: supported releases first, end-of-life groups
+below. MariaDB joined Check for new versions. Node fixes: npm 6 install marker, no dns warning on
+Node 10-11, corepack named only when present, template minimums, no install without
+dependencies. The built-in catalog was refreshed from the real refresh (an ignored test writes
+it). PostgreSQL 19 added (pg_hosts.conf for 19+), 14 end of life, all PostgreSQL entries on
+EDB's official hashes (build 2, 8b77d00). Left: PHP archives, Nginx, MySQL, Apache and older
+GitHub assets still install by hand + Rescan (no published hashes).
 
 ## Milestone 30: Databases linked to projects
 Asked by the owner on 2026-12-03. The MVP spec listed "linking databases and services to
