@@ -25,7 +25,8 @@ Rules:
     differences, then update the snapshots with UPDATE_SNAPSHOTS=1.
   - Real tests (`crates/core/tests/all/real_*.rs`, `--ignored` tests) only when the step asks
     for them. Run one file's tests by name filter:
-    `cargo test -p pendevo-core --test all real_x:: -- --ignored --nocapture`.
+    `cargo test -p pendevo-core --test all real_x:: -- --ignored --nocapture`. Running real
+    tests from more than one file at once needs `--test-threads=1`: they share one process now.
 - You are the only one running tests while you work; never start two test runs at once.
 - Commit when the step passes: a one-line message, no Co-Authored-By or any other watermark,
   with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.

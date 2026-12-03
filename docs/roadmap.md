@@ -828,5 +828,5 @@ Decisions (owner, 2026-12-03):
 
 | Step | What | Status |
 |---|---|---|
-| 26.1 | One test binary for the core's tests; debug info off for dependencies; the times measured before and after | |
+| 26.1 | One test binary for the core's tests; debug info off for dependencies; the times measured before and after | ✅ Done: tests built after a core edit 31.9 s → 5.0 s; an app edit and a build 9.3 s → 2.7 s; a core edit and a build 5.8 s → 4.7 s; running the tests unchanged (13.8 s). One real test file: `cargo test -p pendevo-core --test all real_services:: -- --ignored --nocapture`; real tests from several files at once need `--test-threads=1` |
 | 26.2 | The app start: measure from launch to the first frame, list what runs before it, propose fixes | |
