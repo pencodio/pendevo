@@ -11,6 +11,8 @@ publish = false
 [workspace.dependencies]
 pendevo-core = { path = "crates/core" }
 # Pinned exactly (see Stack and project setup): egui is still 0.x and breaks APIs between releases.
+# OpenGL (glow) only: the app always draws with it (see main.rs), and leaving wgpu out makes
+# pendevo.exe about 5 MB smaller. The snapshot tests still get wgpu through egui_kittest.
 eframe = { version = "=0.37.0", default-features = false, features = [
     "accesskit",
     "clipboard",
@@ -18,7 +20,6 @@ eframe = { version = "=0.37.0", default-features = false, features = [
     "links",
     "glow",
     "persistence",
-    "wgpu",
 ] }
 windows-sys = { version = "=0.61.2", features = [
     "Win32_Foundation",
@@ -57,7 +58,13 @@ flate2 = "1.1.11"
 
 # Components found in bin (design updates D–F): PE header, version info and imports; folder names.
 pelite = { version = "0.10.0", default-features = false, features = ["std", "derive_pod"] }
-regex = "1.11.1"
+# Only the Unicode tables the fixed version patterns use: \d, \s and \S (perl) and (?i) (case).
+regex = { version = "1.11.1", default-features = false, features = [
+    "std",
+    "perf",
+    "unicode-case",
+    "unicode-perl",
+] }
 
 # Projects, databases and config generation (milestone 4).
 getrandom = "0.4.3"
@@ -133,8 +140,46 @@ panic = "abort"
 opt-level = 2
 debug = false
 
+# Tuned for a small exe, so Windows and the antivirus open it sooner (roadmap 26.6): fat LTO and
+# opt-level "s" make it about 3 MB smaller; the libraries that do heavy work (hashing, inflating,
+# TLS, egui's painting) keep opt-level 3, so the UI and downloads are as fast as before.
 [profile.release]
 panic = "abort"
-lto = "thin"
+lto = "fat"
+opt-level = "s"
 codegen-units = 1
 strip = true
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.rustls]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.emath]
+opt-level = 3
+
+[profile.release.package.ecolor]
+opt-level = 3
+
