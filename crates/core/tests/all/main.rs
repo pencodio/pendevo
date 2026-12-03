@@ -1,0 +1,27 @@
+//! The core's integration tests, built as one test binary so a change in the core links one
+//! exe instead of one per file (roadmap milestone 26). Each file is a module; `common` holds the
+//! helpers shared by the real-server tests.
+//!
+//! Run one file's tests with a name filter, for example
+//! `cargo test -p pendevo-core --test all real_services:: -- --ignored --nocapture`.
+
+mod common;
+
+mod applog;
+mod engine;
+mod forbidden_api;
+mod install;
+mod real_cert_store;
+mod real_config;
+mod real_dns_rule;
+mod real_https;
+mod real_instance_config;
+mod real_pecl;
+mod real_postgres;
+mod real_services;
+mod real_share;
+mod real_soak;
+mod real_templates;
+mod real_terminal_path;
+mod real_tray;
+mod terminal_window;

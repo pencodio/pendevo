@@ -4,7 +4,7 @@
 //! stops gracefully and keeps its data.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
-//! tests). Run with `cargo test -p pendevo-core --test real_instance_config -- --ignored --nocapture`.
+//! tests). Run with `cargo test -p pendevo-core --test all real_instance_config:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -31,9 +31,7 @@ use pendevo_core::runtime::mysql::{MysqlServer, error_log, run_sql};
 use pendevo_core::runtime::shared::{redis_log, redis_override_path, redis_spec};
 use pendevo_core::services::mysql::my_override_path;
 
-mod common;
-
-use common::{clock, release, setup};
+use crate::common::{clock, release, setup};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

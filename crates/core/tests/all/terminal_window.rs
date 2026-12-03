@@ -1,7 +1,7 @@
 //! Run in a terminal window (spec milestone 7, step 7.7c4b): a shell in its own console
 //! window, Crashed when the command fails, Stopped when the window closes. These tests open
 //! real console windows for a moment, so they only run when asked:
-//! `cargo test -p pendevo-core --test terminal_window -- --ignored`.
+//! `cargo test -p pendevo-core --test all terminal_window:: -- --ignored`.
 
 #![allow(
     clippy::unwrap_used,

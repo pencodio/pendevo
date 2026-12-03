@@ -76,8 +76,8 @@ Windows instead, so PenDevo loads a small DNS preload into every Node process of
 "Resolve *.localhost to 127.0.0.1 inside this project"). When a call still fails, the Logs tab shows a
 Hint, and ··· → **Copy internal URL** gives `http://127.0.0.1:<port>`, which always works.
 
-Checked by the test `server_side_localhost_matrix` (`cargo test -p pendevo-core --test real_services
-server_side_localhost_matrix -- --ignored --nocapture`): a server listens on 127.0.0.1 only and each
+Checked by the test `server_side_localhost_matrix` (`cargo test -p pendevo-core --test all
+real_services::server_side_localhost_matrix -- --ignored --nocapture`): a server listens on 127.0.0.1 only and each
 client requests `http://shop-api.localhost:<port>/`.
 
 | Client | Windows 11 (10.0.26300) | Windows 10 |
@@ -119,7 +119,7 @@ browsers open only over HTTPS (`.dev`, `.app`, …), real domains (`.com`, …) 
 refused. While PenDevo is closed, `.test` names do not resolve; nothing else is affected.
 
 Checked on Windows 11 Pro (build 26300): with the rule set up, Windows resolved `<name>.test` to
-127.0.0.1 at once (`crates/core/tests/real_dns_rule.rs`).
+127.0.0.1 at once (`crates/core/tests/all/real_dns_rule.rs`).
 
 ### WordPress and a new domain
 

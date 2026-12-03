@@ -2,7 +2,7 @@
 //! to the current user's trusted root store and removes it again, so Windows shows its
 //! Security Warning dialog twice: answer Yes both times.
 //!
-//! Run by hand: `cargo test -p pendevo-core --test real_cert_store -- --ignored --nocapture`.
+//! Run by hand: `cargo test -p pendevo-core --test all real_cert_store:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(clippy::unwrap_used, reason = "a test stops at the first failure")]

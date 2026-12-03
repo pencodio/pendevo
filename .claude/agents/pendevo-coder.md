@@ -23,7 +23,9 @@ Rules:
     --screenshot target/preview/<screen>.png`), render the design with
     `design/render.ps1 -Only <screen>`, look at both images, fix layout, text and colour
     differences, then update the snapshots with UPDATE_SNAPSHOTS=1.
-  - Real tests (`tests/real_*.rs`, `--ignored` tests) only when the step asks for them.
+  - Real tests (`crates/core/tests/all/real_*.rs`, `--ignored` tests) only when the step asks
+    for them. Run one file's tests by name filter:
+    `cargo test -p pendevo-core --test all real_x:: -- --ignored --nocapture`.
 - You are the only one running tests while you work; never start two test runs at once.
 - Commit when the step passes: a one-line message, no Co-Authored-By or any other watermark,
   with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.

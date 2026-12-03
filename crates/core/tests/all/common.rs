@@ -5,6 +5,12 @@
     dead_code,
     reason = "each test file uses only part of the shared helpers"
 )]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
 
 use std::ffi::OsString;
 use std::io::{Read, Write};

@@ -5,7 +5,7 @@
 //! through `pgsql`; a PostgreSQL left by an earlier session is re-attached and stopped.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
-//! tests). Run with `cargo test -p pendevo-core --test real_postgres -- --ignored --nocapture`.
+//! tests). Run with `cargo test -p pendevo-core --test all real_postgres:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -39,9 +39,7 @@ use pendevo_core::runtime::postgres::{
 use pendevo_core::runtime::shared::adminer_spec;
 use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 
-mod common;
-
-use common::{clock, ensure_installed, release, root, setup};
+use crate::common::{clock, ensure_installed, release, root, setup};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

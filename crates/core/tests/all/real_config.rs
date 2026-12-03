@@ -3,7 +3,7 @@
 //! PHP and MySQL accept them. It downloads the components once into
 //! `target\tmp\real-config` and reuses them on later runs.
 //!
-//! Run with `cargo test -p pendevo-core --test real_config -- --ignored`. A zip placed in
+//! Run with `cargo test -p pendevo-core --test all real_config:: -- --ignored`. A zip placed in
 //! `target\tmp\real-config\downloads-cache\<kind>-<version>.zip` is used instead of downloading.
 
 #![cfg(windows)]

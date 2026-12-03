@@ -2,7 +2,7 @@
 //! that starts and serves its home page; the Joomla and WordPress installers reach their
 //! database step and finish with a database and user made the way Databases makes them.
 //!
-//! Run with `cargo test -p pendevo-core --test real_templates -- --ignored --nocapture`. The
+//! Run with `cargo test -p pendevo-core --test all real_templates:: -- --ignored --nocapture`. The
 //! components are shared with `real_services.rs` in `target\tmp\real-config`; the tests also
 //! download Joomla, WordPress, Composer packages and npm packages.
 
@@ -14,8 +14,6 @@
     reason = "a test stops at the first failure"
 )]
 
-mod common;
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
@@ -23,7 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::{self, Access};

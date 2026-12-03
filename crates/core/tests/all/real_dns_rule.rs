@@ -2,7 +2,7 @@
 //! PenDevo's DNS server and the NRPT rule. When the rule is missing it is set up through one UAC
 //! prompt, like Settings › Set up, and kept afterwards (remove it in Settings when it is no longer
 //! wanted); when it is already there, nothing asks. Runs only by hand:
-//! `cargo test -p pendevo-core --test real_dns_rule -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_dns_rule:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(

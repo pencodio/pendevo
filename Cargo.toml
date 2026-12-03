@@ -128,8 +128,10 @@ unsafe_op_in_unsafe_fn = "deny"
 panic = "abort"
 
 # optimise dependencies in debug builds so egui stays smooth; our own crates stay fast to compile
+# dependencies drop their debug info in dev builds so linking is faster; our own crates keep it
 [profile.dev.package."*"]
 opt-level = 2
+debug = false
 
 [profile.release]
 panic = "abort"

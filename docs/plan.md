@@ -106,7 +106,7 @@ leaves open is listed in "MVP close-out" at the end of this file.
   - `remove` and `installed_versions` are here too.
 
 **Done when**
-- ✅ PHP, Apache and MySQL install into `bin\` on Windows: `php_apache_and_mysql_install_from_the_official_sources` (ignored by default, about 330 MB; `cargo test -p pendevo-core --test install -- --ignored`). PHP 8.4.28, Apache 2.4.71 and MySQL 8.4.13 downloaded, verified, unpacked and run in 72 s.
+- ✅ PHP, Apache and MySQL install into `bin\` on Windows: `php_apache_and_mysql_install_from_the_official_sources` (ignored by default, about 330 MB; `cargo test -p pendevo-core --test all install:: -- --ignored`). PHP 8.4.28, Apache 2.4.71 and MySQL 8.4.13 downloaded, verified, unpacked and run in 72 s.
 - ✅ `the_official_version_lists_can_be_read` reads every refresh source without a failure.
 
 **Tests:** 61 unit tests in `pendevo-core` and 11 installer tests with zips made in the test (unwrapping, explicit root, zip-slip, wrong checksum, missing file, a program that fails its check, single-file download, install twice, leftovers from an unfinished install, cancel). Plus 2 ignored network tests.
@@ -246,7 +246,7 @@ leaves open is listed in "MVP close-out" at the end of this file.
   - An edit of `app/page.js` shows up through `real-next.localhost`.
   - A server-side `fetch` of a `*.localhost` URL works through the DNS preload.
 - Extra: `redis_and_mailpit_start_and_stop`. Redis answers PING, and a key written before a stop is still there after the restart ("DB saved on disk" in its log). Mailpit answers SMTP and HTTP.
-- The four tests are ignored by default (they download components and npm packages). Run them with `cargo test -p pendevo-core --test real_services -- --ignored`.
+- The four tests are ignored by default (they download components and npm packages). Run them with `cargo test -p pendevo-core --test all real_services:: -- --ignored`.
 
 **Measured** (debug build, this machine)
 - PHP stack start (php-cgi + web server): 0.7–1.5 s.
@@ -318,7 +318,7 @@ leaves open is listed in "MVP close-out" at the end of this file.
 - ✅ Both finish with a database and a user made with the same SQL as Databases (`admin::create_database` and `admin::create_user` with access to that database only) on a real MySQL 8.4:
   - WordPress through its own web steps: `setup-config.php?step=2` writes `wp-config.php`, `install.php?step=2` installs, and the home page shows the site title.
   - Joomla through its CLI installer (`installation\joomla.php install --no-interaction ...`), then the home page shows the site name.
-- Run with `cargo test -p pendevo-core --test real_templates -- --ignored --nocapture`.
+- Run with `cargo test -p pendevo-core --test all real_templates:: -- --ignored --nocapture`.
 
 **Measured** (debug build, this machine)
 - WordPress: find the release, download (about 25 MB), SHA-1 check and unpack: 11–12 s.

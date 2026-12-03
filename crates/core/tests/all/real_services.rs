@@ -9,7 +9,7 @@
 //!
 //! The components are downloaded once into `target\tmp\real-config` (shared with
 //! `real_config.rs`); the Next.js test also downloads npm packages. Run with
-//! `cargo test -p pendevo-core --test real_services -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_services:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -50,9 +50,7 @@ use pendevo_core::runtime::write_dns_preload;
 use pendevo_core::services::proxy::ExtraRoute;
 use pendevo_core::settings::WebServerKind;
 
-mod common;
-
-use common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -71,7 +69,7 @@ fn every_php_build_serves_four_requests_in_parallel() {
     let mut problems: Vec<String> = Vec::new();
 
     for (index, php) in catalog.releases(ComponentKind::Php).into_iter().enumerate() {
-        common::ensure_installed(&setup.paths, php);
+        crate::common::ensure_installed(&setup.paths, php);
         let offset = u16::try_from(index).unwrap();
         let backend = Port(18200 + offset);
         let fastcgi = Port(19200 + offset * 10);
@@ -212,7 +210,7 @@ fn server_side_localhost_matrix() {
     let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Bun, "")]);
     let catalog = Catalog::built_in().unwrap();
     for php in catalog.releases(ComponentKind::Php) {
-        common::ensure_installed(&setup.paths, php);
+        crate::common::ensure_installed(&setup.paths, php);
     }
 
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

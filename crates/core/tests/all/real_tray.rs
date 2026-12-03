@@ -1,7 +1,7 @@
 //! Real test of the tray icon (roadmap milestone 16): the icon is added with a tooltip, its
 //! tooltip and a notification change, its hidden window is found by title, and dropping it
 //! removes the icon. Shows a notification on the desktop, so it runs only by hand:
-//! `cargo test -p pendevo-core --test real_tray -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_tray:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(

@@ -3,7 +3,7 @@
 //! HTTPS and trust the CA the way PenDevo sets it up (`NODE_EXTRA_CA_CERTS`, the PHP CA file).
 //! The CA is not added to Windows here (that is `real_cert_store.rs`), so no dialog shows.
 //!
-//! Run with `cargo test -p pendevo-core --test real_https -- --ignored --nocapture`.
+//! Run with `cargo test -p pendevo-core --test all real_https:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -14,14 +14,12 @@
     reason = "a test stops at the first failure"
 )]
 
-mod common;
-
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
-use common::{
+use crate::common::{
     BrowserReport, Setup, clock, create, http_get, is_loopback, new_project, open_in_edge, release,
     root, run_program, setup, start, wait_for_page,
 };

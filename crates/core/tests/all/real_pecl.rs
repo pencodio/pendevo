@@ -5,7 +5,7 @@
 //!
 //! Components and the extensions are downloaded once into `target\tmp\real-config` (shared
 //! with the other real tests). Run with
-//! `cargo test -p pendevo-core --test real_pecl -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_pecl:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -38,9 +38,7 @@ use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::runtime::shared::redis_spec;
 use pendevo_core::settings::WebServerKind;
 
-mod common;
-
-use common::{Setup, clock, release, root, setup, start, wait_for_page};
+use crate::common::{Setup, clock, release, root, setup, start, wait_for_page};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());

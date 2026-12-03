@@ -4,7 +4,7 @@
 //! count must not grow, and after Stop no orphan process may be left.
 //!
 //! Takes 2 hours by default. Run it only on purpose:
-//! `cargo test -p pendevo-core --test real_soak -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_soak:: -- --ignored --nocapture`.
 //! `PENDEVO_SOAK_MINUTES` changes the length (for a short trial run) and
 //! `PENDEVO_SOAK_KILL_SECS` the time between kills (default 20).
 
@@ -32,9 +32,7 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::{Settings, WebServerKind};
 
-mod common;
-
-use common::{http_get, root, setup};
+use crate::common::{http_get, root, setup};
 
 /// How many projects run at once.
 const PROJECTS: u16 = 10;

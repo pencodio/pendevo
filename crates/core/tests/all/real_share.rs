@@ -3,7 +3,7 @@
 //! at its public address with HTTPS on, and the tunnel ends when the project stops.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
-//! tests). Run with `cargo test -p pendevo-core --test real_share -- --ignored --nocapture`.
+//! tests). Run with `cargo test -p pendevo-core --test all real_share:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -27,9 +27,7 @@ use pendevo_core::runtime::tunnel::{
     QUICK_ADDRESS_TIMEOUT, log_length, quick_tunnel_spec, share_log, wait_for_quick_address,
 };
 
-mod common;
-
-use common::{
+use crate::common::{
     BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
     setup, wait_for_page,
 };
@@ -448,7 +446,7 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
         (ComponentKind::Cloudflared, ""),
     ]);
     let catalog = Catalog::built_in().unwrap();
-    let node_version = common::release(&catalog, ComponentKind::Node, "24.").version;
+    let node_version = crate::common::release(&catalog, ComponentKind::Node, "24.").version;
     let node_choice = RuntimeChoice::Js {
         engine: JsEngine::Node,
         version: node_version.clone(),
@@ -537,7 +535,7 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
                 )
                 .unwrap();
         }
-        common::start(&runner);
+        crate::common::start(&runner);
         runners.push(runner);
         projects.push(project.clone());
         let host = format!("{}.{domain}", project.name.as_str());

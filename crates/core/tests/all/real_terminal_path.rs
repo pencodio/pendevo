@@ -6,7 +6,7 @@
 //!
 //! The test changes the real user PATH and puts it back at the end, also when it fails.
 //! Components are downloaded once into `target\tmp\real-config`. Run with
-//! `cargo test -p pendevo-core --test real_terminal_path -- --ignored --nocapture`.
+//! `cargo test -p pendevo-core --test all real_terminal_path:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
 #![allow(
@@ -31,9 +31,7 @@ use pendevo_core::platform::windows::{
 use pendevo_core::settings::PhpSettings;
 use pendevo_core::terminal_path::{PathSlot, path_entries, point_slot, user_path_change};
 
-mod common;
-
-use common::{release, setup};
+use crate::common::{release, setup};
 
 /// Puts the user PATH back as it was when the test started, also after a failure.
 struct RestoreUserPath {
