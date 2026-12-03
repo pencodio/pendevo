@@ -1,6 +1,7 @@
-// 3.3, 3.3b, 3.3c: Install component.
+// 3.3, 3.3b, 3.3c, 3.3d: Install component.
 
-//! Install component (design updates C and D): a tab per component, a search box, the releases grouped by series with Installed, and the
+//! Install component (design updates C, D and AB): a tab per component, a search box and
+//! "Show older versions" for older builds, the releases grouped by series with Installed, and the
 //! notes an old build needs before it is installed: a missing Visual C++ runtime, a SHA-1 or
 //! no published checksum, x86 limits and end of life. The footer names the folder it goes to.
 
@@ -69,6 +70,8 @@ pub struct Form {
     pub ca_bundle: bool,
     /// The text of the search box.
     pub search: String,
+    /// Also list the archived releases: older builds and older Node.js majors.
+    pub show_older: bool,
 }
 
 impl Form {
@@ -81,6 +84,7 @@ impl Form {
             picked: None,
             ca_bundle: true,
             search: String::new(),
+            show_older: false,
         }
     }
 }
@@ -183,6 +187,9 @@ fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
     let usable = components.usable_builds(form.kind);
     let mut list: Vec<Row<'a>> = Vec::new();
     for release in &all {
+        if release.archived && !form.show_older {
+            continue;
+        }
         let haystack = format!(
             "{} {} {}",
             release.version,
@@ -484,15 +491,63 @@ fn tab_list(ui: &mut Ui, form: &mut Form) {
     }
 }
 
-/// Draws the search box.
+/// Draws the search box and the "Show older versions" switch.
 ///
 /// * `ui` - the right column.
-/// * `form` - the search text.
+/// * `form` - the search text and the switch.
 fn search_line(ui: &mut Ui, form: &mut Form) {
     let theme = theme();
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
-    let box_rect = rect;
+    let label = "Show older versions";
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme.body(12.0), theme.ink);
+    let switch_width = 30.0 + 8.0 + label_galley.size().x;
+    let switch_rect =
+        Rect::from_min_max(Pos2::new(rect.right() - switch_width, rect.top()), rect.max);
+    let response = ui
+        .interact(
+            switch_rect,
+            egui::Id::unique("install-show-older"),
+            Sense::click(),
+        )
+        .accessible_name(label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        form.show_older = !form.show_older;
+        form.picked = None;
+    }
+    let track = Rect::from_min_size(
+        Pos2::new(switch_rect.left(), rect.center().y - 8.5),
+        Vec2::new(30.0, 17.0),
+    );
+    let track_color = if form.show_older {
+        theme.primary
+    } else {
+        theme.control
+    };
+    ui.painter()
+        .rect_filled(track, CornerRadius::same(9), track_color);
+    let knob_x = if form.show_older {
+        track.right() - 8.5
+    } else {
+        track.left() + 8.5
+    };
+    ui.painter()
+        .circle_filled(Pos2::new(knob_x, track.center().y), 6.5, theme.surface);
+    ui.painter().galley(
+        Pos2::new(
+            track.right() + 8.0,
+            rect.center().y - label_galley.size().y / 2.0,
+        ),
+        label_galley,
+        theme.ink,
+    );
+    let box_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new(switch_rect.left() - 10.0, rect.bottom()),
+    );
     ui.painter().rect(
         box_rect,
         CornerRadius::same(theme.radius_control),
@@ -558,6 +613,12 @@ fn release_list(
     let only_archives = !list.is_empty() && list.iter().all(|row| row.release.archived);
     let mut head_text = if only_archives {
         format!("{} archives", source(form.kind))
+    } else if form.show_older {
+        format!(
+            "{}, releases and archives · checked {}",
+            source(form.kind),
+            components::checked_text(snapshot.components.checked_at)
+        )
     } else {
         format!(
             "{} · checked {}",
@@ -616,7 +677,7 @@ fn release_list(
                 let text = if form.search.trim().is_empty() {
                     "No versions listed. Press Check for new versions on the Components page."
                 } else {
-                    "No build matches."
+                    "No build matches. Turn on Show older versions to search the archives."
                 };
                 ui.painter().text(
                     Pos2::new(rect.left() + 12.0, rect.center().y),
@@ -715,12 +776,7 @@ fn section(ui: &mut Ui, release: &Release, title: &str) {
     ui.painter()
         .rect_filled(rect, CornerRadius::ZERO, theme.paper);
     top_line(ui, rect);
-    let mut text = title.to_owned();
-    if release.kind == ComponentKind::Php
-        && let Some(year) = php_end_of_life_year(&series(&release.version))
-    {
-        text.push_str(&format!(" · end of life since {year}"));
-    }
+    let text = section_text(release, title);
     let mut job = egui::text::LayoutJob::default();
     let mut format = egui::TextFormat::simple(theme.bold(11.0), theme.muted);
     format.extra_letter_spacing = 0.44;
@@ -731,6 +787,23 @@ fn section(ui: &mut Ui, release: &Release, title: &str) {
         galley,
         theme.muted,
     );
+}
+
+/// Returns a series title with its end of life: "PHP 5.6 · end of life since 2018" from the
+/// PHP schedule, "Node.js 18 · end of life" from the catalog's mark.
+///
+/// * `release` - the first release of the series.
+/// * `title` - the group title.
+fn section_text(release: &Release, title: &str) -> String {
+    let mut text = title.to_owned();
+    if release.kind == ComponentKind::Php
+        && let Some(year) = php_end_of_life_year(&series(&release.version))
+    {
+        text.push_str(&format!(" · end of life since {year}"));
+    } else if release.kind == ComponentKind::Node && release.end_of_life {
+        text.push_str(" · end of life");
+    }
+    text
 }
 
 /// Returns the grey note at the right of a release: its own note, "current release" for the
@@ -1050,6 +1123,81 @@ fn progress(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn node(version: &str, archived: bool, end_of_life: bool) -> Release {
+        Release {
+            kind: ComponentKind::Node,
+            version: version.to_owned(),
+            build: "win x64".to_owned(),
+            urls: vec![format!(
+                "https://nodejs.org/dist/v{version}/node-v{version}-win-x64.zip"
+            )],
+            sha256: Some("a".repeat(64)),
+            sha256_source: None,
+            sha1: None,
+            archived,
+            arch: Arch::X64,
+            size: None,
+            archive: pendevo_core::catalog::ArchiveKind::Zip,
+            root: None,
+            skip: Vec::new(),
+            file_name: None,
+            lts: false,
+            end_of_life,
+            note: None,
+        }
+    }
+
+    /// Older Node.js majors are archived: listed only with Show older versions, which starts
+    /// off.
+    #[test]
+    fn show_older_versions_lists_the_archived_releases() {
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![
+            node("26.14.0", false, false),
+            node("25.9.0", true, true),
+            node("18.20.8", true, true),
+        ];
+        let mut form = Form::new(ComponentKind::Node);
+        assert!(!form.show_older);
+        let (list, total) = rows(&snapshot, &form);
+        let versions: Vec<&str> = list
+            .iter()
+            .map(|row| row.release.version.as_str())
+            .collect();
+        assert_eq!(versions, vec!["26.14.0"]);
+        assert_eq!(total, 3);
+
+        form.search = "18".to_owned();
+        assert!(rows(&snapshot, &form).0.is_empty());
+
+        form.show_older = true;
+        form.search.clear();
+        let (list, _) = rows(&snapshot, &form);
+        let versions: Vec<&str> = list
+            .iter()
+            .map(|row| row.release.version.as_str())
+            .collect();
+        assert_eq!(versions, vec!["26.14.0", "25.9.0", "18.20.8"]);
+    }
+
+    /// An end-of-life Node.js major says so in its title; PHP keeps the year from its schedule.
+    #[test]
+    fn end_of_life_series_say_so_in_their_title() {
+        let old = node("18.20.8", true, true);
+        assert_eq!(
+            section_text(&old, &group_title(&old)),
+            "Node.js 18 · end of life"
+        );
+        let current = node("24.23.0", false, false);
+        assert_eq!(section_text(&current, &group_title(&current)), "Node.js 24");
+        let mut php = node("5.6.40", true, true);
+        php.kind = ComponentKind::Php;
+        assert_eq!(
+            section_text(&php, &group_title(&php)),
+            "PHP 5.6 · end of life since 2018"
+        );
+    }
 
     /// The CA bundle that a PHP install started shows its progress and Cancel on the PHP tab,
     /// where its checkbox was.

@@ -241,7 +241,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
-        "3.2" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => {
+        "3.2" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" | "3.3d" => {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
         }
@@ -1676,13 +1676,69 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
     }
 }
 
+/// Adds the newest patch of every Node.js major from 10 up for 3.3d, as a Check for new
+/// versions finds them on 2026-12-03: 22, 24 and 26 are listed, the others are archived and
+/// past their end of life.
+///
+/// * `snapshot` - the snapshot to change.
+fn node_majors(snapshot: &mut Snapshot) {
+    for entry in &mut snapshot.components.catalog {
+        if entry.kind == ComponentKind::Node {
+            entry.build = "win x64".to_owned();
+        }
+    }
+    let majors: [(&str, Option<&str>); 17] = [
+        ("26.14.0", Some("Lithium")),
+        ("25.9.0", None),
+        ("24.23.0", Some("Krypton")),
+        ("23.11.1", None),
+        ("22.23.5", Some("Jod")),
+        ("21.7.3", None),
+        ("20.20.2", Some("Iron")),
+        ("19.9.0", None),
+        ("18.20.8", Some("Hydrogen")),
+        ("17.9.1", None),
+        ("16.20.2", Some("Gallium")),
+        ("15.14.0", None),
+        ("14.21.3", Some("Fermium")),
+        ("13.14.0", None),
+        ("12.22.12", Some("Erbium")),
+        ("11.15.0", None),
+        ("10.24.1", Some("Dubnium")),
+    ];
+    for (version, code_name) in majors {
+        let listed = ["26.", "24.", "22."]
+            .iter()
+            .any(|major| version.starts_with(major));
+        let mut entry = release(
+            ComponentKind::Node,
+            version,
+            "win x64",
+            30,
+            code_name.is_some(),
+        );
+        entry.note = code_name.map(|name| name.to_owned());
+        entry.archived = !listed;
+        entry.end_of_life = !listed;
+        entry.urls = vec![format!(
+            "https://nodejs.org/dist/v{version}/node-v{version}-win-x64.zip"
+        )];
+        snapshot.components.catalog.push(entry);
+    }
+}
+
 /// Adds the archived PHP builds of Install component: 8.5.8 to 8.5.12 for 3.3 and 3.3c (with
 /// 8.5.12 downloading), and the PHP 5.6 builds with only a SHA-1 for 3.3b. The PC has every
 /// Visual C++ runtime but 2012 x86.
 ///
 /// * `snapshot` - the snapshot to change.
-/// * `screen` - "3.3", "3.3b", "3.3c" or "3.3c-cancelling"; other screens get nothing.
+/// * `screen` - "3.3", "3.3b", "3.3c", "3.3c-cancelling" or "3.3d"; other screens get
+///   nothing.
 fn install_releases(snapshot: &mut Snapshot, screen: &str) {
+    if screen == "3.3d" {
+        node_majors(snapshot);
+        return;
+    }
     if !matches!(screen, "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling") {
         return;
     }
@@ -2128,6 +2184,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
             let mut form = install_component::Form::new(ComponentKind::Php);
+            form.show_older = true;
             if screen == "3.3" {
                 form.search = "8.5".to_owned();
             } else if screen.starts_with("3.3c") {
@@ -2142,6 +2199,14 @@ pub fn set_up(screen: &str, state: &mut UiState) {
                 // Not a design screen: 3.3c after Cancel was clicked (design updates U).
                 state.cancelling.remember(8);
             }
+        }
+        "3.3d" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Node);
+            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Node)));
+            let mut form = install_component::Form::new(ComponentKind::Node);
+            form.show_older = true;
+            state.dialogs.install_component = Some(form);
         }
         "3.4" => {
             state.navigate(Page::Services);

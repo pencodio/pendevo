@@ -895,6 +895,11 @@ fn screen_3_3c_install_component_installing() {
     check("3.3c");
 }
 
+#[test]
+fn screen_3_3d_install_component_node_older_versions() {
+    check("3.3d");
+}
+
 /// Not a design screen: 3.3c after Cancel was clicked.
 #[test]
 fn screen_3_3c_install_component_cancelling() {

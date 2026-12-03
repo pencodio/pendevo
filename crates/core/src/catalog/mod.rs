@@ -625,6 +625,26 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_catalog_has_every_node_major_from_10() {
+        let catalog = Catalog::built_in().unwrap();
+        let node = catalog.releases(ComponentKind::Node);
+        for major in 10..=26 {
+            let prefix = format!("{major}.");
+            let found: Vec<&&Release> = node
+                .iter()
+                .filter(|release| release.version.starts_with(&prefix))
+                .collect();
+            assert_eq!(found.len(), 1, "Node.js {major}");
+        }
+        for release in &node {
+            let major: u32 = release.version.split('.').next().unwrap().parse().unwrap();
+            let listed = matches!(major, 22 | 24 | 26);
+            assert_eq!(release.archived, !listed, "Node.js {}", release.version);
+            assert_eq!(release.end_of_life, !listed, "Node.js {}", release.version);
+        }
+    }
+
+    #[test]
     fn the_milestone_components_are_in_the_built_in_catalog() {
         let catalog = Catalog::built_in().unwrap();
         assert!(catalog.releases(ComponentKind::Php).len() >= 6);

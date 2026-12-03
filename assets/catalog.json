@@ -498,6 +498,223 @@
       "note": "Krypton"
     },
     {
+      "kind": "node",
+      "version": "25.9.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v25.9.0/node-v25.9.0-win-x64.zip"
+      ],
+      "sha256": "929552b8305effac843ba7b4270c437aefb702fc3fbd73fcd1bffd35d4ac284e",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "23.11.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v23.11.1/node-v23.11.1-win-x64.zip"
+      ],
+      "sha256": "d22640060e1911efaede4ecc5820f94b613bc196868289cd34f56d46e4709b71",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "22.23.5",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip"
+      ],
+      "sha256": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": false,
+      "note": "Jod",
+      "archived": false
+    },
+    {
+      "kind": "node",
+      "version": "21.7.3",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v21.7.3/node-v21.7.3-win-x64.zip"
+      ],
+      "sha256": "d2314f496782b53ad2fe5fa82fca6ff7f39f07fe59dd007116404ad92179c78e",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "20.20.2",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v20.20.2/node-v20.20.2-win-x64.zip"
+      ],
+      "sha256": "dc3700fdd57a63eedb8fd7e3c7baaa32e6a740a1b904167ff4204bc68ed8bf77",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Iron",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "19.9.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v19.9.0/node-v19.9.0-win-x64.zip"
+      ],
+      "sha256": "589f7880af8de21ee371de8c06a85b5e996d049bf499fbac1245fb10b441e504",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "18.20.8",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v18.20.8/node-v18.20.8-win-x64.zip"
+      ],
+      "sha256": "1a1e40260a6facba83636e4cd0ba01eb5bd1386896824b36645afba44857384a",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Hydrogen",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "17.9.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v17.9.1/node-v17.9.1-win-x64.zip"
+      ],
+      "sha256": "cd00754f7e976f767d5ee3eb459103cdf91152d8e8024228fd790b94ddaac278",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "16.20.2",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v16.20.2/node-v16.20.2-win-x64.zip"
+      ],
+      "sha256": "f8bb35f6c08dc7bf14ac753509c06ed1a7ebf5b390cd3fbdc8f8c1aedd020ec3",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Gallium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "15.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v15.14.0/node-v15.14.0-win-x64.zip"
+      ],
+      "sha256": "efd8d6fba2030d97172a693c05ed4fc446ca5b2258ef2fa6f03f32abb402f036",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "14.21.3",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v14.21.3/node-v14.21.3-win-x64.zip"
+      ],
+      "sha256": "47cfb919bb86ab681369636a9cb925e2bd61991aad1638b2e38e61ec956796a6",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Fermium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "13.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v13.14.0/node-v13.14.0-win-x64.zip"
+      ],
+      "sha256": "8c6e77fac5e911a2e70b6ca34804b3b59b6a3c685ab4e3b17756397df86063fa",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "12.22.12",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v12.22.12/node-v12.22.12-win-x64.zip"
+      ],
+      "sha256": "09639bac66d4dc4dd52179968209413ad4b7360e917dcbe8834052a4b936a087",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Erbium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "11.15.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v11.15.0/node-v11.15.0-win-x64.zip"
+      ],
+      "sha256": "f3cef50acf566724a5ec5df7697fb527d7339cafdae6c7c406a39358aee6cdf8",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "10.24.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v10.24.1/node-v10.24.1-win-x64.zip"
+      ],
+      "sha256": "ae0af1b5e0c131dd0df1b3e4713c36e5d7f652ab6ca273ce46d39d4df8522bb0",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "note": "Dubnium",
+      "archived": true
+    },
+    {
       "kind": "composer",
       "version": "2.11.3",
       "build": "phar",
