@@ -403,7 +403,7 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   `httpd-2.4.71-250101-win64-VS18` show in full, with their version and build ("8.3.14 · NTS
   x64") in grey beside the dropdown.
 - **What goes where**:
-  - **General (4.1)**: group General (data and projects folders, theme, restart projects, when
+  - **General (4.1)**: group General (data and projects folders, restart projects, when
     the window is closed, terminal) and group Editor and logs (editor, max size of one log file
     in MB, and the links Open PenDevo log, Show logs folder, Copy diagnostics, Check for updates,
     Clean up orphans). The hints that sat under Network and logs are split beside their fields.

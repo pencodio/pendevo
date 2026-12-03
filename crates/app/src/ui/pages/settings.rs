@@ -68,7 +68,7 @@ const TERMINALS: [(TerminalChoice, &str); 4] = [
 /// A tab of the Settings page (design updates V).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsTab {
-    /// Folders, theme, closing, terminal, editor and logs (4.1).
+    /// Folders, closing, terminal, editor and logs (4.1).
     #[default]
     General,
     /// The default builds and the PHP defaults (4.1b).
