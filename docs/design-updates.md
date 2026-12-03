@@ -442,7 +442,9 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
 The window opens before the engine has loaded. Until the first Snapshot arrives the app shows
 a Loading state instead of data.
 
-- **Sidebar as usual.** Every page can be opened from it; the Projects page shows first.
+- **The sidebar is locked.** Until the first Snapshot only the Projects page exists: Projects
+  is highlighted as usual and the other items (Databases, Services, Components, Terminal PATH,
+  Settings) are greyed out (opacity 0.55) and cannot be clicked, so no other page can be opened.
 - **Projects page (1.1j, 1.1k).** The title stays; the subtitle reads "Loading…" instead of the
   counts. The Services strip shows three blank grey chips (`subtle`) and no Manage link. The
   status tabs show no counts. The list keeps its header row; under it a status line names the
@@ -479,9 +481,10 @@ a Loading state instead of data.
 - **A fast start stays quiet.** The placeholders show at once; the status line and the bar show
   only when loading takes longer than 0.3 s, so a start under a second is barely noticed. When
   the first Snapshot arrives the page swaps to its data in one frame, without a fade.
-- **Other pages during loading.** Databases, Services, Components and Terminal PATH show their
-  title with "Loading…" as the subtitle, the same status line and bar at the top of their list,
-  and placeholder rows; their buttons (Add instance, Start, Install, Rescan, the PATH slot
-  pickers) are greyed out. Settings shows its title and tabs with "Loading…" in place of the
-  fields, and Save and Reset greyed out. A project page cannot be opened, as there are no rows
-  yet. When the first Snapshot arrives the page that is open shows its data.
+- **Closing during loading.** Closing the window or Quit PenDevo in the tray while PenDevo
+  loads closes it at once, whatever Settings › When the window is closed says (the settings are
+  not read yet). The engine then starts nothing: no projects, services or DNS server; it stops
+  as soon as it can and PenDevo exits.
+- **Before the first Snapshot.** Nothing that needs data shows: no Install the Web proxy dialog
+  (0.1), no Install the basics (1.1h), no toasts. The tray icon shows at once; its menu offers
+  only Open PenDevo, a greyed "Loading…" line and Quit PenDevo until the first Snapshot.
