@@ -972,8 +972,6 @@ impl Core {
                 workers: None,
                 restarts_used: 0,
                 started_ms,
-                ram_bytes: None,
-                children: Vec::new(),
                 terminal_window: None,
                 logs,
                 hint: None,
@@ -1027,8 +1025,6 @@ impl Core {
                 workers: definition.workers,
                 restarts_used: 0,
                 started_ms: if state.is_up() { started_ms } else { None },
-                ram_bytes: None,
-                children: Vec::new(),
                 terminal_window,
                 logs,
                 hint: None,
@@ -1036,11 +1032,6 @@ impl Core {
             previous_label = definition.label.clone();
         }
         self.add_hints(index, &mut processes);
-        for process in processes.iter_mut() {
-            if let Some(pid) = process.pid {
-                process.ram_bytes = self.memory.tree_bytes(pid);
-            }
-        }
         let entry = &self.projects[index];
         ProjectView {
             project: entry.project.clone(),

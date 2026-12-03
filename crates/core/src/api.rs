@@ -695,24 +695,12 @@ pub struct ProcessView {
     /// Automatic restarts used in the current window, and the limit.
     pub restarts_used: u32,
     pub started_ms: Option<u64>,
-    /// Memory of the whole process tree, in bytes.
-    pub ram_bytes: Option<u64>,
-    /// Child processes, for the Services table.
-    pub children: Vec<ChildProcess>,
     /// Set when the process runs in its own terminal window.
     pub terminal_window: Option<TerminalWindow>,
     /// The process's log files; the first is the main one.
     pub logs: Vec<LogFile>,
     /// A known error found in its log.
     pub hint: Option<Hint>,
-}
-
-/// A child process shown indented in the Services table.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildProcess {
-    pub image: String,
-    pub pid: u32,
-    pub ram_bytes: u64,
 }
 
 /// A process that runs in its own console window (Behaviour → Terminal window).

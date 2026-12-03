@@ -424,10 +424,7 @@ fn a_killed_web_server_restarts() {
             .unwrap();
         let key = web.key.clone();
         let pid = web.pid.unwrap();
-        println!(
-            "{name}: killing {key} (PID {pid}), children {:?}",
-            web.children
-        );
+        println!("{name}: killing {key} (PID {pid})");
         terminate_process(pid, 1).unwrap();
         let restarted = wait_for(&core, Duration::from_secs(45), |snapshot| {
             project_runs(snapshot, &name)

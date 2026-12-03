@@ -68,7 +68,6 @@ use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
     RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
@@ -1979,27 +1978,6 @@ pub fn bring_window_to_front(pids: &[u32]) -> bool {
     true
 }
 
-/// Returns the memory a process uses now (its working set, as Task Manager's details show).
-///
-/// * `pid` - the process.
-///
-/// Returns the size in bytes, or an error when the process is gone or not readable.
-pub fn process_memory(pid: u32) -> io::Result<u64> {
-    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
-    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    let process = OwnedHandle::from_raw(raw)?;
-    let mut counters = PROCESS_MEMORY_COUNTERS {
-        cb: size_of_u32::<PROCESS_MEMORY_COUNTERS>(),
-        ..PROCESS_MEMORY_COUNTERS::default()
-    };
-    // SAFETY: the handle is valid and `counters` is a writable struct of the size given.
-    let ok = unsafe { K32GetProcessMemoryInfo(process.raw(), &raw mut counters, counters.cb) };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(counters.WorkingSetSize as u64)
-}
-
 /// Returns how many handles a process holds now (Task Manager's "Handles" column). The soak
 /// test watches PenDevo's own count to find handle leaks.
 ///
@@ -3034,11 +3012,6 @@ mod tray_icon {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn this_process_uses_some_memory() {
-        assert!(process_memory(std::process::id()).unwrap() > 1024 * 1024);
-    }
 
     #[test]
     fn windows_accepts_the_power_registration() {

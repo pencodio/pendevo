@@ -220,7 +220,7 @@ One shared Nginx process, the **Web proxy**, listens on `127.0.0.1:80` and sends
 - **Old workers do not linger.** The proxy config sets `worker_shutdown_timeout 10m;`. After a reload, old workers finish open requests and keep open WebSockets (HMR) for at most 10 minutes; browsers' HMR clients reconnect by themselves.
 - The proxy follows the service state machine. It restarts automatically on crash (3 times per 60 s, like `php-cgi`), and starts when PenDevo opens unless the user turns that off.
 - Before starting, PenDevo checks port 80 by binding. If it is taken, it shows the owner: a PID and process name, or for PID 4 ("System") the hint that http.sys (IIS, World Wide Web Publishing) holds it, with `netsh http show servicestate`. The user can then pick another proxy port in Settings; domains then include that port.
-- Settings: proxy port (default 80) and the domain suffix (`.localhost` by default; see "Custom domain suffix"). Services screen: the Web proxy card and the read-only process table described in 3.1. Start, stop and restart of projects stay on the Projects screen.
+- Settings: proxy port (default 80) and the domain suffix (`.localhost` by default; see "Custom domain suffix"). Services screen: the Web proxy card described in 3.1. Start, stop and restart of projects stay on the Projects screen.
 - Projects open by domain everywhere in the UI. WordPress stores its site URL at install time, so the site must be installed and used through the domain, not the backend port.
 - Server-side code that calls its own site (PHP `file_get_contents`, `fetch` in a Next.js server component) should use `http://127.0.0.1:<backend port>`; resolution of `*.localhost` by non-browser clients on Windows must be tested before relying on it.
 
@@ -269,7 +269,7 @@ Every screen and popup of the MVP is drawn in `design/screens/` (listed in [desi
 
 **3 · Services and Components**
 
-- **3.1 Services.** The page itself never scrolls. Web proxy card on one row: status, name with a Running chip, one summary line (listen address, `*.localhost`, route count, engine and last reload), a Start when PenDevo opens checkbox under the summary, and the buttons Open localhost, Reload, Config (opens the proxy config folder), Log (opens 3.4), Stop. Mailpit card on one row (SMTP and inbox addresses, message count, Start when PenDevo opens, **Open inbox**, Log, Restart, Stop). Then the read-only table "Project web servers and apps", which takes the remaining height and scrolls inside itself with a fixed header row: domain, project, process (child processes indented with ↳), port, PID, RAM, status, and a total of running processes and RAM in the table title. No buttons in the table.
+- **3.1 Services.** The page itself never scrolls. Web proxy card on one row: status, name with a Running chip, one summary line (listen address, `*.localhost`, route count, engine and last reload), a Start when PenDevo opens checkbox under the summary, and the buttons Open localhost, Reload, Config (opens the proxy config folder), Log (opens 3.4), Stop. Mailpit card on one row (SMTP and inbox addresses, message count, Start when PenDevo opens, **Open inbox**, Log, Restart, Stop). Nothing else: the space below the two cards stays empty. Project processes are started, stopped and watched on the Projects screen.
 - **3.2 Components.** "Downloaded into bin" and when version lists were checked; Check for new versions; + Install component. Groups PHP, Web servers, Databases, JavaScript and tools; each row: name and version, a note (used by N projects, end of life, LTS, runs instance X), and Installed + Remove, Install, or download progress with Cancel. Footer note: Remove is blocked while a project uses that version; extra versions can be added in `catalog.extra.json`.
 - **3.3 Install component.** Component tabs (PHP, Apache, Nginx, MySQL, Redis, Node.js, Bun, Mailpit, Composer), the source and check time, a version list (Installed, build such as "NTS x64", End of life), "Install the CA bundle too" for PHP, a progress area (file name, percent, then the steps verify, unzip, check). Cancel, **Install \<name> \<version>**.
 - **3.4 Service log.** A large dialog (860 × 560) over Services for a shared service, here the Web proxy: status dot, title "Web proxy log", a line with engine, address and uptime, Follow new lines, Clear view and a close button; tabs per file (access access.log, errors error.log) with size, Open file and Show in folder; then the dark log panel, scrolling inside itself. The same dialog opens from Log on Mailpit (Services) and on each database instance (Databases 2.1, beside Root password).
@@ -323,7 +323,7 @@ One Rust workspace builds one `pendevo.exe` that needs nothing installed on the 
 | Area | Choice | Notes |
 | --- | --- | --- |
 | Language | Rust stable, target `x86_64-pc-windows-msvc` | Dev machine needs Visual Studio Build Tools: "MSVC C++ x64/x86 build tools" and "Windows 11 SDK" |
-| UI | `egui` + `eframe`, `wgpu` renderer | wgpu uses DirectX 12 on Windows; keep the `glow` (OpenGL) backend as a fallback feature |
+| UI | `egui` + `eframe`, `glow` (OpenGL) renderer | The only renderer; `wgpu` was dropped because a fast window resize froze the window and it made the exe larger |
 | Font | Noto Sans (Regular, SemiBold), Noto Sans Mono; embedded | SIL Open Font License; ship `OFL.txt` with the release |
 | UI extras | `egui_extras` (tables), `rfd` (folder picker), `egui-notify` (toasts), `egui-phosphor` (icon font) | Tray icon (`tray-icon`) comes later, not in the MVP |
 | Windows API | `windows-sys` | Only inside `platform::windows` |
@@ -472,14 +472,14 @@ The app crate sets `#![cfg_attr(not(debug_assertions), windows_subsystem = "wind
 
 | What | Expected |
 | --- | --- |
-| `pendevo.exe` (release, stripped) | 10–16 MB: egui + wgpu about 7–11 MB, fonts about 1.5–2 MB, HTTP/TLS, zip and the rest about 2 MB, PenDevo's own code about 1 MB. Zipped about 5–7 MB. |
+| `pendevo.exe` (release, stripped) | About 13 MB (measured in roadmap step 26.6): egui with glow, fonts about 1.5–2 MB, HTTP/TLS, zip and the rest, PenDevo's own code. |
 | Debug build, first time | about 1.5–3 minutes on an 8-core machine |
 | Debug build after changing one screen | about 5–15 seconds, mostly linking |
 | Release build, first time | about 4–8 minutes |
 | Release build after a change | about 1–3 minutes (LTO runs again) |
 | Windows CI | about 8–15 minutes cold, 3–6 minutes with a cargo cache |
 
-Use debug builds day to day and release builds only for testing a release. Keep `core`, `app` and `fakesvc` as separate crates so a UI change never rebuilds the core. The `glow` renderer would make the binary 3–4 MB smaller but depends on OpenGL drivers; keep `wgpu`.
+Use debug builds day to day and release builds only for testing a release. Keep `core`, `app` and `fakesvc` as separate crates so a UI change never rebuilds the core. PenDevo draws with the `glow` (OpenGL) renderer only; `wgpu` is not built in.
 
 **CI and release**
 
@@ -796,7 +796,7 @@ The egui UI sends commands and draws the latest snapshot from the core; it never
 13. **Font weight maps to two faces.** Only Noto Sans Regular and SemiBold are embedded: weights 400 and 500 in the designs use Regular, 600 and 700 use SemiBold (`FontFamily::Name("bold")`). egui never fakes bold.
 14. **Window size.** The window opens at 1100 × 640 logical points, which is also its minimum: `ViewportBuilder::with_inner_size([1100.0, 640.0]).with_min_inner_size([1100.0, 640.0])`; it can be resized and maximised. With the Windows title bar (about 31 points) the minimum is about 1100 × 671, so it fits the common 1920 × 1080 laptop at 150% scaling (work area 1280 × 672) and 1366 × 768 at 100% (work area 1366 × 720). Every design is drawn at the minimum size, plus one maximised example (1.1f, 1600 × 900). Size, position and maximised state are saved on exit and restored on launch; if the saved position is off every connected monitor, open centred on the primary monitor. If the work area is smaller than the minimum (for example 1920 × 1080 at 175%), open at the work area's size and rely on the scroll areas.
 
-    **Growing with the window.** The sidebar stays 200 points wide; only the content area grows. Projects: when the content area is at least 1400 points wide, the list adds the Port and On start columns, and the rest of the extra width goes to the name and domain; process chips in an opened row wrap to the row's width. Tables (Services, Databases, Components) give extra width to name, domain and path columns; number columns keep their width. The log viewer (project Logs tab, Service log dialog) takes all extra space. Settings and the project page's settings tabs: forms keep a maximum width of about 1000 points, left-aligned. Dialogs keep their size and stay centred. Content taller than the window scrolls inside its own area (`ScrollArea`): the project list, the main area of Databases, Components and Settings, the Services table (the Services page itself stays fixed), the content of a project page tab, and the body of a dialog. A dialog is at most 600 points tall, or the window height minus 40 if that is smaller, with its header and footer always visible. Long names and paths are cut with an ellipsis (`Label::truncate`), never wrapped mid-word.
+    **Growing with the window.** The sidebar stays 200 points wide; only the content area grows. Projects: when the content area is at least 1400 points wide, the list adds the Port and On start columns, and the rest of the extra width goes to the name and domain; process chips in an opened row wrap to the row's width. Tables (Databases, Components) give extra width to name, domain and path columns; number columns keep their width. The log viewer (project Logs tab, Service log dialog) takes all extra space. Settings and the project page's settings tabs: forms keep a maximum width of about 1000 points, left-aligned. Dialogs keep their size and stay centred. Content taller than the window scrolls inside its own area (`ScrollArea`): the project list, the main area of Databases, Components and Settings (the Services page itself stays fixed), the content of a project page tab, and the body of a dialog. A dialog is at most 600 points tall, or the window height minus 40 if that is smaller, with its header and footer always visible. Long names and paths are cut with an ellipsis (`Label::truncate`), never wrapped mid-word.
 
     **Crisp lines at any scaling.** At 125% or 150% a 1-point stroke falls between physical pixels and looks soft. Keep egui's pixel rounding on, draw borders and hatching with strokes of exactly 1 or 1.5 points, and round rectangle edges to physical pixels with `ui.painter().round_rect_to_pixels` (or the pinned egui's equivalent) before painting custom shapes.
 15. **Layout that follows the window.** The sidebar is `SidePanel::left("nav").exact_width(200.0).resizable(false)`. Each frame reads `ui.available_width()`; for the project list, a content width of 1400 points or more turns on the Port and On start columns. Process chips in an opened row use `ui.horizontal_wrapped`. Forms call `ui.set_max_width(1000.0)`. No other breakpoints.
@@ -873,6 +873,6 @@ Rule for every bug found: first add a test that reproduces it (usually with `fak
 - [ ] `PHP_FCGI_CHILDREN` checked on the bundled PHP builds; if it has no effect, the multi-process fallback is in place and tested with 4 parallel requests.
 
 * [ ] Release built with static C runtime: `pendevo.exe` starts on a clean Windows 10 VM with no Visual C++ Redistributable
-* [ ] App opens on a machine without OpenGL 2+ (wgpu/DirectX 12 path) and in a VM
+* [ ] App opens on a clean machine and in a VM (it draws with OpenGL through `glow`)
 * [ ] Vietnamese text renders and types correctly (Unikey, EVKey) in every input; `OFL.txt` ships with the release
 * [ ] The minimum 1100 × 640 window fits a 1920 × 1080 screen at 150% and a 1366 × 768 screen at 100% with the taskbar visible; maximised on a 1920 × 1080 screen at 100%, Projects shows 2 columns and nothing stretches awkwardly; size and position are restored after restart

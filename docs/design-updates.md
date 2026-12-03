@@ -575,3 +575,11 @@ a Loading state instead of data.
   Services submenu name a database instance by its name first, then its build folder in
   brackets: `mysql-8.4 (mysql-8.4.13-winx64)`. The name is unique; two instances may share one
   build. Both places use the same label; an instance whose build is missing shows its name only.
+
+## Y. Services without the process table (3.1, 3.4; roadmap 26.7)
+
+- The table "Project web servers and apps" is gone (owner, 2026-12-03). The Services page shows
+  only the Web proxy and Mailpit cards; the space below them stays empty, with no hint line.
+  The subtitle is "Shared services that are not databases." The Services page behind the 3.4
+  dialog follows. Projects keep their processes, PIDs and logs on the Projects screen.
+- PenDevo no longer samples the memory of project processes (the table was its only reader).

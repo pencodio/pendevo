@@ -13,7 +13,6 @@ mod dns_rule;
 mod folder_watch;
 mod https;
 mod instances;
-mod memory;
 mod open;
 mod pecl;
 mod project_edits;
@@ -445,8 +444,6 @@ struct Core {
     clock: Arc<SleepAwareClock>,
     /// When the PC last woke up, milliseconds since 1970, for the lost-connection hint.
     resumed_ms: Option<u64>,
-    /// Memory of the running process trees.
-    memory: memory::MemoryCache,
     events: Sender<Event>,
     events_in: Receiver<Event>,
     downloader: Downloader,
@@ -657,7 +654,6 @@ impl Core {
             repaint,
             clock,
             resumed_ms: None,
-            memory: memory::MemoryCache::default(),
             events,
             events_in,
             downloader: Downloader::with_proxy(&settings.download_proxy),

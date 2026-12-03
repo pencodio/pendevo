@@ -7,7 +7,7 @@ use pendevo_core::api::{
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::{Engine, Instance};
-use pendevo_core::project::{JsEngine, Runtime, Template, WebServer};
+use pendevo_core::project::{JsEngine, Runtime, Template};
 use pendevo_core::settings::WebServerKind;
 
 /// Returns the first `parts` dot-separated parts of a version ("8.3.28", 2 → "8.3").
@@ -43,19 +43,6 @@ pub fn runtime_label(runtime: &Runtime, components: &Components) -> String {
             ),
         },
     }
-}
-
-/// Returns a web server with its short version: "Nginx 1.30".
-///
-/// * `web_server` - the web server of a PHP project.
-/// * `components` - the installed builds, to read the version a build id pins.
-pub fn web_server_label(web_server: &WebServer, components: &Components) -> String {
-    let kind = server_component(web_server.kind);
-    format!(
-        "{} {}",
-        web_server_name(web_server.kind),
-        short_version(&components.version_of(kind, &web_server.version), 2)
-    )
 }
 
 /// Returns the component of a web server.

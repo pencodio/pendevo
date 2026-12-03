@@ -754,33 +754,32 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
     state.dialog = dialog;
 }
 
-/// The Services screens: process ids and memory for the running projects, the proxy's
+/// The Services screens: process ids for the running projects, the proxy's
 /// routes and reload time, Mailpit's message count, and the proxy's two log files.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `now` - the fixtures' clock.
 fn services(snapshot: &mut Snapshot, now: u64) {
-    let numbers: [(&str, &str, u32, u64); 11] = [
-        ("joomla-demo", "apache", 4120, 22),
-        ("joomla-demo", "php-cgi", 4188, 104),
-        ("joomla-demo", "watch", 5212, 61),
-        ("shop-api", "nginx", 3340, 11),
-        ("shop-api", "php-cgi", 3398, 98),
-        ("shop-api", "vite", 3456, 142),
-        ("shop-api", "queue", 3502, 38),
-        ("shop-api", "schedule", 3518, 31),
-        ("shop-api", "reverb", 3530, 44),
-        ("docs-vite", "app", 7712, 118),
-        ("api-bun", "app", 6904, 52),
+    let numbers: [(&str, &str, u32); 11] = [
+        ("joomla-demo", "apache", 4120),
+        ("joomla-demo", "php-cgi", 4188),
+        ("joomla-demo", "watch", 5212),
+        ("shop-api", "nginx", 3340),
+        ("shop-api", "php-cgi", 3398),
+        ("shop-api", "vite", 3456),
+        ("shop-api", "queue", 3502),
+        ("shop-api", "schedule", 3518),
+        ("shop-api", "reverb", 3530),
+        ("docs-vite", "app", 7712),
+        ("api-bun", "app", 6904),
     ];
     for view in &mut snapshot.projects {
         for process in &mut view.processes {
-            let found = numbers.iter().find(|(project, key, _, _)| {
+            let found = numbers.iter().find(|(project, key, _)| {
                 view.project.name.as_str() == *project && process.key == *key
             });
-            if let Some((_, _, pid, megabytes)) = found {
+            if let Some((_, _, pid)) = found {
                 process.pid = Some(*pid);
-                process.ram_bytes = Some(megabytes * 1_000_000);
             }
         }
     }
@@ -2263,8 +2262,6 @@ fn process(
         workers: None,
         restarts_used: 0,
         started_ms: None,
-        ram_bytes: None,
-        children: Vec::new(),
         terminal_window: None,
         logs: Vec::new(),
         hint: None,

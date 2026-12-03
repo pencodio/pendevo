@@ -87,7 +87,7 @@ listed at the end.
 - [ ] D10. Environment variables tab: a variable reaches PHP (`getenv`) and Node (`process.env`).
 - [ ] D11. PHP overrides (memory limit, upload size): visible in `phpinfo()`.
 - [ ] D12. Xdebug on: downloads if needed, `phpinfo()` shows it; off removes it. Only php-cgi
-      (and PHP workers) restart: the web server's PID in the Services table stays the same.
+      (and PHP workers) restart: the web server keeps its PID (Task Manager, Details).
 - [ ] D13. Reassign ports when a port is taken by another program.
 - [ ] D14. Delete a running project: stopped first; settings, config, route and logs removed; code
       folder and databases kept.
