@@ -524,7 +524,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 SettingsTab::General => {
                     let links = Links {
                         orphans: &mut orphans_clicked,
-                        cancelling: &mut state.cancelling,
+                        cancelling: &mut sharing_state.cancelling,
                     };
                     general_tab(ui, &mut form, snapshot, core, links)
                 }
@@ -1442,7 +1442,7 @@ fn local_https(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHan
             core.send(Command::SetUpHttps);
         }
         if ui
-            .add(PenButton::new("Remove").enabled(!busy && https.is_on()))
+            .add(PenButton::new("Remove").enabled(!busy && https.state != TrustState::None))
             .clicked()
         {
             core.send(Command::RemoveHttps);

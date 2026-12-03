@@ -406,6 +406,9 @@ impl Core {
     ///
     /// * `name` - the project.
     pub(super) fn start_project(&mut self, name: &ProjectId) {
+        if self.refuses_start_while_closing(name.as_str()) {
+            return;
+        }
         let Some(index) = self.project_index(name) else {
             return;
         };
@@ -714,6 +717,9 @@ impl Core {
     /// * `name` - the project.
     /// * `key` - the process key ("php-cgi", "nginx", "app", "queue").
     pub(super) fn restart_process(&mut self, name: &ProjectId, key: &str) {
+        if self.refuses_start_while_closing(name.as_str()) {
+            return;
+        }
         let Some(index) = self.project_index(name) else {
             return;
         };

@@ -521,6 +521,10 @@ struct Core {
     https_state: crate::certs::TrustState,
     /// Set up or Remove waits for the Windows dialog.
     https_busy: bool,
+    /// The instances that run an SQL job of [`Core::run_admin`] now, one entry per job.
+    admin_running: Vec<String>,
+    /// SQL jobs that wait for the job before them on the same instance.
+    admin_waiting: std::collections::VecDeque<databases::AdminJob>,
 }
 
 impl Core {
@@ -688,6 +692,8 @@ impl Core {
             https_authority,
             https_state,
             https_busy: false,
+            admin_running: Vec::new(),
+            admin_waiting: std::collections::VecDeque::new(),
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -1445,6 +1451,50 @@ mod tests {
             }
         }
         assert!(done, "the closing never ended");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A worker that ends while PenDevo closes starts nothing (here a MySQL instance that
+    /// waited for its install), and the closing waits for a Set up HTTPS whose Windows
+    /// dialog is still open.
+    #[test]
+    fn nothing_starts_while_closing_and_the_closing_waits_for_https() {
+        use crate::databases::instance::{Engine, Instance};
+
+        let root =
+            std::env::temp_dir().join(format!("pendevo-closing-starts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let instance = Instance {
+            name: "mysql-8.4".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.7".to_owned(),
+            port: crate::ports::Port(3306),
+            start_on_open: false,
+            initialized: false,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        let entry = InstanceEntry::new(instance, &core.paths, core.clock());
+        core.instances.push(entry);
+        core.https_busy = true;
+
+        core.stop_all_for_exit();
+        assert!(core.closing_waits_for_tasks, "Set up HTTPS has not ended");
+        core.start_instance("mysql-8.4");
+        assert!(core.instances[0].busy().is_none(), "the instance started");
+
+        core.continue_closing();
+        assert!(core.closing_waits_for_tasks);
+        core.https_busy = false;
+        core.continue_closing();
+        assert!(!core.closing_waits_for_tasks);
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

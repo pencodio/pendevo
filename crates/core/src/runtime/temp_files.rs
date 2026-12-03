@@ -41,7 +41,8 @@ impl Drop for TempFile {
 /// staging folders of PECL installs (`.tmp-pecl-*`); in `<data>\run`, the plain dumps of backups (`*-backup-<id>.sql`), the
 /// unpacked `.zip` imports (`*-import-<id>.sql`), the SQL files and client output of
 /// `run_sql` (`*-sql-<pid>-<n>.sql` and `.out`, which can hold passwords) and the dump
-/// output (`*-dump-<pid>-<n>.out`); in each `<data>\backups\<instance>`, the unfinished
+/// output (`*-dump-<pid>-<n>.out`), the MySQL init files with pendevo_admin's password
+/// (`<instance>-init.sql`); in each `<data>\backups\<instance>`, the unfinished
 /// `*.sql.gz.part` files. Nothing else is touched.
 ///
 /// Call it while the engine loads: no task runs yet, and the single-instance lock keeps any
@@ -128,6 +129,11 @@ fn delete_staging_folders(php_dir: &Path) -> usize {
 /// * `name` - the file name.
 fn is_run_leftover(name: &str) -> bool {
     if let Some(stem) = name.strip_suffix(".sql") {
+        // A MySQL init file holds pendevo_admin's password; the start that needs one writes
+        // it again, so a file a killed PenDevo left behind can go.
+        if stem.len() > "-init".len() && stem.ends_with("-init") {
+            return true;
+        }
         return ends_with_numbers(stem, "-backup-", 1)
             || ends_with_numbers(stem, "-import-", 1)
             || ends_with_numbers(stem, "-sql-", 2);
@@ -240,13 +246,14 @@ mod tests {
             run.join("mysql-8.4-sql-4120-7.sql"),
             run.join("mysql-8.4-sql-4120-7.out"),
             run.join("pg-18-dump-4120-8.out"),
+            run.join("mysql-8.4-init.sql"),
             backups.join("shop-2026-12-03-0905.sql.gz.part"),
         ];
         let kept = [
             downloads.join("notes.txt"),
             php.join("php-8.4.15-nts-Win32-vs17-x64.zip"),
             run.join("mysql-8.4.pid"),
-            run.join("mysql-8.4-init.sql"),
+            run.join("-init.sql"),
             run.join("pg-18-ready.out"),
             run.join("running.json"),
             run.join("notes-backup-x.sql"),

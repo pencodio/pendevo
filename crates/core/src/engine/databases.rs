@@ -51,6 +51,18 @@ pub(super) struct AdminOutcome {
     /// The success message, or why the server refused.
     pub result: Result<String, String>,
     pub changes: Vec<UserChange>,
+    /// Sent by a job of [`Core::run_admin`] (not by a drop task), which then lets the next
+    /// job of the instance run.
+    pub job: bool,
+}
+
+/// An SQL job of [`Core::run_admin`] that waits for the job before it on the same instance.
+#[derive(Debug)]
+pub(super) struct AdminJob {
+    instance: Instance,
+    statements: Vec<String>,
+    success: String,
+    changes: Vec<UserChange>,
 }
 
 /// SQL to run once a backup is made: dropping a database always backs it up first.
@@ -104,7 +116,9 @@ impl Core {
         Ok(entry.instance.clone())
     }
 
-    /// Runs statements on a worker thread and reports an [`AdminOutcome`].
+    /// Runs statements on a worker thread and reports an [`AdminOutcome`]. Jobs on one
+    /// instance run one after the other, so two password changes end in the order they were
+    /// asked for; the closing of PenDevo waits for them.
     ///
     /// * `instance` - a running SQL instance.
     /// * `statements` - the SQL, in order.
@@ -117,6 +131,16 @@ impl Core {
         success: String,
         changes: Vec<UserChange>,
     ) {
+        if self.admin_running.contains(&instance.name) {
+            self.admin_waiting.push_back(AdminJob {
+                instance,
+                statements,
+                success,
+                changes,
+            });
+            return;
+        }
+        self.admin_running.push(instance.name.clone());
         let events = self.events.clone();
         let paths = self.paths.clone();
         std::thread::spawn(move || {
@@ -128,14 +152,43 @@ impl Core {
                 instance: instance.name.clone(),
                 result,
                 changes,
+                job: true,
             }));
         });
+    }
+
+    /// Returns whether an SQL job of [`Core::run_admin`] still runs or waits.
+    pub(super) fn has_admin_jobs(&self) -> bool {
+        !self.admin_running.is_empty() || !self.admin_waiting.is_empty()
+    }
+
+    /// Starts the next waiting SQL job of an instance whose job has ended.
+    ///
+    /// * `name` - the instance.
+    fn run_next_admin_job(&mut self, name: &str) {
+        if let Some(position) = self
+            .admin_running
+            .iter()
+            .position(|running| running == name)
+        {
+            self.admin_running.remove(position);
+        }
+        let next = self
+            .admin_waiting
+            .iter()
+            .position(|job| job.instance.name == name);
+        if let Some(job) = next.and_then(|position| self.admin_waiting.remove(position)) {
+            self.run_admin(job.instance, job.statements, job.success, job.changes);
+        }
     }
 
     /// Shows the end of an SQL job, saves what changed and reads the database list again.
     ///
     /// * `outcome` - the job's report.
     pub(super) fn on_admin_done(&mut self, outcome: AdminOutcome) {
+        if outcome.job {
+            self.run_next_admin_job(&outcome.instance);
+        }
         match outcome.result {
             Ok(message) => {
                 if let Some(index) = self.instance_index(&outcome.instance)
@@ -587,6 +640,9 @@ impl Core {
     /// * `database` - the database.
     /// * `then_drop` - the drop to run once the backup is safe.
     fn start_backup(&mut self, instance: Instance, database: &str, then_drop: Option<DropPlan>) {
+        if self.refuses_start_while_closing("A backup") {
+            return;
+        }
         let kind = TaskKind::Backup {
             instance: instance.name.clone(),
             database: database.to_owned(),
@@ -1340,6 +1396,7 @@ fn end_backup(
         instance: task.instance.to_owned(),
         result,
         changes,
+        job: false,
     }));
     finish(TaskState::Done);
 }
@@ -1385,6 +1442,76 @@ mod tests {
     use super::*;
     use crate::databases::instance::Engine;
     use crate::ports::Port;
+
+    /// SQL jobs on one instance run one after the other (two Root password changes end in
+    /// the order they were asked for), and the closing waits for every job before it stops
+    /// the services, so a password change is never lost.
+    #[test]
+    fn sql_jobs_on_one_instance_run_in_turn_and_the_closing_waits_for_them() {
+        let root = std::env::temp_dir().join(format!("pendevo-admin-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let instance = Instance {
+            name: "mysql-8.4".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.7".to_owned(),
+            port: Port(3306),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        let job = |text: &str| AdminOutcome {
+            instance: "mysql-8.4".to_owned(),
+            result: Err(text.to_owned()),
+            changes: Vec::new(),
+            job: true,
+        };
+        core.run_admin(
+            instance.clone(),
+            vec!["SELECT 1".to_owned()],
+            "first".to_owned(),
+            Vec::new(),
+        );
+        core.run_admin(
+            instance,
+            vec!["SELECT 2".to_owned()],
+            "second".to_owned(),
+            Vec::new(),
+        );
+        assert_eq!(core.admin_running, vec!["mysql-8.4".to_owned()]);
+        assert_eq!(core.admin_waiting.len(), 1, "the second job waits");
+
+        core.stop_all_for_exit();
+        assert!(core.closing_waits_for_tasks);
+
+        // The first job ends: the second one runs and the closing still waits.
+        core.on_admin_done(job("first"));
+        assert!(core.admin_waiting.is_empty());
+        assert_eq!(core.admin_running.len(), 1);
+        core.continue_closing();
+        assert!(core.closing_waits_for_tasks);
+
+        // A drop task's report does not end a job.
+        core.on_admin_done(AdminOutcome {
+            job: false,
+            ..job("drop")
+        });
+        assert_eq!(core.admin_running.len(), 1);
+
+        core.on_admin_done(job("second"));
+        core.continue_closing();
+        assert!(!core.closing_waits_for_tasks, "the services stop now");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     fn user(name: &str, access: Access) -> DbUser {
         DbUser {

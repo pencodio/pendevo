@@ -858,6 +858,162 @@ fn close_pendevo_during_the_proxy_download_goes_through_the_closing_view() {
     harness.get_by_label_contains(": cancelling…");
 }
 
+/// Closing the window during the Web proxy download (0.1b) asks Quit PenDevo? over it, so
+/// the window's ✕ always answers; Stop all and quit then starts the closing.
+#[test]
+fn quit_pendevo_shows_over_the_proxy_download() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::TaskState;
+
+    let mut snapshot = fixtures::snapshot("0.1b");
+    for task in &mut snapshot.tasks {
+        task.state = TaskState::Running;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("0.1b", &mut app.state);
+    crate::ui::dialogs::open_over(&mut app.state, crate::app::Dialog::ConfirmQuit);
+    let size = fixtures::screen_size("0.1b");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Quit PenDevo?");
+    harness.get_by_label("Stop all and quit").click();
+    harness.run_steps(2);
+    assert!(harness.state().state.closing);
+    let stop = receiver
+        .try_iter()
+        .any(|command| matches!(command, pendevo_core::api::Command::StopAllForExit));
+    assert!(stop, "Stop all and quit did not start the closing");
+}
+
+/// Cancel in Quit PenDevo?, asked while New project creates a project, brings New project
+/// back with its form, so the create stays in view with its Cancel.
+#[test]
+fn cancel_in_quit_pendevo_brings_back_the_open_dialog() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Task, TaskKind, TaskState};
+
+    let name = "joomla-demo-2";
+    let mut snapshot = fixtures::snapshot("1.4");
+    snapshot.tasks.push(Task {
+        id: 900,
+        kind: TaskKind::CreateProject {
+            name: name.to_owned(),
+        },
+        step: "Downloading Joomla".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    });
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.4", &mut app.state);
+    if let Some(form) = app.state.dialogs.new_project.as_mut() {
+        form.creating = Some(name.to_owned());
+        form.creating_after = 899;
+    }
+    crate::ui::dialogs::open_over(&mut app.state, crate::app::Dialog::ConfirmQuit);
+    let size = fixtures::screen_size("1.4");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Quit PenDevo?");
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(4);
+    let state = &harness.state().state;
+    assert_eq!(state.dialog, Some(crate::app::Dialog::NewProject));
+    assert!(state.dialog_below.is_none());
+    let creating = state
+        .dialogs
+        .new_project
+        .as_ref()
+        .and_then(|form| form.creating.clone());
+    assert_eq!(creating.as_deref(), Some(name));
+    harness.get_by_label_contains("Downloading Joomla");
+}
+
+/// A toast's View log opens the service log over the open dialog, which comes back with
+/// what was typed in it when the log closes.
+#[test]
+fn view_log_of_a_toast_keeps_the_open_dialog() {
+    use crate::app::{Dialog, UiState};
+    use crate::ui::dialogs::service_log::ServiceLog;
+    use crate::ui::notifications::{ToastAction, act};
+    use pendevo_core::api::NoticeAction;
+    use pendevo_core::project::ProjectId;
+
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(
+        sender,
+        Arc::new(RwLock::new(
+            Arc::new(pendevo_core::api::Snapshot::default()),
+        )),
+    );
+    let mut state = UiState::default();
+    let delete = Dialog::DeleteProject(ProjectId::new("shop").unwrap());
+    state.dialog = Some(delete.clone());
+    state.dialogs.delete_typed = "sho".to_owned();
+    act(ToastAction::ViewLog(NoticeAction::Proxy), &mut state, &core);
+    assert_eq!(state.dialog, Some(Dialog::ServiceLog(ServiceLog::Proxy)));
+    act(
+        ToastAction::ViewLog(NoticeAction::Mailpit),
+        &mut state,
+        &core,
+    );
+    assert_eq!(state.dialog, Some(Dialog::ServiceLog(ServiceLog::Mailpit)));
+    crate::ui::dialogs::close(&mut state);
+    assert_eq!(state.dialog, Some(delete));
+    assert_eq!(state.dialogs.delete_typed, "sho");
+    crate::ui::dialogs::close(&mut state);
+    assert_eq!(state.dialog, None);
+    assert!(state.dialogs.delete_typed.is_empty());
+}
+
+/// Cancel of Check for updates (Settings › General) turns into a greyed Cancelling… until
+/// the check ends.
+#[test]
+fn cancel_of_check_for_updates_turns_into_cancelling() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let mut snapshot = fixtures::snapshot("4.1");
+    snapshot.tasks.push(Task {
+        id: 950,
+        kind: TaskKind::CheckForUpdates,
+        step: String::new(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    });
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("4.1", &mut app.state);
+    let size = fixtures::screen_size("4.1");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Checking for updates…");
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(950)));
+    assert!(cancelled, "Cancel did not send CancelTask(950)");
+    harness.run_steps(2);
+    harness.get_by_label("Cancelling…");
+    assert!(harness.query_by_label("Cancel").is_none());
+}
+
 #[test]
 fn a_starting_database_shows_in_the_services_strip() {
     check("strip-starting");

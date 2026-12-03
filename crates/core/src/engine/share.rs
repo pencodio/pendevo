@@ -53,6 +53,9 @@ impl Core {
     /// * `project` - the project.
     /// * `request` - a quick tunnel, or a named tunnel at a hostname.
     pub(super) fn start_share(&mut self, project: &ProjectId, request: ShareRequest) {
+        if self.refuses_start_while_closing("A share") {
+            return;
+        }
         if self.share_index(project).is_some() {
             return;
         }

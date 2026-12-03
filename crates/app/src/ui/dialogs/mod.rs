@@ -207,12 +207,33 @@ pub fn dim_page(ctx: &egui::Context, page: Rect) {
         .rect_filled(page, CornerRadius::ZERO, theme().overlay);
 }
 
-/// Closes the open dialog and forgets its form.
+/// Closes the open dialog and forgets its form. When it was opened over another dialog
+/// (see [`open_over`]), that dialog comes back with its form as it was.
 ///
 /// * `state` - the UI state.
 pub fn close(state: &mut UiState) {
-    state.dialog = None;
-    state.dialogs.clear();
+    state.dialog = state.dialog_below.take();
+    if state.dialog.is_some() {
+        state.dialogs.service_log = service_log::ServiceLogState::default();
+    } else {
+        state.dialogs.clear();
+    }
+}
+
+/// Opens a dialog over the open one, which keeps its form and comes back when the new
+/// dialog closes: Quit PenDevo? when the window is closed, and a toast's View log. A New
+/// project or an Import that still runs is so never hidden for good.
+///
+/// * `state` - the UI state.
+/// * `dialog` - the dialog to open.
+pub fn open_over(state: &mut UiState, dialog: Dialog) {
+    if state.dialog.as_ref() == Some(&dialog) {
+        return;
+    }
+    if state.dialog_below.is_none() {
+        state.dialog_below = state.dialog.take();
+    }
+    state.dialog = Some(dialog);
 }
 
 /// Draws a dialog: title bar, scrolling body and footer.

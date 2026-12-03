@@ -194,7 +194,8 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
    makes a PenDevo CA for this data folder and asks Windows to trust it; projects then open at
    https:// too." (grey). On: "On: projects open at https://<name>.<suffix>/ and still answer on
    http://." (green). CA made but not trusted by Windows (the user said No in the Windows
-   dialog, or removed it by hand): a red line, and Set up HTTPS asks Windows again. While
+   dialog, closed PenDevo while Windows asked, or removed it by hand): a red line, and Set up
+   HTTPS asks Windows again; until then the proxy serves no HTTPS and links stay http://. While
    Windows' dialog is open the buttons are greyed out and a grey line says so. Preview screen
    `https` shows the On state (not a design screen).
 2. **HTTP keeps working**; there is no redirect to HTTPS (owner, 2026-12-02). Apps that need

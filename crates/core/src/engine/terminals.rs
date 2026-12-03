@@ -60,6 +60,9 @@ impl Core {
     ///
     /// * `name` - the project.
     pub(super) fn open_project_terminal(&mut self, name: &ProjectId) {
+        if self.refuses_start_while_closing("A terminal") {
+            return;
+        }
         let Some(environment) = self.terminal_environment(name) else {
             return;
         };

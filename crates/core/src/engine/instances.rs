@@ -219,6 +219,9 @@ impl Core {
     ///
     /// * `name` - the instance.
     pub(super) fn start_instance(&mut self, name: &str) {
+        if self.refuses_start_while_closing(name) {
+            return;
+        }
         let Some(index) = self.instance_index(name) else {
             return;
         };
@@ -371,6 +374,9 @@ impl Core {
     ///
     /// * `name` - the instance.
     pub(super) fn restart_instance(&mut self, name: &str) {
+        if self.refuses_start_while_closing(name) {
+            return;
+        }
         let Some(index) = self.instance_index(name) else {
             return;
         };

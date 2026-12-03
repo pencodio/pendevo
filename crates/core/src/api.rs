@@ -365,9 +365,10 @@ pub struct HttpsView {
 }
 
 impl HttpsView {
-    /// Returns whether the proxy serves HTTPS: the CA exists, trusted or not.
+    /// Returns whether the proxy serves HTTPS: the CA exists and Windows trusts it. A CA that
+    /// is not trusted is unfinished (Set up HTTPS asks Windows again) and is not served.
     pub fn is_on(&self) -> bool {
-        self.state != crate::certs::TrustState::None
+        self.state == crate::certs::TrustState::Trusted
     }
 
     /// Returns the address of a domain through the proxy: `https://` while HTTPS is on, with

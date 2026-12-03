@@ -126,6 +126,9 @@ impl Core {
     ///
     /// * `instance` - the SQL instance to point Adminer at.
     pub(super) fn open_adminer(&mut self, instance: &str) {
+        if self.refuses_start_while_closing("Adminer") {
+            return;
+        }
         if self.instance_index(instance).is_none() {
             return;
         }
@@ -341,6 +344,9 @@ impl Core {
     ///
     /// * `instance` - the SQL instance.
     fn show_adminer(&mut self, instance: &str) {
+        if self.refuses_start_while_closing("Adminer") {
+            return;
+        }
         let Some(index) = self.instance_index(instance) else {
             return;
         };
@@ -378,6 +384,9 @@ impl Core {
     ///
     /// * `instance` - the SQL instance.
     pub(super) fn open_heidisql(&mut self, instance: &str) {
+        if self.refuses_start_while_closing("HeidiSQL") {
+            return;
+        }
         let Some(index) = self.instance_index(instance) else {
             return;
         };

@@ -12,6 +12,9 @@ impl Core {
     ///
     /// * `target` - what to open.
     pub(super) fn open(&mut self, target: OpenTarget) {
+        if self.refuses_start_while_closing("An Open") {
+            return;
+        }
         let result = match &target {
             OpenTarget::Folder(folder) => shell_open(folder.as_os_str(), None),
             OpenTarget::ShowInFolder(path) => {

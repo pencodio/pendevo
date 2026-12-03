@@ -318,6 +318,9 @@ impl Core {
 
     /// Starts the proxy on a worker thread with every project's route.
     pub(super) fn start_proxy(&mut self) {
+        if self.refuses_start_while_closing("The Web proxy") {
+            return;
+        }
         if self.proxy.busy {
             return;
         }
@@ -465,6 +468,9 @@ impl Core {
 
     /// Starts Mailpit on a worker thread.
     pub(super) fn start_mailpit(&mut self) {
+        if self.refuses_start_while_closing("Mailpit") {
+            return;
+        }
         if self.mailpit.busy {
             return;
         }
@@ -498,6 +504,9 @@ impl Core {
 
     /// Restarts Mailpit on a worker thread.
     pub(super) fn restart_mailpit(&mut self) {
+        if self.refuses_start_while_closing("Mailpit") {
+            return;
+        }
         if self.mailpit.busy {
             return;
         }
@@ -694,10 +703,12 @@ impl Core {
         }
         // Running tasks are cancelled first; the services stop once each task has run its
         // clean-up and reported its end (see `continue_closing`).
+        // SQL jobs and Set up HTTPS are not cancelled: they are short, and stopping them in
+        // the middle would lose a password change or leave HTTPS half set up.
         let cancelled = self.cancel_all_tasks();
-        if cancelled > 0 {
+        if cancelled > 0 || self.closing_has_work() {
             tracing::info!(
-                "Closing: cancelled {cancelled} running task(s); services stop once they have ended"
+                "Closing: cancelled {cancelled} running task(s); services stop once every task, SQL job and HTTPS set-up has ended"
             );
             self.closing_waits_for_tasks = true;
             return;
@@ -708,7 +719,7 @@ impl Core {
     /// Stops the services of a closing that waited for its cancelled tasks, once none of them
     /// runs any more. Called on every tick of the engine.
     pub(super) fn continue_closing(&mut self) {
-        if !self.closing_waits_for_tasks || self.has_running_tasks() {
+        if !self.closing_waits_for_tasks || self.closing_has_work() {
             return;
         }
         self.closing_waits_for_tasks = false;
@@ -719,6 +730,25 @@ impl Core {
         }
         self.dirty = true;
         self.run_shutdown_plan(plan);
+    }
+
+    /// Returns whether the closing must still wait before it stops the services: a task, an
+    /// SQL job or an HTTPS set-up (Windows' trust dialog) has not ended yet.
+    fn closing_has_work(&self) -> bool {
+        self.has_running_tasks() || self.has_admin_jobs() || self.https_busy
+    }
+
+    /// Returns whether PenDevo is closing, when nothing new may start (an instance, a project,
+    /// Adminer, the browser or a terminal); a worker that ends during the closing must not
+    /// start what it would start otherwise.
+    ///
+    /// * `what` - what was not started, for the log.
+    pub(super) fn refuses_start_while_closing(&self, what: &str) -> bool {
+        if self.closing.is_none() {
+            return false;
+        }
+        tracing::info!("Closing: {what} is not started");
+        true
     }
 
     /// Runs a shutdown plan on its own thread; it reports each stopped item and then the end.

@@ -12,6 +12,7 @@ use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2}
 use pendevo_core::api::{Command, CoreHandle, Notice, NoticeAction, NoticeLevel, Snapshot};
 
 use crate::app::{Dialog, UiState};
+use crate::ui::dialogs;
 use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format::{ago, clock, now_ms};
 use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton};
@@ -238,14 +239,18 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
             };
             core.send(command);
         }
+        // A service log opens over the open dialog, which comes back when the log closes.
         ToastAction::ViewLog(action) => match action {
             NoticeAction::Instance(name) => {
-                state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(name)));
+                let log = Dialog::ServiceLog(ServiceLog::Instance(name));
+                dialogs::open_over(state, log);
             }
             NoticeAction::Process { project, process } => state.view_log(&project, &process),
-            NoticeAction::Proxy => state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy)),
+            NoticeAction::Proxy => {
+                dialogs::open_over(state, Dialog::ServiceLog(ServiceLog::Proxy));
+            }
             NoticeAction::Mailpit => {
-                state.dialog = Some(Dialog::ServiceLog(ServiceLog::Mailpit));
+                dialogs::open_over(state, Dialog::ServiceLog(ServiceLog::Mailpit));
             }
             // This toast has no View log button.
             NoticeAction::StopLeftover(_) => {}

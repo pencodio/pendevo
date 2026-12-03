@@ -143,6 +143,10 @@ pub enum Dialog {
 pub struct UiState {
     pub page: Page,
     pub dialog: Option<Dialog>,
+    /// The dialog that Quit PenDevo? or a toast's View log was opened over: it and its form
+    /// come back when that dialog closes, so a New project or an Import that still runs
+    /// stays in view with its Cancel.
+    pub dialog_below: Option<Dialog>,
     pub projects: ProjectsState,
     /// The project page: the draft of unsaved settings and the Logs tab.
     pub project: ProjectPageState,
@@ -188,6 +192,7 @@ impl Default for UiState {
         UiState {
             page: Page::Projects,
             dialog: None,
+            dialog_below: None,
             projects: ProjectsState::default(),
             project: ProjectPageState::default(),
             dialogs: DialogForms::default(),
@@ -486,6 +491,10 @@ impl PenDevoApp {
         if ui::dialogs::install_proxy::is_needed(snapshot) {
             // Nothing else can be used before the Web proxy is installed (design updates U).
             ui::dialogs::install_proxy::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
+            // Closing the window during the download asks Quit PenDevo? over it.
+            if self.state.dialog == Some(Dialog::ConfirmQuit) {
+                ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
+            }
         } else {
             if !snapshot.leftovers.is_empty()
                 && !self.state.leftovers_answered
@@ -529,6 +538,7 @@ impl PenDevoApp {
         }
         if self.tray_quit.swap(false, Ordering::SeqCst) && !self.state.closing {
             self.state.dialog = None;
+            self.state.dialog_below = None;
             self.state.quit_confirmed = true;
         }
         if self.state.hide_requested {
@@ -555,7 +565,7 @@ impl PenDevoApp {
                     CloseAction::Ask | CloseAction::KeepInTray => {
                         if !nothing_runs {
                             context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                            self.state.dialog = Some(Dialog::ConfirmQuit);
+                            ui::dialogs::open_over(&mut self.state, Dialog::ConfirmQuit);
                         }
                     }
                 }

@@ -72,15 +72,21 @@ impl Core {
         }
     }
 
-    /// Makes the certificates every route needs and tells the proxy whether to serve HTTPS.
+    /// Makes the certificates every route needs and tells the proxy whether to serve HTTPS:
+    /// only with a CA that Windows trusts.
     /// Certificates of projects that are gone are deleted. Problems become a warning; the
     /// routes without a certificate stay on HTTP.
     ///
     /// * `server` - the proxy.
     pub(super) fn prepare_https(&mut self, server: &ProxyServer) {
-        let Some(authority) = self.https_authority.clone() else {
-            server.set_https(None);
-            return;
+        // A CA that Windows does not trust (the user said No, closed PenDevo while Windows
+        // asked, or removed it by hand) counts as not set up: browsers would warn.
+        let authority = match &self.https_authority {
+            Some(authority) if self.https_state == TrustState::Trusted => Arc::clone(authority),
+            _ => {
+                server.set_https(None);
+                return;
+            }
         };
         server.set_https(Some(self.settings.proxy.https_port));
         let now = time::OffsetDateTime::now_utc();
@@ -348,10 +354,30 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_ca_that_windows_does_not_trust_is_made_and_served() {
+    fn a_saved_ca_that_windows_does_not_trust_is_unfinished_and_not_served() {
         let (root, mut core) = test_core("made", true);
         let view = core.https_view();
         assert_eq!(view.state, TrustState::Made);
+        assert!(!view.is_on());
+        assert_eq!(
+            view.url("shop.localhost", Port(80)),
+            "http://shop.localhost/"
+        );
+        let server = ProxyServer::new(
+            &core.paths,
+            &core.paths.bin().join("nginx").join("1.30.8"),
+            Port(80),
+            core.clock(),
+        );
+        core.prepare_https(&server);
+        assert!(
+            certs::read_project_cert(&core.paths, DEFAULT_CERT).is_none(),
+            "no certificate is made for an untrusted CA"
+        );
+
+        // Once Windows trusts it, HTTPS is on and served.
+        core.https_state = TrustState::Trusted;
+        let view = core.https_view();
         assert!(view.is_on());
         assert_eq!(
             view.url("shop.localhost", Port(80)),
@@ -367,12 +393,6 @@ mod tests {
         let stale = certs::project_cert_files(&core.paths, "deleted-project");
         std::fs::create_dir_all(core.paths.proxy_certs()).unwrap();
         std::fs::write(&stale.cert, "old").unwrap();
-        let server = ProxyServer::new(
-            &core.paths,
-            &core.paths.bin().join("nginx").join("1.30.8"),
-            Port(80),
-            core.clock(),
-        );
         core.prepare_https(&server);
         assert!(!stale.cert.exists());
         let default = certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap();
