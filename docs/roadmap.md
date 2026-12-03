@@ -30,6 +30,7 @@ How work is done here:
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | ✅ Done |
 | 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature) | Scope only |
+| 28 | Older component versions where the source publishes official hashes (Node.js 10+ first, then Composer, Bun, MariaDB), Node fixes for old and new Node, and a fresh built-in catalog. Agreed on 2026-12-03; done before 27 | Planned |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
@@ -861,3 +862,20 @@ window after about 4.3 s instead of 5.9 s (the owner finds this good enough); th
 table and RAM sampling are gone; deleted manifests, registries and builds are handled (26.8); the
 Web proxy starts right after its first install (26.9). Left: most of the remaining wait before
 main is likely the antivirus scan of a new exe; signing release builds may help (not planned).
+
+
+## Milestone 28: Older component versions
+Asked by the owner on 2026-12-03 ("Node.js from 10 up if possible"). This replaces the earlier
+decision (design-updates K.6) that older builds are only copied in by hand: older builds are
+offered where the official source publishes a hash for them; the others stay "install by hand +
+Rescan". Research on 2026-12-03: Node.js (dist/index.json + SHASUMS256.txt per version),
+Composer (.sha256sum), Bun (SHASUMS256.txt), MariaDB (REST API with SHA-256) have official
+hashes for old builds; PHP archives, Nginx, MySQL, PostgreSQL, Apache and older GitHub assets
+of Redis, Mailpit, Adminer and cloudflared do not.
+
+| Step | What | Status |
+|---|---|---|
+| 28.1 | Node fixes that hold today: npm 6 (Node 10-14) writes no node_modules/.package-lock.json, so npm install runs at every start; Node 10 prints a dns.promises warning in project logs; corepack is missing before 14.19/16.9 and gone from Node 25, but the first-run text and Terminal PATH name it; templates (Next.js, Vite...) need a minimum Node and must hide or refuse older builds | |
+| 28.2 | Node.js older versions: one entry per major from 10 up (the newest patch of each), from index.json, hash from that version's SHASUMS256.txt over HTTPS (fetched at install time if needed); the "Show older versions" switch comes back in Install component; end-of-life majors carry an "end of life" label | |
+| 28.3 | The owner checks 28.2, then the same for Composer, Bun and MariaDB | |
+| 28.4 | Refresh the built-in assets/catalog.json to the newest releases of every component, with official hashes or PenDevo-computed ones where the source has none (as today) | |
