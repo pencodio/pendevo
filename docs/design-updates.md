@@ -397,6 +397,9 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   "Cancelling…" that cannot be clicked, until the task ends; then the view goes back as before
   (0.1b to 0.1, New project to its form with "Cancelled.", Import to its form with the
   cancelled progress). Closing Import with ✕ while it runs still cancels it and closes.
+  Dropping the tables (Import with "Drop all tables") or the database (Drop after its backup)
+  is the point of no return: during it the step reads "Dropping… cannot be cancelled" and
+  no Cancel shows (in the Import dialog and in place of the Backup row's Cancel link).
   A cancelled New project deletes what PenDevo made for it in that create: its settings,
   generated config, logs and runtime files, and the project folder when that create made it
   (the folder did not exist when the create started). This is the one case where PenDevo

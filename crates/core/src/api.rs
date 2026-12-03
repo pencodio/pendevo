@@ -1122,7 +1122,17 @@ pub struct Task {
     pub state: TaskState,
 }
 
+/// The step of a Backup or Import task while it drops the database or its tables. The drop is
+/// the point of no return, so the task shows no Cancel during it.
+pub const DROPPING_STEP: &str = "Dropping… cannot be cancelled";
+
 impl Task {
+    /// Returns whether Cancel can be offered: the task runs and is not at a step that cannot
+    /// be stopped, such as [`DROPPING_STEP`].
+    pub fn can_cancel(&self) -> bool {
+        self.state == TaskState::Running && self.step != DROPPING_STEP
+    }
+
     /// Returns the progress from 0 to 1, when the total is known.
     #[expect(
         clippy::as_conversions,

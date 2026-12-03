@@ -185,6 +185,38 @@ fn cancel_in_import_keeps_the_dialog_with_cancelling() {
     assert!(harness.query_by_label("Cancel").is_none());
 }
 
+/// While an import drops the tables (the point of no return), Import into a database (2.7)
+/// shows "Dropping… cannot be cancelled" and no Cancel; ✕ closes the dialog without a cancel.
+#[test]
+fn import_shows_no_cancel_while_it_drops_the_tables() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, DROPPING_STEP, TaskKind};
+
+    let mut snapshot = fixtures::snapshot("2.7");
+    for task in &mut snapshot.tasks {
+        if matches!(task.kind, TaskKind::Import { .. }) {
+            task.step = DROPPING_STEP.to_owned();
+        }
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label_contains(DROPPING_STEP);
+    assert!(harness.query_by_label("Cancel").is_none());
+    assert!(harness.query_by_label("Cancelling…").is_none());
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(_)));
+    assert!(!cancelled, "a cancel was sent");
+}
+
 /// Import into a database (2.7) follows only the import its own click started: an earlier
 /// import of the same database is not read as it, Import stays disabled until the core takes
 /// the command, and a refused import shows why.

@@ -150,6 +150,17 @@ pub fn drop_database(name: &str) -> Result<String, InvalidInput> {
     Ok(format!("DROP DATABASE {};", identifier(name)))
 }
 
+/// Builds the statement that limits how long the next statements of the session wait for a
+/// table lock. A DROP DATABASE then fails with "Lock wait timeout exceeded" while a client
+/// (a running project) holds a lock on one of its tables, instead of waiting for it.
+///
+/// * `seconds` - the longest wait.
+///
+/// Returns the statement.
+pub fn limit_lock_wait(seconds: u32) -> String {
+    format!("SET SESSION lock_wait_timeout = {seconds};")
+}
+
 /// Builds the statements that empty a database before an import ("drop all its tables"):
 /// the database is dropped and created again with the same defaults, which also removes its
 /// views, routines and events. Grants on it are kept, as MySQL stores them by name.

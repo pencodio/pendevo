@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use super::{Core, Event};
-use crate::api::{ImportSource, NoticeLevel, TaskKind, TaskState};
+use crate::api::{DROPPING_STEP, ImportSource, NoticeLevel, TaskKind, TaskState};
 use crate::databases::admin::{self, Access};
 use crate::databases::backup::{GzipError, gzip_file, list_backups, new_backup_path};
 use crate::databases::import::{SourceKind, unzip_single_sql};
@@ -592,16 +592,20 @@ impl Core {
     /// * `name` - the instance.
     /// * `database` - the database.
     pub(super) fn drop_database(&mut self, name: &str, database: &str) {
+        if let Some(task) = self.running_database_task(name, Some(database)) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{database} cannot be dropped while {task} runs. Wait for it to end or cancel it, then try again."
+                ),
+            );
+            return;
+        }
         let Some(instance) = self.ready_sql(name) else {
             return;
         };
         let is_postgres = instance.engine == Engine::Postgresql;
-        let dropped = if is_postgres {
-            postgres::drop_database(database)
-        } else {
-            admin::drop_database(database)
-        };
-        let statement = match dropped {
+        let statement = match drop_statement(instance.engine, database) {
             Ok(statement) => statement,
             Err(error) => {
                 self.notify(NoticeLevel::Error, error.0);
@@ -632,6 +636,36 @@ impl Core {
         }
         let plan = DropPlan { statement, revokes };
         self.start_backup(instance, database, Some(plan));
+    }
+
+    /// Names the running Backup or Import task of an instance, for refusals: "the backup of
+    /// shop" or "the import into shop".
+    ///
+    /// * `name` - the instance.
+    /// * `database` - only tasks of this database; `None` for any database of the instance.
+    ///
+    /// Returns the task's name, or `None` when no such task runs.
+    pub(super) fn running_database_task(
+        &self,
+        name: &str,
+        database: Option<&str>,
+    ) -> Option<String> {
+        self.tasks.iter().find_map(|entry| {
+            if entry.task.state != TaskState::Running {
+                return None;
+            }
+            let (task_instance, task_database, text) = match &entry.task.kind {
+                TaskKind::Backup { instance, database } => {
+                    (instance, database, format!("the backup of {database}"))
+                }
+                TaskKind::Import {
+                    instance, database, ..
+                } => (instance, database, format!("the import into {database}")),
+                _ => return None,
+            };
+            let same_database = database.is_none_or(|wanted| wanted == task_database);
+            (task_instance == name && same_database).then_some(text)
+        })
     }
 
     /// Starts the backup task, and the drop after it when asked.
@@ -1085,15 +1119,15 @@ impl ImportSteps for ImportJob {
             let (charset, collation) =
                 database_defaults(&self.paths, &self.instance, &self.database)
                     .map_err(|error| error.to_string())?;
-            admin::recreate_database(&self.database, &charset, &collation).map_err(|error| error.0)
+            mysql_emptying_statements(&self.database, &charset, &collation)
         }
     }
 
     fn empty(&mut self, statements: &[String]) -> Result<(), String> {
-        self.progress("Dropping all tables", 0, None);
+        self.progress(DROPPING_STEP, 0, None);
         run_sql(&self.paths, &self.instance, &statements.join("\n"))
             .map(|_| ())
-            .map_err(|error| error.to_string())
+            .map_err(|error| explain_drop_error(&self.database, &error.to_string()))
     }
 
     fn feed(&mut self, prepared: Prepared) -> Result<String, String> {
@@ -1314,7 +1348,7 @@ struct TaskRef<'a> {
 
 /// Ends a backup task, and drops the database after it when asked. The drop is the point of
 /// no return: Cancel is read right before it, and the task is reported Done only once the drop
-/// has run.
+/// has run, or Failed with the error when the drop failed.
 ///
 /// * `task` - the backup task.
 /// * `made` - the backup file, or why there is none.
@@ -1373,32 +1407,86 @@ fn end_backup(
     }
     let _ = task.events.send(Event::TaskProgress {
         id: task.id,
-        step: "Dropping".to_owned(),
+        step: DROPPING_STEP.to_owned(),
         done: 0,
         total: None,
     });
-    let result = match run(&plan.statement) {
-        Ok(()) => Ok(format!(
-            "Dropped {database}. Its backup can be restored with Import."
-        )),
-        Err(error) => Err(error),
-    };
-    let dropped = result.is_ok();
-    if dropped && !plan.revokes.is_empty() {
+    if let Err(error) = run(&plan.statement) {
+        let message = format!(
+            "{} Its backup {file} was kept.",
+            explain_drop_error(database, &error)
+        );
+        finish(TaskState::Failed { message });
+        return;
+    }
+    if !plan.revokes.is_empty() {
         let _ = run(&plan.revokes.join("\n"));
     }
-    let changes = if dropped {
-        vec![UserChange::ForgetDatabase(database.to_owned())]
-    } else {
-        Vec::new()
-    };
     let _ = task.events.send(Event::AdminDone(AdminOutcome {
         instance: task.instance.to_owned(),
-        result,
-        changes,
+        result: Ok(format!(
+            "Dropped {database}. Its backup can be restored with Import."
+        )),
+        changes: vec![UserChange::ForgetDatabase(database.to_owned())],
         job: false,
     }));
     finish(TaskState::Done);
+}
+
+/// How long a MySQL or MariaDB drop waits for the table locks of a running project.
+const DROP_LOCK_WAIT_SECONDS: u32 = 30;
+
+/// Builds the SQL that drops a database. PostgreSQL closes the connections to it itself
+/// (WITH (FORCE)); MySQL and MariaDB would wait for a running project's table locks, so their
+/// wait is limited to [`DROP_LOCK_WAIT_SECONDS`].
+///
+/// * `engine` - the instance's engine.
+/// * `database` - the database.
+///
+/// Returns the SQL.
+fn drop_statement(engine: Engine, database: &str) -> Result<String, admin::InvalidInput> {
+    if engine == Engine::Postgresql {
+        return postgres::drop_database(database);
+    }
+    let statement = admin::drop_database(database)?;
+    Ok(format!(
+        "{}\n{statement}",
+        admin::limit_lock_wait(DROP_LOCK_WAIT_SECONDS)
+    ))
+}
+
+/// Builds the statements that empty a MySQL or MariaDB database before an import, with the
+/// wait for table locks limited to [`DROP_LOCK_WAIT_SECONDS`].
+///
+/// * `database` - the database.
+/// * `charset` - its character set.
+/// * `collation` - its collation.
+///
+/// Returns the statements in order.
+fn mysql_emptying_statements(
+    database: &str,
+    charset: &str,
+    collation: &str,
+) -> Result<Vec<String>, String> {
+    let mut statements = vec![admin::limit_lock_wait(DROP_LOCK_WAIT_SECONDS)];
+    statements
+        .extend(admin::recreate_database(database, charset, collation).map_err(|error| error.0)?);
+    Ok(statements)
+}
+
+/// Turns the error of a drop into the message shown: a lock wait that timed out means a
+/// project is using the database.
+///
+/// * `database` - the database.
+/// * `error` - the client's error.
+///
+/// Returns the message.
+fn explain_drop_error(database: &str, error: &str) -> String {
+    if error.contains("Lock wait timeout exceeded") {
+        format!("A project is using {database}; stop it and try again.")
+    } else {
+        error.to_owned()
+    }
 }
 
 /// Applies one change to the saved instance.
@@ -1696,6 +1784,14 @@ mod tests {
     /// Runs the end of a backup that drops the database after it, and returns the SQL that
     /// ran and the events in the order they were sent.
     fn end_backup_with(cancelled: bool) -> (Vec<String>, Vec<Event>) {
+        end_backup_running(cancelled, Ok(()))
+    }
+
+    /// Like [`end_backup_with`], with the drop ending as given.
+    fn end_backup_running(
+        cancelled: bool,
+        drop_result: Result<(), String>,
+    ) -> (Vec<String>, Vec<Event>) {
         let (sender, receiver) = std::sync::mpsc::channel();
         let task = TaskRef {
             id: 4,
@@ -1707,7 +1803,7 @@ mod tests {
         let mut ran = Vec::new();
         let mut run = |sql: &str| {
             ran.push(sql.to_owned());
-            Ok(())
+            drop_result.clone()
         };
         end_backup(
             &task,
@@ -1759,6 +1855,141 @@ mod tests {
             })
             .expect("no Done");
         assert!(dropped < done, "{events:?}");
+    }
+
+    /// The drop is the point of no return: its step offers no Cancel.
+    #[test]
+    fn the_drop_after_a_backup_shows_a_step_without_cancel() {
+        let (_, events) = end_backup_with(false);
+        let step = events
+            .iter()
+            .find_map(|event| match event {
+                Event::TaskProgress { step, .. } => Some(step.clone()),
+                _ => None,
+            })
+            .expect("no step");
+        assert_eq!(step, DROPPING_STEP);
+        let task = crate::api::Task {
+            id: 4,
+            kind: TaskKind::Backup {
+                instance: "mysql-84".to_owned(),
+                database: "shop".to_owned(),
+            },
+            step,
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        };
+        assert!(!task.can_cancel());
+        assert!(
+            crate::api::Task {
+                step: "Dumping".to_owned(),
+                ..task
+            }
+            .can_cancel()
+        );
+    }
+
+    #[test]
+    fn a_failed_drop_is_reported_failed_with_the_error() {
+        let (_, events) = end_backup_running(
+            false,
+            Err("MySQL mysql-84 refused the statement: ERROR 1205 (HY000): Lock wait timeout exceeded; try restarting transaction".to_owned()),
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::AdminDone(_))),
+            "{events:?}"
+        );
+        let message = events
+            .iter()
+            .find_map(|event| match event {
+                Event::TaskFinished {
+                    state: TaskState::Failed { message },
+                    ..
+                } => Some(message.clone()),
+                _ => None,
+            })
+            .expect("not Failed");
+        assert_eq!(
+            message,
+            "A project is using shop; stop it and try again. Its backup shop-2026-12-03-0905.sql.gz was kept."
+        );
+    }
+
+    #[test]
+    fn a_mysql_drop_waits_at_most_30_seconds_for_table_locks() {
+        let drop = drop_statement(Engine::Mysql, "shop").unwrap();
+        assert_eq!(
+            drop,
+            "SET SESSION lock_wait_timeout = 30;\nDROP DATABASE `shop`;"
+        );
+        let emptying = mysql_emptying_statements("shop", "utf8mb4", "utf8mb4_unicode_ci").unwrap();
+        assert_eq!(emptying[0], "SET SESSION lock_wait_timeout = 30;");
+        assert!(emptying[1].starts_with("DROP DATABASE"), "{emptying:?}");
+        let postgres = drop_statement(Engine::Postgresql, "shop").unwrap();
+        assert!(!postgres.contains("lock_wait_timeout"), "{postgres}");
+        assert_eq!(
+            explain_drop_error("shop", "ERROR 1205: Lock wait timeout exceeded"),
+            "A project is using shop; stop it and try again."
+        );
+        assert_eq!(explain_drop_error("shop", "other"), "other");
+    }
+
+    /// A Drop is refused with an error naming the task while a backup or an import of the
+    /// same database runs; another database can still be dropped past that check.
+    #[test]
+    fn a_drop_is_refused_while_a_backup_or_import_of_it_runs() {
+        let root = std::env::temp_dir().join(format!("pendevo-drop-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let (backup, _) = core.add_task(
+            TaskKind::Backup {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Dumping",
+        );
+        core.add_task(
+            TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "blog".to_owned(),
+                file: "blog.sql".to_owned(),
+                collation_changes: Vec::new(),
+            },
+            "Importing",
+        );
+        let last_error = |core: &Core| {
+            core.notices
+                .iter()
+                .rev()
+                .find(|notice| notice.level == NoticeLevel::Error)
+                .map(|notice| notice.text.clone())
+                .unwrap_or_default()
+        };
+        core.drop_database("mysql-8.4", "shop");
+        assert!(
+            last_error(&core).starts_with("shop cannot be dropped while the backup of shop runs."),
+            "{}",
+            last_error(&core)
+        );
+        core.drop_database("mysql-8.4", "blog");
+        assert!(
+            last_error(&core)
+                .starts_with("blog cannot be dropped while the import into blog runs."),
+            "{}",
+            last_error(&core)
+        );
+        core.finish_task_quietly(backup, TaskState::Done);
+        assert_eq!(core.running_database_task("mysql-8.4", Some("shop")), None);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

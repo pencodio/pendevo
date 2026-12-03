@@ -210,6 +210,9 @@ pub fn show(
     let finished = shown_task.is_some_and(|task| task.state == TaskState::Done);
     let request = form.request(view);
     let cancel_asked = running_task.is_some_and(|task| state.cancelling.is_asked(task.id));
+    // While the tables are dropped there is nothing to cancel: the drop is the point of no
+    // return. The step shows "Dropping… cannot be cancelled" and Cancel is hidden.
+    let can_cancel = running_task.is_none_or(Task::can_cancel);
     let mut import = false;
     let mut cancel = false;
     let closed = dialogs::frame(
@@ -236,6 +239,9 @@ pub fn show(
             let button = PenButton::primary("Import").enabled(request.is_ok() && !running);
             if ui.add(button).clicked() {
                 import = true;
+            }
+            if !can_cancel {
+                return;
             }
             let (cancel_label, cancel_button) = if cancel_asked {
                 ("Cancelling…", PenButton::new("Cancelling…").enabled(false))
@@ -265,6 +271,7 @@ pub fn show(
         core.send(command);
     }
     if let Some(task) = running_task
+        && can_cancel
         && (cancel || closed)
     {
         // Cancel stops a running import; the backup made first can restore the database.

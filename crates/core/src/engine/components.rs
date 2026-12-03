@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use super::start_times::{Stage, StartReporter, StartTimes};
 use super::{Core, Event, TASK_KEEP, folder_size};
-use crate::api::{Components, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState};
+use crate::api::{
+    Components, DROPPING_STEP, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState,
+};
 use crate::builds::detect::SystemDetector;
 use crate::builds::manifest::Source;
 use crate::builds::resolve::{id_for_pin, is_build_id};
@@ -302,6 +304,9 @@ impl Core {
                 version,
                 arch,
             } => install_name(*kind, version, *arch),
+            TaskKind::Backup { database, .. } if entry.task.step == DROPPING_STEP => {
+                format!("Dropping {database}")
+            }
             TaskKind::Backup { database, .. } => format!("The backup of {database}"),
             TaskKind::Import { database, .. } => format!("The import into {database}"),
             _ => "The task".to_owned(),

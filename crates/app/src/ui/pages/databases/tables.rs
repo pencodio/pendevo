@@ -136,7 +136,12 @@ pub fn databases_card(
                     });
                 }
                 if let Some(task) = backup_task {
-                    cancel::link(ui, &mut state.cancelling, core, task.id, 12.0);
+                    if task.can_cancel() {
+                        cancel::link(ui, &mut state.cancelling, core, task.id, 12.0);
+                    } else {
+                        // The drop after the backup is the point of no return.
+                        pen::text(ui, &task.step, theme.body(12.0), theme.muted);
+                    }
                 }
                 if ui
                     .add(PenButton::new("Copy .env").size(ButtonSize::Row))

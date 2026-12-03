@@ -343,6 +343,9 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
+        if self.refuses_while_database_task(name, "cannot stop") {
+            return;
+        }
         let entry = &mut self.instances[index];
         if entry.busy.is_some() {
             return;
@@ -370,6 +373,25 @@ impl Core {
         });
     }
 
+    /// Refuses an action on an instance while a Backup or Import of one of its databases runs:
+    /// stopping the server would break the task. Closing PenDevo does not come here; it
+    /// cancels the tasks first.
+    ///
+    /// * `name` - the instance.
+    /// * `action` - what cannot happen, such as "cannot stop".
+    ///
+    /// Returns `true` when the action was refused (an error toast names the task).
+    fn refuses_while_database_task(&mut self, name: &str, action: &str) -> bool {
+        let Some(task) = self.running_database_task(name, None) else {
+            return false;
+        };
+        self.notify(
+            NoticeLevel::Error,
+            format!("{name} {action} while {task} runs. Wait for it to end or cancel it, then try again."),
+        );
+        true
+    }
+
     /// Restarts an instance: a stop, then a start on the same worker.
     ///
     /// * `name` - the instance.
@@ -380,6 +402,9 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
+        if self.refuses_while_database_task(name, "cannot restart") {
+            return;
+        }
         let entry = &self.instances[index];
         if entry.busy.is_some() {
             return;
@@ -484,6 +509,9 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
+        if self.refuses_while_database_task(name, "cannot reset its root password") {
+            return;
+        }
         let entry = &self.instances[index];
         let Some(mysql) = entry.mysql.clone() else {
             return;
@@ -629,6 +657,9 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
+        if self.refuses_while_database_task(name, "cannot save its config") {
+            return;
+        }
         if self.instances[index].busy.is_some() {
             self.notify(
                 NoticeLevel::Warning,
@@ -1035,6 +1066,76 @@ mod tests {
         let saved = load_instances(core.paths.data()).unwrap();
         assert!(saved[1].config.password.is_none());
         assert_eq!(saved[1].config.maxmemory, "64M");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Stop, Restart, Recover root and Save config are refused with an error naming the task
+    /// while a backup or an import of one of the instance's databases runs.
+    #[test]
+    fn instance_actions_are_refused_while_a_database_task_runs() {
+        use crate::api::{TaskKind, TaskState};
+
+        let (root, mut core) = test_core("busy-task");
+        let (backup, _) = core.add_task(
+            TaskKind::Backup {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Dumping",
+        );
+        let errors = |core: &Core| {
+            core.notices
+                .iter()
+                .filter(|notice| notice.level == NoticeLevel::Error)
+                .map(|notice| notice.text.clone())
+                .collect::<Vec<_>>()
+        };
+        core.stop_instance("mysql-8.4");
+        core.restart_instance("mysql-8.4");
+        core.recover_root("mysql-8.4");
+        let config = InstanceConfig {
+            max_connections: 500,
+            ..InstanceConfig::default()
+        };
+        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep);
+        let tail =
+            " while the backup of shop runs. Wait for it to end or cancel it, then try again.";
+        assert_eq!(
+            errors(&core),
+            [
+                format!("mysql-8.4 cannot stop{tail}"),
+                format!("mysql-8.4 cannot restart{tail}"),
+                format!("mysql-8.4 cannot reset its root password{tail}"),
+                format!("mysql-8.4 cannot save its config{tail}"),
+            ]
+        );
+        assert_eq!(core.instances[0].instance.config.max_connections, 151);
+        assert!(core.instances[0].busy.is_none());
+
+        // An import is named the same way; Redis, with no such task, is not held back.
+        core.finish_task_quietly(backup, TaskState::Done);
+        core.add_task(
+            TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "blog".to_owned(),
+                file: "blog.sql".to_owned(),
+                collation_changes: Vec::new(),
+            },
+            "Importing",
+        );
+        core.stop_instance("mysql-8.4");
+        assert!(
+            errors(&core)
+                .last()
+                .is_some_and(|text| text.contains("while the import into blog runs")),
+            "{:?}",
+            errors(&core)
+        );
+        core.stop_instance("redis-8");
+        assert_eq!(errors(&core).len(), 5);
+        core.set_instance_config("mysql-8.4", config, PasswordChange::Keep);
+        assert_eq!(core.instances[0].instance.config.max_connections, 151);
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
