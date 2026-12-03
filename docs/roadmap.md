@@ -28,7 +28,7 @@ How work is done here:
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 | 24 | Settings in tabs: each Settings section becomes its own tab. Asked on 2026-12-03 | Scope only |
-| 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | In progress |
+| 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
 
@@ -752,4 +752,16 @@ How it is built (Rust decisions, explained by their effect):
 | 25.4 | UI: 1.1h and when it shows | ✅ Done |
 | 25.5 | UI: dialog 0.1 at start, closing the app on No | ✅ Done: `dialogs/install_proxy.rs`, `dialogs::fixed_frame` (no ✕, no Escape); shows while the Snapshot has no proxy version; Close PenDevo cancels a running Nginx install and quits like the tray's Quit; previews and snapshots 0.1, 0.1b, 0.1c |
 | 25.6 | Real tests: Cancel during the unzip of a real MySQL zip leaves nothing in `bin`; previews compared with the renders; the first start checked by hand on a new data folder | ✅ Done: `a_cancel_during_a_real_mysql_install_leaves_nothing` (MySQL 8.4) passes; the unzip took 3.1 s to stop inside a large file, so each zip entry is now copied in pieces and stops in under 0.1 s. Previews 0.1, 0.1b, 0.1c, 1.1h, 3.3, 3.3b, 3.3c match their renders. The first start on a new data folder is left to the owner |
-| 25.7 | Docs: the spec (first run), this roadmap and the summary | |
+| 25.7 | Docs: the spec (first run), this roadmap and the summary | ✅ Done |
+
+**Summary (2026-12-03).** Built: Install the Web proxy (0.1, 0.1b, 0.1c), asked whenever no
+Nginx build is installed, with no ✕ and no Escape; Quit PenDevo warns and closes the app.
+Install component (3.3) opens with nothing picked and shows Install only once a release is
+picked; its footer button is Close, and the progress box has a Cancel that stops the install
+(3.3c). Install the basics (1.1h) offers PHP, Node.js and MySQL with nothing ticked and no
+Install button until something is ticked. Cancel now stops every step: the SHA-256 check, the
+unzip (also inside a large file) and a Cancel pressed during the run check. Tests: unit tests
+for a cancel at each step and for when 1.1h shows; snapshots 0.1, 0.1b, 0.1c, 1.1h, 3.3, 3.3b
+and 3.3c; the real test on a MySQL 8.4 zip (the unzip stops 0.08 s after Cancel). Left to
+check by hand: the first start on a new data folder (0.1, then 1.1h), and the hand checks left
+from milestone 21.
