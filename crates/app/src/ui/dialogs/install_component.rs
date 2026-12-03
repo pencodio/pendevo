@@ -33,8 +33,13 @@ const SECTION_HEIGHT: f32 = 25.0;
 const TAB_HEIGHT: f32 = 32.0;
 const HEAD_HEIGHT: f32 = 30.0;
 
-/// The tallest the release list grows before it scrolls.
-const LIST_MAX_HEIGHT: f32 = 230.0;
+/// The shortest the release list gets when its rows do not fit: below that, the dialog's body
+/// scrolls instead.
+const LIST_MIN_HEIGHT: f32 = 230.0;
+
+/// The tallest the dialog grows in a tall window (design updates: Install component grows with
+/// the window). It is never shorter than the theme's dialog maximum.
+const DIALOG_MAX_HEIGHT: f32 = 900.0;
 
 /// The components offered, in the order of the tabs.
 const KINDS: [ComponentKind; 13] = [
@@ -297,12 +302,16 @@ pub fn show(
     };
     let mut install = false;
     let mut close = false;
-    let closed = dialogs::frame(
+    // The dialog keeps 20 points above and below it, as at the smallest window.
+    let height = (page.height() - 40.0).clamp(theme().dialog_max_height, DIALOG_MAX_HEIGHT);
+    let body_height = dialogs::body_height(page, height);
+    let closed = dialogs::sized_frame(
         ctx,
         page,
         "install-component",
         "Install component",
         WIDTH,
+        height,
         &mut form,
         |ui, form| {
             ui.horizontal_top(|ui| {
@@ -317,31 +326,51 @@ pub fn show(
                     ui.set_width(width);
                     search_line(ui, form);
                     ui.add_space(10.0);
-                    release_list(ui, snapshot, form, &list, total, chosen.map(|row| row.0));
-                    if let Some((release, _, task)) = chosen {
-                        notes(ui, snapshot, core, release);
-                        if let Some(task) = task {
+                    // The list takes the height left over by what sits under it, measured
+                    // on the frame before.
+                    let below_id = egui::Id::unique("install-component-below");
+                    let below_before: f32 = ui.data(|data| data.get_temp(below_id)).unwrap_or(0.0);
+                    let room = body_height - 40.0 - HEAD_HEIGHT - below_before;
+                    release_list(
+                        ui,
+                        snapshot,
+                        form,
+                        &list,
+                        total,
+                        chosen.map(|row| row.0),
+                        room,
+                    );
+                    let below = ui.vertical(|ui| {
+                        if let Some((release, _, task)) = chosen {
+                            notes(ui, snapshot, core, release);
+                            if let Some(task) = task {
+                                ui.add_space(10.0);
+                                progress(ui, task, release, &mut state.cancelling, core);
+                            }
+                        }
+                        if let Some((task, release)) = ca_download {
+                            // The CA bundle started with an earlier PHP install: its progress
+                            // and Cancel where it was started.
                             ui.add_space(10.0);
                             progress(ui, task, release, &mut state.cancelling, core);
+                        } else if ca_bundle.is_some() {
+                            ui.add_space(10.0);
+                            pen::checkbox(
+                                ui,
+                                &mut form.ca_bundle,
+                                egui::RichText::new(
+                                    "Install the CA bundle too, so cURL and HTTPS work",
+                                )
+                                .font(theme().body(12.0))
+                                .color(theme().ink),
+                                true,
+                            );
                         }
-                    }
-                    if let Some((task, release)) = ca_download {
-                        // The CA bundle started with an earlier PHP install: its progress
-                        // and Cancel where it was started.
-                        ui.add_space(10.0);
-                        progress(ui, task, release, &mut state.cancelling, core);
-                    } else if ca_bundle.is_some() {
-                        ui.add_space(10.0);
-                        pen::checkbox(
-                            ui,
-                            &mut form.ca_bundle,
-                            egui::RichText::new(
-                                "Install the CA bundle too, so cURL and HTTPS work",
-                            )
-                            .font(theme().body(12.0))
-                            .color(theme().ink),
-                            true,
-                        );
+                    });
+                    let below = below.response.rect.height();
+                    if (below - below_before).abs() > 0.5 {
+                        ui.data_mut(|data| data.insert_temp(below_id, below));
+                        ui.ctx().request_discard("install list height");
                     }
                 });
             });
@@ -514,6 +543,7 @@ fn search_line(ui: &mut Ui, form: &mut Form) {
 /// * `list` - the listed releases.
 /// * `total` - how many releases the component has in all.
 /// * `chosen` - the picked release.
+/// * `room` - the height the rows may take; they scroll when they need more.
 fn release_list(
     ui: &mut Ui,
     snapshot: &Snapshot,
@@ -521,6 +551,7 @@ fn release_list(
     list: &[Row<'_>],
     total: usize,
     chosen: Option<&Release>,
+    room: f32,
 ) {
     let theme = theme();
     let width = ui.available_width();
@@ -541,7 +572,8 @@ fn release_list(
             form.search.trim()
         ));
     }
-    let list_height = list_height(list).min(LIST_MAX_HEIGHT);
+    let rows_height = list_height(list);
+    let list_height = rows_height.min(room.max(LIST_MIN_HEIGHT));
     let (outer, _) =
         ui.allocate_exact_size(Vec2::new(width, HEAD_HEIGHT + list_height), Sense::hover());
     let corner = 8;

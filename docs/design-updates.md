@@ -370,6 +370,12 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   runs goes on, with its progress on the Components page. While the picked release installs, a
   grey box under the list shows the step, the file, the percent, a bar and a **Cancel** link
   that stops the whole install (3.3c); the Install button is greyed out meanwhile.
+- **Install component grows with the window (3.3, 3.3b, 3.3c; 2026-12-03).** The dialog keeps
+  20 px above and below it, so it is 600 px tall at the smallest window (as before) and grows
+  with a taller window up to 900 px. The version list takes the height left in the right
+  column above what sits under it (the CA bundle checkbox, the old-build notes, the install
+  progress) and scrolls only when its rows need more; with fewer rows the box shrinks to fit
+  them. It never gets shorter than 230 px of rows; below that the dialog's body scrolls.
 - **Install the basics (1.1h)** offers PHP, Node.js and MySQL with nothing ticked; the intro
   says "Tick what you need". With nothing ticked the footer says "Nothing ticked yet" and has
   only Choose versions…; ticking shows "N components · about X MB" and Install N components.

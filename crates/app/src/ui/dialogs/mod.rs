@@ -266,9 +266,60 @@ pub fn frame<T>(
         id,
         title,
         width,
+        height: None,
         closable: true,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
+}
+
+/// Draws a dialog like [`frame`], but always `height` points tall (no more than the page
+/// leaves room for): its body keeps that height even when its content is shorter. Use
+/// [`body_height`] to learn how tall the body's content area is.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `id` - a name unique among the dialogs.
+/// * `title` - the title.
+/// * `width` - the dialog's width.
+/// * `height` - the dialog's height.
+/// * `data` - what the body and the footer both read or change, such as the form.
+/// * `body` - draws the body, inside 24 × 18 points of padding.
+/// * `footer` - draws the footer, laid out right to left: the primary button first.
+///
+/// Returns true when the close button or Escape asked to close the dialog.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every dialog passes the same frame parts; a struct would only rename them"
+)]
+pub fn sized_frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    id: &str,
+    title: &str,
+    width: f32,
+    height: f32,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) -> bool {
+    let parts = FrameParts {
+        id,
+        title,
+        width,
+        height: Some(height),
+        closable: true,
+    };
+    draw_frame(ctx, page, &parts, data, body, footer)
+}
+
+/// Returns the height of the content area in the body of a dialog drawn with [`sized_frame`]:
+/// the dialog's height less the title bar, the footer and the body's padding.
+///
+/// * `page` - the page area the dialog is centred on.
+/// * `height` - the dialog's height, as given to [`sized_frame`].
+pub fn body_height(page: Rect, height: f32) -> f32 {
+    let height = height.min(page.height() - 40.0);
+    (height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0) - 36.0
 }
 
 /// Draws a dialog that only its own buttons can close: no ✕, and Escape does nothing.
@@ -299,6 +350,7 @@ pub fn fixed_frame<T>(
         id,
         title,
         width,
+        height: None,
         closable: false,
     };
     draw_frame(ctx, page, &parts, data, body, footer);
@@ -311,6 +363,8 @@ struct FrameParts<'a> {
     id: &'a str,
     title: &'a str,
     width: f32,
+    /// A fixed height; `None` fits the content, up to the theme's dialog maximum.
+    height: Option<f32>,
     /// Whether the ✕ button and Escape close it.
     closable: bool,
 }
@@ -337,13 +391,16 @@ fn draw_frame<T>(
         id,
         title,
         width,
+        height,
         closable,
     } = *parts;
     let theme = theme();
     let modal_id = Id::unique(("dialog", id));
     let offset = page.center() - ctx.content_rect().center();
     let area = egui::Modal::default_area(modal_id).anchor(Align2::CENTER_CENTER, offset);
-    let max_height = theme.dialog_max_height.min(page.height() - 40.0);
+    let max_height = height
+        .unwrap_or(theme.dialog_max_height)
+        .min(page.height() - 40.0);
     let body_height = (max_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0);
     let response = egui::Modal::new(modal_id)
         .area(area)
@@ -384,7 +441,7 @@ fn draw_frame<T>(
             ScrollArea::vertical()
                 .id_salt(("dialog-body", id))
                 .max_height(body_height)
-                .auto_shrink([false, true])
+                .auto_shrink([false, height.is_none()])
                 .show(ui, |ui| {
                     Frame::new()
                         .inner_margin(Margin::symmetric(24, 18))
