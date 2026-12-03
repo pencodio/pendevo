@@ -252,6 +252,11 @@ fn screen_3_3b_install_component_old_build() {
 }
 
 #[test]
+fn screen_3_3c_install_component_installing() {
+    check("3.3c");
+}
+
+#[test]
 fn screen_3_4_service_log() {
     check("3.4");
 }

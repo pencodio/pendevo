@@ -1,4 +1,4 @@
-// 3.3, 3.3b: Install component.
+// 3.3, 3.3b, 3.3c: Install component.
 
 //! Install component (design updates C and D): a tab per component, a search box, the releases grouped by series with Installed, and the
 //! notes an old build needs before it is installed: a missing Visual C++ runtime, a SHA-1 or
@@ -56,8 +56,8 @@ const KINDS: [ComponentKind; 13] = [
 #[derive(Debug, Clone)]
 pub struct Form {
     pub kind: ComponentKind,
-    /// The picked release: its version and processor. The newest one not installed when none
-    /// is picked.
+    /// The picked release: its version and processor. Nothing is picked when the dialog opens
+    /// (design updates U).
     pub picked: Option<(String, Arch)>,
     /// Install the CA bundle with PHP.
     pub ca_bundle: bool,
@@ -200,22 +200,14 @@ fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
     (list, all.len())
 }
 
-/// Returns the row picked: the user's pick, else the newest release that is not installed
-/// and not end of life.
+/// Returns the row the user picked, if it is listed.
 ///
 /// * `form` - the form.
 /// * `rows` - the listed releases.
 fn picked<'a, 'b>(form: &Form, rows: &'b [Row<'a>]) -> Option<&'b Row<'a>> {
-    if let Some((version, arch)) = &form.picked
-        && let Some(row) = rows
-            .iter()
-            .find(|row| &row.release.version == version && row.release.arch == *arch)
-    {
-        return Some(row);
-    }
+    let (version, arch) = form.picked.as_ref()?;
     rows.iter()
-        .find(|row| !row.installed && !row.release.end_of_life && !row.release.archived)
-        .or_else(|| rows.iter().find(|row| !row.installed))
+        .find(|row| &row.release.version == version && row.release.arch == *arch)
 }
 
 /// Returns the newest CA bundle in the catalog, when none is installed.
@@ -273,7 +265,7 @@ pub fn show(
         None => "Install".to_owned(),
     };
     let mut install = false;
-    let mut cancel = false;
+    let mut close = false;
     let closed = dialogs::frame(
         ctx,
         page,
@@ -299,7 +291,7 @@ pub fn show(
                         notes(ui, snapshot, core, release);
                         if let Some(task) = task {
                             ui.add_space(10.0);
-                            progress(ui, task, release);
+                            progress(ui, task, release, core);
                         }
                     }
                     if ca_bundle.is_some() {
@@ -319,20 +311,27 @@ pub fn show(
             });
         },
         |ui, _| {
-            if ui
-                .add(PenButton::primary(button.as_str()).enabled(can_install))
-                .clicked()
+            if chosen.is_some()
+                && ui
+                    .add(PenButton::primary(button.as_str()).enabled(can_install))
+                    .clicked()
             {
                 install = true;
             }
-            if ui.add(PenButton::new("Cancel")).clicked() {
-                cancel = true;
+            if ui.add(PenButton::new("Close")).clicked() {
+                close = true;
             }
-            if let Some((release, _, _)) = chosen {
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    goes_to(ui, release);
-                });
-            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| match chosen {
+                Some((release, _, _)) => goes_to(ui, release),
+                None => {
+                    pen::text(
+                        ui,
+                        "Pick a version to install.",
+                        theme().body(12.0),
+                        theme().muted,
+                    );
+                }
+            });
         },
     );
     if install && let Some((release, _, _)) = chosen {
@@ -354,7 +353,7 @@ pub fn show(
     }
     // Closing the dialog does not stop a download: it goes on, with its progress and Cancel
     // on the Components page.
-    if closed || cancel {
+    if closed || close {
         dialogs::close(state);
         return;
     }
@@ -916,12 +915,13 @@ fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release)
         });
 }
 
-/// Draws the download's progress: file, percentage and bar.
+/// Draws the install's progress: step, file, percentage, Cancel and bar.
 ///
 /// * `ui` - the right column.
-/// * `task` - the download.
+/// * `task` - the install.
 /// * `release` - the release being installed.
-fn progress(ui: &mut Ui, task: &Task, release: &Release) {
+/// * `core` - for Cancel.
+fn progress(ui: &mut Ui, task: &Task, release: &Release, core: &CoreHandle) {
     let theme = theme();
     if task.state != TaskState::Running || !matches!(task.kind, TaskKind::Install { .. }) {
         return;
@@ -943,6 +943,9 @@ fn progress(ui: &mut Ui, task: &Task, release: &Release) {
         pen::text_and_buttons(
             ui,
             |ui| {
+                if pen::link(ui, "Cancel", 12.0).clicked() {
+                    core.send(Command::CancelTask(task.id));
+                }
                 pen::text(
                     ui,
                     format!("{}%", crate::ui::format::percent(fraction)),

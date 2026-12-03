@@ -150,7 +150,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
-        "3.2" | "3.3" | "3.3b" => {
+        "3.2" | "3.3" | "3.3b" | "3.3c" => {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
         }
@@ -1445,14 +1445,28 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
     }
 }
 
-/// Adds the archived PHP builds of Install component: 8.5.8 to 8.5.12 for 3.3, and the PHP 5.6
-/// builds with only a SHA-1 for 3.3b. The PC has every Visual C++ runtime but 2012 x86.
+/// Adds the archived PHP builds of Install component: 8.5.8 to 8.5.12 for 3.3 and 3.3c (with
+/// 8.5.12 downloading), and the PHP 5.6 builds with only a SHA-1 for 3.3b. The PC has every
+/// Visual C++ runtime but 2012 x86.
 ///
 /// * `snapshot` - the snapshot to change.
-/// * `screen` - "3.3" or "3.3b"; other screens get nothing.
+/// * `screen` - "3.3", "3.3b" or "3.3c"; other screens get nothing.
 fn install_releases(snapshot: &mut Snapshot, screen: &str) {
-    if screen != "3.3" && screen != "3.3b" {
+    if screen != "3.3" && screen != "3.3b" && screen != "3.3c" {
         return;
+    }
+    if screen == "3.3c" {
+        snapshot.tasks.push(Task {
+            id: 8,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Php,
+                version: "8.5.12".to_owned(),
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 15_100_000,
+            total_bytes: Some(36_000_000),
+            state: TaskState::Running,
+        });
     }
     let mut runtimes = Vec::new();
     for runtime in VcRuntime::ALL {
@@ -1814,12 +1828,14 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             settings.proxy.domain_suffix = "test".to_owned();
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
-        "3.3" | "3.3b" => {
+        "3.3" | "3.3b" | "3.3c" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
             let mut form = install_component::Form::new(ComponentKind::Php);
             if screen == "3.3" {
+                form.search = "8.5".to_owned();
+            } else if screen == "3.3c" {
                 form.search = "8.5".to_owned();
                 form.picked = Some(("8.5.12".to_owned(), Arch::X64));
             } else {
