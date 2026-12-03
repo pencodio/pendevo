@@ -560,6 +560,66 @@ fn php_apache_and_mysql_install_from_the_official_sources() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Milestone 25 "done when": a Cancel during the checksum or the unzip of a real MySQL zip
+/// stops within seconds and leaves nothing in `bin`; the same file then installs. Downloads
+/// about 260 MB.
+#[test]
+#[ignore = "downloads about 260 MB; run with --ignored"]
+fn a_cancel_during_a_real_mysql_install_leaves_nothing() {
+    let folder = temp_dir("network-cancel");
+    let bin = folder.join("bin");
+    let archive = folder.join("mysql.download");
+    let catalog = Catalog::built_in().unwrap();
+    let release = catalog
+        .releases(ComponentKind::Mysql)
+        .into_iter()
+        .find(|release| release.version.starts_with("8.4."))
+        .unwrap();
+    let never = AtomicBool::new(false);
+    Downloader::new()
+        .download(&release.urls, &archive, &mut |_, _| {}, &never)
+        .unwrap();
+
+    // Cancel as soon as the checksum starts.
+    let cancel = AtomicBool::new(false);
+    let pressed = std::cell::Cell::new(None);
+    let mut at_verify = |step: Step| {
+        if step == Step::Verifying {
+            cancel.store(true, Ordering::SeqCst);
+            pressed.set(Some(std::time::Instant::now()));
+        }
+    };
+    let error = install_from_file(&archive, release, &bin, &mut at_verify, &cancel).unwrap_err();
+    assert!(matches!(error, InstallError::Cancelled), "{error}");
+    let waited = pressed.get().unwrap().elapsed();
+    assert!(waited.as_secs() < 2, "the checksum took {waited:?} to stop");
+    assert_nothing_left(&bin, ComponentKind::Mysql, &release.version);
+
+    // Cancel half way through the unzip.
+    let cancel = AtomicBool::new(false);
+    let pressed = std::cell::Cell::new(None);
+    let mut half_way = |step: Step| {
+        if let Step::Unpacking { done, total } = step
+            && done * 2 >= total
+            && pressed.get().is_none()
+        {
+            cancel.store(true, Ordering::SeqCst);
+            pressed.set(Some(std::time::Instant::now()));
+        }
+    };
+    let error = install_from_file(&archive, release, &bin, &mut half_way, &cancel).unwrap_err();
+    assert!(matches!(error, InstallError::Cancelled), "{error}");
+    let waited = pressed.get().unwrap().elapsed();
+    assert!(waited.as_secs() < 10, "the unzip took {waited:?} to stop");
+    assert_nothing_left(&bin, ComponentKind::Mysql, &release.version);
+    println!("the unzip stopped {waited:?} after Cancel");
+
+    // The cancelled tries did not harm the file: it still installs.
+    let build = install_from_file(&archive, release, &bin, &mut |_| {}, &never).unwrap();
+    assert!(build.folder.join("bin").join("mysqld.exe").is_file());
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Reads every official version list once. Run with `--ignored`.
 #[test]
 #[ignore = "uses the network; run with --ignored"]

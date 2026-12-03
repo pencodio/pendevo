@@ -510,15 +510,46 @@ pub fn unpack_zip(
             Ok(writer) => writer,
             Err(source) => return Err(io_error("create", &output, source)),
         };
-        if let Err(source) = io::copy(&mut entry, &mut writer) {
-            return Err(InstallError::Unpack {
-                archive: archive.to_path_buf(),
-                message: format!("{}: {source}", name.display()),
-            });
+        match copy_unless_cancelled(&mut entry, &mut writer, cancel) {
+            Ok(true) => {}
+            Ok(false) => return Err(InstallError::Cancelled),
+            Err(source) => {
+                return Err(InstallError::Unpack {
+                    archive: archive.to_path_buf(),
+                    message: format!("{}: {source}", name.display()),
+                });
+            }
         }
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
+}
+
+/// Copies one zip entry to its file in pieces, so a Cancel stops a large file too.
+///
+/// * `reader` - the zip entry.
+/// * `writer` - the new file.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns true when the whole entry was copied, false when it was cancelled.
+fn copy_unless_cancelled(
+    reader: &mut dyn io::Read,
+    writer: &mut dyn io::Write,
+    cancel: &AtomicBool,
+) -> io::Result<bool> {
+    let mut buffer = vec![0u8; 256 * 1024];
+    loop {
+        if cancel.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let read = match reader.read(&mut buffer) {
+            Ok(0) => return Ok(true),
+            Ok(read) => read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        writer.write_all(&buffer[..read])?;
+    }
 }
 
 /// Returns whether an entry lies in one of the skipped top-level folders.

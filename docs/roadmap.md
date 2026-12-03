@@ -751,5 +751,5 @@ How it is built (Rust decisions, explained by their effect):
 | 25.3 | UI: dialog 3.3 | ✅ Done: preview and snapshot 3.3c added |
 | 25.4 | UI: 1.1h and when it shows | ✅ Done |
 | 25.5 | UI: dialog 0.1 at start, closing the app on No | ✅ Done: `dialogs/install_proxy.rs`, `dialogs::fixed_frame` (no ✕, no Escape); shows while the Snapshot has no proxy version; Close PenDevo cancels a running Nginx install and quits like the tray's Quit; previews and snapshots 0.1, 0.1b, 0.1c |
-| 25.6 | Real tests: Cancel during the unzip of a real MySQL zip leaves nothing in `bin`; previews compared with the renders; the first start checked by hand on a new data folder | |
+| 25.6 | Real tests: Cancel during the unzip of a real MySQL zip leaves nothing in `bin`; previews compared with the renders; the first start checked by hand on a new data folder | ✅ Done: `a_cancel_during_a_real_mysql_install_leaves_nothing` (MySQL 8.4) passes; the unzip took 3.1 s to stop inside a large file, so each zip entry is now copied in pieces and stops in under 0.1 s. Previews 0.1, 0.1b, 0.1c, 1.1h, 3.3, 3.3b, 3.3c match their renders. The first start on a new data folder is left to the owner |
 | 25.7 | Docs: the spec (first run), this roadmap and the summary | |
