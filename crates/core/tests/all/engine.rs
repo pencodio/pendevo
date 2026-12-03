@@ -318,7 +318,14 @@ fn start_engine_with_catalog(
     let _ = std::fs::remove_dir_all(&root);
     let paths = Paths::at(&root);
     paths.create_folders().unwrap();
+    // The releases go in the user's extra file: the cache keeps only components that Check
+    // for new versions reads, and these tests also install MySQL.
     pendevo_core::catalog::save_cache(paths.data(), releases, 1_796_083_200).unwrap();
+    std::fs::rename(
+        paths.data().join(pendevo_core::catalog::CACHE_FILE),
+        paths.data().join(pendevo_core::catalog::EXTRA_FILE),
+    )
+    .unwrap();
     let core = engine::start(paths, Arc::new(|| {})).unwrap();
     wait_for(&core, |snapshot| snapshot.version >= 1);
     core
