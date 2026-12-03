@@ -71,6 +71,10 @@ pub struct ScanReport {
     pub migrated: Vec<Migrated>,
     /// Manifests or the registry that could not be written.
     pub errors: Vec<String>,
+    /// The build folders looked at (the start's log line).
+    pub folders: usize,
+    /// The folders that were run to recognise them (the start's log line).
+    pub detected: usize,
 }
 
 /// What the old marker file held.
@@ -202,6 +206,7 @@ pub fn scan(bin: &Path, detector: &dyn Detector, now: u64, redetect: bool) -> Sc
     for kind in ComponentKind::ALL {
         let mut found_here: Vec<FoundBuild> = Vec::new();
         for (name, folder) in folders_of(bin, kind) {
+            report.folders += 1;
             let main_exists = folder.join(main_file(kind)).is_file();
             let mut manifest = read_manifest(&folder);
 
@@ -249,6 +254,7 @@ pub fn scan(bin: &Path, detector: &dyn Detector, now: u64, redetect: bool) -> Sc
                     } else {
                         None
                     };
+                    report.detected += 1;
                     detector.detect(kind, &folder, php)
                 }
             };

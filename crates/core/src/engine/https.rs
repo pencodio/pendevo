@@ -322,7 +322,7 @@ mod tests {
             crate::api::Snapshot::default(),
         )));
         let repaint: super::super::Repaint = Arc::new(|| {});
-        (root, Core::load(paths, slot, repaint))
+        (root, Core::load(paths, slot, repaint).0)
     }
 
     #[test]

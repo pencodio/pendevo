@@ -41,3 +41,10 @@ pub fn init(paths: &Paths) -> io::Result<()> {
     tracing::info!("PenDevo {} started", env!("CARGO_PKG_VERSION"));
     Ok(())
 }
+
+/// Writes one INFO line to the log, for the app crate, which does not use `tracing` itself.
+///
+/// * `line` - the text.
+pub fn info(line: &str) {
+    tracing::info!("{line}");
+}

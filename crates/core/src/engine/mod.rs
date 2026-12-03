@@ -22,6 +22,7 @@ mod reattach;
 mod records;
 mod share;
 mod shared;
+mod start_times;
 mod support;
 mod terminal_path;
 mod terminals;
@@ -53,6 +54,7 @@ use components::TaskEntry;
 use instances::InstanceEntry;
 use projects::ProjectEntry;
 use shared::{MailpitEntry, ProxyEntry};
+use start_times::{Stage, StartTimes};
 use tools::AdminerEntry;
 
 /// Asks the UI to draw again; called after each published snapshot.
@@ -248,9 +250,13 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
+    let started = Instant::now();
     let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
-    let mut core = Core::load(paths, Arc::clone(&slot), repaint);
+    let (mut core, mut times) = Core::load(paths, Arc::clone(&slot), repaint);
+    let mark = Instant::now();
     core.publish();
+    times.add(Stage::Snapshot, mark.elapsed());
+    tracing::info!("{}", times.line(started.elapsed()));
     std::thread::Builder::new()
         .name("pendevo-engine".to_owned())
         .spawn(move || core.run(&receiver))?;
@@ -450,8 +456,15 @@ impl Core {
     /// * `paths` - the app folders.
     /// * `slot` - where snapshots are published.
     /// * `repaint` - asks the UI to draw again.
-    fn load(paths: Paths, slot: Arc<RwLock<Arc<Snapshot>>>, repaint: Repaint) -> Core {
-        let load_started = Instant::now();
+    ///
+    /// Returns the engine and the time each part of the load took.
+    fn load(
+        paths: Paths,
+        slot: Arc<RwLock<Arc<Snapshot>>>,
+        repaint: Repaint,
+    ) -> (Core, StartTimes) {
+        let mut times = StartTimes::default();
+        let mark = Instant::now();
         let (events, events_in) = mpsc::channel();
         let mut problems: Vec<String> = Vec::new();
         if let Err(error) = paths.create_folders() {
@@ -466,10 +479,15 @@ impl Core {
                 Settings::default()
             }
         };
+        times.add(Stage::Settings, mark.elapsed());
+        let mark = Instant::now();
         let (loaded, broken) = project::load_all(paths.data());
         for file in broken {
             problems.push(format!("{}: {}", file.path.display(), file.message));
         }
+        times.projects = loaded.len();
+        times.add(Stage::Projects, mark.elapsed());
+        let mark = Instant::now();
         let mut instances_loaded = true;
         let mut instances = match load_instances(paths.data()) {
             Ok(list) => list,
@@ -482,6 +500,8 @@ impl Core {
         if settings_loaded && instances_loaded {
             move_legacy_database_options(paths.data(), &settings, &mut instances, &mut problems);
         }
+        times.add(Stage::Databases, mark.elapsed());
+        let mark = Instant::now();
         let catalog = match Catalog::load(paths.data()) {
             Ok(catalog) => catalog,
             Err(error) => {
@@ -489,19 +509,29 @@ impl Core {
                 Catalog::built_in().unwrap_or_default()
             }
         };
+        times.add(Stage::Settings, mark.elapsed());
+        let mark = Instant::now();
         let clock = Arc::new(SleepAwareClock::new());
         let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
         let folder_watch = folder_watch::FolderWatch::new(events.clone());
+        let log_watcher = LogWatcher::start(limit);
+        times.add(Stage::Tools, mark.elapsed());
+        let mark = Instant::now();
         let (https_authority, https_state, https_problem) = https::load_https(&paths);
         if let Some(problem) = https_problem {
             problems.push(problem);
         }
+        times.add(Stage::Https, mark.elapsed());
+        let mark = Instant::now();
+        let heidisql = crate::databases::tools::find_heidisql();
+        let auto_terminal = crate::runtime::terminal::auto_shell().label().to_owned();
+        times.add(Stage::Tools, mark.elapsed());
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
             adminer: AdminerEntry::new(),
-            heidisql: crate::databases::tools::find_heidisql(),
-            auto_terminal: crate::runtime::terminal::auto_shell().label().to_owned(),
+            heidisql,
+            auto_terminal,
             instances: Vec::new(),
             projects: Vec::new(),
             creating: Vec::new(),
@@ -524,7 +554,7 @@ impl Core {
             next_id: 1,
             notices: Vec::new(),
             tails: HashMap::new(),
-            log_watcher: LogWatcher::start(limit),
+            log_watcher,
             closing: None,
             version: 0,
             dirty: true,
@@ -556,27 +586,29 @@ impl Core {
             core.projects.push(ProjectEntry::new(project));
         }
         core.cloudflare.account = crate::runtime::cloudflare::load_account(&core.paths);
+        let mark = Instant::now();
         for instance in instances {
             let entry = InstanceEntry::new(instance, &core.paths, core.clock());
             core.instances.push(entry);
         }
+        times.add(Stage::Databases, mark.elapsed());
+        let mark = Instant::now();
         for index in 0..core.projects.len() {
             core.projects[index].read_folder();
         }
+        times.add(Stage::Projects, mark.elapsed());
         // Read before anything publishes: publishing rewrites the record file.
+        let mark = Instant::now();
         core.find_leftovers();
+        times.add(Stage::Leftovers, mark.elapsed());
+        let mark = Instant::now();
         core.sync_folder_watch();
-        let scan_started = Instant::now();
-        core.scan_at_start();
-        tracing::info!(
-            "engine loaded in {} ms (bin scan {} ms)",
-            load_started.elapsed().as_millis(),
-            scan_started.elapsed().as_millis()
-        );
+        times.add(Stage::Projects, mark.elapsed());
+        core.scan_at_start(&mut times);
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
-        core
+        (core, times)
     }
 
     /// Returns the clock services use for their timeouts.

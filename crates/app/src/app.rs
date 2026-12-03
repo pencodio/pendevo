@@ -289,6 +289,8 @@ pub struct PenDevoApp {
     tray: Option<Arc<pendevo_core::tray::TrayService>>,
     /// Set by the tray's Quit PenDevo; the next frame starts closing.
     tray_quit: Arc<AtomicBool>,
+    /// The start's times until the first frame is drawn, then written to the log.
+    start_log: Option<crate::start_log::StartLog>,
 }
 
 impl PenDevoApp {
@@ -313,7 +315,18 @@ impl PenDevoApp {
             #[cfg(windows)]
             tray: None,
             tray_quit: Arc::new(AtomicBool::new(false)),
+            start_log: None,
         }
+    }
+
+    /// Hands the app the start's times; the first frame adds its own and writes the line.
+    ///
+    /// * `start_log` - the times from `main`.
+    ///
+    /// Returns the app.
+    pub fn with_start_log(mut self, start_log: crate::start_log::StartLog) -> PenDevoApp {
+        self.start_log = Some(start_log);
+        self
     }
 
     /// Hands the app the tray icon, so the window can close to the tray.
@@ -491,6 +504,9 @@ impl eframe::App for PenDevoApp {
             self.handle_close(&ui.ctx().clone(), &snapshot);
         }
         self.draw(ui, &snapshot);
+        if let Some(start_log) = self.start_log.take() {
+            pendevo_core::applog::info(&start_log.first_frame_line());
+        }
     }
 
     /// Keeps only the window's size and position between starts, not egui's widget memory

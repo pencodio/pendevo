@@ -10,6 +10,7 @@ mod app;
 mod dev;
 #[cfg(test)]
 mod snapshots;
+mod start_log;
 mod ui;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,6 +36,7 @@ const WINDOW_ICON: &[u8] = include_bytes!("../assets/pendevo-64.png");
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
 fn main() -> eframe::Result {
+    let mut start_log = start_log::StartLog::new();
     #[cfg(windows)]
     pendevo_core::platform::windows::disable_crash_dialog();
 
@@ -89,6 +91,7 @@ fn main() -> eframe::Result {
             tray.snapshot_changed();
         }
     });
+    start_log.mark("before engine");
     let core = match engine::start(paths.clone(), repaint) {
         Ok(core) => core,
         Err(error) => {
@@ -97,6 +100,7 @@ fn main() -> eframe::Result {
         }
     };
     let exit_handle = core.clone();
+    start_log.mark("engine");
 
     // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
     let tray_quit = Arc::new(AtomicBool::new(false));
@@ -122,6 +126,8 @@ fn main() -> eframe::Result {
             }
         }
     };
+
+    start_log.mark("tray");
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("PenDevo")
@@ -149,7 +155,9 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |creation_context| {
             let _ = context.set(creation_context.egui_ctx.clone());
-            let app = app::PenDevoApp::new(&creation_context.egui_ctx, core);
+            start_log.mark("window");
+            let app =
+                app::PenDevoApp::new(&creation_context.egui_ctx, core).with_start_log(start_log);
             #[cfg(windows)]
             let app = match tray {
                 Some(tray) => app.with_tray(tray, tray_quit),

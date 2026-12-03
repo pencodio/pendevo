@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
+use super::start_times::{Stage, StartTimes};
 use super::{Core, Event, TASK_KEEP, folder_size};
 use crate::api::{Components, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState};
 use crate::builds::detect::SystemDetector;
@@ -429,6 +430,15 @@ impl Core {
     /// * `redetect` - Rescan: run the folders without a manifest again even when they did
     ///   not change (a Visual C++ runtime may have been installed since).
     pub(super) fn rescan_builds(&mut self, redetect: bool) {
+        self.rescan_builds_timed(redetect, &mut StartTimes::default());
+    }
+
+    /// Does [`Core::rescan_builds`] and adds the time of each part to the start's times.
+    ///
+    /// * `redetect` - run the folders without a manifest again even when they did not change.
+    /// * `times` - the start's times.
+    fn rescan_builds_timed(&mut self, redetect: bool, times: &mut StartTimes) {
+        let mark = Instant::now();
         let bin = self.paths.bin();
         let detector = SystemDetector {
             work_dir: self.paths.run().join("detect"),
@@ -437,7 +447,13 @@ impl Core {
         for error in &report.errors {
             self.notify(NoticeLevel::Warning, error.clone());
         }
+        times.folders = report.folders;
+        times.detected = report.detected;
+        times.add(Stage::BinScan, mark.elapsed());
+        let mark = Instant::now();
         self.repin_builds();
+        times.add(Stage::Repin, mark.elapsed());
+        let mark = Instant::now();
         self.installed = self.build_rows(&report);
         let mut runtimes = Vec::new();
         for runtime in crate::builds::vcruntime::VcRuntime::ALL {
@@ -450,7 +466,10 @@ impl Core {
         self.vc_runtimes = runtimes;
         self.dirty = true;
         self.count_folder_sizes();
+        times.add(Stage::Components, mark.elapsed());
+        let mark = Instant::now();
         self.check_path_slots();
+        times.add(Stage::PathSlots, mark.elapsed());
     }
 
     /// Returns the size counted last time for a component folder, or 0 before the first count.
@@ -511,9 +530,13 @@ impl Core {
     }
 
     /// Runs at start: removes unfinished installs, then scans `bin`.
-    pub(super) fn scan_at_start(&mut self) {
+    ///
+    /// * `times` - the start's times; the parts of the scan are added to them.
+    pub(super) fn scan_at_start(&mut self, times: &mut StartTimes) {
+        let mark = Instant::now();
         clean_temporary_folders(&self.paths.bin());
-        self.rescan_builds(false);
+        times.add(Stage::BinScan, mark.elapsed());
+        self.rescan_builds_timed(false, times);
     }
 
     /// Rewrites version pins of projects, instances and the builds Settings names (from older

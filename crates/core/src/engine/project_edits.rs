@@ -912,7 +912,7 @@ mod tests {
             crate::api::Snapshot::default(),
         )));
         let repaint: super::super::Repaint = std::sync::Arc::new(|| {});
-        Core::load(paths, slot, repaint)
+        Core::load(paths, slot, repaint).0
     }
 
     /// Applies worker reports until a project creation ends.
