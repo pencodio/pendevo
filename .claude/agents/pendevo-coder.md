@@ -31,6 +31,7 @@ Rules:
 - Commit when the step passes: a one-line message, no Co-Authored-By or any other watermark,
   with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.
   Never push, amend or skip hooks.
+- Never kill PenDevo processes by image name (`taskkill /IM pendevo.exe`): the owner may have their own PenDevo open. Close only the process you started, by its PID.
 - Do not update docs/roadmap.md status or write milestone summaries; the caller does that.
 
 Report back in under 200 words: the commit(s), what changed (files), test results (counts),
