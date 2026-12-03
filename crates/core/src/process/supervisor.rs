@@ -42,6 +42,8 @@ const EXIT_FILE_POLL: Duration = Duration::from_millis(500);
 const KILLED_EXIT_CODE: u32 = 1;
 /// How long a graceful stop command itself may run.
 const GRACEFUL_COMMAND_WAIT: Duration = Duration::from_secs(30);
+/// Pause between two tries of a graceful stop command during a patient stop.
+const GRACEFUL_RETRY_PAUSE: Duration = Duration::from_millis(500);
 
 /// Everything needed to run one service.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +175,8 @@ enum Work {
     FinishStop {
         generation: u64,
         process: Option<Arc<LiveProcess>>,
+        /// Retry a failing graceful stop command until it works or its wait has passed.
+        patient: bool,
     },
     /// Report that the automatic restart after a crash may begin.
     AutoRestart { generation: u64 },
@@ -248,6 +252,51 @@ impl Service {
     /// Returns the status afterwards. Stopping never conflicts, so it never fails.
     pub fn stop(self: &Arc<Self>) -> Result<ServiceStatus, Illegal> {
         self.command(Event::Stop)
+    }
+
+    /// Waits while another thread stops the service, so the caller returns only once the
+    /// process has exited (a [`Service::stop`] during a stop returns at once).
+    ///
+    /// * `timeout` - the longest wait.
+    ///
+    /// Returns the status afterwards.
+    pub fn wait_while_stopping(&self, timeout: Duration) -> ServiceStatus {
+        let started = std::time::Instant::now();
+        loop {
+            let status = self.status();
+            if status.state.kind() != StateKind::Stopping || started.elapsed() >= timeout {
+                return status;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Stops a service that may still be starting, as the app's exit does: a graceful stop
+    /// command that fails (the server does not take connections yet) is tried again until
+    /// it works or the graceful wait has passed, and only then is the job terminated. A
+    /// service without a graceful stop is terminated at once, as with [`Service::stop`].
+    ///
+    /// Returns the status afterwards. Stopping never conflicts, so it never fails.
+    pub fn stop_patiently(self: &Arc<Self>) -> Result<ServiceStatus, Illegal> {
+        let work = {
+            let mut inner = lock(&self.inner);
+            let transition = inner.machine.apply(Event::Stop, self.clock.now())?;
+            self.carry_out(&mut inner, &transition)
+        };
+        let work = match work {
+            Some(Work::FinishStop {
+                generation,
+                process,
+                ..
+            }) => Some(Work::FinishStop {
+                generation,
+                process,
+                patient: true,
+            }),
+            other => other,
+        };
+        self.run(work);
+        Ok(self.status())
     }
 
     /// Stops the service and starts it again; no other command can run in between.
@@ -361,6 +410,7 @@ impl Service {
                 Some(Work::FinishStop {
                     generation,
                     process,
+                    patient: false,
                 })
             }
             Action::AutoRestart { generation } => Some(Work::AutoRestart { generation }),
@@ -391,9 +441,10 @@ impl Service {
                 Work::FinishStop {
                     generation,
                     process,
+                    patient,
                 } => {
                     if let Some(process) = process.as_deref() {
-                        self.stop_gracefully(process);
+                        self.stop_gracefully(process, patient);
                     }
                     self.release(process.as_deref());
                     let mut inner = lock(&self.inner);
@@ -410,15 +461,43 @@ impl Service {
 
     /// Runs the graceful stop command, if the service has one, and waits for the process to
     /// exit. Does nothing for a process that has already exited.
-    fn stop_gracefully(&self, process: &LiveProcess) {
+    ///
+    /// * `process` - the process to stop.
+    /// * `patient` - when set, a failing command is run again until it works, the process
+    ///   has exited or the graceful wait has passed; otherwise a failing command ends the
+    ///   graceful stop at once.
+    fn stop_gracefully(&self, process: &LiveProcess, patient: bool) {
         let Some(graceful) = &self.spec.graceful_stop else {
             return;
         };
-        if let Ok(Some(_)) = process.child.wait(Some(Duration::ZERO)) {
-            return;
+        let deadline = std::time::Instant::now() + graceful.wait;
+        loop {
+            if let Ok(Some(_)) = process.child.wait(Some(Duration::ZERO)) {
+                return;
+            }
+            if self.run_graceful_command(graceful) {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                let wait = if patient { left } else { graceful.wait };
+                let _ = process.child.wait(Some(wait));
+                return;
+            }
+            if !patient || std::time::Instant::now() >= deadline {
+                return;
+            }
+            // The process may still be starting; the command is tried again shortly, and
+            // the wait also ends early when the process exits by itself.
+            let _ = process.child.wait(Some(GRACEFUL_RETRY_PAUSE));
         }
+    }
+
+    /// Runs the graceful stop command once.
+    ///
+    /// * `graceful` - the command.
+    ///
+    /// Returns whether it ran and ended with exit code 0.
+    fn run_graceful_command(&self, graceful: &GracefulStop) -> bool {
         let Ok(job) = Job::new() else {
-            return;
+            return false;
         };
         let request = SpawnRequest {
             program: graceful.program.clone(),
@@ -430,12 +509,9 @@ impl Service {
             window: Window::Hidden,
         };
         let Ok(command) = windows::spawn(&request) else {
-            return;
+            return false;
         };
-        let succeeded = matches!(command.wait(Some(GRACEFUL_COMMAND_WAIT)), Ok(Some(0)));
-        if succeeded {
-            let _ = process.child.wait(Some(graceful.wait));
-        }
+        matches!(command.wait(Some(GRACEFUL_COMMAND_WAIT)), Ok(Some(0)))
     }
 
     /// Kills a process tree, waits for it to exit and for the service's ports to be free.

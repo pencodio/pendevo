@@ -687,7 +687,7 @@ impl Core {
         let plan = self.shutdown_plan();
         self.closing = Some(crate::api::Closing {
             waiting_for: plan.names(),
-            done: false,
+            ..Default::default()
         });
         for entry in &self.projects {
             entry.cancel_start();
@@ -700,6 +700,61 @@ impl Core {
             });
             let _ = events.send(Event::ClosingDone);
         });
+    }
+
+    /// Returns the closing view for the snapshot: the closing as it stands, with the
+    /// database instances that are still coming up marked, so the view can say it waits
+    /// for them to finish starting.
+    pub(super) fn closing_view(&self) -> Option<crate::api::Closing> {
+        let mut closing = self.closing.clone()?;
+        if closing.done {
+            return Some(closing);
+        }
+        for entry in &self.instances {
+            let name = &entry.instance.name;
+            if !closing.waiting_for.contains(name) {
+                continue;
+            }
+            let initializing = match entry.busy() {
+                Some("Initializing") => true,
+                Some("Starting" | "Restarting") => false,
+                _ => continue,
+            };
+            closing.still_starting.push(crate::api::StillStarting {
+                name: name.clone(),
+                initializing,
+            });
+        }
+        Some(closing)
+    }
+
+    /// Close now on the "Stopping services" view: every database instance that is still
+    /// starting is stopped at once, each on its own thread, with its clean stop first and
+    /// the kill only after the usual wait. No server starts after this; a data folder
+    /// creation that runs is left to finish, and the closing then goes on as usual.
+    pub(super) fn close_now(&mut self) {
+        let Some(closing) = &mut self.closing else {
+            return;
+        };
+        if closing.done || closing.cutting_short {
+            return;
+        }
+        closing.cutting_short = true;
+        crate::applog::info("Close now: stopping the database instances that still start.");
+        for entry in &self.instances {
+            let coming_up = matches!(
+                entry.busy(),
+                Some("Initializing" | "Starting" | "Restarting")
+            );
+            let Some(cancel) = entry.start_cancel().filter(|_| coming_up) else {
+                continue;
+            };
+            if let Some(service) = cancel.cancel() {
+                std::thread::spawn(move || {
+                    let _ = service.stop_patiently();
+                });
+            }
+        }
     }
 
     /// Stops everything on this thread; used when the UI went away without closing properly.

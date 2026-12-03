@@ -210,10 +210,12 @@ pub fn menu(snapshot: &Snapshot) -> Menu {
         } else {
             vec![menu.action("Start", command(Command::StartInstance(name)), enabled)]
         };
-        let crashed = matches!(view.state, crate::api::ProcessState::Crashed { .. });
+        // A crashed or busy instance names its status, with the words the pages use.
+        let shows_status =
+            view.status == crate::api::InstanceStatus::Crashed || view.status.is_busy();
         service_lines.push(MenuItem::Submenu {
-            text: if crashed {
-                format!("{label} · crashed")
+            text: if shows_status {
+                format!("{label} · {}", view.status.word().to_lowercase())
             } else {
                 label
             },

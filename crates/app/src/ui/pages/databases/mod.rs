@@ -10,7 +10,9 @@ use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui,
     UiBuilder, Vec2,
 };
-use pendevo_core::api::{Command, Components, CoreHandle, InstanceView, ProcessState, Snapshot};
+use pendevo_core::api::{
+    Command, Components, CoreHandle, InstanceStatus, InstanceView, ProcessState, Snapshot,
+};
 use pendevo_core::databases::instance::Engine;
 
 use crate::app::{Dialog, UiState};
@@ -236,19 +238,10 @@ fn instance_item(
 ///
 /// * `view` - the instance.
 fn state_line(view: &InstanceView) -> String {
-    if let Some(busy) = &view.busy {
-        return busy.to_lowercase();
+    if view.status == InstanceStatus::Running && view.instance.engine.is_sql() {
+        return format::plural(view.databases.len() as u64, "database");
     }
-    match &view.state {
-        ProcessState::Running if view.instance.engine.is_sql() => {
-            format::plural(view.databases.len() as u64, "database")
-        }
-        ProcessState::Running => "running".to_owned(),
-        ProcessState::Starting => "starting".to_owned(),
-        ProcessState::Stopping => "stopping".to_owned(),
-        ProcessState::Crashed { .. } | ProcessState::Failed { .. } => "crashed".to_owned(),
-        _ => "stopped".to_owned(),
-    }
+    view.status.word().to_lowercase()
 }
 
 /// Draws the right side when there is no instance yet.
@@ -445,16 +438,14 @@ fn instance_detail(
 /// * `view` - the instance.
 fn state_tag(view: &InstanceView) -> (String, egui::Color32, egui::Color32) {
     let theme = theme();
-    if let Some(busy) = &view.busy {
-        return (busy.clone(), theme.warn_box, theme.warn_text);
-    }
-    match &view.state {
-        ProcessState::Running => ("Running".to_owned(), theme.ok_tint, theme.ok),
-        ProcessState::Starting => ("Starting".to_owned(), theme.warn_box, theme.warn_text),
-        ProcessState::Stopping => ("Stopping".to_owned(), theme.warn_box, theme.warn_text),
-        ProcessState::Crashed { .. } | ProcessState::Failed { .. } => {
-            ("Crashed".to_owned(), theme.error_box, theme.error_text)
-        }
-        _ => ("Stopped".to_owned(), theme.chip, theme.muted),
+    let word = view.status.word().to_owned();
+    match view.status {
+        InstanceStatus::Running => (word, theme.ok_tint, theme.ok),
+        InstanceStatus::Crashed => (word, theme.error_box, theme.error_text),
+        InstanceStatus::Stopped => (word, theme.chip, theme.muted),
+        InstanceStatus::Initializing
+        | InstanceStatus::Starting
+        | InstanceStatus::Restarting
+        | InstanceStatus::Stopping => (word, theme.warn_box, theme.warn_text),
     }
 }

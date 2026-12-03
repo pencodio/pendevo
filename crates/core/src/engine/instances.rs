@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
 use crate::api::{
-    BackupInfo, DatabaseInfo, InstanceView, NoticeLevel, OpenTarget, PasswordChange, ProcessState,
+    BackupInfo, DatabaseInfo, InstanceStatus, InstanceView, NoticeLevel, OpenTarget,
+    PasswordChange, ProcessState,
 };
 use crate::catalog::install::is_installed;
 use crate::databases::backup::list_backups;
@@ -70,6 +71,14 @@ impl SqlServer {
         }
     }
 
+    /// Returns the handle that cuts the server's starts short.
+    fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
+        match self {
+            SqlServer::Mysql(server) => server.start_cancel(),
+            SqlServer::Postgres(server) => server.start_cancel(),
+        }
+    }
+
     /// Stops the server gracefully.
     ///
     /// Returns the status after the stop, or `None` when it never ran.
@@ -86,6 +95,8 @@ pub(super) struct InstanceEntry {
     pub instance: Instance,
     /// MySQL, MariaDB and PostgreSQL: the server, locked while a start or stop runs.
     mysql: Option<Arc<Mutex<SqlServer>>>,
+    /// MySQL, MariaDB and PostgreSQL: cuts a start short at the app's exit, without the lock.
+    start_cancel: Option<Arc<crate::runtime::StartCancel>>,
     /// Redis: the service, built at the first start.
     redis: Option<Arc<Service>>,
     /// What a worker does now, for the spinner.
@@ -113,21 +124,22 @@ impl InstanceEntry {
     /// * `paths` - the app folders.
     /// * `clock` - the clock for start timeouts.
     pub fn new(instance: Instance, paths: &Paths, clock: Arc<dyn Clock>) -> InstanceEntry {
-        let mysql = match instance.engine {
-            Engine::Mysql | Engine::Mariadb => Some(Arc::new(Mutex::new(SqlServer::Mysql(
-                MysqlServer::new(paths, clock),
-            )))),
-            Engine::Postgresql => Some(Arc::new(Mutex::new(SqlServer::Postgres(
-                PostgresServer::new(paths, clock),
-            )))),
+        let server = match instance.engine {
+            Engine::Mysql | Engine::Mariadb => {
+                Some(SqlServer::Mysql(MysqlServer::new(paths, clock)))
+            }
+            Engine::Postgresql => Some(SqlServer::Postgres(PostgresServer::new(paths, clock))),
             Engine::Redis => None,
         };
+        let start_cancel = server.as_ref().map(SqlServer::start_cancel);
+        let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
         let disk_bytes = None;
         let backups = list_backups(&paths.instance_backups(&instance.name));
         InstanceEntry {
             instance,
             mysql,
+            start_cancel,
             redis: None,
             busy: None,
             started_ms: None,
@@ -171,6 +183,16 @@ impl InstanceEntry {
     /// Returns the server of a MySQL, MariaDB or PostgreSQL instance.
     pub fn sql_server(&self) -> Option<Arc<Mutex<SqlServer>>> {
         self.mysql.clone()
+    }
+
+    /// Returns what a worker does with the instance now ("Initializing", "Starting"...).
+    pub fn busy(&self) -> Option<&str> {
+        self.busy.as_deref()
+    }
+
+    /// Returns the handle that cuts a MySQL, MariaDB or PostgreSQL start short.
+    pub fn start_cancel(&self) -> Option<Arc<crate::runtime::StartCancel>> {
+        self.start_cancel.clone()
     }
 
     /// Returns whether the server is running and no start or stop is under way, so it can
@@ -744,12 +766,18 @@ impl Core {
     pub(super) fn instance_view(&mut self, index: usize) -> InstanceView {
         let entry = &self.instances[index];
         let status = entry.status();
-        let (state, pid) = match &status {
+        let (mut state, pid) = match &status {
             Some(status) => (process_state(&status.state), status.pid),
             None => (ProcessState::Stopped, None),
         };
-        let instance = entry.instance.clone();
         let busy = entry.busy.clone();
+        // While a worker starts, restarts or stops the server, that is what every page
+        // shows, also when the server's own state cannot be read (the worker holds its lock).
+        if let Some(busy_state) = busy_state(busy.as_deref()) {
+            state = busy_state;
+        }
+        let instance_status = InstanceStatus::from_parts(busy.as_deref(), &state);
+        let instance = entry.instance.clone();
         let started_ms = if state.is_up() {
             entry.started_ms
         } else {
@@ -789,11 +817,28 @@ impl Core {
             disk_bytes,
             databases,
             busy,
+            status: instance_status,
             logs,
             backups,
             started_ms,
             override_file,
         }
+    }
+}
+
+/// Returns the state an instance shows while a worker starts, restarts or stops it; the
+/// worker may hold the server's lock, so the server's own state cannot be read then. A
+/// MySQL that is still starting must count as up, or closing PenDevo would neither ask first
+/// nor wait for it.
+///
+/// * `busy` - what the worker does, or `None`.
+///
+/// Returns `None` when no worker is busy with the instance.
+fn busy_state(busy: Option<&str>) -> Option<ProcessState> {
+    match busy {
+        None => None,
+        Some("Stopping") => Some(ProcessState::Stopping),
+        Some(_) => Some(ProcessState::Starting),
     }
 }
 
@@ -814,6 +859,31 @@ fn instance_override_path(paths: &Paths, instance: &Instance) -> std::path::Path
 mod tests {
     use super::*;
     use crate::databases::config::Persistence;
+
+    #[test]
+    fn an_instance_whose_worker_holds_the_lock_shows_what_the_worker_does() {
+        assert_eq!(busy_state(None), None);
+        assert_eq!(busy_state(Some("Starting")), Some(ProcessState::Starting));
+        assert_eq!(
+            busy_state(Some("Initializing")),
+            Some(ProcessState::Starting)
+        );
+        assert_eq!(busy_state(Some("Restarting")), Some(ProcessState::Starting));
+        assert_eq!(busy_state(Some("Stopping")), Some(ProcessState::Stopping));
+        let initializing =
+            InstanceStatus::from_parts(Some("Initializing"), &ProcessState::Starting);
+        assert_eq!(initializing, InstanceStatus::Initializing);
+        assert_eq!(initializing.word(), "Initializing");
+        assert_eq!(
+            InstanceStatus::from_parts(None, &ProcessState::Running),
+            InstanceStatus::Running
+        );
+        assert_eq!(
+            InstanceStatus::from_parts(None, &ProcessState::Stopped),
+            InstanceStatus::Stopped
+        );
+    }
+
     use crate::databases::instance::load_instances;
 
     fn instance(name: &str, engine: Engine, port: u16) -> Instance {

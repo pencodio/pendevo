@@ -706,6 +706,119 @@ fn a_saved_change_restarts_only_the_affected_processes() {
     changed.stop();
 }
 
+/// Closing PenDevo while MySQL starts: the closing waits for the start, then stops MySQL
+/// cleanly; Close now stops it at once (clean stop first). The data survives both, and a
+/// start that was cut short leaves no server behind. Prints the timings.
+#[test]
+#[ignore = "downloads MySQL once; run with --ignored"]
+fn mysql_closing_while_it_starts_stops_it_cleanly() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Mysql, "8.4.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
+    let mut instance = Instance {
+        name: "mysql-closing-test".to_owned(),
+        engine: Engine::Mysql,
+        version: mysql.version,
+        port: Port(13317),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+        config: Default::default(),
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
+    let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
+    let log_path = error_log(&setup.paths, &instance);
+    let shutdowns = || {
+        std::fs::read_to_string(&log_path)
+            .unwrap_or_default()
+            .matches("Shutdown complete")
+            .count()
+    };
+
+    // The first start makes the data folder; then a table to check the data with.
+    let mut first = MysqlServer::new(&setup.paths, clock());
+    let started = Instant::now();
+    first.start(&mut instance).unwrap();
+    println!(
+        "first start (initialize + start): {:.1}s",
+        started.elapsed().as_secs_f32()
+    );
+    run_sql(
+        &setup.paths,
+        &instance,
+        "CREATE DATABASE closing_test;
+CREATE TABLE closing_test.t (id INT PRIMARY KEY);
+INSERT INTO closing_test.t VALUES (7);",
+    )
+    .unwrap();
+    first.stop().unwrap();
+    let clean_stops = shutdowns();
+    assert!(clean_stops >= 1);
+
+    // The closing as the owner chose it: the stop waits for the start, then stops cleanly.
+    let server = std::sync::Arc::new(Mutex::new(MysqlServer::new(&setup.paths, clock())));
+    let starter = std::sync::Arc::clone(&server);
+    let mut start_instance = instance.clone();
+    let started = Instant::now();
+    let start_thread = std::thread::spawn(move || {
+        let result = starter.lock().unwrap().start(&mut start_instance);
+        (result, started.elapsed())
+    });
+    std::thread::sleep(Duration::from_millis(500));
+    let quit = Instant::now();
+    // Waits for the start (the lock), then stops.
+    let status = server.lock().unwrap().stop().unwrap();
+    let (result, start_took) = start_thread.join().unwrap();
+    println!(
+        "quit during start: start took {:.1}s, quit to stopped {:.1}s",
+        start_took.as_secs_f32(),
+        quit.elapsed().as_secs_f32()
+    );
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(status.state.kind(), StateKind::Stopped);
+    assert_eq!(shutdowns(), clean_stops + 1, "the stop was not clean");
+    assert!(ports::is_free(instance.port));
+
+    // Close now: the start is cut short and MySQL gets its clean stop at once.
+    let server = std::sync::Arc::new(Mutex::new(MysqlServer::new(&setup.paths, clock())));
+    let cancel = server.lock().unwrap().start_cancel();
+    let starter = std::sync::Arc::clone(&server);
+    let mut start_instance = instance.clone();
+    let start_thread =
+        std::thread::spawn(move || starter.lock().unwrap().start(&mut start_instance));
+    std::thread::sleep(Duration::from_millis(500));
+    let quit = Instant::now();
+    let service = cancel.cancel().expect("the start has made its server");
+    let status = service.stop_patiently().unwrap();
+    let result = start_thread.join().unwrap();
+    let stopped_after = quit.elapsed();
+    let final_status = server.lock().unwrap().stop();
+    println!(
+        "Close now during start: stopped after {:.1}s ({:?})",
+        stopped_after.as_secs_f32(),
+        status.state.kind()
+    );
+    assert!(result.is_err(), "the cut start must not report Running");
+    assert_eq!(status.state.kind(), StateKind::Stopped);
+    assert!(final_status.is_none_or(|status| status.state.kind() == StateKind::Stopped));
+    assert!(ports::is_free(instance.port));
+    let log = std::fs::read_to_string(&log_path).unwrap();
+    let tail: String = log.lines().rev().take(15).collect::<Vec<&str>>().join("\n");
+    println!("error log after Close now (newest first):\n{tail}");
+
+    // The data is intact.
+    let mut last = MysqlServer::new(&setup.paths, clock());
+    last.start(&mut instance).unwrap();
+    let rows = run_sql(&setup.paths, &instance, "SELECT id FROM closing_test.t;").unwrap();
+    assert_eq!(rows.trim(), "7");
+    last.stop().unwrap();
+}
+
 #[test]
 #[ignore = "downloads MySQL once; run with --ignored"]
 fn mysql_keeps_its_data_across_a_restart() {

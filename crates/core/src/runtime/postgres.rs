@@ -21,11 +21,11 @@ use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
-use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::postgres::{postgres_log, write_postgres_conf};
 use crate::services::slashed;
 
@@ -51,6 +51,8 @@ pub struct PostgresServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Cuts a start short when PenDevo closes.
+    cancel: Arc<crate::runtime::StartCancel>,
 }
 
 impl std::fmt::Debug for PostgresServer {
@@ -72,7 +74,14 @@ impl PostgresServer {
             paths: paths.clone(),
             clock,
             service: None,
+            cancel: Arc::default(),
         }
+    }
+
+    /// Returns the handle that cuts this server's starts short; it works without the lock a
+    /// start holds.
+    pub fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
+        Arc::clone(&self.cancel)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -100,8 +109,10 @@ impl PostgresServer {
         {
             return Ok(status);
         }
+        self.cancel.check()?;
         let conf = write_postgres_conf(&self.paths, instance)?;
         let data_folder = instance.data_folder(self.paths.data());
+        crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
         if !data_folder.join("PG_VERSION").is_file() {
             if !is_empty_folder(&data_folder) {
                 return Err(RunError::Database {
@@ -111,11 +122,12 @@ impl PostgresServer {
                     ),
                 });
             }
-            self.initialize(instance)?;
+            crate::runtime::initialize_marked(&data_folder, || self.initialize(instance))?;
         }
         let spec = self.spec(instance, &conf);
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
+        self.cancel.begin(&service)?;
         let label = service_label(&self.paths, instance);
         let result = service.start();
         let mut ready = false;
@@ -123,7 +135,7 @@ impl PostgresServer {
             && status.state.kind() == StateKind::Running
         {
             ready = wait_until_ready(&self.paths, instance, &service);
-            if !ready {
+            if !ready && !self.cancel.is_cancelled() {
                 let _ = service.stop();
             }
         }
@@ -189,7 +201,9 @@ impl PostgresServer {
     /// Stops the instance gracefully and waits until it has exited and its port is free.
     pub fn stop(&self) -> Option<ServiceStatus> {
         let service = self.service.as_ref()?;
-        service.stop().ok()
+        service.stop().ok()?;
+        // Close now may already be stopping it on another thread; wait for that stop too.
+        Some(service.wait_while_stopping(SHUTDOWN_WAIT + STOP_EXTRA_WAIT))
     }
 
     /// Replaces a start error with a clear message when the log says PostgreSQL refused to

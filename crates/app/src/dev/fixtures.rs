@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
-    Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer, PhpExtension, ProcessKind,
-    ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
-    StartProgress, StartStage, SuggestionView, Task, TaskKind, TaskState, TerminalProcess,
-    TerminalWindow,
+    BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent,
+    InstanceStatus, InstanceView, Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer,
+    PhpExtension, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
+    ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
+    SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::api::{FoundCommand, PathChoice, PathSlotView, PathWinner, TerminalPathView};
 use pendevo_core::builds::Arch;
@@ -124,7 +124,30 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "closing" => {
             snapshot.closing = Some(Closing {
                 waiting_for: vec!["MySQL 8.4".to_owned(), "shop-api".to_owned()],
-                done: false,
+                ..Default::default()
+            });
+        }
+        "strip-starting" => {
+            // MySQL 8.0 is still starting: its chip shows it like a starting project row.
+            let view = &mut snapshot.instances[1];
+            view.state = ProcessState::Starting;
+            view.busy = Some("Starting".to_owned());
+            view.status = InstanceStatus::Starting;
+        }
+        "closing-starting" => {
+            snapshot.closing = Some(Closing {
+                waiting_for: vec!["mysql-8.4".to_owned(), "postgresql-17".to_owned()],
+                still_starting: vec![
+                    StillStarting {
+                        name: "mysql-8.4".to_owned(),
+                        initializing: false,
+                    },
+                    StillStarting {
+                        name: "postgresql-17".to_owned(),
+                        initializing: true,
+                    },
+                ],
+                ..Default::default()
             });
         }
         "closing-long" => {
@@ -134,7 +157,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             }
             snapshot.closing = Some(Closing {
                 waiting_for,
-                done: false,
+                ..Default::default()
             });
         }
         "quit-long" => {
@@ -1826,7 +1849,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         // Sorted by name, the starting row would be below the fold.
         "1.1b" => view.sort = ProjectSort::LastStarted,
-        "closing" | "closing-long" => state.closing = true,
+        "closing" | "closing-long" | "closing-starting" => state.closing = true,
         "1.2" => state.projects.menu = Some(id("joomla-demo")),
         "1.2b" => {
             // The row nearest the bottom of the visible list (sorted by name).
@@ -2352,6 +2375,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         "D:\\PenDevo\\data\\etc\\instances\\{}\\{override_name}",
         instance.name
     ));
+    let status = InstanceStatus::from_parts(None, &state);
     InstanceView {
         instance,
         state,
@@ -2359,6 +2383,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         disk_bytes: None,
         databases: Vec::new(),
         busy: None,
+        status,
         logs: Vec::new(),
         backups: Vec::new(),
         started_ms,

@@ -487,6 +487,88 @@ fn a_failing_graceful_stop_falls_back_to_the_kill_at_once() {
 }
 
 #[test]
+fn a_patient_stop_during_start_retries_the_graceful_stop_until_the_service_takes_it() {
+    let folder = temp_dir("patient-stop-during-start");
+    let port = free_port();
+    // The stop command can only write its file once this folder exists, like mysqladmin
+    // that cannot connect while MySQL is still starting.
+    let later = folder.join("later");
+    let stop_file = later.join("stop.flag");
+    let mut spec = spec(
+        &folder,
+        port,
+        &[
+            "--listen-delay",
+            "1500",
+            "--stop-file",
+            stop_file.to_str().unwrap(),
+        ],
+        false,
+    );
+    spec.graceful_stop = Some(touch_command(&stop_file, Duration::from_secs(10)));
+    let log_file = spec.log_file.clone();
+    let service = service(spec);
+
+    let starter = Arc::clone(&service);
+    let start_thread = std::thread::spawn(move || starter.start());
+    let status = wait_for_status(&service, Duration::from_secs(5), |status| {
+        status.pid.is_some()
+    });
+    assert_eq!(status.state, ServiceState::Starting);
+    let maker = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(800));
+        std::fs::create_dir_all(&later).unwrap();
+    });
+    let started = Instant::now();
+    assert_eq!(
+        service.stop_patiently().unwrap().state,
+        ServiceState::Stopped
+    );
+    // Stopped gracefully once the command worked, well before the 10 s wait.
+    assert!(
+        started.elapsed() < Duration::from_secs(6),
+        "{:?}",
+        started.elapsed()
+    );
+    let log = std::fs::read_to_string(&log_file).unwrap();
+    assert!(log.contains("stopping gracefully"), "{log}");
+    assert!(ports::is_free(port));
+    // The start gave up as soon as the stop began; it never reached Running.
+    let after_start = start_thread.join().unwrap().unwrap();
+    assert!(
+        matches!(
+            after_start.state.kind(),
+            StateKind::Stopping | StateKind::Stopped
+        ),
+        "{after_start:?}"
+    );
+    maker.join().unwrap();
+}
+
+#[test]
+fn a_patient_stop_whose_graceful_stop_keeps_failing_kills_after_the_wait() {
+    let folder = temp_dir("patient-stop-fails");
+    let port = free_port();
+    let mut spec = spec(&folder, port, &[], false);
+    spec.graceful_stop = Some(touch_command(
+        &folder.join("no-such-folder").join("stop.flag"),
+        Duration::from_secs(2),
+    ));
+    let service = service(spec);
+
+    assert_eq!(service.start().unwrap().state, ServiceState::Running);
+    let started = Instant::now();
+    assert_eq!(
+        service.stop_patiently().unwrap().state,
+        ServiceState::Stopped
+    );
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_secs(2), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert!(ports::is_free(port));
+}
+
+#[test]
 fn adopt_takes_over_a_running_tree_and_stop_ends_it() {
     let folder = temp_dir("adopt");
     let port = free_port();

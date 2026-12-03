@@ -731,6 +731,8 @@ pub struct InstanceView {
     pub databases: Vec<DatabaseInfo>,
     /// What the instance is doing, for a spinner ("Initializing", "Stopping").
     pub busy: Option<String>,
+    /// The one status every page and the tray show for the instance, with the same words.
+    pub status: InstanceStatus,
     pub logs: Vec<LogFile>,
     /// PenDevo backups of this instance, newest first.
     pub backups: Vec<BackupInfo>,
@@ -738,6 +740,78 @@ pub struct InstanceView {
     /// The instance's override file (`my.override.ini` or `redis.override.conf`); it may not
     /// exist before the first start.
     pub override_file: PathBuf,
+}
+
+/// The status of a database instance, as every page and the tray show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstanceStatus {
+    /// The data folder is being created on the first start.
+    Initializing,
+    Starting,
+    Restarting,
+    Running,
+    Stopping,
+    Stopped,
+    Crashed,
+}
+
+impl InstanceStatus {
+    /// Works out the status from what a worker does and the server's state.
+    ///
+    /// * `busy` - what a worker does now ("Initializing", "Starting", "Restarting",
+    ///   "Stopping"), or `None`.
+    /// * `state` - the server's state.
+    pub fn from_parts(busy: Option<&str>, state: &ProcessState) -> InstanceStatus {
+        match busy {
+            Some("Initializing") => return InstanceStatus::Initializing,
+            Some("Restarting") => return InstanceStatus::Restarting,
+            Some("Stopping") => return InstanceStatus::Stopping,
+            Some(_) => return InstanceStatus::Starting,
+            None => {}
+        }
+        match state {
+            ProcessState::Running => InstanceStatus::Running,
+            ProcessState::Starting | ProcessState::Waiting { .. } => InstanceStatus::Starting,
+            ProcessState::Stopping => InstanceStatus::Stopping,
+            ProcessState::Crashed { .. } | ProcessState::Failed { .. } => InstanceStatus::Crashed,
+            ProcessState::Stopped | ProcessState::Done { .. } | ProcessState::Skipped => {
+                InstanceStatus::Stopped
+            }
+        }
+    }
+
+    /// Returns the status in words, capitalised: "Initializing", "Running".
+    pub fn word(self) -> &'static str {
+        match self {
+            InstanceStatus::Initializing => "Initializing",
+            InstanceStatus::Starting => "Starting",
+            InstanceStatus::Restarting => "Restarting",
+            InstanceStatus::Running => "Running",
+            InstanceStatus::Stopping => "Stopping",
+            InstanceStatus::Stopped => "Stopped",
+            InstanceStatus::Crashed => "Crashed",
+        }
+    }
+
+    /// Returns whether a start, restart or stop is under way.
+    pub fn is_busy(self) -> bool {
+        matches!(
+            self,
+            InstanceStatus::Initializing
+                | InstanceStatus::Starting
+                | InstanceStatus::Restarting
+                | InstanceStatus::Stopping
+        )
+    }
+
+    /// Returns whether the instance is still on its way up: creating its data folder,
+    /// starting or restarting.
+    pub fn is_coming_up(self) -> bool {
+        matches!(
+            self,
+            InstanceStatus::Initializing | InstanceStatus::Starting | InstanceStatus::Restarting
+        )
+    }
 }
 
 impl InstanceView {
@@ -1126,12 +1200,26 @@ pub enum NoticeLevel {
 }
 
 /// The "Stopping services" view while the app closes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Closing {
     /// What is still stopping ("MySQL 8.4", "shop-api").
     pub waiting_for: Vec<String>,
+    /// Database instances in `waiting_for` that are still starting or creating their data
+    /// folder: the closing waits for that to finish, then stops them cleanly.
+    pub still_starting: Vec<StillStarting>,
+    /// Close now was chosen: the starts are being cut short.
+    pub cutting_short: bool,
     /// Every service has stopped; the app may exit.
     pub done: bool,
+}
+
+/// A database instance the closing waits for while it still comes up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StillStarting {
+    /// Its name, as in [`Closing::waiting_for`].
+    pub name: String,
+    /// It creates its data folder (first start) rather than starting.
+    pub initializing: bool,
 }
 
 /// What the New project form sends.
@@ -1451,6 +1539,10 @@ pub enum Command {
     PowerResume,
     /// Stop everything and report through [`Snapshot::closing`].
     StopAllForExit,
+    /// Close now on the "Stopping services" view: database instances that are still
+    /// starting are stopped at once (clean stop first, killed only after the usual wait);
+    /// a data folder creation that runs is left to finish.
+    CloseNow,
     /// Windows logs off or shuts down: stop everything now, then send on the channel.
     SessionEnding(std::sync::mpsc::Sender<()>),
 }

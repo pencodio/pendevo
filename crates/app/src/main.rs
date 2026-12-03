@@ -35,6 +35,9 @@ const WINDOW_ICON: &[u8] = include_bytes!("../assets/pendevo-64.png");
 /// shut down gracefully.
 const EXIT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long a new start waits for a PenDevo that is still closing before it opens.
+const CLOSING_WAIT: Duration = Duration::from_secs(10);
+
 fn main() -> eframe::Result {
     let mut start_log = start_log::StartLog::new();
     #[cfg(windows)]
@@ -59,19 +62,33 @@ fn main() -> eframe::Result {
         eprintln!("PenDevo cannot open its log: {error}");
     }
     // One PenDevo per Windows session: a second start shows the running one (or asks, when
-    // it runs from another folder) and ends. When the lock cannot be created at all,
+    // it runs from another folder) and ends. A PenDevo that is still closing is waited for,
+    // and this one opens once it has ended. When the lock cannot be created at all,
     // PenDevo still runs.
-    let instance_lock = match pendevo_core::single_instance::claim(&paths) {
-        Ok(pendevo_core::single_instance::Claim::First(lock)) => Some(lock),
-        Ok(pendevo_core::single_instance::Claim::Taken(running)) => {
-            pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
-            return Ok(());
-        }
-        Err(error) => {
-            eprintln!("PenDevo cannot check for another running copy: {error}");
-            None
-        }
-    };
+    let instance_lock =
+        match pendevo_core::single_instance::claim_after_closing(&paths, CLOSING_WAIT) {
+            Ok(pendevo_core::single_instance::Claim::First(lock)) => Some(lock),
+            Ok(pendevo_core::single_instance::Claim::Taken(running)) => {
+                let line = match &running {
+                    Some(running) if running.closing => format!(
+                        "Another PenDevo (process {}) is still closing; this start ends.",
+                        running.pid
+                    ),
+                    Some(running) => format!(
+                        "Another PenDevo (process {}) runs; this start shows it and ends.",
+                        running.pid
+                    ),
+                    None => "Another PenDevo runs; this start ends.".to_owned(),
+                };
+                pendevo_core::applog::info(&line);
+                pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
+                return Ok(());
+            }
+            Err(error) => {
+                eprintln!("PenDevo cannot check for another running copy: {error}");
+                None
+            }
+        };
     // The engine asks for a repaint after each snapshot; the egui context exists only once
     // the window is up, so it is handed over when the app is created.
     let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
@@ -177,9 +194,13 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    // The window is gone: so is the tray icon.
+    // The window is gone: so is the tray icon. A new start from now on waits for this one to
+    // end instead of trying to show its window.
     #[cfg(windows)]
     set_tray(&tray_slot, None);
+    if let Some(lock) = &instance_lock {
+        lock.mark_closing();
+    }
     if exit_handle.stop_loading() {
         // Closed while the engine loaded: it starts nothing and ends after its current step.
         exit_handle.wait_for_engine_end(EXIT_TIMEOUT);

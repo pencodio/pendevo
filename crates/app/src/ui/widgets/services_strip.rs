@@ -4,7 +4,7 @@
 //! a Manage link to the Services page.
 
 use eframe::egui::{self, Margin, Ui};
-use pendevo_core::api::{ProcessState, SharedService, Snapshot};
+use pendevo_core::api::{InstanceStatus, ProcessState, SharedService, Snapshot};
 
 use crate::app::{Page, UiState};
 use crate::ui::format::{engine_name, short_version};
@@ -37,11 +37,14 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
             engine_name(instance.instance.engine),
             short_version(&version, 2)
         );
+        // The instance's own status words (Initializing, Starting...), as on the Databases
+        // page; a running one shows its port.
+        let status = match instance.status {
+            InstanceStatus::Running => format!(":{}", instance.instance.port.0),
+            other => other.word().to_lowercase(),
+        };
         chips.push(StripChip {
-            text: format!(
-                "{name} · {}",
-                state_text(&instance.state, Some(instance.instance.port.0))
-            ),
+            text: format!("{name} · {status}"),
             state: instance.state.clone(),
             page: Page::Databases,
         });

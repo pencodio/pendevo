@@ -389,6 +389,16 @@ fn closing_stopping_services() {
 }
 
 #[test]
+fn closing_waits_for_databases_that_still_start() {
+    check("closing-starting");
+}
+
+#[test]
+fn a_starting_database_shows_in_the_services_strip() {
+    check("strip-starting");
+}
+
+#[test]
 fn ctrl_l_opens_the_logs_tab_and_esc_goes_back() {
     let mut harness = harness("1.3");
     harness.run_steps(2);

@@ -21,10 +21,10 @@ use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
-use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::mysql::write_my_ini;
 use crate::services::slashed;
 
@@ -92,6 +92,8 @@ pub struct MysqlServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Cuts a start short when PenDevo closes.
+    cancel: Arc<crate::runtime::StartCancel>,
 }
 
 impl std::fmt::Debug for MysqlServer {
@@ -113,7 +115,14 @@ impl MysqlServer {
             paths: paths.clone(),
             clock,
             service: None,
+            cancel: Arc::default(),
         }
+    }
+
+    /// Returns the handle that cuts this server's starts short; it works without the lock a
+    /// start holds.
+    pub fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
+        Arc::clone(&self.cancel)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -189,7 +198,9 @@ impl MysqlServer {
     /// Stops the instance gracefully and waits until it has exited and its port is free.
     pub fn stop(&self) -> Option<ServiceStatus> {
         let service = self.service.as_ref()?;
-        service.stop().ok()
+        service.stop().ok()?;
+        // Close now may already be stopping it on another thread; wait for that stop too.
+        Some(service.wait_while_stopping(SHUTDOWN_WAIT + STOP_EXTRA_WAIT))
     }
 
     fn start_with(
@@ -198,9 +209,11 @@ impl MysqlServer {
         init: InitFile,
     ) -> Result<ServiceStatus, RunError> {
         let my_ini = write_my_ini(&self.paths, instance)?;
+        self.cancel.check()?;
         let data_folder = instance.data_folder(self.paths.data());
+        crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
         if !instance.initialized && is_empty_folder(&data_folder) {
-            self.initialize(instance, &my_ini)?;
+            crate::runtime::initialize_marked(&data_folder, || self.initialize(instance, &my_ini))?;
         }
         if instance.admin_password.is_none() {
             let password = generate_password().map_err(|error| RunError::Database {
@@ -230,13 +243,19 @@ impl MysqlServer {
         let spec = self.spec(instance, &my_ini, init_file.as_deref())?;
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
+        if let Err(error) = self.cancel.begin(&service) {
+            if let Some(path) = &init_file {
+                remove_init_file(path);
+            }
+            return Err(error);
+        }
         let result = service.start();
         let mut ready = false;
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
             ready = wait_for_greeting(instance.port, &service);
-            if !ready {
+            if !ready && !self.cancel.is_cancelled() {
                 let _ = service.stop();
             }
         }
