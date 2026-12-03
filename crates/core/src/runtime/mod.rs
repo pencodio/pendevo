@@ -109,67 +109,6 @@ pub fn write_dns_preload(paths: &Paths) -> Result<PathBuf, RunError> {
 /// stop of the same server: the graceful command, the kill and the port release.
 pub const STOP_EXTRA_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
-/// Lets PenDevo's exit cut short the start of a MySQL, MariaDB or PostgreSQL server that a
-/// worker runs while it holds the server's lock (Close now on the "Stopping services" view).
-/// Once cancelled, no server process starts any more; a data folder creation that already
-/// runs is left to finish.
-#[derive(Default)]
-pub struct StartCancel {
-    cancelled: std::sync::atomic::AtomicBool,
-    /// The server process of the start under way, once it is made.
-    service: std::sync::Mutex<Option<std::sync::Arc<crate::process::supervisor::Service>>>,
-}
-
-impl std::fmt::Debug for StartCancel {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StartCancel")
-            .field("cancelled", &self.is_cancelled())
-            .finish()
-    }
-}
-
-impl StartCancel {
-    /// Cancels every start from now on.
-    ///
-    /// Returns the server of the start under way, if one was made, so the caller can stop
-    /// it (with [`crate::process::supervisor::Service::stop_patiently`]).
-    pub fn cancel(&self) -> Option<std::sync::Arc<crate::process::supervisor::Service>> {
-        self.cancelled
-            .store(true, std::sync::atomic::Ordering::SeqCst);
-        crate::sync::lock(&self.service).clone()
-    }
-
-    /// Returns whether the starts were cancelled.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
-    /// Records the server a start is about to run, then checks for a cancel; a cancel that
-    /// comes after this sees the server and stops it.
-    ///
-    /// * `service` - the server.
-    ///
-    /// Returns an error when the starts were cancelled, so the server is not started.
-    pub fn begin(
-        &self,
-        service: &std::sync::Arc<crate::process::supervisor::Service>,
-    ) -> Result<(), RunError> {
-        *crate::sync::lock(&self.service) = Some(std::sync::Arc::clone(service));
-        self.check()
-    }
-
-    /// Returns an error when the starts were cancelled.
-    pub fn check(&self) -> Result<(), RunError> {
-        if self.is_cancelled() {
-            return Err(RunError::Database {
-                message: "The start was cancelled because PenDevo is closing.".to_owned(),
-            });
-        }
-        Ok(())
-    }
-}
-
 /// Returns the marker file that exists while a database data folder is being created for the
 /// first time (`mysqld --initialize-insecure`, `mariadb-install-db`, `initdb`): the data
 /// folder's name with `.initializing` added, next to it.
@@ -189,11 +128,16 @@ pub fn initializing_marker(data_folder: &Path) -> PathBuf {
 /// closed past its exit timeout, a power loss) or that failed leaves it behind, and
 /// [`discard_half_made`] makes the folder again on the next start.
 ///
+/// The log gets the status change when the creation starts and when it ends, with how long
+/// it took: on a hard disk it can take a minute.
+///
+/// * `name` - the instance's name, for the log.
 /// * `data_folder` - the instance's data folder.
 /// * `create` - the creation itself.
 ///
 /// Returns what `create` returned, or why the marker could not be written.
 pub fn initialize_marked(
+    name: &str,
     data_folder: &Path,
     create: impl FnOnce() -> Result<(), RunError>,
 ) -> Result<(), RunError> {
@@ -208,9 +152,32 @@ pub fn initialize_marked(
             source,
         }
     })?;
-    create()?;
-    let _ = std::fs::remove_file(&marker);
-    Ok(())
+    tracing::info!("{name}: Stopped -> Initializing (creating its data folder)");
+    let started = std::time::Instant::now();
+    let result = create();
+    let took = seconds_text(started.elapsed());
+    match &result {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&marker);
+            tracing::info!("{name}: Initializing -> Starting, data folder made in {took}");
+        }
+        Err(error) => tracing::error!(
+            "{name}: Initializing -> Stopped, data folder not made after {took}: {error}"
+        ),
+    }
+    result
+}
+
+/// Returns a duration for the log: "54 s", or "3.2 s" under ten seconds.
+///
+/// * `duration` - the duration.
+fn seconds_text(duration: std::time::Duration) -> String {
+    let seconds = duration.as_secs_f32();
+    if seconds < 10.0 {
+        format!("{seconds:.1} s")
+    } else {
+        format!("{} s", seconds.round())
+    }
 }
 
 /// Deletes a data folder whose first-time creation never finished (its marker file is still
@@ -263,7 +230,7 @@ mod tests {
             base.join("databases").join("mysql-8.4.initializing")
         );
         // A creation that is cut halfway: files written, then it fails (or never returns).
-        let result = initialize_marked(&data_folder, || {
+        let result = initialize_marked("mysql-8.4", &data_folder, || {
             assert!(
                 marker.is_file(),
                 "the marker exists while the folder is made"
@@ -284,7 +251,7 @@ mod tests {
         assert!(!data_folder.exists());
         assert!(!marker.exists());
         // A creation that finishes leaves no marker, so its folder is kept.
-        initialize_marked(&data_folder, || {
+        initialize_marked("mysql-8.4", &data_folder, || {
             std::fs::create_dir_all(&data_folder).unwrap();
             std::fs::write(data_folder.join("ibdata1"), "whole").unwrap();
             Ok(())
@@ -294,5 +261,17 @@ mod tests {
         assert!(!discard_half_made(&data_folder, false).unwrap());
         assert!(data_folder.join("ibdata1").is_file());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn the_log_gives_creation_times_in_seconds() {
+        assert_eq!(
+            seconds_text(std::time::Duration::from_millis(3240)),
+            "3.2 s"
+        );
+        assert_eq!(
+            seconds_text(std::time::Duration::from_millis(53_600)),
+            "54 s"
+        );
     }
 }

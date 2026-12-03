@@ -1230,8 +1230,6 @@ pub struct Closing {
     /// Database instances in `waiting_for` that are still starting or creating their data
     /// folder: the closing waits for that to finish, then stops them cleanly.
     pub still_starting: Vec<StillStarting>,
-    /// Close now was chosen: the starts are being cut short.
-    pub cutting_short: bool,
     /// Every service has stopped; the app may exit.
     pub done: bool,
 }
@@ -1562,10 +1560,6 @@ pub enum Command {
     PowerResume,
     /// Stop everything and report through [`Snapshot::closing`].
     StopAllForExit,
-    /// Close now on the "Stopping services" view: database instances that are still
-    /// starting are stopped at once (clean stop first, killed only after the usual wait);
-    /// a data folder creation that runs is left to finish.
-    CloseNow,
     /// Windows logs off or shuts down: stop everything now, then send on the channel.
     SessionEnding(std::sync::mpsc::Sender<()>),
 }

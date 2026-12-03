@@ -407,7 +407,7 @@ impl PenDevoApp {
     /// * `snapshot` - the core's latest snapshot.
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
         if self.state.closing {
-            ui::closing::show(ui, snapshot, &self.core);
+            ui::closing::show(ui, snapshot);
             return;
         }
         // Before the first full snapshot: the Loading state, a locked sidebar, and no shortcuts,

@@ -394,6 +394,11 @@ fn closing_waits_for_databases_that_still_start() {
 }
 
 #[test]
+fn closing_waits_for_a_data_folder_that_is_being_made() {
+    check("closing-initializing");
+}
+
+#[test]
 fn a_starting_database_shows_in_the_services_strip() {
     check("strip-starting");
 }

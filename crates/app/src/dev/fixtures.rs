@@ -152,6 +152,18 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 ..Default::default()
             });
         }
+        "closing-initializing" => {
+            // A first start still creates the data folder (54 s on a hard disk).
+            pin_mysql_instances_to_builds(&mut snapshot);
+            snapshot.closing = Some(Closing {
+                waiting_for: vec!["mysql-8.4".to_owned(), "shop-api".to_owned()],
+                still_starting: vec![StillStarting {
+                    name: "mysql-8.4".to_owned(),
+                    initializing: true,
+                }],
+                ..Default::default()
+            });
+        }
         "closing-long" => {
             let mut waiting_for = vec!["mysql-8.4".to_owned()];
             for number in 1..=30 {
@@ -1877,7 +1889,9 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         // Sorted by name, the starting row would be below the fold.
         "1.1b" => view.sort = ProjectSort::LastStarted,
-        "closing" | "closing-long" | "closing-starting" => state.closing = true,
+        "closing" | "closing-long" | "closing-starting" | "closing-initializing" => {
+            state.closing = true;
+        }
         "1.2" => state.projects.menu = Some(id("joomla-demo")),
         "1.2b" => {
             // The row nearest the bottom of the visible list (sorted by name).

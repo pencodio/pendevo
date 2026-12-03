@@ -6,7 +6,7 @@
 //! snapshot says everything has stopped.
 
 use eframe::egui::{self, Align, Layout, Margin, Ui, Vec2};
-use pendevo_core::api::{Closing, Command, CoreHandle, Snapshot};
+use pendevo_core::api::{Closing, Snapshot};
 
 use crate::ui::pen;
 use crate::ui::theme::theme;
@@ -21,16 +21,14 @@ const ROW_HEIGHT: f32 = 30.0;
 const ROW_GAP: f32 = 6.0;
 /// The dot and the space before a line's text.
 const TEXT_INDENT: f32 = 15.0;
-/// The Close now line under the list.
-const CLOSE_NOW_HEIGHT: f32 = 30.0;
 /// The space kept above and below the card.
 const CARD_SPACE: f32 = 24.0;
 /// The list always shows at least this much, about two lines.
 const LIST_MIN_HEIGHT: f32 = 60.0;
 
 /// Returns the line of one item the closing waits for: its name (a database instance with
-/// its build folder in brackets), and for an instance that still comes up, that the closing
-/// waits for it to finish.
+/// its build folder in brackets), and for an instance that still comes up, what the closing
+/// waits for.
 ///
 /// * `snapshot` - names the instances' builds.
 /// * `closing` - the closing.
@@ -41,9 +39,9 @@ fn item_line(snapshot: &Snapshot, closing: &Closing, name: &str) -> String {
         return label;
     };
     if item.initializing {
-        format!("{label}: waiting for it to finish initializing…")
-    } else if closing.cutting_short {
-        format!("{label}: stopping now…")
+        format!(
+            "{label}: creating its data folder, this can take a minute on a hard disk; it is stopped right after."
+        )
     } else {
         format!("{label}: waiting for it to finish starting…")
     }
@@ -53,8 +51,7 @@ fn item_line(snapshot: &Snapshot, closing: &Closing, name: &str) -> String {
 ///
 /// * `ui` - the whole window.
 /// * `snapshot` - the core's latest snapshot.
-/// * `core` - receives Close now.
-pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
+pub fn show(ui: &mut Ui, snapshot: &Snapshot) {
     let theme = theme();
     let closing = snapshot.closing.clone().unwrap_or_default();
     // A database instance that still starts has the blue dot of a starting project; the
@@ -68,8 +65,6 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
             (item_line(snapshot, &closing, name), color)
         })
         .collect();
-    // Close now shows while a database instance still starts and it was not chosen yet.
-    let offer_close_now = !closing.cutting_short && !closing.still_starting.is_empty();
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(theme.paper))
         .show(ui, |ui| {
@@ -101,8 +96,7 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
                 let room = (window_height - 2.0 * CARD_SPACE - CARD_HEIGHT_WITH_LIST)
                     .max(LIST_MIN_HEIGHT);
                 let list = rows_height.min(room);
-                let close_now = if offer_close_now { CLOSE_NOW_HEIGHT } else { 0.0 };
-                (list, CARD_HEIGHT_WITH_LIST + list + close_now)
+                (list, CARD_HEIGHT_WITH_LIST + list)
             };
             let top = ((window_height - card_height) / 2.0).max(CARD_SPACE);
             ui.add_space(top);
@@ -165,21 +159,6 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
                                 });
                             }
                                 });
-                            if offer_close_now {
-                                ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 6.0;
-                                    if pen::link(ui, "Close now", 13.0).clicked() {
-                                        core.send(Command::CloseNow);
-                                    }
-                                    pen::text(
-                                        ui,
-                                        "stops them without waiting for the start",
-                                        theme.body(12.0),
-                                        theme.muted,
-                                    );
-                                });
-                            }
                         }
                     });
                 });

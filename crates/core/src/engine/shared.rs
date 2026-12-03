@@ -728,35 +728,6 @@ impl Core {
         Some(closing)
     }
 
-    /// Close now on the "Stopping services" view: every database instance that is still
-    /// starting is stopped at once, each on its own thread, with its clean stop first and
-    /// the kill only after the usual wait. No server starts after this; a data folder
-    /// creation that runs is left to finish, and the closing then goes on as usual.
-    pub(super) fn close_now(&mut self) {
-        let Some(closing) = &mut self.closing else {
-            return;
-        };
-        if closing.done || closing.cutting_short {
-            return;
-        }
-        closing.cutting_short = true;
-        crate::applog::info("Close now: stopping the database instances that still start.");
-        for entry in &self.instances {
-            let coming_up = matches!(
-                entry.busy(),
-                Some("Initializing" | "Starting" | "Restarting")
-            );
-            let Some(cancel) = entry.start_cancel().filter(|_| coming_up) else {
-                continue;
-            };
-            if let Some(service) = cancel.cancel() {
-                std::thread::spawn(move || {
-                    let _ = service.stop_patiently();
-                });
-            }
-        }
-    }
-
     /// Stops everything on this thread; used when the UI went away without closing properly.
     pub(super) fn stop_everything_now(&mut self) {
         if self.closing.is_none() {

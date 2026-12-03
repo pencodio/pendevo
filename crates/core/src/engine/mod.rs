@@ -116,6 +116,10 @@ enum Event {
         name: ProjectId,
         result: Result<(), String>,
     },
+    /// A first start has made the instance's data folder; the server starts next.
+    InstanceInitialized {
+        name: String,
+    },
     InstanceDone {
         name: String,
         result: Result<(), String>,
@@ -927,7 +931,6 @@ impl Core {
             Command::OpenAdminer(instance) => self.open_adminer(&instance),
             Command::OpenHeidiSql(instance) => self.open_heidisql(&instance),
             Command::StopAllForExit => self.stop_all_for_exit(),
-            Command::CloseNow => self.close_now(),
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
@@ -956,6 +959,7 @@ impl Core {
             Event::ProjectPartsRestarted { name, result } => {
                 self.on_project_parts_restarted(&name, result);
             }
+            Event::InstanceInitialized { name } => self.on_instance_initialized(&name),
             Event::InstanceDone {
                 name,
                 result,

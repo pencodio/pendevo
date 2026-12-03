@@ -92,8 +92,6 @@ pub struct MysqlServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
-    /// Cuts a start short when PenDevo closes.
-    cancel: Arc<crate::runtime::StartCancel>,
 }
 
 impl std::fmt::Debug for MysqlServer {
@@ -115,14 +113,7 @@ impl MysqlServer {
             paths: paths.clone(),
             clock,
             service: None,
-            cancel: Arc::default(),
         }
-    }
-
-    /// Returns the handle that cuts this server's starts short; it works without the lock a
-    /// start holds.
-    pub fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
-        Arc::clone(&self.cancel)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -142,6 +133,21 @@ impl MysqlServer {
     ///
     /// Returns the status once Running, or why it did not start.
     pub fn start(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
+        self.start_reporting(instance, &|| {})
+    }
+
+    /// Starts the instance as [`MysqlServer::start`] does, and says when the first start has
+    /// made the data folder, so the instance's status can go from Initializing to Starting.
+    ///
+    /// * `instance` - the instance.
+    /// * `data_folder_made` - called once the data folder is made, before the server starts.
+    ///
+    /// Returns the status once Running, or why it did not start.
+    pub fn start_reporting(
+        &mut self,
+        instance: &mut Instance,
+        data_folder_made: &dyn Fn(),
+    ) -> Result<ServiceStatus, RunError> {
         if let Some(status) = self.status()
             && matches!(
                 status.state.kind(),
@@ -155,7 +161,7 @@ impl MysqlServer {
         } else {
             InitFile::FirstStart
         };
-        self.start_with(instance, init)
+        self.start_with(instance, init, data_folder_made)
     }
 
     /// Restarts the instance once with a one-time init file that resets root's password to
@@ -167,7 +173,7 @@ impl MysqlServer {
     /// Returns the status once Running again.
     pub fn recover_root(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
         self.stop();
-        let status = self.start_with(instance, InitFile::RootRecovery)?;
+        let status = self.start_with(instance, InitFile::RootRecovery, &|| {})?;
         instance.root_password = None;
         Ok(status)
     }
@@ -199,7 +205,7 @@ impl MysqlServer {
     pub fn stop(&self) -> Option<ServiceStatus> {
         let service = self.service.as_ref()?;
         service.stop().ok()?;
-        // Close now may already be stopping it on another thread; wait for that stop too.
+        // Another thread may already be stopping it; wait for that stop too.
         Some(service.wait_while_stopping(SHUTDOWN_WAIT + STOP_EXTRA_WAIT))
     }
 
@@ -207,13 +213,16 @@ impl MysqlServer {
         &mut self,
         instance: &mut Instance,
         init: InitFile,
+        data_folder_made: &dyn Fn(),
     ) -> Result<ServiceStatus, RunError> {
         let my_ini = write_my_ini(&self.paths, instance)?;
-        self.cancel.check()?;
         let data_folder = instance.data_folder(self.paths.data());
         crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
         if !instance.initialized && is_empty_folder(&data_folder) {
-            crate::runtime::initialize_marked(&data_folder, || self.initialize(instance, &my_ini))?;
+            crate::runtime::initialize_marked(&instance.name, &data_folder, || {
+                self.initialize(instance, &my_ini)
+            })?;
+            data_folder_made();
         }
         if instance.admin_password.is_none() {
             let password = generate_password().map_err(|error| RunError::Database {
@@ -243,19 +252,13 @@ impl MysqlServer {
         let spec = self.spec(instance, &my_ini, init_file.as_deref())?;
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
-        if let Err(error) = self.cancel.begin(&service) {
-            if let Some(path) = &init_file {
-                remove_init_file(path);
-            }
-            return Err(error);
-        }
         let result = service.start();
         let mut ready = false;
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
             ready = wait_for_greeting(instance.port, &service);
-            if !ready && !self.cancel.is_cancelled() {
+            if !ready {
                 let _ = service.stop();
             }
         }

@@ -707,8 +707,7 @@ fn a_saved_change_restarts_only_the_affected_processes() {
 }
 
 /// Closing PenDevo while MySQL starts: the closing waits for the start, then stops MySQL
-/// cleanly; Close now stops it at once (clean stop first). The data survives both, and a
-/// start that was cut short leaves no server behind. Prints the timings.
+/// cleanly, and the data survives. Prints the timings.
 #[test]
 #[ignore = "downloads MySQL once; run with --ignored"]
 fn mysql_closing_while_it_starts_stops_it_cleanly() {
@@ -783,33 +782,6 @@ INSERT INTO closing_test.t VALUES (7);",
     assert_eq!(status.state.kind(), StateKind::Stopped);
     assert_eq!(shutdowns(), clean_stops + 1, "the stop was not clean");
     assert!(ports::is_free(instance.port));
-
-    // Close now: the start is cut short and MySQL gets its clean stop at once.
-    let server = std::sync::Arc::new(Mutex::new(MysqlServer::new(&setup.paths, clock())));
-    let cancel = server.lock().unwrap().start_cancel();
-    let starter = std::sync::Arc::clone(&server);
-    let mut start_instance = instance.clone();
-    let start_thread =
-        std::thread::spawn(move || starter.lock().unwrap().start(&mut start_instance));
-    std::thread::sleep(Duration::from_millis(500));
-    let quit = Instant::now();
-    let service = cancel.cancel().expect("the start has made its server");
-    let status = service.stop_patiently().unwrap();
-    let result = start_thread.join().unwrap();
-    let stopped_after = quit.elapsed();
-    let final_status = server.lock().unwrap().stop();
-    println!(
-        "Close now during start: stopped after {:.1}s ({:?})",
-        stopped_after.as_secs_f32(),
-        status.state.kind()
-    );
-    assert!(result.is_err(), "the cut start must not report Running");
-    assert_eq!(status.state.kind(), StateKind::Stopped);
-    assert!(final_status.is_none_or(|status| status.state.kind() == StateKind::Stopped));
-    assert!(ports::is_free(instance.port));
-    let log = std::fs::read_to_string(&log_path).unwrap();
-    let tail: String = log.lines().rev().take(15).collect::<Vec<&str>>().join("\n");
-    println!("error log after Close now (newest first):\n{tail}");
 
     // The data is intact.
     let mut last = MysqlServer::new(&setup.paths, clock());

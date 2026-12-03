@@ -505,19 +505,24 @@ a Loading state instead of data.
   `mysql-8.4 (mysql-8.4.13-winx64) · :3307 · starting`.
 - **Closing while a database starts.** A starting instance counts as running, so Close/Quit asks
   first (Settings permitting) and the window stays on the "Stopping services" view (no design
-  file). The view waits for the start to finish and then stops the instance cleanly with the
-  others; its line says so: `mysql-8.4 (mysql-8.4.13-winx64): waiting for it to finish
-  starting…` (first start: `: waiting for it to finish initializing…`), with a `primary` dot instead of the `warn`
-  dot of the items that stop.
-- **Close now.** While an instance still starts, a line under the list reads **Close now**
-  (link, 13) and "stops them without waiting for the start" (12, `muted`). It stops the starting
-  instances at once with their usual clean stop (MySQL `mysqladmin shutdown`, tried again until
-  the server takes it), killing them only after the usual wait (MySQL 20 s, PostgreSQL 30 s).
-  Their lines then read `: stopping now…` and the link goes. The creation of a data folder is
-  never cut: an instance that is initializing keeps its line until the folder is made, and its
-  server is then not started. Should PenDevo still be killed during the creation, the half-made
-  folder is found by its marker file and made again on the next start.
-  Preview: `closing-starting`.
+  file). Closing always waits: there is no way to cut a start or a data folder creation short
+  (owner, 2026-12-03; the Close now link of 26.4b is gone). The view waits for the start to
+  finish and then stops the instance cleanly with the others. Its line says what it waits for,
+  with a `primary` dot instead of the `warn` dot of the items that stop:
+  - first start, while the data folder is made (`mysqld --initialize-insecure`,
+    `mariadb-install-db`, `initdb`): `mysql-8.4 (mysql-8.4.13-winx64): creating its data
+    folder, this can take a minute on a hard disk; it is stopped right after.`
+  - while the server comes up: `mysql-8.4 (mysql-8.4.13-winx64): waiting for it to finish
+    starting…`
+  - then the usual stopping line (the name alone, `warn` dot).
+  The creation of a data folder is never cut. Should PenDevo still be killed during it, the
+  half-made folder is found by its marker file and made again on the next start.
+  Previews: `closing-starting` (one starting, one creating), `closing-initializing`.
+- **Initializing in the log and the status.** The instance's status is Initializing only while
+  its data folder is made, then Starting until the server is up (Databases page, Services strip,
+  tray and the closing view all follow). `pendevo.log` gets `mysql-8.4: Stopped -> Initializing
+  (creating its data folder)` when the creation starts and `mysql-8.4: Initializing -> Starting,
+  data folder made in 54 s` when it ends (an error line with the time when it failed).
 - **Opening PenDevo while it closes.** A new start waits up to 10 s for a PenDevo whose window
   has already gone (it still stops its services), then opens. If it is still closing after
   that, a message says so. A PenDevo that runs normally is shown as before.

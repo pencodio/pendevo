@@ -46,15 +46,21 @@ impl SqlServer {
         }
     }
 
-    /// Starts the server; see [`MysqlServer::start`] and [`PostgresServer::start`].
+    /// Starts the server; see [`MysqlServer::start_reporting`] and
+    /// [`PostgresServer::start_reporting`].
     ///
     /// * `instance` - the instance; `initialized` changes after the first start.
+    /// * `data_folder_made` - called once a first start has made the data folder.
     ///
     /// Returns the status once it is ready, or why it did not start.
-    fn start(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
+    fn start(
+        &mut self,
+        instance: &mut Instance,
+        data_folder_made: &dyn Fn(),
+    ) -> Result<ServiceStatus, RunError> {
         match self {
-            SqlServer::Mysql(server) => server.start(instance),
-            SqlServer::Postgres(server) => server.start(instance),
+            SqlServer::Mysql(server) => server.start_reporting(instance, data_folder_made),
+            SqlServer::Postgres(server) => server.start_reporting(instance, data_folder_made),
         }
     }
 
@@ -68,14 +74,6 @@ impl SqlServer {
         match self {
             SqlServer::Mysql(server) => server.adopt(instance, pid),
             SqlServer::Postgres(server) => server.adopt(instance, pid),
-        }
-    }
-
-    /// Returns the handle that cuts the server's starts short.
-    fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
-        match self {
-            SqlServer::Mysql(server) => server.start_cancel(),
-            SqlServer::Postgres(server) => server.start_cancel(),
         }
     }
 
@@ -95,8 +93,6 @@ pub(super) struct InstanceEntry {
     pub instance: Instance,
     /// MySQL, MariaDB and PostgreSQL: the server, locked while a start or stop runs.
     mysql: Option<Arc<Mutex<SqlServer>>>,
-    /// MySQL, MariaDB and PostgreSQL: cuts a start short at the app's exit, without the lock.
-    start_cancel: Option<Arc<crate::runtime::StartCancel>>,
     /// Redis: the service, built at the first start.
     redis: Option<Arc<Service>>,
     /// What a worker does now, for the spinner.
@@ -131,7 +127,6 @@ impl InstanceEntry {
             Engine::Postgresql => Some(SqlServer::Postgres(PostgresServer::new(paths, clock))),
             Engine::Redis => None,
         };
-        let start_cancel = server.as_ref().map(SqlServer::start_cancel);
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
         let disk_bytes = None;
@@ -139,7 +134,6 @@ impl InstanceEntry {
         InstanceEntry {
             instance,
             mysql,
-            start_cancel,
             redis: None,
             busy: None,
             started_ms: None,
@@ -188,11 +182,6 @@ impl InstanceEntry {
     /// Returns what a worker does with the instance now ("Initializing", "Starting"...).
     pub fn busy(&self) -> Option<&str> {
         self.busy.as_deref()
-    }
-
-    /// Returns the handle that cuts a MySQL, MariaDB or PostgreSQL start short.
-    pub fn start_cancel(&self) -> Option<Arc<crate::runtime::StartCancel>> {
-        self.start_cancel.clone()
     }
 
     /// Returns whether the server is running and no start or stop is under way, so it can
@@ -249,7 +238,14 @@ impl Core {
             });
             entry.started_ms = Some(now_ms());
             std::thread::spawn(move || {
-                let result = lock(&mysql).start(&mut instance);
+                let made_events = events.clone();
+                let made_name = id.clone();
+                let data_folder_made = move || {
+                    let _ = made_events.send(Event::InstanceInitialized {
+                        name: made_name.clone(),
+                    });
+                };
+                let result = lock(&mysql).start(&mut instance, &data_folder_made);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
                     result: result.map(|_| ()).map_err(|error| error.to_string()),
@@ -406,7 +402,7 @@ impl Core {
             std::thread::spawn(move || {
                 let mut server = lock(&mysql);
                 server.stop();
-                let result = server.start(&mut instance);
+                let result = server.start(&mut instance, &|| {});
                 drop(server);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
@@ -414,6 +410,20 @@ impl Core {
                     updated: Some(Box::new(instance)),
                 });
             });
+        }
+    }
+
+    /// A first start has made the instance's data folder: its status goes from Initializing
+    /// to Starting while the server comes up.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn on_instance_initialized(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &mut self.instances[index];
+        if entry.busy.as_deref() == Some("Initializing") {
+            entry.busy = Some("Starting".to_owned());
         }
     }
 

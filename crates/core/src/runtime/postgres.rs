@@ -51,8 +51,6 @@ pub struct PostgresServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
-    /// Cuts a start short when PenDevo closes.
-    cancel: Arc<crate::runtime::StartCancel>,
 }
 
 impl std::fmt::Debug for PostgresServer {
@@ -74,14 +72,7 @@ impl PostgresServer {
             paths: paths.clone(),
             clock,
             service: None,
-            cancel: Arc::default(),
         }
-    }
-
-    /// Returns the handle that cuts this server's starts short; it works without the lock a
-    /// start holds.
-    pub fn start_cancel(&self) -> Arc<crate::runtime::StartCancel> {
-        Arc::clone(&self.cancel)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -101,6 +92,21 @@ impl PostgresServer {
     ///
     /// Returns the status once it accepts connections, or why it did not start.
     pub fn start(&mut self, instance: &mut Instance) -> Result<ServiceStatus, RunError> {
+        self.start_reporting(instance, &|| {})
+    }
+
+    /// Starts the instance as [`PostgresServer::start`] does, and says when the first start
+    /// has made the data folder, so the instance's status can go from Initializing to Starting.
+    ///
+    /// * `instance` - the instance.
+    /// * `data_folder_made` - called once the data folder is made, before the server starts.
+    ///
+    /// Returns the status once it accepts connections, or why it did not start.
+    pub fn start_reporting(
+        &mut self,
+        instance: &mut Instance,
+        data_folder_made: &dyn Fn(),
+    ) -> Result<ServiceStatus, RunError> {
         if let Some(status) = self.status()
             && matches!(
                 status.state.kind(),
@@ -109,7 +115,6 @@ impl PostgresServer {
         {
             return Ok(status);
         }
-        self.cancel.check()?;
         let conf = write_postgres_conf(&self.paths, instance)?;
         let data_folder = instance.data_folder(self.paths.data());
         crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
@@ -122,12 +127,14 @@ impl PostgresServer {
                     ),
                 });
             }
-            crate::runtime::initialize_marked(&data_folder, || self.initialize(instance))?;
+            crate::runtime::initialize_marked(&instance.name, &data_folder, || {
+                self.initialize(instance)
+            })?;
+            data_folder_made();
         }
         let spec = self.spec(instance, &conf);
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
-        self.cancel.begin(&service)?;
         let label = service_label(&self.paths, instance);
         let result = service.start();
         let mut ready = false;
@@ -135,7 +142,7 @@ impl PostgresServer {
             && status.state.kind() == StateKind::Running
         {
             ready = wait_until_ready(&self.paths, instance, &service);
-            if !ready && !self.cancel.is_cancelled() {
+            if !ready {
                 let _ = service.stop();
             }
         }
@@ -202,7 +209,7 @@ impl PostgresServer {
     pub fn stop(&self) -> Option<ServiceStatus> {
         let service = self.service.as_ref()?;
         service.stop().ok()?;
-        // Close now may already be stopping it on another thread; wait for that stop too.
+        // Another thread may already be stopping it; wait for that stop too.
         Some(service.wait_while_stopping(SHUTDOWN_WAIT + STOP_EXTRA_WAIT))
     }
 
