@@ -2184,7 +2184,6 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
             let mut form = install_component::Form::new(ComponentKind::Php);
-            form.show_older = true;
             if screen == "3.3" {
                 form.search = "8.5".to_owned();
             } else if screen.starts_with("3.3c") {
@@ -2204,9 +2203,8 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Node);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Node)));
-            let mut form = install_component::Form::new(ComponentKind::Node);
-            form.show_older = true;
-            state.dialogs.install_component = Some(form);
+            state.dialogs.install_component =
+                Some(install_component::Form::new(ComponentKind::Node));
         }
         "3.4" => {
             state.navigate(Page::Services);

@@ -2,7 +2,7 @@
 //! Redis, Mailpit and Bun refresh from their official sources; Apache, Nginx and MySQL use a
 //! built-in list"). Composer (getcomposer.org), MariaDB (the downloads.mariadb.org REST API),
 //! Adminer and cloudflared are refreshed too. Node.js, Bun, Composer and MariaDB offer the
-//! newest patch of each older line as an archived release (design updates AB and AD).
+//! newest patch of some older lines as archived releases (design updates AB and AD).
 //!
 //! Runs only when the user presses Check for new versions. The parsers are plain functions,
 //! tested with saved samples; [`refresh`] does the network part.
@@ -32,7 +32,7 @@ const PHP_END_OF_LIFE: [(&str, &str); 11] = [
 ];
 
 /// How many Node.js LTS lines are offered besides the newest release. The other majors are
-/// listed as older versions (shown with "Show older versions").
+/// archived releases.
 const NODE_LTS_LINES: usize = 3;
 
 /// The oldest Node.js major offered.
@@ -71,6 +71,11 @@ const BUN_OLDEST_LINE: (u32, u32) = (1, 1);
 
 /// The oldest MariaDB series offered, as (major, minor).
 const MARIADB_OLDEST_SERIES: (u32, u32) = (10, 6);
+
+/// The MariaDB long-term support series from 10.6 up (mariadb.org/about/#maintenance-policy).
+/// The REST API gives the support type only of the series it still maintains, so this table
+/// tells which end-of-life series were LTS and stay offered. Add a line for each new LTS series.
+const MARIADB_LTS_SERIES: [&str; 5] = ["10.6", "10.11", "11.4", "11.8", "12.3"];
 
 /// The components whose versions a refresh reads from official sources. The others come
 /// only from the built-in catalog and the user's extra file.
@@ -299,8 +304,7 @@ pub fn node_release(choice: NodeChoice, sha256: String, today: &str) -> Release 
     }
 }
 
-/// Reads the Composer versions, the list of every Composer download and the official
-/// `.sha256sum` of each chosen version.
+/// Reads the Composer versions and the official `.sha256sum` of each chosen version.
 ///
 /// * `downloader` - the HTTPS client.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
@@ -315,10 +319,7 @@ fn refresh_composer(
     let versions = downloader
         .get_text_unless_cancelled("https://getcomposer.org/versions", cancel)
         .map_err(|error| error.to_string())?;
-    let download_page = downloader
-        .get_text_unless_cancelled("https://getcomposer.org/download/", cancel)
-        .map_err(|error| error.to_string())?;
-    let choices = choose_composer_versions(&versions, &download_page, today)?;
+    let choices = choose_composer_versions(&versions, today)?;
     let mut urls = Vec::new();
     for choice in &choices {
         urls.push(format!("{}.sha256sum", composer_url(&choice.version)));
@@ -590,7 +591,7 @@ pub struct NodeChoice {
     pub version: String,
     /// The LTS code name, such as "Krypton", for LTS releases.
     pub lts_name: Option<String>,
-    /// An older major, listed only with "Show older versions".
+    /// An older major: an archived release.
     pub archived: bool,
 }
 
@@ -791,91 +792,56 @@ struct ComposerVersion {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerChoice {
     pub version: String,
-    /// An older minor line, listed only with "Show older versions".
+    /// The 1.x line, which getcomposer.org lists apart from the stable versions.
     pub archived: bool,
-    /// The long-term support line (2.2).
+    /// getcomposer.org marks the version as long-term support.
     pub lts: bool,
     /// getcomposer.org marks the line end of life, or its maintenance date is past.
     pub end_of_life: bool,
 }
 
-/// Picks the Composer versions to offer: the stable versions of `getcomposer.org/versions`
-/// (the newest and the LTS line) as listed releases, then the newest patch of every other
-/// 2.x minor line from the download page and the last 1.x release, archived.
+/// Picks the Composer versions to offer from `getcomposer.org/versions`: the newest stable
+/// 2.x version, then the newest 1.x version (1.10, end of life), archived. Other lines, the
+/// 2.2 LTS line too, are not offered (design updates AD).
 ///
 /// * `versions_json` - the text of `getcomposer.org/versions`.
-/// * `download_page` - the HTML of `getcomposer.org/download/`, which links every version.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 ///
 /// Returns the versions, newest first.
 pub fn choose_composer_versions(
     versions_json: &str,
-    download_page: &str,
     today: &str,
 ) -> Result<Vec<ComposerChoice>, String> {
     let channels: std::collections::BTreeMap<String, Vec<ComposerVersion>> =
         serde_json::from_str(versions_json)
             .map_err(|error| format!("Composer versions: {error}"))?;
-    let mut choices: Vec<ComposerChoice> = Vec::new();
-    let mut add_version = |entry: &ComposerVersion, archived: bool| {
-        let known = choices.iter().any(|choice| {
-            crate::builds::series(&choice.version) == crate::builds::series(&entry.version)
-        });
-        if known || !is_plain_version(&entry.version) {
-            return;
-        }
+    let newest = |channel: &str| -> Option<&ComposerVersion> {
+        channels
+            .get(channel)?
+            .iter()
+            .filter(|entry| is_plain_version(&entry.version))
+            .max_by(|first, second| compare_versions(&first.version, &second.version))
+    };
+    let Some(stable) = newest("stable") else {
+        return Err("Composer versions: no stable version".to_owned());
+    };
+    let to_choice = |entry: &ComposerVersion, archived: bool| -> ComposerChoice {
         let past_maintenance = entry
             .maintenance_until
             .as_deref()
             .is_some_and(|last_day| today > last_day);
-        choices.push(ComposerChoice {
+        ComposerChoice {
             version: entry.version.clone(),
             archived,
             lts: entry.lts,
             end_of_life: entry.eol || past_maintenance,
-        });
+        }
     };
-    if let Some(stable) = channels.get("stable") {
-        for entry in stable {
-            add_version(entry, false);
-        }
+    let mut choices = vec![to_choice(stable, false)];
+    if let Some(version_one) = newest("1") {
+        choices.push(to_choice(version_one, true));
     }
-    if let Some(version_one) = channels.get("1") {
-        for entry in version_one {
-            add_version(entry, true);
-        }
-    }
-    for version in newest_patch_per_line(&composer_download_versions(download_page)) {
-        if version.starts_with("2.") {
-            let entry = ComposerVersion {
-                version,
-                lts: false,
-                eol: false,
-                maintenance_until: None,
-            };
-            add_version(&entry, true);
-        }
-    }
-    if choices.is_empty() {
-        return Err("Composer versions: no stable version".to_owned());
-    }
-    choices.sort_by(|first, second| compare_versions(&second.version, &first.version));
     Ok(choices)
-}
-
-/// Returns the versions the Composer download page links to
-/// (`/download/2.10.3/composer.phar`), pre-releases left out.
-fn composer_download_versions(page: &str) -> Vec<String> {
-    let mut versions = Vec::new();
-    for piece in page.split("/download/").skip(1) {
-        let Some((version, rest)) = piece.split_once('/') else {
-            continue;
-        };
-        if rest.starts_with("composer.phar\"") && is_plain_version(version) {
-            versions.push(version.to_owned());
-        }
-    }
-    versions
 }
 
 /// Returns whether a version is three numbers, such as "2.10.3" (no "-RC1").
@@ -925,7 +891,7 @@ pub struct BunChoice {
     pub size: Option<u64>,
     /// The release's `SHASUMS256.txt`, which holds the official hash.
     pub shasums_url: String,
-    /// The newest patch of an older minor line, listed only with "Show older versions".
+    /// The newest patch of an older minor line: an archived release.
     pub archived: bool,
 }
 
@@ -1016,14 +982,17 @@ struct MariadbSeries {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MariadbChoice {
     pub version: String,
-    /// The series is past its end of life, so it is listed only with "Show older versions".
+    /// The series is past its end of life; it is offered only when it was an LTS series.
     pub end_of_life: bool,
     /// A long-term support series.
     pub lts: bool,
 }
 
-/// Picks the newest stable release of every MariaDB series from 10.6 up. A series is end of
-/// life when the API no longer lists it as maintained, or when its end-of-life date is past.
+/// Picks the newest stable release of every maintained MariaDB series and of every end-of-life
+/// LTS series from 10.6 up; end-of-life short-term and rolling series are left out. A series is
+/// end of life when the API no longer lists it as maintained, or when its end-of-life date is
+/// past. The API gives the support type of a maintained series; [`MARIADB_LTS_SERIES`] tells
+/// which end-of-life series were LTS.
 ///
 /// * `all_releases` - the text of `rest-api/mariadb/all-releases/?olderReleases=true`.
 /// * `maintained` - the text of `rest-api/mariadb/`: the maintained series and their support.
@@ -1065,9 +1034,13 @@ pub fn choose_mariadb_versions(
                 .is_some_and(|last_day| today > last_day),
             None => true,
         };
-        let lts = support.is_some_and(|known| {
-            known.release_support_type.as_deref() == Some("Long Term Support")
-        });
+        let lts = match support {
+            Some(known) => known.release_support_type.as_deref() == Some("Long Term Support"),
+            None => MARIADB_LTS_SERIES.contains(&series.as_str()),
+        };
+        if end_of_life && !lts {
+            continue;
+        }
         choices.push(MariadbChoice {
             version,
             end_of_life,
@@ -1392,27 +1365,10 @@ mod tests {
       "1": [{"path": "/download/1.10.28/composer.phar", "version": "1.10.28", "lts": false, "maintenance": "eol", "maintenance-until": "2026-05-30", "eol": true}]
     }"#;
 
-    const COMPOSER_DOWNLOAD_PAGE: &str = r#"<table>
-      <tr><td><a href="/download/2.12.0-RC1/composer.phar" title="Download version 2.12.0-RC1">2.12.0-RC1</a></td>
-        <td><a href="/download/2.12.0-RC1/composer.phar.sha256sum">sha256</a></td></tr>
-      <tr><td><a href="/download/2.11.3/composer.phar" title="Download version 2.11.3">2.11.3</a></td>
-        <td><a href="/download/2.11.3/composer.phar.sha256sum">sha256</a></td></tr>
-      <tr><td><a href="/download/2.10.3/composer.phar">2.10.3</a></td></tr>
-      <tr><td><a href="/download/2.10.2/composer.phar">2.10.2</a></td></tr>
-      <tr><td><a href="/download/2.9.8/composer.phar">2.9.8</a></td></tr>
-      <tr><td><a href="/download/2.2.33/composer.phar">2.2.33</a></td></tr>
-      <tr><td><a href="/download/2.2.9/composer.phar">2.2.9</a></td></tr>
-      <tr><td><a href="/download/2.0.14/composer.phar">2.0.14</a></td></tr>
-      <tr><td><a href="/download/2.0.0-alpha1/composer.phar">2.0.0-alpha1</a></td></tr>
-      <tr><td><a href="/download/1.10.28/composer.phar">1.10.28</a></td></tr>
-      <tr><td><a href="/download/1.9.3/composer.phar">1.9.3</a></td></tr>
-    </table>"#;
-
+    /// Composer offers the newest 2.x and 1.10 (end of life), nothing else: not the 2.2 LTS line.
     #[test]
-    fn composer_offers_the_newest_patch_of_every_minor_line() {
-        let choices =
-            choose_composer_versions(COMPOSER_VERSIONS, COMPOSER_DOWNLOAD_PAGE, "2026-12-03")
-                .unwrap();
+    fn composer_offers_the_newest_2_x_and_1_10() {
+        let choices = choose_composer_versions(COMPOSER_VERSIONS, "2026-12-03").unwrap();
         let listed: Vec<(&str, bool, bool, bool)> = choices
             .iter()
             .map(|choice| {
@@ -1428,10 +1384,6 @@ mod tests {
             listed,
             vec![
                 ("2.11.3", false, false, false),
-                ("2.10.3", true, false, false),
-                ("2.9.8", true, false, false),
-                ("2.2.33", false, true, false),
-                ("2.0.14", true, false, false),
                 ("1.10.28", true, false, true),
             ]
         );
@@ -1442,19 +1394,6 @@ mod tests {
         );
         assert_eq!(release.file_name.as_deref(), Some("composer.phar"));
         assert!(validate(&release).is_ok());
-    }
-
-    #[test]
-    fn composer_lts_line_ends_after_its_maintenance_date() {
-        let choices =
-            choose_composer_versions(COMPOSER_VERSIONS, COMPOSER_DOWNLOAD_PAGE, "2027-01-01")
-                .unwrap();
-        let lts = choices
-            .iter()
-            .find(|choice| choice.version == "2.2.33")
-            .unwrap();
-        assert!(lts.end_of_life);
-        assert!(!lts.archived, "the stable list still names it");
     }
 
     const BUN_RELEASES: &str = r#"[
@@ -1544,6 +1483,8 @@ mod tests {
       "10.11": {"text": "10.11", "children": [
         {"id": "mariadb-10.11.20", "release_number": "10.11.20", "status": "stable"},
         {"id": "mariadb-10.11.9", "release_number": "10.11.9", "status": "stable"}]},
+      "10.10": {"text": "10.10", "children": [
+        {"id": "mariadb-10.10.7", "release_number": "10.10.7", "status": "stable"}]},
       "10.6": {"text": "10.6", "children": [
         {"id": "mariadb-10.6.28", "release_number": "10.6.28", "status": "stable"}]},
       "10.5": {"text": "10.5", "children": [
@@ -1557,8 +1498,10 @@ mod tests {
       {"release_id": "10.11", "release_name": "10.11", "release_status": "Stable", "release_support_type": "Long Term Support", "release_eol_date": "2028-02-16"}
     ]}"#;
 
+    /// MariaDB offers the maintained series and, of the end-of-life ones from 10.6 up, only the
+    /// LTS series; end-of-life short-term and rolling series are left out.
     #[test]
-    fn mariadb_offers_the_newest_stable_patch_of_every_series_from_10_6() {
+    fn mariadb_offers_the_maintained_series_and_the_old_lts_series() {
         let choices =
             choose_mariadb_versions(MARIADB_ALL_RELEASES, MARIADB_MAINTAINED, "2026-12-03")
                 .unwrap();
@@ -1571,10 +1514,8 @@ mod tests {
             vec![
                 ("13.1.2", false, false),
                 ("12.3.4", false, true),
-                ("11.7.2", true, false),
-                ("11.6.2", true, false),
                 ("10.11.20", false, true),
-                ("10.6.28", true, false),
+                ("10.6.28", true, true),
             ]
         );
         let later = choose_mariadb_versions(MARIADB_ALL_RELEASES, MARIADB_MAINTAINED, "2028-02-17")
@@ -1584,6 +1525,10 @@ mod tests {
             .find(|choice| choice.version == "10.11.20")
             .unwrap();
         assert!(old_lts.end_of_life, "past its end-of-life date");
+        assert!(
+            old_lts.lts,
+            "an LTS series stays offered after its end of life"
+        );
     }
 
     #[test]
@@ -1628,7 +1573,7 @@ mod tests {
         assert!(choose_node_versions("{}").is_err());
         assert!(parse_github_releases("null", ComponentKind::Mailpit).is_err());
         assert!(choose_bun_versions("null").is_err());
-        assert!(choose_composer_versions("", "", "2026-01-01").is_err());
+        assert!(choose_composer_versions("", "2026-01-01").is_err());
         assert!(choose_mariadb_versions("{}", "{}", "2026-01-01").is_err());
         let choice = MariadbChoice {
             version: "10.6.28".to_owned(),

@@ -180,7 +180,8 @@ pub struct Release {
     /// A short note such as the Node.js LTS code name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    /// Comes from the source's archive of older builds; shown only with "Show older versions".
+    /// Comes from the source's archive of older builds. Install component lists it with the
+    /// others; New project offers it only when it is installed.
     #[serde(default)]
     pub archived: bool,
 }
@@ -644,8 +645,9 @@ mod tests {
         }
     }
 
-    /// Bun from 1.1, Composer 2.x and 1.10, MariaDB from 10.6: one release per line, the
-    /// older lines archived (design updates AD).
+    /// Bun from 1.1, the newest Composer 2.x and 1.10, the maintained MariaDB series and the
+    /// end-of-life LTS series from 10.6: one release per line, the older lines archived
+    /// (design updates AD).
     #[test]
     fn the_built_in_catalog_has_the_older_lines_of_bun_composer_and_mariadb() {
         let catalog = Catalog::built_in().unwrap();
@@ -662,20 +664,18 @@ mod tests {
             found
         };
         assert_eq!(lines(ComponentKind::Bun), vec!["1.3", "1.2", "1.1"]);
-        let composer = lines(ComponentKind::Composer);
-        assert!(composer.contains(&"2.0".to_owned()));
-        assert!(composer.contains(&"1.10".to_owned()));
-        assert!(
-            !composer.contains(&"2.2".to_owned()),
-            "the LTS line is listed"
-        );
-        let mariadb = lines(ComponentKind::Mariadb);
-        assert!(mariadb.contains(&"10.6".to_owned()));
-        assert!(!mariadb.contains(&"10.5".to_owned()));
+        assert_eq!(lines(ComponentKind::Composer), vec!["1.10"]);
+        assert_eq!(catalog.releases(ComponentKind::Composer).len(), 2);
+        assert_eq!(lines(ComponentKind::Mariadb), vec!["10.6"]);
         for release in catalog.releases(ComponentKind::Mariadb) {
             assert_eq!(
                 release.archived, release.end_of_life,
                 "MariaDB {}",
+                release.version
+            );
+            assert!(
+                !release.end_of_life || release.lts,
+                "MariaDB {}: only LTS series stay after their end of life",
                 release.version
             );
         }
