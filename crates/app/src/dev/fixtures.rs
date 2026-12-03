@@ -703,7 +703,11 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.7" => {
             let mut form = import_database::Form::new(instance, Some("shop"));
             form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
-            form.started = true;
+            form.following = Some(import_database::Following {
+                instance: instance.to_owned(),
+                database: "shop".to_owned(),
+                after: 6,
+            });
             state.dialogs.import_database = Some(form);
             Some(Dialog::ImportDatabase(
                 instance.to_owned(),

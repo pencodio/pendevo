@@ -25,6 +25,7 @@ use crate::runtime::env::Environment;
 use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::temp_files::TempFile;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::postgres::{postgres_log, write_postgres_conf};
 use crate::services::slashed;
@@ -390,11 +391,12 @@ fn client_arguments(instance: &Instance, database: &str, extra: &[&str]) -> Vec<
 pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, RunError> {
     let number = SQL_COUNTER.fetch_add(1, Ordering::SeqCst);
     let stem = format!("{}-sql-{}-{number}", instance.name, std::process::id());
-    let sql_file = paths.run().join(format!("{stem}.sql"));
-    let output_file = paths.run().join(format!("{stem}.out"));
-    write(&sql_file, sql)?;
-    let _ = std::fs::remove_file(&output_file);
-    let file_argument = format!("--file={}", sql_file.display());
+    // Both files go on every path out of here: the SQL can hold passwords.
+    let sql_file = TempFile::new(paths.run().join(format!("{stem}.sql")));
+    let output_file = TempFile::new(paths.run().join(format!("{stem}.out")));
+    let _ = std::fs::remove_file(output_file.path());
+    write(sql_file.path(), sql)?;
+    let file_argument = format!("--file={}", sql_file.path().display());
     let command = OneShot {
         program: postgres_bin(paths, instance).join("psql.exe"),
         command_line: arguments(&client_arguments(
@@ -412,20 +414,21 @@ pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, 
         )),
         working_dir: paths.run(),
         environment: environment(paths, instance).to_list(),
-        log_file: output_file.clone(),
+        log_file: output_file.path().to_path_buf(),
         timeout: SQL_TIMEOUT,
     };
     let result = oneshot::run(&command, None);
-    let _ = std::fs::remove_file(&sql_file);
-    let output = std::fs::read_to_string(&output_file).unwrap_or_default();
-    let _ = std::fs::remove_file(&output_file);
+    let sql_path = sql_file.path().to_path_buf();
+    drop(sql_file);
+    let output = std::fs::read_to_string(output_file.path()).unwrap_or_default();
+    drop(output_file);
     let code = result?;
     if code != 0 {
         return Err(RunError::Database {
             message: format!(
                 "PostgreSQL {} refused the statement: {}",
                 instance.name,
-                without_file_prefix(&output, &sql_file).trim()
+                without_file_prefix(&output, &sql_path).trim()
             ),
         });
     }

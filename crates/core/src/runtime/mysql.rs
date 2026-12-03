@@ -24,6 +24,7 @@ use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStat
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::temp_files::TempFile;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::mysql::write_my_ini;
 use crate::services::slashed;
@@ -414,13 +415,14 @@ impl MysqlServer {
 pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, RunError> {
     let number = SQL_COUNTER.fetch_add(1, Ordering::SeqCst);
     let stem = format!("{}-sql-{}-{number}", instance.name, std::process::id());
-    let sql_file = paths.run().join(format!("{stem}.sql"));
-    let output_file = paths.run().join(format!("{stem}.out"));
-    write(&sql_file, sql)?;
-    let _ = std::fs::remove_file(&output_file);
     let mut environment = environment(paths, instance);
     environment.set("MYSQL_PWD", admin_password(instance)?);
-    let source = format!("source {}", slashed(&sql_file));
+    // Both files go on every path out of here: the SQL can hold passwords.
+    let sql_file = TempFile::new(paths.run().join(format!("{stem}.sql")));
+    let output_file = TempFile::new(paths.run().join(format!("{stem}.out")));
+    let _ = std::fs::remove_file(output_file.path());
+    write(sql_file.path(), sql)?;
+    let source = format!("source {}", slashed(sql_file.path()));
     let command = OneShot {
         program: mysql_bin(paths, instance).join(programs(instance.engine).client),
         command_line: arguments(&client_arguments(
@@ -435,13 +437,13 @@ pub fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, 
         )),
         working_dir: paths.run(),
         environment: environment.to_list(),
-        log_file: output_file.clone(),
+        log_file: output_file.path().to_path_buf(),
         timeout: SQL_TIMEOUT,
     };
     let result = oneshot::run(&command, None);
-    let _ = std::fs::remove_file(&sql_file);
-    let output = std::fs::read_to_string(&output_file).unwrap_or_default();
-    let _ = std::fs::remove_file(&output_file);
+    drop(sql_file);
+    let output = std::fs::read_to_string(output_file.path()).unwrap_or_default();
+    drop(output_file);
     let code = result?;
     if code != 0 {
         return Err(RunError::Database {
@@ -937,5 +939,45 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// The files in `<data>\run` of a test root.
+    fn run_files(paths: &Paths) -> Vec<String> {
+        match std::fs::read_dir(paths.run()) {
+            Ok(entries) => entries
+                .flatten()
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn run_sql_leaves_no_file_when_it_fails() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-run-sql-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        std::fs::create_dir_all(paths.run()).unwrap();
+        let mut instance = Instance {
+            name: "mysql-84".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.3".to_owned(),
+            port: crate::ports::Port(3307),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            config: Default::default(),
+            users: Vec::new(),
+        };
+        // No stored password: refused before anything is written.
+        assert!(run_sql(&paths, &instance, "SET PASSWORD = 'secret';").is_err());
+        assert!(run_files(&paths).is_empty(), "{:?}", run_files(&paths));
+        // A password, but no client to run: the SQL file still goes.
+        instance.admin_password = Some(Secret::protect("admin-secret").unwrap());
+        assert!(run_sql(&paths, &instance, "SET PASSWORD = 'secret';").is_err());
+        assert!(run_files(&paths).is_empty(), "{:?}", run_files(&paths));
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

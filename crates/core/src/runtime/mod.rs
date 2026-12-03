@@ -10,6 +10,7 @@ pub mod postgres;
 pub mod project;
 pub mod proxy;
 pub mod shared;
+pub mod temp_files;
 pub mod terminal;
 pub mod tunnel;
 

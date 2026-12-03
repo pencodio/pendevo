@@ -30,8 +30,18 @@ pub struct Form {
     pub path: String,
     pub backup_first: bool,
     pub drop_tables: bool,
-    /// Import was clicked: the progress of this import is shown.
-    pub started: bool,
+    /// Import was clicked: the import the dialog follows.
+    pub following: Option<Following>,
+}
+
+/// The import an Import click started. Only a task newer than the click is read as it, so an
+/// earlier import of the same database is never mistaken for it.
+#[derive(Debug, Clone)]
+pub struct Following {
+    pub instance: String,
+    pub database: String,
+    /// The newest task id when Import was clicked.
+    pub after: u64,
 }
 
 impl Form {
@@ -47,7 +57,7 @@ impl Form {
             path: String::new(),
             backup_first: true,
             drop_tables: true,
-            started: false,
+            following: None,
         }
     }
 
@@ -99,16 +109,46 @@ fn backups_of<'a>(view: &'a InstanceView, database: &str) -> Vec<&'a BackupInfo>
         .collect()
 }
 
-/// Returns the newest import task of a database.
+/// Returns whether a task imports into a database.
+///
+/// * `task` - the task.
+/// * `instance` - the instance.
+/// * `database` - the database.
+fn imports_into(task: &Task, instance: &str, database: &str) -> bool {
+    matches!(&task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
+        if task_instance == instance && task_database == database)
+}
+
+/// Returns the task of the import the dialog started.
+///
+/// * `snapshot` - the tasks.
+/// * `following` - the import that Import started.
+///
+/// Returns the task, or `None` while the core has not taken the command yet.
+fn followed_task<'a>(snapshot: &'a Snapshot, following: &Following) -> Option<&'a Task> {
+    snapshot.tasks.iter().rev().find(|task| {
+        task.id > following.after && imports_into(task, &following.instance, &following.database)
+    })
+}
+
+/// Returns the newest running import of a database.
 ///
 /// * `snapshot` - the tasks.
 /// * `instance` - the instance.
 /// * `database` - the database.
-fn import_task<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
-    snapshot.tasks.iter().rev().find(|task| {
-        matches!(&task.kind, TaskKind::Import { instance: task_instance, database: task_database, .. }
-            if task_instance == instance && task_database == database)
-    })
+fn running_import<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
+    snapshot
+        .tasks
+        .iter()
+        .rev()
+        .find(|task| task.state == TaskState::Running && imports_into(task, instance, database))
+}
+
+/// Returns the newest task id in the snapshot, or 0 when there is no task.
+///
+/// * `snapshot` - the tasks.
+fn newest_task_id(snapshot: &Snapshot) -> u64 {
+    snapshot.tasks.iter().map(|task| task.id).max().unwrap_or(0)
 }
 
 /// Draws Import into a database.
@@ -143,13 +183,22 @@ pub fn show(
     {
         form.database = first.name.clone();
     }
-    let task = import_task(snapshot, &form.instance, &form.database);
-    let running = task.is_some_and(|task| task.state == TaskState::Running);
-    // A running import is shown even when the dialog was opened again.
-    let shown_task = task.filter(|task| form.started || task.state == TaskState::Running);
+    // The dialog follows the import it started; until the core has taken the command, Import
+    // stays disabled. Without an import of its own (opened again during one), it shows the
+    // import that runs.
+    let followed = form
+        .following
+        .as_ref()
+        .and_then(|following| followed_task(snapshot, following));
+    let waiting = form.following.is_some() && followed.is_none();
+    let shown_task = match &form.following {
+        Some(_) => followed,
+        None => running_import(snapshot, &form.instance, &form.database),
+    };
+    let running_task = shown_task.filter(|task| task.state == TaskState::Running);
+    let running = waiting || running_task.is_some();
     let finished = shown_task.is_some_and(|task| task.state == TaskState::Done);
     let request = form.request(view);
-    let running_task = task.filter(|_| running);
     let cancel_asked = running_task.is_some_and(|task| state.cancelling.is_asked(task.id));
     let mut import = false;
     let mut cancel = false;
@@ -197,8 +246,12 @@ pub fn show(
         },
     );
     if import && let Ok(command) = request {
+        form.following = Some(Following {
+            instance: form.instance.clone(),
+            database: form.database.clone(),
+            after: newest_task_id(snapshot),
+        });
         core.send(command);
-        form.started = true;
     }
     if let Some(task) = running_task
         && (cancel || closed)

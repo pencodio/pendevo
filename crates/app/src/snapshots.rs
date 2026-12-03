@@ -124,6 +124,93 @@ fn cancel_in_import_keeps_the_dialog_with_cancelling() {
     assert!(harness.query_by_label("Cancel").is_none());
 }
 
+/// Import into a database (2.7) follows only the import its own click started: an earlier
+/// import of the same database is not read as it, Import stays disabled until the core takes
+/// the command, and a refused import shows why.
+#[test]
+fn import_follows_only_the_import_it_started() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let import = |id: u64, state: TaskState| Task {
+        id,
+        kind: TaskKind::Import {
+            instance: "mysql-8.4".to_owned(),
+            database: "shop".to_owned(),
+            file: "shop-live-2026-11-28.sql.gz".to_owned(),
+            collation_changes: Vec::new(),
+        },
+        step: format!("Step of import {id}"),
+        done_bytes: 0,
+        total_bytes: None,
+        state,
+    };
+    let mut base = fixtures::snapshot("2.7");
+    base.tasks
+        .retain(|task| !matches!(task.kind, TaskKind::Import { .. }));
+    let with_tasks = |tasks: Vec<Task>| {
+        let mut snapshot = base.clone();
+        snapshot.tasks.extend(tasks);
+        Arc::new(snapshot)
+    };
+    let shared = Arc::new(RwLock::new(with_tasks(vec![import(
+        7,
+        TaskState::Cancelled,
+    )])));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    let set = |tasks: Vec<Task>| {
+        *shared.write().unwrap() = with_tasks(tasks);
+    };
+    let imports_sent = |receiver: &std::sync::mpsc::Receiver<Command>| {
+        receiver
+            .try_iter()
+            .filter(|command| matches!(command, Command::ImportDatabase { .. }))
+            .count()
+    };
+    harness.run_steps(2);
+
+    // The followed import was cancelled: Import can be clicked again.
+    harness.get_by_label_contains("Step of import 7");
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    assert_eq!(imports_sent(&receiver), 1);
+
+    // The core has not taken it yet: the old cancelled import is not shown as this one, and
+    // Import is disabled.
+    assert!(
+        harness
+            .query_by_label_contains("Step of import 7")
+            .is_none()
+    );
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    assert_eq!(imports_sent(&receiver), 0, "Import was sent twice");
+
+    // The core refuses it: the dialog shows why, and Import works again.
+    set(vec![
+        import(7, TaskState::Cancelled),
+        import(
+            8,
+            TaskState::Failed {
+                message: "Start mysql-8.4 first, then try again.".to_owned(),
+            },
+        ),
+    ]);
+    harness.run_steps(2);
+    harness.get_by_label_contains("Start mysql-8.4 first");
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    assert_eq!(imports_sent(&receiver), 1);
+}
+
 /// Cancel in New project (1.4) keeps a greyed Cancelling… until the core reports the
 /// creation cancelled, and a create of the same name after it is followed, not mistaken for
 /// the cancelled one.

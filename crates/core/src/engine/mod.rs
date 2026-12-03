@@ -557,6 +557,13 @@ impl Core {
         if let Err(error) = paths.create_folders() {
             problems.push(error.to_string());
         }
+        // No task runs yet, so what database tasks left behind can go.
+        let leftovers = crate::runtime::temp_files::clean_task_leftovers(&paths);
+        if leftovers > 0 {
+            tracing::info!(
+                "Deleted {leftovers} temporary file(s) left by unfinished database tasks"
+            );
+        }
         let mut settings_loaded = true;
         let settings = match Settings::load(paths.data()) {
             Ok(settings) => settings,

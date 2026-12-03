@@ -14,7 +14,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use pendevo_core::api::{Command, CoreHandle, NoticeLevel, OpenTarget, Snapshot};
+use pendevo_core::api::{
+    Command, CoreHandle, ImportSource, NoticeLevel, OpenTarget, Snapshot, TaskKind, TaskState,
+};
 use pendevo_core::engine;
 use pendevo_core::paths::Paths;
 use pendevo_core::terminal_path::PathSlot;
@@ -65,6 +67,60 @@ fn first_snapshot_shows_the_folders() {
     assert!(root.join("data").join("run").is_dir());
     assert!(root.join("data").join("databases").is_dir());
     assert!(root.join("data").join("downloads").is_dir());
+}
+
+#[test]
+fn a_refused_import_ends_as_a_failed_task_with_the_reason() {
+    let (core, _) = start_engine("import-refused");
+    wait_for(&core, |snapshot| snapshot.version >= 1);
+    core.send(Command::ImportDatabase {
+        instance: "mysql-84".to_owned(),
+        database: "shop".to_owned(),
+        source: ImportSource::File(PathBuf::from("C:\\dumps\\shop.sql")),
+        backup_first: true,
+        drop_tables: true,
+    });
+    let snapshot = wait_for(&core, |snapshot| {
+        snapshot
+            .tasks
+            .iter()
+            .any(|task| matches!(task.kind, TaskKind::Import { .. }))
+    });
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| matches!(task.kind, TaskKind::Import { .. }))
+        .unwrap();
+    assert_eq!(
+        task.state,
+        TaskState::Failed {
+            message: "There is no instance named mysql-84.".to_owned()
+        }
+    );
+}
+
+#[test]
+fn files_left_by_unfinished_database_tasks_are_deleted_at_start() {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("engine-leftovers-{}-{number}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let run = root.join("data").join("run");
+    let backups = root.join("data").join("backups").join("mysql-84");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::create_dir_all(&backups).unwrap();
+    let leftover = run.join("mysql-84-sql-1-1.sql");
+    let partial = backups.join("shop-2026-12-03-0905.sql.gz.part");
+    let backup = backups.join("shop-2026-12-03-0904.sql.gz");
+    for path in [&leftover, &partial, &backup] {
+        std::fs::write(path, "x").unwrap();
+    }
+    let core = engine::start(Paths::at(&root), Arc::new(|| {})).unwrap();
+    wait_for(&core, |snapshot| snapshot.version >= 1);
+    assert!(!leftover.exists());
+    assert!(!partial.exists());
+    assert!(backup.exists());
 }
 
 #[test]
