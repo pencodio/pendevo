@@ -825,8 +825,20 @@ Decisions (owner, 2026-12-03):
 4. Then: find what slows the app start, measure it, and plan fixes with the owner. The owner
    runs PenDevo from a hard disk (HDD), where a cold start is sometimes slow: count the files
    read and folders walked before the first frame, and measure cold starts, not only warm ones.
+5. The start fixes (owner, 2026-12-03): first log the time of each part of the start, and open
+   the window before the engine loads, with a Loading state until the first Snapshot (buttons
+   that send commands are disabled meanwhile). A lighter bin scan (a cache by folder change
+   time; Rescan still reads everything) and moving the HTTPS, PATH and tool lookups after the
+   first frame are decided after the owner's cold-start measurement.
+
+What the logs showed (2026-12-02 and 03): "engine loaded in" 60 to 90 ms warm, 1 to 2 s on
+the first start after a while, once 14.3 s (bin scan 7.7 s). `Core::load` runs on the main
+thread before the window is created.
 
 | Step | What | Status |
 |---|---|---|
 | 26.1 | One test binary for the core's tests; debug info off for dependencies; the times measured before and after | ✅ Done: tests built after a core edit 31.9 s → 5.0 s; an app edit and a build 9.3 s → 2.7 s; a core edit and a build 5.8 s → 4.7 s; running the tests unchanged (13.8 s). One real test file: `cargo test -p pendevo-core --test all real_services:: -- --ignored --nocapture`; real tests from several files at once need `--test-threads=1` |
-| 26.2 | The app start: measure from launch to the first frame, list what runs before it, propose fixes | |
+| 26.2 | The app start: the time of each part of the start written to the log (settings, projects, the bin scan and what follows it, HTTPS, leftovers, tools lookup, first snapshot, the window and its first frame) | |
+| 26.3 | Design: the Loading state shown while the engine loads (the sidebar is drawn, pages show Loading…, buttons that send commands are disabled); section W in `docs/design-updates.md` | |
+| 26.4 | The window opens first: the engine loads on its own thread, the UI draws the Loading state until the first Snapshot | |
+| 26.5 | The owner measures a cold start (after a reboot) from the HDD; then decide on a lighter bin scan and moving HTTPS, PATH and tool lookups after the first frame | |
