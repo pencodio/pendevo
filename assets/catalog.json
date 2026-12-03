@@ -347,6 +347,25 @@
     },
     {
       "kind": "postgresql",
+      "version": "19.0",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-19.0-2-windows-x64-binaries.zip"
+      ],
+      "sha256": "a8f9cf38f72c403f31bf3ef9db0c441924fae0cada0d61850afa590d5eca55a1",
+      "size": 68546952,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
       "version": "18.7",
       "build": "x64 (EDB)",
       "urls": [
@@ -443,7 +462,8 @@
       ],
       "sha256_source": "pendevo",
       "lts": false,
-      "end_of_life": true
+      "end_of_life": true,
+      "archived": true
     },
     {
       "kind": "redis",

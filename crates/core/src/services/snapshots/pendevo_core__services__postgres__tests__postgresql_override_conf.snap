@@ -8,8 +8,9 @@ expression: first
 # and never changes it. Restart the instance after an edit.
 #
 # PenDevo keeps these for itself; setting them here changes nothing:
-#   data_directory, hba_file, ident_file, port, listen_addresses,
-#   unix_socket_directories, logging_collector, log_destination
+#   data_directory, hba_file, ident_file, hosts_file (PostgreSQL 19 and later),
+#   port, listen_addresses, unix_socket_directories, logging_collector,
+#   log_destination
 # An option the server does not know stops it from starting; the reason is in
 # postgresql.log of this instance.
 

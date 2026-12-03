@@ -54,7 +54,7 @@ fn every_series_installs_without_pgadmin() {
     paths.create_folders().unwrap();
     let catalog = Catalog::built_in().unwrap();
     let releases = catalog.releases(ComponentKind::Postgresql);
-    assert_eq!(releases.len(), 5);
+    assert_eq!(releases.len(), 6);
     for release in &releases {
         ensure_installed(&paths, release);
     }
@@ -145,6 +145,11 @@ fn series_runs(prefix: &str, port: u16) {
     let mut server = PostgresServer::new(paths, clock());
     server.start(&mut instance).unwrap();
     assert!(instance.initialized);
+    let server_version = value(paths, &instance, "SELECT version();");
+    assert!(
+        server_version.starts_with(&format!("PostgreSQL {version} ")),
+        "{server_version}"
+    );
     assert_eq!(value(paths, &instance, "SHOW shared_buffers;"), "64MB");
     assert_eq!(value(paths, &instance, "SHOW work_mem;"), "8MB");
     assert_eq!(value(paths, &instance, "SHOW max_connections;"), "50");
@@ -278,6 +283,7 @@ fn every_series_runs() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     for (series, port) in [
+        ("19", 15441),
         ("18", 15433),
         ("17", 15434),
         ("16", 15435),
@@ -287,6 +293,17 @@ fn every_series_runs() {
         series_runs(series, port);
         println!("PostgreSQL {series} passed");
     }
+}
+
+/// PostgreSQL 19 (roadmap 28.5): initdb, start, `SELECT version()`, a database and a user,
+/// a graceful stop, a backup and its import.
+#[test]
+#[ignore = "downloads PostgreSQL 19 unless it is cached"]
+fn postgresql_19_runs() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    series_runs("19", 15441);
 }
 
 /// Runs one query as a user with a password, the way a project connects: `psql` over TCP

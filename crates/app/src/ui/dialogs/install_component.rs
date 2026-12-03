@@ -166,15 +166,17 @@ struct Row<'a> {
 }
 
 /// Returns whether a release's series is past its end of life: from the PHP schedule, or from
-/// the catalog's mark for Node.js, MariaDB and Composer, whose sources say when a line ends.
+/// the catalog's mark for Node.js, MariaDB, Composer and PostgreSQL, whose sources say when a
+/// line ends.
 ///
 /// * `release` - the release.
 fn is_end_of_life(release: &Release) -> bool {
     match release.kind {
         ComponentKind::Php => php_end_of_life_year(&series(&release.version)).is_some(),
-        ComponentKind::Node | ComponentKind::Mariadb | ComponentKind::Composer => {
-            release.end_of_life
-        }
+        ComponentKind::Node
+        | ComponentKind::Mariadb
+        | ComponentKind::Composer
+        | ComponentKind::Postgresql => release.end_of_life,
         _ => false,
     }
 }
@@ -756,7 +758,7 @@ fn section(ui: &mut Ui, release: &Release, title: &str) {
 
 /// Returns a series title with its end of life: "PHP 5.6 · end of life since 2018" from the
 /// PHP schedule, "Node.js 18 · end of life" or "MariaDB 10.6 · end of life" from the catalog's
-/// mark (Node.js, MariaDB and Composer, whose sources say when a line ends).
+/// mark (Node.js, MariaDB, Composer and PostgreSQL, whose sources say when a line ends).
 ///
 /// * `release` - the first release of the series.
 /// * `title` - the group title.
@@ -1175,6 +1177,12 @@ mod tests {
         assert_eq!(
             section_text(&composer, &group_title(&composer)),
             "Composer 1.10 · end of life"
+        );
+        let mut postgresql = node("14.25", true, true);
+        postgresql.kind = ComponentKind::Postgresql;
+        assert_eq!(
+            section_text(&postgresql, &group_title(&postgresql)),
+            "PostgreSQL 14 · end of life"
         );
         let mut bun = node("1.3.14", true, false);
         bun.kind = ComponentKind::Bun;

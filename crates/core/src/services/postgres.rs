@@ -66,8 +66,9 @@ pub fn postgres_override_text(instance: &Instance) -> String {
          # and never changes it. Restart the instance after an edit.\n\
          #\n\
          # PenDevo keeps these for itself; setting them here changes nothing:\n\
-         #   data_directory, hba_file, ident_file, port, listen_addresses,\n\
-         #   unix_socket_directories, logging_collector, log_destination\n\
+         #   data_directory, hba_file, ident_file, hosts_file (PostgreSQL 19 and later),\n\
+         #   port, listen_addresses, unix_socket_directories, logging_collector,\n\
+         #   log_destination\n\
          # An option the server does not know stops it from starting; the reason is in\n\
          # postgresql.log of this instance.\n\
          \n\
@@ -112,7 +113,7 @@ pub fn postgres_conf(paths: &Paths, instance: &Instance) -> Result<String, Confi
     let data_directory = instance.data_folder(paths.data());
     let mut values: BTreeMap<&str, String> = BTreeMap::new();
     values.insert("instance", instance.name.clone());
-    values.insert("version", version);
+    values.insert("version", version.clone());
     values.insert("override_name", POSTGRES_OVERRIDE_FILE.to_owned());
     values.insert(
         "initdb_conf",
@@ -138,8 +139,33 @@ pub fn postgres_conf(paths: &Paths, instance: &Instance) -> Result<String, Confi
         "ident_file",
         quoted_path(&data_directory.join("pg_ident.conf")),
     );
+    values.insert(
+        "hosts_file",
+        hosts_file_line(&version, &data_directory.join("pg_hosts.conf")),
+    );
     values.insert("port", instance.port.to_string());
     render("postgresql.conf", TEMPLATE, &values)
+}
+
+/// Names the SNI hosts file that initdb writes from PostgreSQL 19 on. The server looks for it
+/// next to `postgresql.conf` unless it is named, and stops when it is missing; PostgreSQL 18
+/// and older stop at the unknown option, so their line is only a comment.
+///
+/// * `version` - the exact version.
+/// * `hosts_file` - `pg_hosts.conf` in the data folder.
+///
+/// Returns the line for `postgresql.conf`.
+fn hosts_file_line(version: &str, hosts_file: &Path) -> String {
+    let is_19_or_later =
+        crate::catalog::compare_versions(version, "19") != std::cmp::Ordering::Less;
+    if is_19_or_later {
+        format!("hosts_file = '{}'", quoted_path(hosts_file))
+    } else {
+        format!(
+            "# hosts_file: PostgreSQL {} has no SNI hosts file",
+            crate::databases::instance::major(version)
+        )
+    }
 }
 
 /// Generates `pg_hba.conf`: `postgres` signs in without a password from this machine, every
@@ -247,9 +273,20 @@ mod tests {
             "\nport = 5433\n",
             "\nlisten_addresses = '127.0.0.1'\n",
             "\nlogging_collector = off\n",
+            "\n# hosts_file: PostgreSQL 18 has no SNI hosts file\n",
         ] {
             assert!(text.find(kept).unwrap() > include, "{kept}");
         }
+        let newer = postgres_conf(&paths, &instance("19.0", 5434)).unwrap();
+        let hosts = newer
+            .find("\nhosts_file = 'D:/PenDevo/data/databases/postgresql-19/pg_hosts.conf'\n")
+            .unwrap();
+        assert!(
+            hosts
+                > newer
+                    .find("\ninclude_if_exists 'D:/PenDevo/data/etc")
+                    .unwrap()
+        );
         postgres.config.work_mem = "lots".to_owned();
         let error = postgres_conf(&paths, &postgres).unwrap_err().to_string();
         assert!(error.contains("work_mem"), "{error}");

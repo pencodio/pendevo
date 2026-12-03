@@ -23,7 +23,8 @@ include_if_exists 'D:/PenDevo/data/etc/instances/postgresql-17/postgresql.overri
 data_directory = 'D:/PenDevo/data/databases/postgresql-17'
 hba_file = 'D:/PenDevo/data/etc/instances/postgresql-17/pg_hba.conf'
 ident_file = 'D:/PenDevo/data/databases/postgresql-17/pg_ident.conf'
-port = 5434
+# hosts_file: PostgreSQL 17 has no SNI hosts file
+port = 5435
 listen_addresses = '127.0.0.1'
 unix_socket_directories = ''
 logging_collector = off
