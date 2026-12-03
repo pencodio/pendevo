@@ -18,7 +18,7 @@ use crate::builds::scan::{ScanReport, clean_temporary_folders, scan_reporting};
 use crate::catalog::install::{Step, install_replacing, is_installed, remove_folder};
 use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
-use crate::catalog::{Catalog, ComponentKind, save_cache};
+use crate::catalog::{Catalog, ComponentKind, cache_after_refresh, read_cache, save_cache};
 
 /// How many ended creates, and how many ended imports, the snapshot keeps after their task
 /// has left it.
@@ -668,8 +668,12 @@ impl Core {
             return;
         }
         let mut catalog = self.catalog.clone();
-        catalog.merge(report.releases);
-        if let Err(error) = save_cache(self.paths.data(), catalog.all(), checked_at) {
+        catalog.merge(report.releases.clone());
+        // Only what the official sources returned is saved; a source that failed keeps its
+        // releases from the last refresh.
+        let failed: Vec<ComponentKind> = report.failures.iter().map(|(kind, _)| *kind).collect();
+        let cached = cache_after_refresh(report.releases, &failed, read_cache(self.paths.data()));
+        if let Err(error) = save_cache(self.paths.data(), &cached, checked_at) {
             self.notify(NoticeLevel::Error, error.to_string());
         }
         self.catalog = Catalog::load(self.paths.data()).unwrap_or(catalog);
@@ -1032,6 +1036,37 @@ mod tests {
         assert_eq!(*state, TaskState::Cancelled);
         assert_eq!(core.catalog.all().len(), before);
         assert!(!core.refreshing);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Check for new versions saves only what the official sources returned, not the built-in
+    /// or extra entries.
+    #[test]
+    fn the_version_check_saves_only_what_it_found() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-refresh-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut found = core.catalog.releases(ComponentKind::Php)[0].clone();
+        found.version = "99.0.0".to_owned();
+        let (id, _) = core.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
+        core.refreshing = true;
+        let report = RefreshReport {
+            releases: vec![found],
+            failures: Vec::new(),
+            cancelled: false,
+        };
+        core.on_catalog_refreshed(id, report, 1);
+        let saved = read_cache(core.paths.data());
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].version, "99.0.0");
+        assert!(core.catalog.find(ComponentKind::Php, "99.0.0").is_some());
+        assert!(!core.catalog.releases(ComponentKind::Nginx).is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

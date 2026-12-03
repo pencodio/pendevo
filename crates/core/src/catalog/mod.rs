@@ -5,7 +5,8 @@
 //! The list is built from three layers, later ones replacing entries of earlier ones with the
 //! same component and version:
 //! 1. `assets/catalog.json`, compiled into the exe;
-//! 2. `<data>\catalog.cache.json`, the last refresh from the official sources;
+//! 2. `<data>\catalog.cache.json`, what the last refresh found in the official sources
+//!    (only components a refresh reads, see [`refresh::REFRESHED_KINDS`]);
 //! 3. `<data>\catalog.extra.json`, written by the user to add versions.
 
 pub mod download;
@@ -252,7 +253,15 @@ impl Catalog {
         if let Some(text) = read_optional(&cache_path)?
             && let Ok(file) = parse_file(&text, CACHE_FILE)
         {
-            catalog.merge(file.releases);
+            // An older PenDevo saved the whole merged list; entries of components no refresh
+            // reads would hide corrections to the built-in catalog.
+            let mut refreshed = Vec::new();
+            for release in file.releases {
+                if refresh::REFRESHED_KINDS.contains(&release.kind) {
+                    refreshed.push(release);
+                }
+            }
+            catalog.merge(refreshed);
             catalog.checked_at = file.checked_at;
         }
         let extra_path = data_dir.join(EXTRA_FILE);
@@ -337,6 +346,40 @@ impl Catalog {
     pub fn checked_at(&self) -> Option<u64> {
         self.checked_at
     }
+}
+
+/// Returns the releases saved in `<data>\catalog.cache.json`; none when the file is missing
+/// or broken.
+///
+/// * `data_dir` - `<data>`.
+pub fn read_cache(data_dir: &Path) -> Vec<Release> {
+    let Ok(Some(text)) = read_optional(&data_dir.join(CACHE_FILE)) else {
+        return Vec::new();
+    };
+    match parse_file(&text, CACHE_FILE) {
+        Ok(file) => file.releases,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// Returns what a refresh saves in the cache: the releases it found in the official sources,
+/// plus the cached releases of the components whose source could not be read this time.
+///
+/// * `found` - the releases the refresh found.
+/// * `failed` - the components whose source failed.
+/// * `cached` - the releases in the cache before the refresh.
+pub fn cache_after_refresh(
+    found: Vec<Release>,
+    failed: &[ComponentKind],
+    cached: Vec<Release>,
+) -> Vec<Release> {
+    let mut releases = found;
+    for release in cached {
+        if failed.contains(&release.kind) && refresh::REFRESHED_KINDS.contains(&release.kind) {
+            releases.push(release);
+        }
+    }
+    releases
 }
 
 /// Writes refreshed releases to `<data>\catalog.cache.json`.
@@ -728,5 +771,47 @@ mod tests {
         assert!(catalog.find(ComponentKind::Bun, "9.9.9").is_some());
         assert_eq!(catalog.checked_at(), Some(1_800_000_000));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn cached_entries_of_components_no_refresh_reads_are_ignored() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-cache-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let built_in = Catalog::built_in().unwrap();
+        let nginx = built_in.releases(ComponentKind::Nginx)[0].clone();
+        let mut stale = nginx.clone();
+        stale.build = "stale copy".to_owned();
+        save_cache(&folder, &[stale, release(ComponentKind::Mysql, "9.9.1")], 1).unwrap();
+        let catalog = Catalog::load(&folder).unwrap();
+        assert_eq!(
+            catalog
+                .find(ComponentKind::Nginx, &nginx.version)
+                .unwrap()
+                .build,
+            nginx.build,
+            "the built-in entry wins over a stale cached one"
+        );
+        assert!(catalog.find(ComponentKind::Mysql, "9.9.1").is_none());
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn the_cache_keeps_what_the_refresh_found_and_the_failed_sources() {
+        let found = vec![release(ComponentKind::Php, "8.5.2")];
+        let cached = vec![
+            release(ComponentKind::Php, "8.5.1"),
+            release(ComponentKind::Bun, "1.3.1"),
+            release(ComponentKind::Nginx, "1.30.8"),
+        ];
+        let saved = cache_after_refresh(found, &[ComponentKind::Bun, ComponentKind::Nginx], cached);
+        let names: Vec<(ComponentKind, &str)> = saved
+            .iter()
+            .map(|release| (release.kind, release.version.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![(ComponentKind::Php, "8.5.2"), (ComponentKind::Bun, "1.3.1")]
+        );
     }
 }

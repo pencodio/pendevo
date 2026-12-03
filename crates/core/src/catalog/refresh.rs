@@ -35,6 +35,19 @@ const NODE_LTS_LINES: usize = 3;
 /// How many releases are taken from a GitHub release list.
 const GITHUB_RELEASES: usize = 3;
 
+/// The components whose versions a refresh reads from official sources. The others come
+/// only from the built-in catalog and the user's extra file.
+pub const REFRESHED_KINDS: [ComponentKind; 8] = [
+    ComponentKind::Php,
+    ComponentKind::Node,
+    ComponentKind::Redis,
+    ComponentKind::Mailpit,
+    ComponentKind::Bun,
+    ComponentKind::Adminer,
+    ComponentKind::Cloudflared,
+    ComponentKind::Composer,
+];
+
 /// What a refresh found.
 #[derive(Debug, Default)]
 pub struct RefreshReport {
