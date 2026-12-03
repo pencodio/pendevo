@@ -262,6 +262,35 @@
     },
     {
       "kind": "mariadb",
+      "version": "13.1.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/13.1.2/mariadb-13.1.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-13.1.2/winx64-packages/mariadb-13.1.2-winx64.zip"
+      ],
+      "sha256": "199c17101936a5802731b3268e36a57c479c0c6eef0c85494a53c8668047ff90",
+      "size": 107357071,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mariadb",
+      "version": "13.0.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/13.0.2/mariadb-13.0.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-13.0.2/winx64-packages/mariadb-13.0.2-winx64.zip"
+      ],
+      "sha256": "ba9cefd6674b3f2f7bc67334c05305dc7c919643d76836e10767e70db0b5fb74",
+      "size": 104263573,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
       "version": "12.3.4",
       "build": "winx64",
       "urls": [
@@ -273,6 +302,51 @@
       "archive": "zip",
       "lts": true,
       "end_of_life": false
+    },
+    {
+      "kind": "mariadb",
+      "version": "12.2.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/12.2.2/mariadb-12.2.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-12.2.2/winx64-packages/mariadb-12.2.2-winx64.zip"
+      ],
+      "sha256": "b34bb91f0dd4bd184f420288a12aace2b5fcb20734f2b880075c36150d4641c6",
+      "size": 98412434,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "12.1.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/12.1.2/mariadb-12.1.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-12.1.2/winx64-packages/mariadb-12.1.2-winx64.zip"
+      ],
+      "sha256": "b3d11ae1edf0d00abeefb811f663df5a036ee237fc2df399f822a9b1f65537d8",
+      "size": 97415578,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "12.0.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/12.0.2/mariadb-12.0.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-12.0.2/winx64-packages/mariadb-12.0.2-winx64.zip"
+      ],
+      "sha256": "7303f9d0f777ad903dede402ad3061097d216f3e2ab6e8499ad7aa192eb4080e",
+      "size": 94747208,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
     },
     {
       "kind": "mariadb",
@@ -290,6 +364,51 @@
     },
     {
       "kind": "mariadb",
+      "version": "11.7.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.7.2/mariadb-11.7.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.7.2/winx64-packages/mariadb-11.7.2-winx64.zip"
+      ],
+      "sha256": "4a74bb0b86740e9d6e6230db7343a7438759090a4be05b32a283df07665a8367",
+      "size": 92148942,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.6.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.6.2/mariadb-11.6.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.6.2/winx64-packages/mariadb-11.6.2-winx64.zip"
+      ],
+      "sha256": "fda36dc30bd10979ba1496d08c2aee4549833a09bf26aa914b653ab792a9acbe",
+      "size": 91513153,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.5.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.5.2/mariadb-11.5.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.5.2/winx64-packages/mariadb-11.5.2-winx64.zip"
+      ],
+      "sha256": "e800794421dfb82699af24b47ecf9efe4add7439b5e5eec33bffa569615c3f3f",
+      "size": 90916931,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
       "version": "11.4.14",
       "build": "winx64",
       "urls": [
@@ -301,6 +420,66 @@
       "archive": "zip",
       "lts": true,
       "end_of_life": false
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.3.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.3.2/mariadb-11.3.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.3.2/winx64-packages/mariadb-11.3.2-winx64.zip"
+      ],
+      "sha256": "a7c69c8f9015ffe5b4dbadde0fe3358248308d7508d2b76faa156590fd6c6503",
+      "size": 89529482,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.2.6",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.2.6/mariadb-11.2.6-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.2.6/winx64-packages/mariadb-11.2.6-winx64.zip"
+      ],
+      "sha256": "d1d45f64fe919aaf729950ffdca2d4850d95083d9c3ec68521dd0adc4d97802a",
+      "size": 90749647,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.1.6",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.1.6/mariadb-11.1.6-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.1.6/winx64-packages/mariadb-11.1.6-winx64.zip"
+      ],
+      "sha256": "355ced5ba7f4c07bd59e2ba4d4a81bf02565cb4c254d6763640a94677f5c5c09",
+      "size": 90132003,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.0.6",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.0.6/mariadb-11.0.6-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.0.6/winx64-packages/mariadb-11.0.6-winx64.zip"
+      ],
+      "sha256": "1984f18054b63a9f21468d85d7ac2a51fea7e28eafb9793bff6aeefbf76eae5e",
+      "size": 89745589,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
     },
     {
       "kind": "mariadb",
@@ -318,6 +497,66 @@
     },
     {
       "kind": "mariadb",
+      "version": "10.10.7",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.10.7/mariadb-10.10.7-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.10.7/winx64-packages/mariadb-10.10.7-winx64.zip"
+      ],
+      "sha256": "868d3c9c483b433cfd7e69d500c52d41e2064d5ac5e80896c1d947ba8b248eb0",
+      "size": 88765795,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "10.9.8",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.9.8/mariadb-10.9.8-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.9.8/winx64-packages/mariadb-10.9.8-winx64.zip"
+      ],
+      "sha256": "57d1af9d2aeb1c7c42bd940fca9fa5fa9592e4d55d763aa3c91a4a3c4a670b5f",
+      "size": 85901821,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "10.8.8",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.8.8/mariadb-10.8.8-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.8.8/winx64-packages/mariadb-10.8.8-winx64.zip"
+      ],
+      "sha256": "efa821347b781c692cbf0210b9aa87813b5f70012d7e791a1b851566d4f8502a",
+      "size": 85573951,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "10.7.8",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.7.8/mariadb-10.7.8-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.7.8/winx64-packages/mariadb-10.7.8-winx64.zip"
+      ],
+      "sha256": "d761b66d3afdabb498a33a3b83af71dba5782de73fd6a4451d1bde8676b8cb45",
+      "size": 85096367,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mariadb",
       "version": "10.6.28",
       "build": "winx64",
       "urls": [
@@ -328,7 +567,8 @@
       "size": 87852101,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true
+      "end_of_life": true,
+      "archived": true
     },
     {
       "kind": "postgresql",
@@ -468,6 +708,74 @@
       "archive": "zip",
       "lts": false,
       "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.4.4",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip"
+      ],
+      "sha256": "cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5",
+      "size": 54731706,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.4.3",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-windows-x64.zip"
+      ],
+      "sha256": "0bf84e808552beea67bf1202a287a35c6c825d837b287b3f8e9dd513dba35d3d",
+      "size": 44639930,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.3.14",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip"
+      ],
+      "sha256": "0a0620930b6675d7ba440e81f4e0e00d3cfbe096c4b140d3fff02205e9e18922",
+      "size": 38366737,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "bun",
+      "version": "1.2.23",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.2.23/bun-windows-x64.zip"
+      ],
+      "sha256": "2171e94f9d1e0cd6d45bdced38e2dc821f4181a075ed80772e750b3298a9016d",
+      "size": 41793050,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "bun",
+      "version": "1.1.45",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.1.45/bun-windows-x64.zip"
+      ],
+      "sha256": "a6f3f2d2b6d5da33bbf39d4404365a30b6f356bdb5466e34e869f6f4688cc397",
+      "size": 38687690,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
     },
     {
       "kind": "node",
@@ -727,6 +1035,185 @@
       "file_name": "composer.phar",
       "lts": false,
       "end_of_life": false
+    },
+    {
+      "kind": "composer",
+      "version": "2.10.3",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.10.3/composer.phar"
+      ],
+      "sha256": "7a2d379d5b8ffdaa028580ef26494c36d2feef4b178d3dd1473a4dbc5e17c8d6",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.9.8",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.9.8/composer.phar"
+      ],
+      "sha256": "59b2c50e10cafa0d8efc19ede9a326d782f096c674a26baf98cf042ce23de890",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.8.12",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.8.12/composer.phar"
+      ],
+      "sha256": "f446ea719708bb85fcbf4ef18def5d0515f1f9b4d703f6d820c9c1656e10a2f2",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.7.9",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.7.9/composer.phar"
+      ],
+      "sha256": "b6de5e65c199d80ba11897fbe1364e063e858d483f6a81a176c4d60f2b1d6347",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.6.6",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.6.6/composer.phar"
+      ],
+      "sha256": "72600201c73c7c4b218f1c0511b36d8537963e36aafa244757f52309f885b314",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.5.8",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.5.8/composer.phar"
+      ],
+      "sha256": "f07934fad44f9048c0dc875a506cca31cc2794d6aebfc1867f3b1fbf48dce2c5",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.4.4",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.4.4/composer.phar"
+      ],
+      "sha256": "c252c2a2219956f88089ffc242b42c8cb9300a368fd3890d63940e4fc9652345",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.3.10",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.3.10/composer.phar"
+      ],
+      "sha256": "d808272f284fa8e0f8b470703e1438ac8f362030bbc9d12e29530277d767aff0",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.2.33",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.2.33/composer.phar"
+      ],
+      "sha256": "3f0f2015a715f39cf0d8f9fd14ff5f9c675d965bd042301ea18b20b95f565423",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": true,
+      "end_of_life": false
+    },
+    {
+      "kind": "composer",
+      "version": "2.1.14",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.1.14/composer.phar"
+      ],
+      "sha256": "d44a904520f9aaa766e8b4b05d2d9a766ad9a6f03fa1a48518224aad703061a4",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.0.14",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.0.14/composer.phar"
+      ],
+      "sha256": "29454b41558968ca634bf5e2d4d07ff2275d91b637a76d7a05e6747d36dd3473",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "1.10.28",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/1.10.28/composer.phar"
+      ],
+      "sha256": "0915af36eb01e3f0e16cd309adff7051832b9ef014e38371756804b20425cd5a",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
     },
     {
       "kind": "ca_bundle",

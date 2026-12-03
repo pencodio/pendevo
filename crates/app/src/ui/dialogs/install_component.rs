@@ -1,6 +1,6 @@
 // 3.3, 3.3b, 3.3c, 3.3d: Install component.
 
-//! Install component (design updates C, D and AB): a tab per component, a search box and
+//! Install component (design updates C, D, AB and AD): a tab per component, a search box and
 //! "Show older versions" for older builds, the releases grouped by series with Installed, and the
 //! notes an old build needs before it is installed: a missing Visual C++ runtime, a SHA-1 or
 //! no published checksum, x86 limits and end of life. The footer names the folder it goes to.
@@ -137,7 +137,7 @@ fn needed_runtime(release: &Release) -> Option<VcRuntime> {
     runtime_of_toolset(&guess.toolset?)
 }
 
-/// Returns the group a release is listed under: "PHP 8.5", "Node.js 24", "Bun".
+/// Returns the group a release is listed under: "PHP 8.5", "Node.js 24", "Bun 1.3", "Adminer".
 ///
 /// * `release` - the release.
 fn group_title(release: &Release) -> String {
@@ -148,7 +148,9 @@ fn group_title(release: &Release) -> String {
         | ComponentKind::Nginx
         | ComponentKind::Mysql
         | ComponentKind::Mariadb
-        | ComponentKind::Redis => format!("{name} {}", series(&release.version)),
+        | ComponentKind::Redis
+        | ComponentKind::Bun
+        | ComponentKind::Composer => format!("{name} {}", series(&release.version)),
         ComponentKind::Node | ComponentKind::Postgresql => {
             let major = release.version.split('.').next().unwrap_or_default();
             format!("{name} {major}")
@@ -790,7 +792,8 @@ fn section(ui: &mut Ui, release: &Release, title: &str) {
 }
 
 /// Returns a series title with its end of life: "PHP 5.6 · end of life since 2018" from the
-/// PHP schedule, "Node.js 18 · end of life" from the catalog's mark.
+/// PHP schedule, "Node.js 18 · end of life" or "MariaDB 10.6 · end of life" from the catalog's
+/// mark (Node.js, MariaDB and Composer, whose sources say when a line ends).
 ///
 /// * `release` - the first release of the series.
 /// * `title` - the group title.
@@ -800,7 +803,11 @@ fn section_text(release: &Release, title: &str) -> String {
         && let Some(year) = php_end_of_life_year(&series(&release.version))
     {
         text.push_str(&format!(" · end of life since {year}"));
-    } else if release.kind == ComponentKind::Node && release.end_of_life {
+    } else if matches!(
+        release.kind,
+        ComponentKind::Node | ComponentKind::Mariadb | ComponentKind::Composer
+    ) && release.end_of_life
+    {
         text.push_str(" · end of life");
     }
     text
@@ -1201,6 +1208,21 @@ mod tests {
             section_text(&php, &group_title(&php)),
             "PHP 5.6 · end of life since 2018"
         );
+        let mut mariadb = node("10.6.28", true, true);
+        mariadb.kind = ComponentKind::Mariadb;
+        assert_eq!(
+            section_text(&mariadb, &group_title(&mariadb)),
+            "MariaDB 10.6 · end of life"
+        );
+        let mut composer = node("1.10.28", true, true);
+        composer.kind = ComponentKind::Composer;
+        assert_eq!(
+            section_text(&composer, &group_title(&composer)),
+            "Composer 1.10 · end of life"
+        );
+        let mut bun = node("1.3.14", true, false);
+        bun.kind = ComponentKind::Bun;
+        assert_eq!(section_text(&bun, &group_title(&bun)), "Bun 1.3");
     }
 
     /// A Node.js row shows its LTS code name, and nothing for a major that is not LTS, never

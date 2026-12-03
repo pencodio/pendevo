@@ -24,11 +24,11 @@ disable-log-bin
 [mysqld]
 basedir="D:/PenDevo/data/bin/mariadb/11.8.10"
 datadir="D:/PenDevo/data/databases/mariadb-11.8"
-port=3311
+port=3316
 bind-address=127.0.0.1
 log-error="D:/PenDevo/data/logs/instances/mariadb-11.8/mysql-error.log"
 pid-file="D:/PenDevo/data/run/mariadb-11.8.pid"
 
 [client]
 host=127.0.0.1
-port=3311
+port=3316

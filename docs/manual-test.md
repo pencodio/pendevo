@@ -26,7 +26,8 @@ listed at the end.
       a failed row shows Retry and the others go on.
 - [ ] A4. After the install the box never comes back; MySQL has one instance on :3307.
 - [ ] A5. Components: install and remove a second PHP version, Apache, Redis, Mailpit, Bun.
-      Version lists of PHP, Node, Redis, Mailpit and Bun refresh from the internet.
+      Version lists of PHP, Node, Redis, Mailpit, Bun, Composer, MariaDB, Adminer and
+      cloudflared refresh from the internet.
 - [ ] A6. Removing a version that a project uses is refused with the project's name.
 - [ ] A7. Pull the network cable (or turn Wi-Fi off) during a download: a clear error, Retry works
       afterwards.

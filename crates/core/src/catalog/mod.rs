@@ -644,6 +644,49 @@ mod tests {
         }
     }
 
+    /// Bun from 1.1, Composer 2.x and 1.10, MariaDB from 10.6: one release per line, the
+    /// older lines archived (design updates AD).
+    #[test]
+    fn the_built_in_catalog_has_the_older_lines_of_bun_composer_and_mariadb() {
+        let catalog = Catalog::built_in().unwrap();
+        let lines = |kind: ComponentKind| -> Vec<String> {
+            let mut found: Vec<String> = Vec::new();
+            for release in catalog.releases(kind) {
+                if !release.archived {
+                    continue;
+                }
+                let line = crate::builds::series(&release.version);
+                assert!(!found.contains(&line), "{kind} {line} twice");
+                found.push(line);
+            }
+            found
+        };
+        assert_eq!(lines(ComponentKind::Bun), vec!["1.3", "1.2", "1.1"]);
+        let composer = lines(ComponentKind::Composer);
+        assert!(composer.contains(&"2.0".to_owned()));
+        assert!(composer.contains(&"1.10".to_owned()));
+        assert!(
+            !composer.contains(&"2.2".to_owned()),
+            "the LTS line is listed"
+        );
+        let mariadb = lines(ComponentKind::Mariadb);
+        assert!(mariadb.contains(&"10.6".to_owned()));
+        assert!(!mariadb.contains(&"10.5".to_owned()));
+        for release in catalog.releases(ComponentKind::Mariadb) {
+            assert_eq!(
+                release.archived, release.end_of_life,
+                "MariaDB {}",
+                release.version
+            );
+        }
+        let listed_bun = catalog
+            .releases(ComponentKind::Bun)
+            .iter()
+            .filter(|release| !release.archived)
+            .count();
+        assert_eq!(listed_bun, 3);
+    }
+
     #[test]
     fn the_milestone_components_are_in_the_built_in_catalog() {
         let catalog = Catalog::built_in().unwrap();
