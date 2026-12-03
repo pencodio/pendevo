@@ -746,7 +746,7 @@ How it is built (Rust decisions, explained by their effect):
 
 | Step | What | Status |
 |---|---|---|
-| 25.1 | Core: Cancel during the SHA-256 check and right before the move into `bin`. Unit tests: a cancel at each step leaves no folder | |
+| 25.1 | Core: Cancel during the SHA-256 check and right before the move into `bin`. Unit tests: a cancel at each step leaves no folder | ✅ Done: `verify::sha256_file_unless_cancelled`; SHA-1 (old releases) is checked for Cancel once it is done |
 | 25.2 | Design: 3.3 (nothing picked; the progress box with Cancel, Close), 1.1h (no Nginx, nothing ticked, no button), the new 0.1 Install the Web proxy (question, downloading, the warning on No); `design/INDEX.md`; section U in `docs/design-updates.md` | |
 | 25.3 | UI: dialog 3.3 | |
 | 25.4 | UI: 1.1h and when it shows | |

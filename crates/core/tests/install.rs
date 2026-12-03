@@ -437,6 +437,54 @@ fn a_cancelled_install_leaves_nothing() {
     assert_nothing_left(&bin, ComponentKind::Composer, "2.6");
 }
 
+/// Installs a Composer zip and presses Cancel when the given step starts.
+fn cancel_at(name: &str, wanted: fn(&Step) -> bool) {
+    let folder = temp_dir(name);
+    let archive = folder.join("composer.zip");
+    make_zip(&archive, &[("composer.phar", b"phar"), ("more.txt", b"x")]);
+    let bin = folder.join("bin");
+    let cancel = AtomicBool::new(false);
+    let entry = release(ComponentKind::Composer, "2.6", &archive);
+    let mut press_cancel = |step: Step| {
+        if wanted(&step) {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    };
+    let error = install_from_file(&archive, &entry, &bin, &mut press_cancel, &cancel).unwrap_err();
+    assert!(matches!(error, InstallError::Cancelled), "{error}");
+    assert_nothing_left(&bin, ComponentKind::Composer, "2.6");
+}
+
+/// Whether a step is the checksum check.
+fn is_verifying(step: &Step) -> bool {
+    *step == Step::Verifying
+}
+
+/// Whether a step is the unzip.
+fn is_unpacking(step: &Step) -> bool {
+    matches!(step, Step::Unpacking { .. })
+}
+
+/// Whether a step is the run check.
+fn is_checking(step: &Step) -> bool {
+    *step == Step::Checking
+}
+
+#[test]
+fn a_cancel_during_the_checksum_leaves_nothing() {
+    cancel_at("cancel-verify", is_verifying);
+}
+
+#[test]
+fn a_cancel_during_the_unzip_leaves_nothing() {
+    cancel_at("cancel-unzip", is_unpacking);
+}
+
+#[test]
+fn a_cancel_during_the_run_check_leaves_nothing() {
+    cancel_at("cancel-check", is_checking);
+}
+
 /// Milestone 3 "done when": PHP, Apache and MySQL install into bin\ on Windows. Downloads
 /// about 330 MB from the official sources.
 #[test]

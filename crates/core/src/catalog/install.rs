@@ -21,7 +21,7 @@ use crate::builds::registry::{KnownBuild, Registry};
 use crate::builds::scan::{TEMPORARY_PREFIX, legacy_build_words};
 use crate::builds::{Build, component_folder, list_builds, resolve};
 use crate::catalog::download::{DownloadError, Downloader};
-use crate::catalog::verify::sha256_file;
+use crate::catalog::verify::sha256_file_unless_cancelled;
 use crate::catalog::{ArchiveKind, ComponentKind, Release, validate};
 use crate::platform::windows::{CommandLine, Job, SpawnRequest, Window, sha1_file, spawn};
 
@@ -230,20 +230,31 @@ pub fn install(
 ///
 /// * `archive` - the downloaded file.
 /// * `release` - the release.
+/// * `cancel` - set to `true` to stop.
 ///
 /// Returns the checksum to record ("sha256:<hex>"), or `None` when the release has none.
-fn verify_checksum(archive: &Path, release: &Release) -> Result<Option<String>, InstallError> {
+fn verify_checksum(
+    archive: &Path,
+    release: &Release,
+    cancel: &AtomicBool,
+) -> Result<Option<String>, InstallError> {
     let (algorithm, prefix, expected, actual) = if let Some(expected) = &release.sha256 {
-        ("SHA-256", "sha256", expected, sha256_file(archive))
+        let actual = sha256_file_unless_cancelled(archive, cancel);
+        ("SHA-256", "sha256", expected, actual)
     } else if let Some(expected) = &release.sha1 {
-        ("SHA-1", "sha1", expected, sha1_file(archive))
+        let actual = sha1_file(archive).map(Some);
+        ("SHA-1", "sha1", expected, actual)
     } else {
         return Ok(None);
     };
     let actual = match actual {
-        Ok(actual) => actual.to_ascii_lowercase(),
+        Ok(Some(actual)) => actual.to_ascii_lowercase(),
+        Ok(None) => return Err(InstallError::Cancelled),
         Err(source) => return Err(io_error("read", archive, source)),
     };
+    if cancel.load(Ordering::SeqCst) {
+        return Err(InstallError::Cancelled);
+    }
     if &actual != expected {
         return Err(InstallError::ChecksumMismatch {
             file: archive.to_path_buf(),
@@ -277,7 +288,7 @@ pub fn install_from_file(
     }
 
     progress(Step::Verifying);
-    let checksum = verify_checksum(archive, release)?;
+    let checksum = verify_checksum(archive, release, cancel)?;
 
     let parent = component_folder(bin, release.kind);
     create_dir(&parent)?;
@@ -295,6 +306,11 @@ pub fn install_from_file(
         }
     };
 
+    // A Cancel pressed during the run check still leaves nothing behind.
+    if cancel.load(Ordering::SeqCst) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(InstallError::Cancelled);
+    }
     let name = free_folder_name(&parent, &wanted);
     let target = parent.join(&name);
     if let Err(source) = std::fs::rename(&staging, &target) {
