@@ -186,14 +186,9 @@ pub fn menu(snapshot: &Snapshot) -> Menu {
     let mut service_lines = Vec::new();
     for view in &snapshot.instances {
         let name = view.instance.name.clone();
-        let version = snapshot
-            .components
-            .version_of(view.instance.engine.component(), &view.instance.version);
-        let short: Vec<&str> = version.split('.').take(2).collect();
         let label = format!(
-            "{} {} · :{}",
-            view.instance.engine.display_name(),
-            short.join("."),
+            "{} · :{}",
+            snapshot.instance_label(&name),
             view.instance.port.0
         );
         let enabled = view.busy.is_none();

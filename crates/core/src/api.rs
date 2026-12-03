@@ -71,6 +71,29 @@ pub struct Snapshot {
     pub loading: Option<StartProgress>,
 }
 
+impl Snapshot {
+    /// Returns how lists name a database instance: its name, then its build folder in
+    /// brackets, for example `mysql-8.4 (mysql-8.4.13-winx64)`. Two instances may share one
+    /// build, so the name comes first. Anything that is not an instance, or an instance whose
+    /// build is missing, keeps its plain name. The closing view and the tray both use it.
+    ///
+    /// * `name` - the instance name (or any other item name).
+    pub fn instance_label(&self, name: &str) -> String {
+        let Some(view) = self
+            .instances
+            .iter()
+            .find(|view| view.instance.name == name)
+        else {
+            return name.to_owned();
+        };
+        let kind = view.instance.engine.component();
+        match self.components.build(kind, &view.instance.version) {
+            Some(build) => format!("{name} ({})", build.folder_name),
+            None => name.to_owned(),
+        }
+    }
+}
+
 /// One part of the engine's start, in the order the parts run (design updates W). The names
 /// are the ones the start's log line uses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -1202,7 +1225,7 @@ pub enum NoticeLevel {
 /// The "Stopping services" view while the app closes.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Closing {
-    /// What is still stopping ("MySQL 8.4", "shop-api").
+    /// What is still stopping, by name ("mysql-8.4", "shop-api").
     pub waiting_for: Vec<String>,
     /// Database instances in `waiting_for` that are still starting or creating their data
     /// folder: the closing waits for that to finish, then stops them cleanly.

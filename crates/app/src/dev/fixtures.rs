@@ -122,8 +122,9 @@ pub fn snapshot(screen: &str) -> Snapshot {
             ];
         }
         "closing" => {
+            pin_mysql_instances_to_builds(&mut snapshot);
             snapshot.closing = Some(Closing {
-                waiting_for: vec!["MySQL 8.4".to_owned(), "shop-api".to_owned()],
+                waiting_for: vec!["mysql-8.4".to_owned(), "shop-api".to_owned()],
                 ..Default::default()
             });
         }
@@ -135,15 +136,16 @@ pub fn snapshot(screen: &str) -> Snapshot {
             view.status = InstanceStatus::Starting;
         }
         "closing-starting" => {
+            pin_mysql_instances_to_builds(&mut snapshot);
             snapshot.closing = Some(Closing {
-                waiting_for: vec!["mysql-8.4".to_owned(), "postgresql-17".to_owned()],
+                waiting_for: vec!["mysql-8.4".to_owned(), "mysql-8.0".to_owned()],
                 still_starting: vec![
                     StillStarting {
                         name: "mysql-8.4".to_owned(),
                         initializing: false,
                     },
                     StillStarting {
-                        name: "postgresql-17".to_owned(),
+                        name: "mysql-8.0".to_owned(),
                         initializing: true,
                     },
                 ],
@@ -151,7 +153,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             });
         }
         "closing-long" => {
-            let mut waiting_for = vec!["MySQL 8.4".to_owned()];
+            let mut waiting_for = vec!["mysql-8.4".to_owned()];
             for number in 1..=30 {
                 waiting_for.push(format!("project-{number}"));
             }
@@ -1472,6 +1474,32 @@ fn download_folder_name(kind: ComponentKind, version: &str) -> String {
         }
         ComponentKind::Postgresql => format!("postgresql-{version}-windows-x64"),
         _ => format!("{}-{version}", kind.folder_name()),
+    }
+}
+
+/// Pins the MySQL instances to installed builds, so lists that name an instance's build
+/// folder (the closing view) show one: mysql-8.4 runs `mysql-8.4.11-winx64`, mysql-8.0 runs
+/// `mysql-8.0.46-winx64`.
+///
+/// * `snapshot` - the snapshot to change.
+fn pin_mysql_instances_to_builds(snapshot: &mut Snapshot) {
+    let pins = [("mysql-8.4", "8.4.11"), ("mysql-8.0", "8.0.46")];
+    for (name, version) in pins {
+        if snapshot
+            .components
+            .build(ComponentKind::Mysql, version)
+            .is_none()
+        {
+            let folder_name = download_folder_name(ComponentKind::Mysql, version);
+            let build = installed_build(ComponentKind::Mysql, version, &folder_name, 260);
+            snapshot.components.installed.push(build);
+        }
+        let id = build_id(snapshot, ComponentKind::Mysql, version);
+        for view in &mut snapshot.instances {
+            if view.instance.name == name {
+                view.instance.version = id.clone();
+            }
+        }
     }
 }
 

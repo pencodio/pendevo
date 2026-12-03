@@ -501,18 +501,19 @@ a Loading state instead of data.
   `· restarting`, `· stopping`), with the dot colours of a project row: `primary` while it
   comes up, `warn` while it stops. Starting chips sort with the running ones. Preview:
   `strip-starting`.
-- **The tray** adds the status to a busy or crashed instance: `MySQL 8.4 · :3307 · starting`.
+- **The tray** adds the status to a busy or crashed instance:
+  `mysql-8.4 (mysql-8.4.13-winx64) · :3307 · starting`.
 - **Closing while a database starts.** A starting instance counts as running, so Close/Quit asks
   first (Settings permitting) and the window stays on the "Stopping services" view (no design
   file). The view waits for the start to finish and then stops the instance cleanly with the
-  others; its line says so: `mysql-8.4 · waiting for it to finish starting…` (first start:
-  `· waiting for it to finish initializing…`), with a `primary` dot instead of the `warn`
+  others; its line says so: `mysql-8.4 (mysql-8.4.13-winx64): waiting for it to finish
+  starting…` (first start: `: waiting for it to finish initializing…`), with a `primary` dot instead of the `warn`
   dot of the items that stop.
 - **Close now.** While an instance still starts, a line under the list reads **Close now**
   (link, 13) and "stops them without waiting for the start" (12, `muted`). It stops the starting
   instances at once with their usual clean stop (MySQL `mysqladmin shutdown`, tried again until
   the server takes it), killing them only after the usual wait (MySQL 20 s, PostgreSQL 30 s).
-  Their lines then read `· stopping now…` and the link goes. The creation of a data folder is
+  Their lines then read `: stopping now…` and the link goes. The creation of a data folder is
   never cut: an instance that is initializing keeps its line until the folder is made, and its
   server is then not started. Should PenDevo still be killed during the creation, the half-made
   folder is found by its marker file and made again on the next start.
@@ -520,3 +521,7 @@ a Loading state instead of data.
 - **Opening PenDevo while it closes.** A new start waits up to 10 s for a PenDevo whose window
   has already gone (it still stops its services), then opens. If it is still closing after
   that, a message says so. A PenDevo that runs normally is shown as before.
+- **Instance names in lists** (2026-12-03). The "Stopping services" view and the tray's
+  Services submenu name a database instance by its name first, then its build folder in
+  brackets: `mysql-8.4 (mysql-8.4.13-winx64)`. The name is unique; two instances may share one
+  build. Both places use the same label; an instance whose build is missing shows its name only.

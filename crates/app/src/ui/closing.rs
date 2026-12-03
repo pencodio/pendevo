@@ -17,6 +17,10 @@ const CARD_HEIGHT_WITHOUT_LIST: f32 = 115.0;
 const CARD_HEIGHT_WITH_LIST: f32 = 175.0;
 /// One line of the list.
 const ROW_HEIGHT: f32 = 30.0;
+/// The extra space between two rows, so a row with one line keeps its usual height.
+const ROW_GAP: f32 = 6.0;
+/// The dot and the space before a line's text.
+const TEXT_INDENT: f32 = 15.0;
 /// The Close now line under the list.
 const CLOSE_NOW_HEIGHT: f32 = 30.0;
 /// The space kept above and below the card.
@@ -24,21 +28,24 @@ const CARD_SPACE: f32 = 24.0;
 /// The list always shows at least this much, about two lines.
 const LIST_MIN_HEIGHT: f32 = 60.0;
 
-/// Returns the line of one item the closing waits for: its name, and for a database
-/// instance that still comes up, that the closing waits for it to finish.
+/// Returns the line of one item the closing waits for: its name (a database instance with
+/// its build folder in brackets), and for an instance that still comes up, that the closing
+/// waits for it to finish.
 ///
+/// * `snapshot` - names the instances' builds.
 /// * `closing` - the closing.
 /// * `name` - the item.
-fn item_line(closing: &Closing, name: &str) -> String {
+fn item_line(snapshot: &Snapshot, closing: &Closing, name: &str) -> String {
+    let label = snapshot.instance_label(name);
     let Some(item) = closing.still_starting.iter().find(|item| item.name == name) else {
-        return name.to_owned();
+        return label;
     };
     if item.initializing {
-        format!("{name} · waiting for it to finish initializing…")
+        format!("{label}: waiting for it to finish initializing…")
     } else if closing.cutting_short {
-        format!("{name} · stopping now…")
+        format!("{label}: stopping now…")
     } else {
-        format!("{name} · waiting for it to finish starting…")
+        format!("{label}: waiting for it to finish starting…")
     }
 }
 
@@ -58,7 +65,7 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
         .map(|name| {
             let starting = closing.still_starting.iter().any(|item| &item.name == name);
             let color = if starting { theme.primary } else { theme.warn };
-            (item_line(&closing, name), color)
+            (item_line(snapshot, &closing, name), color)
         })
         .collect();
     // Close now shows while a database instance still starts and it was not chosen yet.
@@ -68,13 +75,32 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
         .show(ui, |ui| {
             let card_width = 420.0;
             let window_height = ui.available_height();
+            // A long line (an instance with its build folder and what the closing waits
+            // for) wraps; its row grows by the extra lines.
+            let text_width = card_width - 48.0 - TEXT_INDENT;
+            let line_height = ui
+                .painter()
+                .layout_no_wrap("x".to_owned(), theme.body(13.0), theme.ink)
+                .size()
+                .y;
+            let rows_height: f32 = waiting
+                .iter()
+                .map(|(line, _)| {
+                    let wrapped = ui
+                        .painter()
+                        .layout(line.clone(), theme.body(13.0), theme.ink, text_width)
+                        .size()
+                        .y;
+                    ROW_HEIGHT + (wrapped - line_height).max(0.0)
+                })
+                .sum();
             // The card is centred; a long list scrolls so the card stays inside the window.
             let (list_height, card_height) = if waiting.is_empty() {
                 (0.0, CARD_HEIGHT_WITHOUT_LIST)
             } else {
                 let room = (window_height - 2.0 * CARD_SPACE - CARD_HEIGHT_WITH_LIST)
                     .max(LIST_MIN_HEIGHT);
-                let list = (waiting.len() as f32 * ROW_HEIGHT).min(room);
+                let list = rows_height.min(room);
                 let close_now = if offer_close_now { CLOSE_NOW_HEIGHT } else { 0.0 };
                 (list, CARD_HEIGHT_WITH_LIST + list + close_now)
             };
@@ -110,11 +136,14 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
                                 .max_height(list_height)
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
+                            // The rows keep the pitch of a one-line row (ROW_HEIGHT).
+                            ui.spacing_mut().item_spacing.y += ROW_GAP;
+                            ui.add_space(ROW_GAP / 2.0);
                             for (name, color) in &waiting {
-                                ui.horizontal(|ui| {
+                                ui.horizontal_top(|ui| {
                                     ui.spacing_mut().item_spacing.x = 8.0;
                                     let (dot, _) = ui.allocate_exact_size(
-                                        Vec2::new(7.0, 16.0),
+                                        Vec2::new(7.0, line_height),
                                         egui::Sense::hover(),
                                     );
                                     pen::paint_dot(
@@ -124,7 +153,15 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
                                         *color,
                                         pen::DotStyle::Filled,
                                     );
-                                    pen::text(ui, name.as_str(), theme.body(13.0), theme.ink);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(text_width);
+                                        pen::wrapped(
+                                            ui,
+                                            name.as_str(),
+                                            theme.body(13.0),
+                                            theme.ink,
+                                        );
+                                    });
                                 });
                             }
                                 });
