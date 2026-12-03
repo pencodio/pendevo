@@ -124,6 +124,8 @@ pub enum Dialog {
     RootPassword(String),
     /// The config of an instance (2.8).
     InstanceConfig(String),
+    /// Remove an instance (2.9), opened over its config.
+    RemoveInstance(String),
     /// The log of a shared service or a database instance.
     ServiceLog(ServiceLog),
     /// Install component, on a component's tab when one is given.

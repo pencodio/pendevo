@@ -38,10 +38,6 @@ const HEAD_HEIGHT: f32 = 30.0;
 /// scrolls instead.
 const LIST_MIN_HEIGHT: f32 = 230.0;
 
-/// The tallest the dialog grows in a tall window (design updates: Install component grows with
-/// the window). It is never shorter than the theme's dialog maximum.
-const DIALOG_MAX_HEIGHT: f32 = 900.0;
-
 /// The components offered, in the order of the tabs.
 const KINDS: [ComponentKind; 13] = [
     ComponentKind::Php,
@@ -325,7 +321,7 @@ pub fn show(
     let mut install = false;
     let mut close = false;
     // The dialog keeps 20 points above and below it, as at the smallest window.
-    let height = (page.height() - 40.0).clamp(theme().dialog_max_height, DIALOG_MAX_HEIGHT);
+    let height = dialogs::growing_height(page);
     let body_height = dialogs::body_height(page, height);
     let closed = dialogs::sized_frame(
         ctx,

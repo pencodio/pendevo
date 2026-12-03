@@ -1,4 +1,4 @@
-// 1.4 to 1.8b, 2.2 to 2.8, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
+// 1.4 to 1.8b, 2.2 to 2.9, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
@@ -23,6 +23,7 @@ pub mod leftovers;
 pub mod new_project;
 pub mod on_start;
 pub mod orphans;
+pub mod remove_instance;
 pub mod reset_password;
 pub mod service_log;
 pub mod share_project;
@@ -190,6 +191,9 @@ pub fn show(
         Dialog::InstanceConfig(instance) => {
             instance_config::show(ctx, page, state, snapshot, core, &instance)
         }
+        Dialog::RemoveInstance(instance) => {
+            remove_instance::show(ctx, page, state, snapshot, core, &instance)
+        }
         Dialog::ServiceLog(which) => service_log::show(ctx, page, state, snapshot, core, &which),
         Dialog::InstallComponent(kind) => {
             install_component::show(ctx, page, state, snapshot, core, kind)
@@ -267,6 +271,57 @@ pub fn frame<T>(
         title,
         width,
         height: None,
+        max_height: None,
+        closable: true,
+    };
+    draw_frame(ctx, page, &parts, data, body, footer)
+}
+
+/// The tallest a dialog drawn with [`growing_frame`] gets in a tall window.
+const GROWING_MAX_HEIGHT: f32 = 900.0;
+
+/// Returns how tall a dialog that grows with the window may get: the page less 20 points
+/// above and below, at least the theme's dialog maximum and at most 900 points (as Install
+/// component, design updates).
+///
+/// * `page` - the page area the dialog is centred on.
+pub fn growing_height(page: Rect) -> f32 {
+    (page.height() - 40.0).clamp(theme().dialog_max_height, GROWING_MAX_HEIGHT)
+}
+
+/// Draws a dialog like [`frame`] that fits its content but may grow with the window up to
+/// [`growing_height`] before its body scrolls; the footer always stays.
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `id` - a name unique among the dialogs.
+/// * `title` - the title.
+/// * `width` - the dialog's width.
+/// * `data` - what the body and the footer both read or change, such as the form.
+/// * `body` - draws the body, inside 24 × 18 points of padding.
+/// * `footer` - draws the footer, laid out right to left: the primary button first.
+///
+/// Returns true when the close button or Escape asked to close the dialog.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every dialog passes the same frame parts; a struct would only rename them"
+)]
+pub fn growing_frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    id: &str,
+    title: &str,
+    width: f32,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) -> bool {
+    let parts = FrameParts {
+        id,
+        title,
+        width,
+        height: None,
+        max_height: Some(growing_height(page)),
         closable: true,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
@@ -307,6 +362,7 @@ pub fn sized_frame<T>(
         title,
         width,
         height: Some(height),
+        max_height: None,
         closable: true,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
@@ -351,6 +407,7 @@ pub fn fixed_frame<T>(
         title,
         width,
         height: None,
+        max_height: None,
         closable: false,
     };
     draw_frame(ctx, page, &parts, data, body, footer);
@@ -363,8 +420,10 @@ struct FrameParts<'a> {
     id: &'a str,
     title: &'a str,
     width: f32,
-    /// A fixed height; `None` fits the content, up to the theme's dialog maximum.
+    /// A fixed height; `None` fits the content, up to `max_height`.
     height: Option<f32>,
+    /// The tallest a dialog that fits its content gets; `None` for the theme's dialog maximum.
+    max_height: Option<f32>,
     /// Whether the ✕ button and Escape close it.
     closable: bool,
 }
@@ -392,13 +451,17 @@ fn draw_frame<T>(
         title,
         width,
         height,
+        max_height,
         closable,
     } = *parts;
+    // Escape closes an open dropdown or list first, not the dialog under it.
+    let popup_was_open = egui::Popup::is_any_open(ctx);
     let theme = theme();
     let modal_id = Id::unique(("dialog", id));
     let offset = page.center() - ctx.content_rect().center();
     let area = egui::Modal::default_area(modal_id).anchor(Align2::CENTER_CENTER, offset);
     let max_height = height
+        .or(max_height)
         .unwrap_or(theme.dialog_max_height)
         .min(page.height() - 40.0);
     let body_height = (max_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0);
@@ -465,7 +528,7 @@ fn draw_frame<T>(
                 });
             close
         });
-    let escape = closable && ctx.input(|input| input.key_pressed(Key::Escape));
+    let escape = closable && !popup_was_open && ctx.input(|input| input.key_pressed(Key::Escape));
     response.inner || escape
 }
 

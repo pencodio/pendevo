@@ -55,7 +55,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.8 | Instance config (MySQL, running: the build cannot change), with Remove instance… | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8b | Instance config · Redis, stopped, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8c | Instance config · PostgreSQL | [`screens/2.8c-instance-config-postgresql.html`](screens/2.8c-instance-config-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
-| 2.9 | Remove instance · projects that start with it, Also delete the data folder | [`screens/2.9-remove-instance.html`](screens/2.9-remove-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/remove_instance.rs` |
+| 2.9 | Remove instance · projects that start with it, the data folder deleted, backups kept | [`screens/2.9-remove-instance.html`](screens/2.9-remove-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/remove_instance.rs` |
 | 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
 | 3.2 | Components · installed builds, folder names, scan results | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
 | 3.3 | Install component · nothing picked yet, archived builds and search | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |

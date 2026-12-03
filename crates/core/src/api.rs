@@ -1602,12 +1602,10 @@ pub enum Command {
     },
     /// Open the instance's override file in the editor, creating it first when missing.
     OpenInstanceOverride(String),
-    /// Remove an instance (2.9): stop it when it runs, forget it, delete its config and logs
-    /// and unlink it from every project that starts with it. Its data folder is deleted only
-    /// with `delete_data`; its backups stay.
+    /// Remove an instance (2.9): stop it when it runs, forget it, delete its config, logs and
+    /// data folder and unlink it from every project that starts with it. Its backups stay.
     RemoveInstance {
         instance: String,
-        delete_data: bool,
     },
     /// Change the instances a project starts with; saved at once and used at its next start.
     SetProjectStartWith {

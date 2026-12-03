@@ -3,7 +3,8 @@
 //! Instance config (milestone 11): the build the instance runs (another build of the same
 //! version line, while it is stopped), the few options of one database instance, each with a
 //! "changed" chip and Reset, the Redis password, and the button that opens the instance's
-//! override file for everything else. Saving restarts a running instance.
+//! override file for everything else. Saving restarts a running instance. Remove instance…
+//! at the bottom left opens Remove instance (2.9) over it.
 
 use eframe::egui::{self, Align, Layout, Margin, Rect, Ui, Vec2};
 use pendevo_core::api::{
@@ -14,7 +15,7 @@ use pendevo_core::databases::config::{
 };
 use pendevo_core::databases::instance::{Engine, version_line};
 
-use crate::app::UiState;
+use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, PenButton, Segment};
@@ -195,6 +196,7 @@ pub fn show(
     let mut save = false;
     let mut cancel = false;
     let mut open_override = false;
+    let mut remove = false;
     let closed = dialogs::frame(
         ctx,
         page,
@@ -218,23 +220,33 @@ pub fn show(
             if ui.add(PenButton::new("Cancel")).clicked() {
                 cancel = true;
             }
-            match &request {
-                Err(problem) => db_form::problem(ui, Some(problem)),
-                Ok(_) => {
-                    let note = if running {
-                        "Saving restarts this instance."
-                    } else {
-                        "Used on the next start."
-                    };
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        pen::text(ui, note, theme().body(12.0), theme().muted);
-                    });
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                if remove_link(ui).clicked() {
+                    remove = true;
                 }
-            }
+                match &request {
+                    Err(problem) => db_form::problem(ui, Some(problem)),
+                    Ok(_) => {
+                        let note = if running {
+                            "Saving restarts this instance."
+                        } else {
+                            "Used on the next start."
+                        };
+                        pen::text(ui, note, theme().body(12.0), theme().muted);
+                    }
+                }
+            });
         },
     );
     if open_override {
         core.send(Command::OpenInstanceOverride(instance.to_owned()));
+    }
+    if remove {
+        // Config stays below with its form, and comes back on Cancel.
+        state.dialogs.instance_config = Some(form);
+        dialogs::open_over(state, Dialog::RemoveInstance(instance.to_owned()));
+        return;
     }
     if save && let Ok(command) = request {
         core.send(command);
@@ -246,6 +258,34 @@ pub fn show(
         return;
     }
     state.dialogs.instance_config = Some(form);
+}
+
+/// Draws the red "Remove instance…" link of the footer.
+///
+/// * `ui` - the footer's left part.
+///
+/// Returns the link's response.
+fn remove_link(ui: &mut Ui) -> egui::Response {
+    let theme = theme();
+    let galley = ui.painter().layout_no_wrap(
+        "Remove instance…".to_owned(),
+        theme.body(13.0),
+        theme.error_text,
+    );
+    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
+    if response.hovered() {
+        ui.painter().line_segment(
+            [
+                egui::pos2(rect.left(), rect.bottom()),
+                egui::pos2(rect.right(), rect.bottom()),
+            ],
+            egui::Stroke::new(1.0, theme.error_text),
+        );
+    }
+    ui.painter().galley(rect.min, galley, theme.error_text);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .accessible_name("Remove instance…")
 }
 
 /// The builds the Build field offers, and the note next to it.

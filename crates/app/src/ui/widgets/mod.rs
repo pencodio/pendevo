@@ -6,5 +6,6 @@ pub mod hint_box;
 pub mod list_columns;
 pub mod log_view;
 pub mod missing_build;
+pub mod multi_select;
 pub mod project_menu;
 pub mod services_strip;

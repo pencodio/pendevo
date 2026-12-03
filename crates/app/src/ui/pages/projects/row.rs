@@ -1,8 +1,10 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
-//! progress, the error line, process chips, the Xdebug state, a suggestion or a warning.
+//! progress, the error line, process chips, the Xdebug state, a suggestion or a warning. A
+//! project that waits for a database instance it starts with shows that instance as its
+//! first chip; one whose instance did not start says so, with the instance's log (1.1m).
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui,
@@ -19,6 +21,7 @@ use pendevo_core::services::php_cgi::XDEBUG_PORT;
 
 use super::{has_details, opens_by_itself};
 use crate::app::{Dialog, Page, ProjectTab, UiState};
+use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format::{self, duration, now_ms};
 use crate::ui::pen::{self, ButtonKind, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
@@ -274,7 +277,15 @@ pub fn show(
     let _ = row_response;
     let mut bottom = rect.bottom();
     if open {
-        bottom = show_details(ui, state, project, rect.left() + 58.0, width, core);
+        bottom = show_details(
+            ui,
+            state,
+            project,
+            snapshot,
+            rect.left() + 58.0,
+            width,
+            core,
+        );
     }
     let full = Rect::from_min_max(rect.min, Pos2::new(rect.right(), bottom));
     ui.painter().set(
@@ -513,6 +524,7 @@ fn show_details(
     ui: &mut Ui,
     state: &mut UiState,
     project: &ProjectView,
+    snapshot: &Snapshot,
     left: f32,
     width: f32,
     core: &CoreHandle,
@@ -533,10 +545,41 @@ fn show_details(
     let small = theme.body(12.0);
 
     if let Some(progress) = &project.progress {
-        pen::wrapped(&mut details, progress, small.clone(), theme.ink2);
+        let mut line = progress.clone();
+        if project.waiting_for.is_some()
+            && let Some(started) = project.last_started_ms
+        {
+            line.push_str(&format!(
+                " · {}",
+                duration(now_ms().saturating_sub(started))
+            ));
+        }
+        pen::wrapped(&mut details, line, small.clone(), theme.ink2);
     }
     if let Some(error) = &project.error {
-        pen::wrapped(&mut details, error, small.clone(), theme.error_text);
+        match &project.failed_link {
+            Some(instance) => {
+                let mut view_log = false;
+                details.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    pen::text(
+                        ui,
+                        format!("{error} · the project was not started"),
+                        small.clone(),
+                        theme.error_text,
+                    );
+                    view_log = ui
+                        .add(PenButton::new("View log").size(ButtonSize::Tiny))
+                        .clicked();
+                });
+                if view_log {
+                    state.dialog = Some(Dialog::ServiceLog(ServiceLog::Instance(instance.clone())));
+                }
+            }
+            None => {
+                pen::wrapped(&mut details, error, small.clone(), theme.error_text);
+            }
+        }
     }
     if project.status == ProjectStatus::NotSetUp && project.suggestion.is_none() {
         let mut set_start = false;
@@ -574,6 +617,14 @@ fn show_details(
         let chip_height = if any_button { 28.0 } else { 22.0 };
         details.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            if let Some(instance) = &project.waiting_for
+                && let Some(view) = snapshot
+                    .instances
+                    .iter()
+                    .find(|view| view.instance.name == *instance)
+            {
+                instance_chip(ui, view, chip_height);
+            }
             for process in &project.processes {
                 process_chip(ui, state, project, process, chip_height, core);
             }
@@ -784,6 +835,54 @@ fn suggestion_bar(
                 state.dialog = Some(Dialog::OnStart(project.project.name.clone()));
             }
         });
+}
+
+/// The chip of the database instance a starting project waits for (1.1m): status dot, name
+/// in mono, port and state.
+///
+/// * `ui` - the wrapping line of chips.
+/// * `view` - the instance.
+/// * `height` - the height the chips of the line share.
+fn instance_chip(ui: &mut Ui, view: &pendevo_core::api::InstanceView, height: f32) {
+    let theme = theme();
+    let name = ui
+        .painter()
+        .layout_no_wrap(view.instance.name.clone(), theme.mono(12.0), theme.ink);
+    let detail = ui.painter().layout_no_wrap(
+        format!(
+            ":{} · {}",
+            view.instance.port,
+            view.status.word().to_lowercase()
+        ),
+        theme.body(12.0),
+        theme.muted,
+    );
+    let width = 9.0 + 8.0 + 7.0 + name.size().x + 7.0 + detail.size().x + 9.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width.ceil(), height), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(6), theme.subtle);
+    let center_y = rect.center().y;
+    let x = rect.left() + 9.0;
+    painter.circle_filled(
+        Pos2::new(x + 4.0, center_y),
+        4.0,
+        crate::ui::widgets::multi_select::status_color(view.status),
+    );
+    let name_left = x + 8.0 + 7.0;
+    let name_width = name.size().x;
+    painter.galley(
+        Pos2::new(name_left, center_y - name.size().y / 2.0),
+        name,
+        theme.ink,
+    );
+    painter.galley(
+        Pos2::new(
+            name_left + name_width + 7.0,
+            center_y - detail.size().y / 2.0,
+        ),
+        detail,
+        theme.muted,
+    );
 }
 
 /// One process chip: status dot, name in mono, its state, and a small Restart or View log.

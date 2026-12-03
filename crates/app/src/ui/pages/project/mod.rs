@@ -58,6 +58,8 @@ pub struct ProjectPageState {
     /// The user unticked "Add the site address settings to wp-config.php" under a changed
     /// domain of a WordPress project.
     pub keep_wordpress_address: bool,
+    /// The Start with list of the Runtime tab is open.
+    pub start_with_open: bool,
 }
 
 impl ProjectPageState {
@@ -189,6 +191,11 @@ pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
         ProjectTab::Runtime,
         "commands",
     );
+    add(
+        saved.start_with != draft.start_with,
+        ProjectTab::Runtime,
+        "start_with",
+    );
     let (old_php, new_php) = (&saved.php, &draft.php);
     add(
         old_php.memory_limit != new_php.memory_limit,
@@ -306,6 +313,10 @@ pub fn save_note(
             text.push_str("; dependencies reinstall on the next Start");
         }
         return text;
+    }
+    // Start with is used at the next start; nothing that runs changes.
+    if changes.iter().all(|change| change.field == "start_with") {
+        return format!("{count} · used from the next start; nothing restarts now");
     }
     let what = if let (Runtime::Php(old), Runtime::Php(new)) = (&saved.runtime, &draft.runtime)
         && old.web_server.kind != new.web_server.kind

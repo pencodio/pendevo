@@ -236,8 +236,19 @@ pub fn snapshot(screen: &str) -> Snapshot {
             first_run(&mut snapshot, now);
             no_proxy_yet(&mut snapshot, screen);
         }
-        _ if screen.starts_with("1.3") => project_page(&mut snapshot, screen, now),
-        "1.4" | "1.4b" | "1.5" | "1.6" => dialogs(&mut snapshot),
+        _ if screen.starts_with("1.3") => {
+            project_page(&mut snapshot, screen, now);
+            if screen == "1.3j" {
+                linked_instances(&mut snapshot, screen, now);
+            }
+        }
+        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4e" | "1.5" | "1.6" => {
+            dialogs(&mut snapshot);
+            if screen.starts_with("1.4") {
+                linked_instances(&mut snapshot, screen, now);
+            }
+        }
+        "1.1m" => projects_start_with(&mut snapshot, now),
         "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
@@ -581,6 +592,152 @@ fn dialogs(snapshot: &mut Snapshot) {
     }
 }
 
+/// The instances of the milestone 30 screens (design updates AE): Redis 8.10 as
+/// `redis-8.10` on :6380, and in 1.4d MariaDB 11.8 (stopped) and PostgreSQL 18 (running) too;
+/// 1.4e has none.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    for view in &mut snapshot.instances {
+        if view.instance.engine == Engine::Redis {
+            view.instance.name = "redis-8.10".to_owned();
+            view.instance.port = Port(6380);
+        }
+    }
+    match screen {
+        "1.4d" => {
+            snapshot.instances.insert(
+                2,
+                instance_view(
+                    instance("mariadb-11.8", Engine::Mariadb, "11.8.5", 3309),
+                    ProcessState::Stopped,
+                    None,
+                ),
+            );
+            snapshot.instances.insert(
+                3,
+                instance_view(
+                    instance("postgresql-18", Engine::Postgresql, "18.7", 5433),
+                    ProcessState::Running,
+                    Some(now - 3_600_000),
+                ),
+            );
+        }
+        "1.4e" => snapshot.instances.clear(),
+        "1.3j" => {
+            for view in &mut snapshot.instances {
+                match view.instance.name.as_str() {
+                    "mysql-8.4" => {
+                        view.databases = vec![
+                            database("joomla_demo", 24, None),
+                            database("shop", 61, None),
+                            database("old_test", 3, None),
+                        ];
+                    }
+                    "redis-8.10" => {
+                        view.state = ProcessState::Running;
+                        view.status = InstanceStatus::Running;
+                        view.started_ms = Some(now - 3_600_000);
+                        view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
+                    }
+                    _ => {}
+                }
+            }
+            for view in &mut snapshot.projects {
+                if view.name() == "joomla-demo" {
+                    view.project.start_with = vec!["mysql-8.4".to_owned(), "redis-8.10".to_owned()];
+                }
+            }
+        }
+        _ => {}
+    }
+    refresh_connections(snapshot);
+}
+
+/// Works out the connection details of every instance again after a fixture changed it.
+///
+/// * `snapshot` - the snapshot to change.
+fn refresh_connections(snapshot: &mut Snapshot) {
+    for view in &mut snapshot.instances {
+        view.connection =
+            pendevo_core::api::ConnectionDetails::for_instance(&view.instance, &view.databases);
+    }
+}
+
+/// 1.1m: blog-wp waits for mysql-8.4, which is starting; wp-test was not started because
+/// mysql-8.0 did not start; the footer says what blog-wp waits for.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn projects_start_with(snapshot: &mut Snapshot, now: u64) {
+    linked_instances(snapshot, "1.1m", now);
+    for view in &mut snapshot.instances {
+        match view.instance.name.as_str() {
+            "mysql-8.4" => {
+                view.state = ProcessState::Starting;
+                view.busy = Some("Starting".to_owned());
+                view.status = InstanceStatus::Starting;
+            }
+            "mysql-8.0" => {
+                view.state = ProcessState::Crashed {
+                    reason: "Port 3308 is in use by another program.".to_owned(),
+                    exit_code: Some(1),
+                    will_restart: false,
+                };
+                view.status = InstanceStatus::Crashed;
+            }
+            _ => {}
+        }
+    }
+    for view in &mut snapshot.projects {
+        match view.name() {
+            "shop-next" => {
+                view.status = ProjectStatus::Running;
+                view.error = None;
+                view.processes = vec![running("app", "next dev", ProcessKind::App, Some(3000))];
+            }
+            "wp-test" => {
+                view.project.start_with = vec!["mysql-8.0".to_owned()];
+                view.status = ProjectStatus::Crashed;
+                view.failed_link = Some("mysql-8.0".to_owned());
+                view.error = Some(
+                    "mysql-8.0 did not start: port 3308 is in use by another program".to_owned(),
+                );
+                view.last_started_ms = Some(now - 60_000);
+            }
+            "blog-wp" => {
+                view.project.start_with = vec!["mysql-8.4".to_owned()];
+                view.status = ProjectStatus::Starting;
+                view.busy = false;
+                view.waiting_for = Some("mysql-8.4".to_owned());
+                view.progress = Some("Waiting for mysql-8.4…".to_owned());
+                view.last_started_ms = Some(now - 6_000);
+                let mut processes = php_processes("httpd", "8.3", 8084, 9104);
+                for process in &mut processes {
+                    if process.kind == ProcessKind::FastCgi {
+                        process.label = "php-cgi".to_owned();
+                    }
+                    process.state = ProcessState::Waiting {
+                        on: "mysql-8.4".to_owned(),
+                    };
+                    process.workers = None;
+                }
+                view.processes = processes;
+            }
+            _ => {}
+        }
+    }
+    snapshot.footer = Some(Notice {
+        id: 2,
+        level: NoticeLevel::Info,
+        text: "blog-wp is waiting for mysql-8.4 to start; its web server starts next".to_owned(),
+        at_ms: now - 6_000,
+        action: None,
+    });
+}
+
 /// The Databases screens: MySQL 8.4 running with joomla_demo, shop and old_test (crm too in
 /// 2.5) and the user shop; MySQL 8.0 and Redis stopped; an import running in 2.7.
 ///
@@ -647,6 +804,9 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
             "redis" => view.instance.port = Port(6380),
             _ => {}
+        }
+        if screen == "2.9" && view.instance.name == "mysql-8.4" {
+            view.linked_by = vec![id("shop-api"), id("blog-wp")];
         }
         if screen == "2.8" && view.instance.name == "mysql-8.4" {
             view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
@@ -792,6 +952,7 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             Some(Dialog::RootPassword(instance.to_owned()))
         }
         "2.8" => Some(Dialog::InstanceConfig(instance.to_owned())),
+        "2.9" => Some(Dialog::RemoveInstance(instance.to_owned())),
         "2.1p" => {
             state.databases.selected = Some("postgresql-18".to_owned());
             None
@@ -2002,6 +2163,14 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "2.1x" {
         // Down to the connection box with its Adminer download line.
         [1100.0, 760.0]
+    } else if screen == "1.4c" || screen == "1.4e" {
+        // New project in a taller window: the whole form fits.
+        [1100.0, 880.0]
+    } else if screen == "1.3j" {
+        // The Runtime tab down to the second Connection details block.
+        [1100.0, 1080.0]
+    } else if screen == "1.1m" {
+        [1100.0, 720.0]
     } else if screen == "suffix" {
         // Tall enough to show the WordPress choice at the bottom of the Change the domain
         // suffix confirmation.
@@ -2073,7 +2242,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             ];
         }
         // Sorted by name, the starting row would be below the fold.
-        "1.1b" => view.sort = ProjectSort::LastStarted,
+        "1.1b" | "1.1m" => view.sort = ProjectSort::LastStarted,
         "closing"
         | "closing-long"
         | "closing-starting"
@@ -2107,6 +2276,18 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             let mut form = new_project::Form::new(Template::Joomla);
             form.name = "joomla-demo-2".to_owned();
             form.name_edited = true;
+            state.dialog = Some(Dialog::NewProject);
+            state.dialogs.new_project = Some(form);
+        }
+        "1.4c" | "1.4d" | "1.4e" => {
+            let mut form = new_project::Form::new(Template::Joomla);
+            form.name = "joomla-demo-2".to_owned();
+            form.name_edited = true;
+            if screen == "1.4d" {
+                form.start_with = vec!["mysql-8.4".to_owned(), "redis-8.10".to_owned()];
+                form.start_with_edited = true;
+            }
+            form.start_with_open = screen != "1.4c";
             state.dialog = Some(Dialog::NewProject);
             state.dialogs.new_project = Some(form);
         }
@@ -2214,6 +2395,11 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
         _ => {}
     }
+    if screen == "1.1m" {
+        for name in ["wp-test", "blog-wp"] {
+            state.projects.open_rows.insert(id(name), true);
+        }
+    }
     if screen == "1.1f" {
         for name in ["joomla-demo", "shop-api"] {
             state.projects.open_rows.insert(id(name), true);
@@ -2234,6 +2420,7 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3e" => ("shop-api", ProjectTab::Logs),
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
         "1.3i" => ("legacy-site", ProjectTab::Runtime),
+        "1.3j" => ("joomla-demo", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));

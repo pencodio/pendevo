@@ -781,6 +781,36 @@ fn screen_1_4b_new_project_blank() {
 }
 
 #[test]
+fn screen_1_4c_new_project_start_with() {
+    check("1.4c");
+}
+
+#[test]
+fn screen_1_4d_new_project_start_with_open() {
+    check("1.4d");
+}
+
+#[test]
+fn screen_1_4e_new_project_start_with_empty() {
+    check("1.4e");
+}
+
+#[test]
+fn screen_1_3j_project_runtime_start_with() {
+    check("1.3j");
+}
+
+#[test]
+fn screen_1_1m_projects_start_with() {
+    check("1.1m");
+}
+
+#[test]
+fn screen_2_9_remove_instance() {
+    check("2.9");
+}
+
+#[test]
 fn screen_1_5_on_start_commands() {
     check("1.5");
 }

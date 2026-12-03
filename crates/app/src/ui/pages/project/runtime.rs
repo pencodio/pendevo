@@ -1,22 +1,27 @@
-// 1.3b, 1.3c: the Runtime tab of the project page.
+// 1.3b, 1.3c, 1.3j: the Runtime tab of the project page.
 
 //! The Runtime tab (spec: Runtime versions and switching): PHP version, Apache or Nginx and its
 //! version, Node.js, ports and workers for PHP projects; Node.js or Bun, the package manager,
-//! the dev command and the port for Node and Bun projects.
+//! the dev command and the port for Node and Bun projects. Both end with the database
+//! instances the project starts with, and a Connection details block for each of them
+//! (design updates AE).
 
-use eframe::egui::Ui;
-use pendevo_core::api::{Components, ProjectView, Snapshot};
+use eframe::egui::{self, Align, Align2, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
+use pendevo_core::api::{Components, InstanceView, ProjectView, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::ports::Port;
 use pendevo_core::project::{JsEngine, Project, Runtime, Template};
 use pendevo_core::settings::WebServerKind;
 use pendevo_core::templates::detect::PackageManager;
 
-use crate::app::UiState;
+use crate::app::{Page, UiState};
 use crate::ui::format;
+use crate::ui::pages::databases::connection;
 use crate::ui::pages::project::form::{self, RUNTIME_ROW, RowStatus};
 use crate::ui::pages::project::{Change, changes, is_changed};
-use crate::ui::pen::{self, Segment};
+use crate::ui::pen::{self, ButtonSize, PenButton, Segment};
+use crate::ui::theme::theme;
+use crate::ui::widgets::multi_select;
 
 /// Returns whether saving the draft makes the next start reinstall `node_modules`: the
 /// engine or the major Node.js version changed.
@@ -221,6 +226,8 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
         return;
     };
     let fields = &mut page.fields;
+    let start_with_open = &mut page.start_with_open;
+    let mut link: Option<DatabasesLink> = None;
     let Runtime::Php(old) = &saved.runtime else {
         return;
     };
@@ -398,7 +405,18 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
         ) {
             undo = Some("workers");
         }
+        if start_with_row(
+            ui,
+            snapshot,
+            &mut draft.start_with,
+            &saved.start_with,
+            start_with_open,
+            &mut link,
+        ) {
+            undo = Some("start_with");
+        }
     });
+    connection_details(ui, snapshot, &draft.start_with, &mut link);
     match undo {
         Some("php") => runtime.php = old.php.clone(),
         Some("web_server") => runtime.web_server = old.web_server.clone(),
@@ -413,6 +431,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
             runtime.workers = old.workers;
             fields.remove("workers");
         }
+        Some("start_with") => draft.start_with = saved.start_with.clone(),
         _ => {}
     }
     let switching_to_nginx = runtime.web_server.kind == WebServerKind::Nginx
@@ -446,6 +465,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
         };
         form::warning(ui, "Nginx does not read .htaccess.", &parts);
     }
+    follow(state, link);
 }
 
 /// Returns the build a project gets when it switches to a web server: the default from
@@ -509,6 +529,8 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
         return;
     };
     let fields = &mut page.fields;
+    let start_with_open = &mut page.start_with_open;
+    let mut link: Option<DatabasesLink> = None;
     let Runtime::Js(old) = &saved.runtime else {
         return;
     };
@@ -517,7 +539,10 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
     let folder = &view.folder_info;
     let domain = draft.domain.clone();
     let Project {
-        runtime, commands, ..
+        runtime,
+        commands,
+        start_with,
+        ..
     } = draft;
     let Runtime::Js(runtime) = runtime else {
         return;
@@ -700,7 +725,18 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
         ) {
             undo = Some("app_port");
         }
+        if start_with_row(
+            ui,
+            snapshot,
+            start_with,
+            &saved.start_with,
+            start_with_open,
+            &mut link,
+        ) {
+            undo = Some("start_with");
+        }
     });
+    connection_details(ui, snapshot, start_with, &mut link);
     match undo {
         Some("js") => {
             runtime.engine = old.engine;
@@ -714,6 +750,7 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
             runtime.app_port = old.app_port;
             fields.remove("app_port");
         }
+        Some("start_with") => *start_with = saved.start_with.clone(),
         _ => {}
     }
     let engine_changed = runtime.engine != old.engine;
@@ -750,6 +787,344 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                 (terminals.as_str(), false),
             ],
         );
+    }
+    follow(state, link);
+}
+
+/// The layout of the Start with row: its label at the top, beside the first line of chips.
+const START_WITH_ROW: form::RowLayout = form::RowLayout {
+    label_on_top: true,
+    ..RUNTIME_ROW
+};
+
+/// The width of the Start with field on the Runtime tab.
+const START_WITH_WIDTH: f32 = 420.0;
+
+/// What a password looks like until it is copied.
+const MASK: &str = "••••••";
+
+/// Where a link of the Runtime tab leads in Databases.
+enum DatabasesLink {
+    /// The Databases page as it was.
+    Page,
+    /// The Databases page with an instance picked.
+    Instance(String),
+}
+
+/// Opens the Databases page a link of the tab asked for.
+///
+/// * `state` - the UI state.
+/// * `link` - the link clicked, if any.
+fn follow(state: &mut UiState, link: Option<DatabasesLink>) {
+    match link {
+        None => {}
+        Some(DatabasesLink::Page) => state.navigate(Page::Databases),
+        Some(DatabasesLink::Instance(name)) => {
+            state.navigate(Page::Databases);
+            state.databases.selected = Some(name);
+        }
+    }
+}
+
+/// Draws the Start with row, last in the Runtime card (1.3j). The pick is saved with the
+/// page's Save.
+///
+/// * `ui` - the card.
+/// * `snapshot` - the instances.
+/// * `start_with` - the draft's instances, changed by the dropdown.
+/// * `saved` - the saved instances, for the changed chip.
+/// * `open` - whether the list is open.
+/// * `link` - set when the Databases link is clicked.
+///
+/// Returns whether Undo was clicked.
+fn start_with_row(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    start_with: &mut Vec<String>,
+    saved: &[String],
+    open: &mut bool,
+    link: &mut Option<DatabasesLink>,
+) -> bool {
+    let choices = multi_select::Choice::all(snapshot);
+    let status = if start_with.as_slice() == saved {
+        RowStatus::None
+    } else {
+        RowStatus::Changed("Undo")
+    };
+    form::row(ui, START_WITH_ROW, false, "Start with", status, |ui| {
+        let width = START_WITH_WIDTH.min(ui.available_width());
+        let outcome = multi_select::show(ui, "Start with", &choices, start_with, open, width, 32.0);
+        if outcome.open_databases {
+            *link = Some(DatabasesLink::Page);
+        }
+        form::note(ui, "Started before the project; never stopped with it.");
+    })
+}
+
+/// Draws a Connection details block under the Runtime card for each linked instance (1.3j):
+/// host, port, user, password and databases to copy. Nothing is written into the project.
+///
+/// * `ui` - the tab.
+/// * `snapshot` - the instances.
+/// * `names` - the linked instances, in the project's order.
+/// * `link` - set when a Databases link is clicked.
+fn connection_details(
+    ui: &mut Ui,
+    snapshot: &Snapshot,
+    names: &[String],
+    link: &mut Option<DatabasesLink>,
+) {
+    for name in names {
+        let Some(view) = snapshot
+            .instances
+            .iter()
+            .find(|view| view.instance.name == *name)
+        else {
+            continue;
+        };
+        connection_block(ui, view, link);
+    }
+}
+
+/// Draws the Connection details block of one instance.
+///
+/// * `ui` - the tab.
+/// * `view` - the instance.
+/// * `link` - set when a Databases link is clicked.
+fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<DatabasesLink>) {
+    let theme = theme();
+    let details = &view.connection;
+    let name = view.instance.name.clone();
+    form::card(ui, |ui| {
+        egui::Frame::new()
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                let mut copy_url = false;
+                let mut open = false;
+                pen::text_and_buttons(
+                    ui,
+                    |ui| {
+                        open = ui
+                            .add(PenButton::new("Open in Databases").size(ButtonSize::RowSmall))
+                            .clicked();
+                        copy_url = ui
+                            .add(PenButton::new("Copy URL").size(ButtonSize::RowSmall))
+                            .clicked();
+                    },
+                    |ui| {
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            pen::text(
+                                ui,
+                                format!("Connection details · {name}"),
+                                theme.bold(13.0),
+                                theme.ink,
+                            );
+                            pen::wrapped(
+                                ui,
+                                "For the project's own config. PenDevo does not write them into project files.",
+                                theme.body(12.0),
+                                theme.muted,
+                            );
+                        });
+                    },
+                );
+                if copy_url {
+                    ui.ctx().copy_text(connection_url(view));
+                }
+                if open {
+                    *link = Some(DatabasesLink::Instance(name.clone()));
+                }
+            });
+        let host = details.host.clone();
+        detail_row(
+            ui,
+            "Host",
+            |ui| value(ui, &host, true),
+            Some(&|| host.clone()),
+        );
+        let port = details.port.to_string();
+        detail_row(
+            ui,
+            "Port",
+            |ui| value(ui, &port, true),
+            Some(&|| port.clone()),
+        );
+        if let Some(user) = &details.user {
+            detail_row(
+                ui,
+                "User",
+                |ui| {
+                    value(ui, user, true);
+                    pen::text(
+                        ui,
+                        "or a user made in Databases",
+                        theme.body(12.0),
+                        theme.muted,
+                    );
+                },
+                Some(&|| user.clone()),
+            );
+        }
+        match &details.password {
+            Some(secret) => {
+                let hint = if details.engine.is_sql() {
+                    "set in Databases"
+                } else {
+                    "set in the instance Config"
+                };
+                detail_row(
+                    ui,
+                    "Password",
+                    |ui| {
+                        value(ui, MASK, true);
+                        pen::text(ui, hint, theme.body(12.0), theme.muted);
+                    },
+                    Some(&|| secret.reveal().unwrap_or_default()),
+                );
+            }
+            // Redis without a password shows no Password line.
+            None if details.user.is_some() => {
+                let user = details.user.clone().unwrap_or_default();
+                detail_row(
+                    ui,
+                    "Password",
+                    |ui| {
+                        value(ui, "none", false);
+                        pen::text(
+                            ui,
+                            format!("{user} has no password"),
+                            theme.body(12.0),
+                            theme.muted,
+                        );
+                    },
+                    None,
+                );
+            }
+            None => {}
+        }
+        if details.engine.is_sql() {
+            detail_row(
+                ui,
+                "Database",
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let small = theme.body(13.0);
+                    if details.databases.is_empty() {
+                        pen::text(ui, "Create one in ", small.clone(), theme.ink2);
+                    } else {
+                        pen::text(ui, "Use one of ", small.clone(), theme.ink2);
+                        for (index, database) in details.databases.iter().enumerate() {
+                            if index > 0 {
+                                pen::text(ui, ", ", small.clone(), theme.ink2);
+                            }
+                            pen::text(ui, database, theme.mono(13.0), theme.ink2);
+                        }
+                        pen::text(ui, ", or create one in ", small.clone(), theme.ink2);
+                    }
+                    if pen::link(ui, "Databases", 13.0).clicked() {
+                        *link = Some(DatabasesLink::Instance(name.clone()));
+                    }
+                    pen::text(ui, ".", small, theme.ink2);
+                },
+                None,
+            );
+        }
+    });
+}
+
+/// Returns the URL Copy URL puts on the clipboard, with the password in clear.
+///
+/// * `view` - the instance.
+fn connection_url(view: &InstanceView) -> String {
+    let details = &view.connection;
+    let login = connection::Login {
+        user: details.user.clone().unwrap_or_default(),
+        password: details
+            .password
+            .as_ref()
+            .map(|secret| secret.reveal().unwrap_or_default())
+            .unwrap_or_default(),
+    };
+    connection::url(&view.instance, &login, None)
+}
+
+/// Draws the value of a detail line.
+///
+/// * `ui` - the line.
+/// * `text` - the value.
+/// * `mono` - in the mono font.
+fn value(ui: &mut Ui, text: &str, mono: bool) {
+    let theme = theme();
+    let font = if mono {
+        theme.mono(13.0)
+    } else {
+        theme.body(13.0)
+    };
+    pen::text(ui, text, font, theme.ink);
+}
+
+/// Draws one line of a Connection details block: the label, the value and a Copy button.
+///
+/// * `ui` - the block.
+/// * `label` - the label.
+/// * `content` - draws the value, left to right.
+/// * `copy` - returns the text Copy puts on the clipboard; `None` for no Copy button.
+fn detail_row(
+    ui: &mut Ui,
+    label: &str,
+    content: impl FnOnce(&mut Ui),
+    copy: Option<&dyn Fn() -> String>,
+) {
+    let theme = theme();
+    let full = ui.available_rect_before_wrap();
+    let copy_width = 70.0;
+    let content_rect = Rect::from_min_max(
+        Pos2::new(full.left() + 14.0 + 90.0 + 10.0, full.top() + 7.0),
+        Pos2::new(full.right() - 14.0 - copy_width - 10.0, full.top() + 27.0),
+    );
+    let mut middle = ui.new_child(
+        UiBuilder::new()
+            .max_rect(content_rect)
+            .layout(Layout::left_to_right(Align::Center).with_main_wrap(true)),
+    );
+    middle.spacing_mut().item_spacing = Vec2::new(8.0, 2.0);
+    content(&mut middle);
+    let height = (middle.min_rect().height() + 14.0).max(34.0);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(full.width(), height), Sense::hover());
+    let painter = ui.painter();
+    painter.line_segment(
+        [
+            Pos2::new(rect.left(), rect.top() + 0.5),
+            Pos2::new(rect.right(), rect.top() + 0.5),
+        ],
+        theme.line_stroke_of(theme.divider),
+    );
+    painter.text(
+        Pos2::new(rect.left() + 14.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        theme.body(12.0),
+        theme.muted,
+    );
+    if let Some(copy) = copy {
+        let button_rect = Rect::from_min_max(
+            Pos2::new(rect.right() - 14.0 - copy_width, rect.center().y - 13.0),
+            Pos2::new(rect.right() - 14.0, rect.center().y + 13.0),
+        );
+        let mut right = ui.new_child(
+            UiBuilder::new()
+                .max_rect(button_rect)
+                .layout(Layout::right_to_left(Align::Center)),
+        );
+        if right
+            .add(PenButton::new("Copy").size(ButtonSize::Small))
+            .accessible_name(format!("Copy {label}"))
+            .clicked()
+        {
+            ui.ctx().copy_text(copy());
+        }
     }
 }
 

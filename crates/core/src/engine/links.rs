@@ -360,13 +360,12 @@ impl Core {
     }
 
     /// Removes an instance (2.9): stops it first when it runs, as Stop does, then deletes its
-    /// config and logs, and its data folder only when asked. Its backups stay. Every project
+    /// config, logs and data folder. Its backups stay. Every project
     /// that starts with it is unlinked once it is gone. Refused while a backup, an import or
     /// an SQL change of the instance runs, and while it starts or stops.
     ///
     /// * `name` - the instance.
-    /// * `delete_data` - delete the data folder too.
-    pub(super) fn remove_instance(&mut self, name: &str, delete_data: bool) {
+    pub(super) fn remove_instance(&mut self, name: &str) {
         let Some(index) = self.instance_index(name) else {
             return;
         };
@@ -397,14 +396,7 @@ impl Core {
         let paths = self.paths.clone();
         let instance = entry.instance.clone();
         let events = self.events.clone();
-        tracing::info!(
-            "Removing instance {name}{}",
-            if delete_data {
-                " and its data folder"
-            } else {
-                ""
-            }
-        );
+        tracing::info!("Removing instance {name} and its data folder");
         std::thread::spawn(move || {
             if running {
                 if let Some(mysql) = mysql {
@@ -414,13 +406,11 @@ impl Core {
                     let _ = redis.stop();
                 }
             }
-            let mut folders: Vec<PathBuf> = vec![
+            let folders: Vec<PathBuf> = vec![
                 paths.instance_etc(&instance.name),
                 paths.instance_logs(&instance.name),
+                instance.data_folder(paths.data()),
             ];
-            if delete_data {
-                folders.push(instance.data_folder(paths.data()));
-            }
             let _ = std::fs::remove_file(paths.run().join(format!("{}.pid", instance.name)));
             let mut problems = Vec::new();
             for folder in folders {
@@ -435,7 +425,6 @@ impl Core {
             };
             let _ = events.send(Event::InstanceRemoved {
                 name: instance.name,
-                delete_data,
                 result,
             });
         });
@@ -444,14 +433,8 @@ impl Core {
     /// Forgets a removed instance and unlinks it from every project that starts with it.
     ///
     /// * `name` - the instance.
-    /// * `delete_data` - its data folder was deleted too.
     /// * `result` - the folders that could not be deleted.
-    pub(super) fn on_instance_removed(
-        &mut self,
-        name: &str,
-        delete_data: bool,
-        result: Result<(), String>,
-    ) {
+    pub(super) fn on_instance_removed(&mut self, name: &str, result: Result<(), String>) {
         let Some(index) = self.instance_index(name) else {
             return;
         };
@@ -477,11 +460,7 @@ impl Core {
             }
         }
         self.rescan_installed();
-        let mut text = if delete_data {
-            format!("{name} removed with its data folder.")
-        } else {
-            format!("{name} removed. Its data folder was kept.")
-        };
+        let mut text = format!("{name} deleted with its data folder. Its backups are kept.");
         if !unlinked.is_empty() {
             text.push_str(&format!(" Unlinked from {}.", unlinked.join(", ")));
         }
@@ -803,7 +782,7 @@ mod engine_tests {
     }
 
     #[test]
-    fn remove_instance_unlinks_it_and_keeps_the_data_folder() {
+    fn remove_instance_unlinks_it_and_deletes_its_folders() {
         let (mut core, build) = engine("remove");
         add_instance(&mut core, &build, "redis-a", 16_386);
         add_instance(&mut core, &build, "redis-b", 16_387);
@@ -818,13 +797,13 @@ mod engine_tests {
         assert_eq!(view.connection.user, None);
         assert!(!view.connection.has_password());
 
-        core.remove_instance("redis-a", false);
+        core.remove_instance("redis-a");
         finish_removal(&mut core);
         assert!(core.instance_index("redis-a").is_none());
         let saved = load_instances(core.paths.data()).unwrap();
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].name, "redis-b");
-        assert!(data.is_dir(), "the data folder was deleted");
+        assert!(!data.exists(), "the data folder was kept");
         assert!(!etc.exists());
         assert!(!logs.exists());
         let (projects, _) = project::load_all(core.paths.data());
@@ -842,14 +821,21 @@ mod engine_tests {
     }
 
     #[test]
-    fn remove_instance_with_delete_data_deletes_the_data_folder() {
+    fn remove_instance_keeps_the_backups() {
         let (mut core, build) = engine("remove-data");
         add_instance(&mut core, &build, "redis-a", 16_388);
         let [data, _, _] = instance_folders(&core, "redis-a");
-        core.remove_instance("redis-a", true);
+        let backups = core.paths.data().join("backups").join("redis-a");
+        std::fs::create_dir_all(&backups).unwrap();
+        std::fs::write(backups.join("shop.sql.gz"), "x").unwrap();
+        core.remove_instance("redis-a");
         finish_removal(&mut core);
         assert!(core.instances.is_empty());
         assert!(!data.exists());
+        assert!(
+            backups.join("shop.sql.gz").is_file(),
+            "the backups were deleted"
+        );
         finish(core);
     }
 
@@ -864,7 +850,7 @@ mod engine_tests {
             },
             "Dumping",
         );
-        core.remove_instance("redis-a", false);
+        core.remove_instance("redis-a");
         assert!(core.instance_index("redis-a").is_some());
         assert_eq!(busy(&core, "redis-a"), None);
         let last = core.notices.last().unwrap();

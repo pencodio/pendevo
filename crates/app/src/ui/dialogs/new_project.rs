@@ -1,7 +1,9 @@
-// 1.4, 1.4b: New project.
+// 1.4, 1.4b, 1.4c, 1.4d, 1.4e: New project.
 
-//! New project (spec: 1.4 and 1.4b): template, name, folder, domain, runtime and ports, the
-//! On start summary with Edit, and what the template does. Create sends one
+//! New project (spec: 1.4 and 1.4b, design updates AE): template, name, folder, domain,
+//! runtime and ports, the database instances it starts with, the On start summary with Edit,
+//! a note on mail and databases, and what the template does. The dialog grows with the window
+//! and its form scrolls under a fixed footer in a small one. Create sends one
 //! [`CreateProject`] command; the core downloads missing versions first and the footer shows
 //! its progress.
 
@@ -11,7 +13,6 @@ use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
     text::LayoutJob,
 };
-use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, Task, TaskKind,
     TaskState,
@@ -33,6 +34,7 @@ use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonSize, PenButton, Segment};
 use crate::ui::theme::theme;
+use crate::ui::widgets::multi_select;
 /// Width of the dialog.
 const WIDTH: f32 = 760.0;
 
@@ -44,6 +46,9 @@ const SELECT_WIDTH: f32 = 300.0;
 
 /// The width of the port field.
 const PORT_WIDTH: f32 = 160.0;
+
+/// The width of the Start with field.
+const START_WITH_WIDTH: f32 = 460.0;
 
 /// Space between the label, the field and the hint of a runtime row.
 const COLUMN_GAP: f32 = 16.0;
@@ -110,6 +115,12 @@ pub struct Form {
     pub creating_seen: bool,
     /// Why the last create failed.
     pub error: Option<String>,
+    /// The database instances the project starts with, by name.
+    pub start_with: Vec<String>,
+    /// The user changed Start with; it no longer follows the template's suggestion.
+    pub start_with_edited: bool,
+    /// The Start with list is open.
+    pub start_with_open: bool,
 }
 
 impl Form {
@@ -145,6 +156,9 @@ impl Form {
             creating_after: 0,
             creating_seen: false,
             error: None,
+            start_with: Vec::new(),
+            start_with_edited: false,
+            start_with_open: false,
         }
     }
 
@@ -216,6 +230,15 @@ impl Form {
         }
         if self.bun.is_empty() {
             self.bun = default_version(snapshot, ComponentKind::Bun, &defaults.bun, None);
+        }
+        // Joomla, WordPress and Laravel start with the first MySQL or MariaDB instance until
+        // the user picks; an instance that was removed meanwhile leaves the list.
+        let choices = multi_select::Choice::all(snapshot);
+        if self.start_with_edited {
+            self.start_with
+                .retain(|name| choices.iter().any(|choice| choice.name == *name));
+        } else {
+            self.start_with = multi_select::suggested(self.template, &choices);
         }
     }
 
@@ -359,7 +382,7 @@ impl Form {
             vite: self.vite,
             port,
             open_terminal: self.is_blank_js() && open_terminal,
-            start_with: Vec::new(),
+            start_with: self.start_with.clone(),
         })
     }
 }
@@ -421,7 +444,7 @@ pub fn show(
     let mut actions = Actions::default();
     let mut create = false;
     let mut cancel = false;
-    let closed = dialogs::frame(
+    let closed = dialogs::growing_frame(
         ctx,
         page,
         "new-project",
@@ -653,6 +676,8 @@ fn body(
     fields(ui, form, snapshot, actions);
     ui.add_space(16.0);
     on_start_line(ui, form, actions);
+    ui.add_space(10.0);
+    services_note(ui, form, snapshot, actions);
     ui.add_space(16.0);
     if form.is_blank_js() {
         pen::checkbox(
@@ -661,9 +686,6 @@ fn body(
             "Open a terminal in the folder after creating",
             true,
         );
-        ui.add_space(16.0);
-    } else if form.runtime == RuntimeKind::Php {
-        info_boxes(ui, form, snapshot, actions);
         ui.add_space(16.0);
     }
     template_note(ui, form, snapshot);
@@ -829,6 +851,93 @@ fn fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actio
     );
     ui.add_space(18.0);
     runtime_rows(ui, form, snapshot);
+    ui.add_space(ROW_GAP);
+    start_with_row(ui, form, snapshot, actions);
+}
+
+/// Draws the Start with row (1.4c): the label, the multi-select of database instances and
+/// the hint under it.
+///
+/// * `ui` - the body.
+/// * `form` - the form.
+/// * `snapshot` - the instances.
+/// * `actions` - the Databases link.
+fn start_with_row(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actions) {
+    let theme = theme();
+    let choices = multi_select::Choice::all(snapshot);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let (label, _) = ui.allocate_exact_size(
+            Vec2::new(LABEL_WIDTH + COLUMN_GAP, FIELD_HEIGHT),
+            Sense::hover(),
+        );
+        ui.painter().text(
+            Pos2::new(label.left(), label.top() + FIELD_HEIGHT / 2.0),
+            Align2::LEFT_CENTER,
+            "Start with",
+            theme.body(13.0),
+            theme.ink,
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            let width = START_WITH_WIDTH.min(ui.available_width());
+            let outcome = multi_select::show(
+                ui,
+                "Start with",
+                &choices,
+                &mut form.start_with,
+                &mut form.start_with_open,
+                width,
+                FIELD_HEIGHT,
+            );
+            if outcome.changed {
+                form.start_with_edited = true;
+            }
+            if outcome.open_databases {
+                actions.open_databases = true;
+            }
+            pen::text(
+                ui,
+                "Started before the project; never stopped with it.",
+                theme.body(12.0),
+                theme.muted,
+            );
+        });
+    });
+}
+
+/// Draws the muted line under On start (1.4): where mail from PHP goes, and where databases
+/// are made. Node.js and Bun projects get only the second sentence.
+///
+/// * `ui` - the body.
+/// * `form` - the form.
+/// * `snapshot` - Mailpit's port.
+/// * `actions` - the Databases link.
+fn services_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot, actions: &mut Actions) {
+    let theme = theme();
+    let small = theme.body(12.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if form.runtime == RuntimeKind::Php {
+            let mail_port = snapshot
+                .mailpit
+                .port
+                .unwrap_or(snapshot.settings.ports.mailpit_smtp);
+            pen::text(
+                ui,
+                "Mail from PHP goes to Mailpit (",
+                small.clone(),
+                theme.muted,
+            );
+            pen::text(ui, format!(":{mail_port}"), theme.mono(12.0), theme.muted);
+            pen::text(ui, "). ", small.clone(), theme.muted);
+        }
+        pen::text(ui, "Create databases in ", small.clone(), theme.muted);
+        if pen::link(ui, "Databases", 12.0).clicked() {
+            actions.open_databases = true;
+        }
+        pen::text(ui, ".", small, theme.muted);
+    });
 }
 
 /// Lays out two equal columns side by side.
@@ -1413,93 +1522,6 @@ fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
     job
 }
 
-/// Draws the Database and Mail boxes of PHP projects.
-///
-/// * `ui` - the body.
-/// * `form` - the form, for the installer's name.
-/// * `snapshot` - Mailpit's port.
-/// * `actions` - a click on the Databases box.
-fn info_boxes(ui: &mut Ui, form: &Form, snapshot: &Snapshot, actions: &mut Actions) {
-    let column = ((ui.available_width() - 12.0) / 2.0).floor();
-    let database_text = match form.template {
-        Template::Joomla | Template::WordPress => format!(
-            ". Create one there and enter its details in the {} installer.",
-            format::template_name(form.template)
-        ),
-        _ => ". Create one there and put its details in the project's settings.".to_owned(),
-    };
-    let mail_port = snapshot
-        .mailpit
-        .port
-        .unwrap_or(snapshot.settings.ports.mailpit_smtp);
-    let mail_text = format!(
-        "PHP mail() goes to the Mailpit service on :{mail_port}. Start Mailpit in Services to read it."
-    );
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 12.0;
-        let database = info_box(
-            ui,
-            column,
-            icon::DATABASE,
-            "Database",
-            &[
-                ("Databases are managed on their own in ", Part::Plain),
-                ("Databases", Part::Bold),
-                (database_text.as_str(), Part::Plain),
-            ],
-        );
-        if database.clicked() {
-            actions.open_databases = true;
-        }
-        info_box(
-            ui,
-            column,
-            icon::ENVELOPE,
-            "Mail",
-            &[(mail_text.as_str(), Part::Plain)],
-        );
-    });
-}
-
-/// Draws one info box: an icon, a bold title and a short text.
-///
-/// * `ui` - the row of boxes.
-/// * `width` - the box's width.
-/// * `glyph` - the icon.
-/// * `title` - the title.
-/// * `text` - the text.
-///
-/// Returns the box's response; a click on it can open a page.
-fn info_box(
-    ui: &mut Ui,
-    width: f32,
-    glyph: &str,
-    title: &str,
-    text: &[(&str, Part)],
-) -> egui::Response {
-    let theme = theme();
-    let inner = egui::Frame::new()
-        .fill(theme.paper)
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(12, 10))
-        .show(ui, |ui| {
-            ui.set_width(width - 24.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 10.0;
-                pen::text(ui, glyph, theme.body(16.0), theme.primary);
-                ui.vertical(|ui| {
-                    pen::text(ui, title, theme.bold(12.0), theme.ink);
-                    dialogs::paragraph(ui, text, 12.0, theme.ink2, theme.ink2);
-                });
-            });
-        });
-    ui.interact(
-        inner.response.rect,
-        ui.scope_id().with(("info-box", title)),
-        Sense::click(),
-    )
-}
-
 /// Draws the grey note that says what the template does.
 ///
 /// * `ui` - the body.
@@ -1545,10 +1567,7 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
                 Part::Plain,
             ),
             (domain.as_str(), Part::Code),
-            (
-                " to finish the Joomla installer, using a database you create in Databases.",
-                Part::Plain,
-            ),
+            (" to finish the Joomla installer.", Part::Plain),
         ],
         Template::WordPress => vec![
             (
@@ -1556,10 +1575,7 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
                 Part::Plain,
             ),
             (domain.as_str(), Part::Code),
-            (
-                " to finish the WordPress installer, using a database you create in Databases.",
-                Part::Plain,
-            ),
+            (" to finish the WordPress installer.", Part::Plain),
         ],
         Template::Laravel => vec![
             ("PenDevo runs ", Part::Plain),
