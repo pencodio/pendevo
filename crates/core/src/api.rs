@@ -8,7 +8,8 @@
 
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::Duration;
 
 use crate::catalog::{ComponentKind, Release};
 use crate::databases::admin::Access;
@@ -65,6 +66,189 @@ pub struct Snapshot {
     pub orphans: Option<Vec<Leftover>>,
     /// The Terminal PATH page: which builds the user's own terminals find.
     pub terminal_path: TerminalPathView,
+    /// Set only before the engine's first full snapshot: what it is loading now. The window
+    /// then draws the Loading state (design updates W) and every other field is empty.
+    pub loading: Option<StartProgress>,
+}
+
+/// One part of the engine's start, in the order the parts run (design updates W). The names
+/// are the ones the start's log line uses.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum StartStage {
+    /// The data folders, the settings and the catalog.
+    #[default]
+    Settings,
+    /// The project files, their folders and the watch on them.
+    Projects,
+    /// The database instances.
+    Databases,
+    /// The HTTPS certificate authority and whether Windows trusts it.
+    Https,
+    /// HeidiSQL, the default terminal shell and the log watchers.
+    Tools,
+    /// Services left running by the last session.
+    Leftovers,
+    /// Unfinished installs removed and the build folders in `bin` read.
+    BinScan,
+    /// Version pins rewritten to build ids.
+    Repin,
+    /// The Components list and the Visual C++ runtimes.
+    Components,
+    /// The PATH slots checked.
+    PathSlots,
+    /// The first snapshot built.
+    Snapshot,
+}
+
+impl StartStage {
+    /// Every stage, in the order the log line lists them.
+    pub const ALL: [StartStage; 11] = [
+        StartStage::Settings,
+        StartStage::Projects,
+        StartStage::Databases,
+        StartStage::Https,
+        StartStage::Tools,
+        StartStage::Leftovers,
+        StartStage::BinScan,
+        StartStage::Repin,
+        StartStage::Components,
+        StartStage::PathSlots,
+        StartStage::Snapshot,
+    ];
+
+    /// Returns the stage's name in the start's log line.
+    pub fn name(self) -> &'static str {
+        match self {
+            StartStage::Settings => "settings",
+            StartStage::Projects => "projects",
+            StartStage::Databases => "databases",
+            StartStage::Https => "https",
+            StartStage::Tools => "tools",
+            StartStage::Leftovers => "leftovers",
+            StartStage::BinScan => "bin scan",
+            StartStage::Repin => "repin",
+            StartStage::Components => "components",
+            StartStage::PathSlots => "path slots",
+            StartStage::Snapshot => "snapshot",
+        }
+    }
+
+    /// Returns the stage's place in [`StartStage::ALL`], from 0.
+    pub fn index(self) -> usize {
+        StartStage::ALL
+            .iter()
+            .position(|stage| *stage == self)
+            .unwrap_or_default()
+    }
+}
+
+/// What the engine reports while it loads, before its first full snapshot (design updates W).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartProgress {
+    /// The stage that runs now.
+    pub stage: StartStage,
+    /// The furthest stage reached so far. A few stages run in more than one piece, so
+    /// `stage` can go back for a moment; the progress bar follows this one.
+    pub furthest: StartStage,
+    /// The projects found, once they are read.
+    pub projects: Option<usize>,
+    /// The database instances found, once they are read.
+    pub databases: Option<usize>,
+    /// During the bin scan: the build folders done, and all build folders.
+    pub folders: Option<(usize, usize)>,
+    /// Why the load failed. The engine then stops and no full snapshot follows.
+    pub failed: Option<String>,
+}
+
+/// Where the engine's start is, shared by the engine thread and the window. Closing the window
+/// while the engine loads tells the engine to start nothing (design updates W).
+#[derive(Debug, Default)]
+pub struct LoadGate {
+    state: Mutex<LoadState>,
+    changed: Condvar,
+}
+
+/// The states of [`LoadGate`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LoadState {
+    /// The engine runs normally (also every handle made without an engine thread).
+    #[default]
+    Running,
+    /// The engine is loading.
+    Loading,
+    /// The window closed during the load: the engine starts nothing and ends.
+    Cancelled,
+    /// The engine thread has ended.
+    Ended,
+}
+
+impl LoadGate {
+    /// Returns a gate for an engine that is about to load.
+    pub fn loading() -> LoadGate {
+        LoadGate {
+            state: Mutex::new(LoadState::Loading),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Returns whether the window closed during the load.
+    pub fn is_cancelled(&self) -> bool {
+        *lock(&self.state) == LoadState::Cancelled
+    }
+
+    /// Called by the engine when its load is done.
+    ///
+    /// Returns `true` when the engine may go on and start its work, or `false` when the
+    /// window closed meanwhile and the engine must start nothing.
+    pub fn finish_load(&self) -> bool {
+        let mut state = lock(&self.state);
+        match *state {
+            LoadState::Cancelled | LoadState::Ended => false,
+            LoadState::Loading | LoadState::Running => {
+                *state = LoadState::Running;
+                self.changed.notify_all();
+                true
+            }
+        }
+    }
+
+    /// Called by the engine thread as it ends.
+    pub fn end(&self) {
+        *lock(&self.state) = LoadState::Ended;
+        self.changed.notify_all();
+    }
+
+    /// Asks a loading engine to start nothing.
+    ///
+    /// Returns `true` when nothing runs or will run (the engine was loading, or has ended),
+    /// `false` when the engine already runs and must be stopped as usual.
+    fn cancel(&self) -> bool {
+        let mut state = lock(&self.state);
+        match *state {
+            LoadState::Loading | LoadState::Cancelled => {
+                *state = LoadState::Cancelled;
+                true
+            }
+            LoadState::Ended => true,
+            LoadState::Running => false,
+        }
+    }
+
+    /// Waits until the engine thread has ended.
+    ///
+    /// * `timeout` - the longest wait.
+    ///
+    /// Returns whether it ended in time.
+    fn wait_ended(&self, timeout: Duration) -> bool {
+        let state = lock(&self.state);
+        let waited = self
+            .changed
+            .wait_timeout_while(state, timeout, |state| *state != LoadState::Ended);
+        match waited {
+            Ok((state, _)) => *state == LoadState::Ended,
+            Err(poisoned) => *poisoned.into_inner().0 == LoadState::Ended,
+        }
+    }
 }
 
 /// The Terminal PATH page (roadmap milestone 21).
@@ -1282,6 +1466,7 @@ impl PartialEq for LogFile {
 pub struct CoreHandle {
     sender: Sender<Command>,
     snapshot: Arc<RwLock<Arc<Snapshot>>>,
+    gate: Arc<LoadGate>,
 }
 
 impl CoreHandle {
@@ -1290,7 +1475,42 @@ impl CoreHandle {
     /// * `sender` - the command channel.
     /// * `snapshot` - the slot the core publishes into.
     pub fn new(sender: Sender<Command>, snapshot: Arc<RwLock<Arc<Snapshot>>>) -> CoreHandle {
-        CoreHandle { sender, snapshot }
+        CoreHandle::with_gate(sender, snapshot, Arc::new(LoadGate::default()))
+    }
+
+    /// Creates a handle that can tell a loading engine to start nothing.
+    ///
+    /// * `sender` - the command channel.
+    /// * `snapshot` - the slot the core publishes into.
+    /// * `gate` - where the engine's start is, shared with the engine thread.
+    pub fn with_gate(
+        sender: Sender<Command>,
+        snapshot: Arc<RwLock<Arc<Snapshot>>>,
+        gate: Arc<LoadGate>,
+    ) -> CoreHandle {
+        CoreHandle {
+            sender,
+            snapshot,
+            gate,
+        }
+    }
+
+    /// Called when PenDevo closes: an engine that is still loading starts nothing after its
+    /// load (design updates W).
+    ///
+    /// Returns `true` when nothing runs or will run, so nothing has to be stopped; `false`
+    /// when the engine already runs and its services must be stopped as usual.
+    pub fn stop_loading(&self) -> bool {
+        self.gate.cancel()
+    }
+
+    /// Waits until the engine thread has ended, after [`CoreHandle::stop_loading`].
+    ///
+    /// * `timeout` - the longest wait.
+    ///
+    /// Returns whether it ended in time.
+    pub fn wait_for_engine_end(&self, timeout: Duration) -> bool {
+        self.gate.wait_ended(timeout)
     }
 
     /// Sends a command and returns at once. A closed channel (the core has stopped) is

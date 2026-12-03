@@ -36,8 +36,8 @@ use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::api::{
-    Closing, Command, CoreHandle, Folders, LogFile, Notice, NoticeAction, NoticeLevel, Snapshot,
-    TaskState,
+    Closing, Command, CoreHandle, Folders, LoadGate, LogFile, Notice, NoticeAction, NoticeLevel,
+    Snapshot, StartProgress, TaskState,
 };
 use crate::catalog::Catalog;
 use crate::catalog::download::Downloader;
@@ -54,7 +54,7 @@ use components::TaskEntry;
 use instances::InstanceEntry;
 use projects::ProjectEntry;
 use shared::{MailpitEntry, ProxyEntry};
-use start_times::{Stage, StartTimes};
+use start_times::{Stage, StartReporter, StartTimes};
 use tools::AdminerEntry;
 
 /// Asks the UI to draw again; called after each published snapshot.
@@ -240,7 +240,9 @@ enum Event {
     },
 }
 
-/// Starts the engine on its own thread and returns the UI's handle.
+/// Starts the engine on its own thread and returns the UI's handle at once. The engine loads
+/// on that thread; until its first full snapshot the handle shows a loading snapshot with the
+/// stage that runs (design updates W).
 ///
 /// * `paths` - the app folders.
 /// * `repaint` - asks the UI to draw again when a new snapshot is out.
@@ -250,17 +252,78 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
+    let slot = Arc::new(RwLock::new(Arc::new(Snapshot {
+        loading: Some(StartProgress::default()),
+        ..Snapshot::default()
+    })));
+    let gate = Arc::new(LoadGate::loading());
+    let engine_slot = Arc::clone(&slot);
+    let engine_gate = Arc::clone(&gate);
+    std::thread::Builder::new()
+        .name("pendevo-engine".to_owned())
+        .spawn(move || {
+            load_and_run(paths, engine_slot, repaint, &engine_gate, &receiver);
+            engine_gate.end();
+        })?;
+    Ok(CoreHandle::with_gate(sender, slot, gate))
+}
+
+/// The engine thread: loads, then runs until the window is gone. When the window closed
+/// during the load, nothing is started (design updates W).
+///
+/// * `paths` - the app folders.
+/// * `slot` - where snapshots are published.
+/// * `repaint` - asks the UI to draw again.
+/// * `gate` - tells whether the window closed during the load.
+/// * `commands` - the UI's commands.
+fn load_and_run(
+    paths: Paths,
+    slot: Arc<RwLock<Arc<Snapshot>>>,
+    repaint: Repaint,
+    gate: &Arc<LoadGate>,
+    commands: &Receiver<Command>,
+) {
     let started = Instant::now();
-    let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
-    let (mut core, mut times) = Core::load(paths, Arc::clone(&slot), repaint);
+    let mut reporter =
+        StartReporter::new(Arc::clone(&slot), Arc::clone(&repaint), Arc::clone(gate));
+    let loaded = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        Core::load_reporting(
+            paths,
+            Arc::clone(&slot),
+            Arc::clone(&repaint),
+            &mut reporter,
+        )
+    }));
+    let (mut core, mut times) = match loaded {
+        Ok(loaded) => loaded,
+        Err(panic) => {
+            // The panic itself is in the log already (applog's panic hook).
+            let reason = if let Some(text) = panic.downcast_ref::<&str>() {
+                (*text).to_owned()
+            } else if let Some(text) = panic.downcast_ref::<String>() {
+                text.clone()
+            } else {
+                "an unexpected error".to_owned()
+            };
+            let mut progress = reporter.progress().clone();
+            progress.failed = Some(format!("PenDevo could not load: {reason}"));
+            start_times::publish_loading(&slot, &repaint, progress);
+            return;
+        }
+    };
+    if !gate.finish_load() {
+        tracing::info!(
+            "{}; the window closed during the start, so nothing was started",
+            times.line(started.elapsed())
+        );
+        return;
+    }
     let mark = Instant::now();
+    reporter.stage(Stage::Snapshot);
     core.publish();
     times.add(Stage::Snapshot, mark.elapsed());
     tracing::info!("{}", times.line(started.elapsed()));
-    std::thread::Builder::new()
-        .name("pendevo-engine".to_owned())
-        .spawn(move || core.run(&receiver))?;
-    Ok(CoreHandle::new(sender, slot))
+    core.run(commands);
 }
 
 /// Turns Windows' sleep and resume notifications into commands for the engine. Without them
@@ -458,13 +521,33 @@ impl Core {
     /// * `repaint` - asks the UI to draw again.
     ///
     /// Returns the engine and the time each part of the load took.
+    #[cfg(test)]
     fn load(
         paths: Paths,
         slot: Arc<RwLock<Arc<Snapshot>>>,
         repaint: Repaint,
     ) -> (Core, StartTimes) {
+        Core::load_reporting(paths, slot, repaint, &mut StartReporter::quiet())
+    }
+
+    /// Does [`Core::load`] and tells the window which stage runs. When the window closes
+    /// during the bin scan, the scan stops and the rest of the scan's work is skipped.
+    ///
+    /// * `paths` - the app folders.
+    /// * `slot` - where snapshots are published.
+    /// * `repaint` - asks the UI to draw again.
+    /// * `reporter` - tells the window which stage runs.
+    ///
+    /// Returns the engine and the time each part of the load took.
+    fn load_reporting(
+        paths: Paths,
+        slot: Arc<RwLock<Arc<Snapshot>>>,
+        repaint: Repaint,
+        reporter: &mut StartReporter,
+    ) -> (Core, StartTimes) {
         let mut times = StartTimes::default();
         let mark = Instant::now();
+        reporter.stage(Stage::Settings);
         let (events, events_in) = mpsc::channel();
         let mut problems: Vec<String> = Vec::new();
         if let Err(error) = paths.create_folders() {
@@ -481,13 +564,16 @@ impl Core {
         };
         times.add(Stage::Settings, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Projects);
         let (loaded, broken) = project::load_all(paths.data());
         for file in broken {
             problems.push(format!("{}: {}", file.path.display(), file.message));
         }
         times.projects = loaded.len();
+        reporter.projects(loaded.len());
         times.add(Stage::Projects, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Databases);
         let mut instances_loaded = true;
         let mut instances = match load_instances(paths.data()) {
             Ok(list) => list,
@@ -500,6 +586,7 @@ impl Core {
         if settings_loaded && instances_loaded {
             move_legacy_database_options(paths.data(), &settings, &mut instances, &mut problems);
         }
+        reporter.databases(instances.len());
         times.add(Stage::Databases, mark.elapsed());
         let mark = Instant::now();
         let catalog = match Catalog::load(paths.data()) {
@@ -511,18 +598,21 @@ impl Core {
         };
         times.add(Stage::Settings, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Tools);
         let clock = Arc::new(SleepAwareClock::new());
         let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
         let folder_watch = folder_watch::FolderWatch::new(events.clone());
         let log_watcher = LogWatcher::start(limit);
         times.add(Stage::Tools, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Https);
         let (https_authority, https_state, https_problem) = https::load_https(&paths);
         if let Some(problem) = https_problem {
             problems.push(problem);
         }
         times.add(Stage::Https, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Tools);
         let heidisql = crate::databases::tools::find_heidisql();
         let auto_terminal = crate::runtime::terminal::auto_shell().label().to_owned();
         times.add(Stage::Tools, mark.elapsed());
@@ -587,24 +677,28 @@ impl Core {
         }
         core.cloudflare.account = crate::runtime::cloudflare::load_account(&core.paths);
         let mark = Instant::now();
+        reporter.stage(Stage::Databases);
         for instance in instances {
             let entry = InstanceEntry::new(instance, &core.paths, core.clock());
             core.instances.push(entry);
         }
         times.add(Stage::Databases, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Projects);
         for index in 0..core.projects.len() {
             core.projects[index].read_folder();
         }
         times.add(Stage::Projects, mark.elapsed());
         // Read before anything publishes: publishing rewrites the record file.
         let mark = Instant::now();
+        reporter.stage(Stage::Leftovers);
         core.find_leftovers();
         times.add(Stage::Leftovers, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Projects);
         core.sync_folder_watch();
         times.add(Stage::Projects, mark.elapsed());
-        core.scan_at_start(&mut times);
+        core.scan_at_start(&mut times, reporter);
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
@@ -1176,6 +1270,7 @@ impl Core {
             leftovers: self.leftover_views(),
             orphans: self.orphans.clone(),
             terminal_path: self.terminal_path_view(),
+            loading: None,
         };
         match self.slot.write() {
             Ok(mut guard) => *guard = Arc::new(snapshot),
@@ -1218,5 +1313,62 @@ fn move_legacy_database_options(
     }
     if let Err(error) = settings.save(data_dir) {
         problems.push(error.to_string());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::builds::registry::REGISTRY_FILE;
+    use crate::catalog::ComponentKind;
+
+    #[test]
+    fn closing_during_the_load_starts_nothing() {
+        let root = std::env::temp_dir().join(format!("pendevo-load-closed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        // Build folders without a manifest: a full scan would run them to recognise them.
+        let php = crate::builds::component_folder(&paths.bin(), ComponentKind::Php);
+        for version in ["8.4.1", "8.5.0"] {
+            std::fs::create_dir_all(php.join(version)).unwrap();
+        }
+        let bin = paths.bin();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot {
+            loading: Some(StartProgress::default()),
+            ..Snapshot::default()
+        })));
+        let repaint: Repaint = Arc::new(|| {});
+        let gate = Arc::new(LoadGate::loading());
+        let (sender, receiver) = mpsc::channel();
+        let handle = CoreHandle::with_gate(sender, Arc::clone(&slot), Arc::clone(&gate));
+        assert!(handle.stop_loading(), "nothing runs yet");
+
+        // The command channel stays open: an engine that went on to run would never return.
+        load_and_run(paths, Arc::clone(&slot), repaint, &gate, &receiver);
+
+        let snapshot = handle.snapshot();
+        assert!(snapshot.loading.is_some(), "no full snapshot was published");
+        assert!(snapshot.projects.is_empty() && snapshot.instances.is_empty());
+        assert!(!bin.join(REGISTRY_FILE).exists(), "the bin scan stopped");
+        assert!(
+            !php.join("8.4.1")
+                .join(crate::builds::manifest::MANIFEST_FILE)
+                .exists()
+        );
+        drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn closing_after_the_load_stops_services_as_usual() {
+        let gate = Arc::new(LoadGate::loading());
+        let (sender, _receiver) = mpsc::channel();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let handle = CoreHandle::with_gate(sender, slot, Arc::clone(&gate));
+        assert!(gate.finish_load());
+        assert!(!handle.stop_loading(), "the engine runs: stop it as usual");
+        gate.end();
+        assert!(handle.wait_for_engine_end(Duration::from_millis(10)));
     }
 }

@@ -12,7 +12,8 @@ use pendevo_core::api::{
     BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent, InstanceView,
     Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer, PhpExtension, ProcessKind,
     ProcessState, ProcessView, ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot,
-    SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
+    StartProgress, StartStage, SuggestionView, Task, TaskKind, TaskState, TerminalProcess,
+    TerminalWindow,
 };
 use pendevo_core::api::{FoundCommand, PathChoice, PathSlotView, PathWinner, TerminalPathView};
 use pendevo_core::builds::Arch;
@@ -47,6 +48,12 @@ use crate::ui::pages::settings::{self, SettingsTab};
 ///
 /// * `screen` - the screen number ("1.1", "1.3d").
 pub fn snapshot(screen: &str) -> Snapshot {
+    if let Some(progress) = loading(screen) {
+        return Snapshot {
+            loading: Some(progress),
+            ..Snapshot::default()
+        };
+    }
     let now = now_ms();
     let mut snapshot = Snapshot {
         version: 1,
@@ -1753,6 +1760,32 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 900.0]
     } else {
         crate::WINDOW_SIZE
+    }
+}
+
+/// Returns what the engine reports while it loads, for the Loading screens; `None` for the
+/// other screens.
+///
+/// * `screen` - the screen number.
+fn loading(screen: &str) -> Option<StartProgress> {
+    match screen {
+        // Reading 12 projects: one stage of eleven done.
+        "1.1j" => Some(StartProgress {
+            stage: StartStage::Projects,
+            furthest: StartStage::Projects,
+            projects: Some(12),
+            ..StartProgress::default()
+        }),
+        // The bin scan: six stages done and 5 of 14 build folders.
+        "1.1k" => Some(StartProgress {
+            stage: StartStage::BinScan,
+            furthest: StartStage::BinScan,
+            projects: Some(12),
+            databases: Some(3),
+            folders: Some((5, 14)),
+            failed: None,
+        }),
+        _ => None,
     }
 }
 

@@ -17,8 +17,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1g | Projects · Blank projects: not set up, suggested command, running in a terminal | [`screens/1.1g-projects-blank-states.html`](screens/1.1g-projects-blank-states.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs`, `widgets/suggestion_bar.rs` |
 | 1.1h | Projects · first run, install the basics | [`screens/1.1h-projects-first-run.html`](screens/1.1h-projects-first-run.html) | 1100×640 | `crates/app/src/ui/pages/projects/first_run.rs`, `widgets/empty_state.rs` |
 | 1.1i | Projects · a shared project, its row open | [`screens/1.1i-projects-shared.html`](screens/1.1i-projects-shared.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
-| 1.1j | Projects · loading at start, reading projects | [`screens/1.1j-projects-loading.html`](screens/1.1j-projects-loading.html) | 1100×640 | not drawn yet (roadmap step 26.4) |
-| 1.1k | Projects · loading at start, scanning bin | [`screens/1.1k-projects-loading-bin.html`](screens/1.1k-projects-loading-bin.html) | 1100×640 | not drawn yet (roadmap step 26.4) |
+| 1.1j | Projects · loading at start, reading projects | [`screens/1.1j-projects-loading.html`](screens/1.1j-projects-loading.html) | 1100×640 | `crates/app/src/ui/pages/projects/loading.rs`, `sidebar.rs` |
+| 1.1k | Projects · loading at start, scanning bin | [`screens/1.1k-projects-loading-bin.html`](screens/1.1k-projects-loading-bin.html) | 1100×640 | `crates/app/src/ui/pages/projects/loading.rs`, `sidebar.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |

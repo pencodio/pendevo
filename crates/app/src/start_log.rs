@@ -1,5 +1,6 @@
 //! The window side of the start's times (roadmap milestone 26): from `main` to the window and
-//! its first frame, written to the log as one line next to the engine's "start:" line.
+//! its first frame, written to the log as one line next to the engine's "start:" line. The
+//! engine loads on its own thread meanwhile, so the window's first frame usually comes first.
 
 use std::time::{Duration, Instant};
 
@@ -33,8 +34,8 @@ impl StartLog {
     }
 }
 
-/// Returns the log line, for example "window: before engine 5 ms, engine 1302 ms, tray 12 ms,
-/// window 160 ms, first frame 80 ms; first frame 1559 ms after start".
+/// Returns the log line, for example "window: before engine 5 ms, engine thread 1 ms, tray 12 ms,
+/// window 160 ms, first frame 80 ms; first frame 258 ms after start".
 ///
 /// * `marks` - each step and the time since `main` started when it ended, in order.
 fn line(marks: &[(&'static str, Duration)]) -> String {
@@ -60,15 +61,15 @@ mod tests {
     fn each_step_shows_its_own_time_and_the_total_comes_last() {
         let marks = [
             ("before engine", Duration::from_millis(5)),
-            ("engine", Duration::from_millis(1307)),
-            ("tray", Duration::from_millis(1319)),
-            ("window", Duration::from_millis(1479)),
-            ("first frame", Duration::from_millis(1559)),
+            ("engine thread", Duration::from_millis(6)),
+            ("tray", Duration::from_millis(18)),
+            ("window", Duration::from_millis(178)),
+            ("first frame", Duration::from_millis(258)),
         ];
         assert_eq!(
             line(&marks),
-            "window: before engine 5 ms, engine 1302 ms, tray 12 ms, window 160 ms, \
-             first frame 80 ms; first frame 1559 ms after start"
+            "window: before engine 5 ms, engine thread 1 ms, tray 12 ms, window 160 ms, \
+             first frame 80 ms; first frame 258 ms after start"
         );
     }
 }

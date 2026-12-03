@@ -75,6 +75,9 @@ pub struct ScanReport {
     pub folders: usize,
     /// The folders that were run to recognise them (the start's log line).
     pub detected: usize,
+    /// The scan stopped early (PenDevo closed during its start): the list is not complete and
+    /// the registry was not written.
+    pub stopped: bool,
 }
 
 /// What the old marker file held.
@@ -197,15 +200,47 @@ fn detection_of_manifest(manifest: &Manifest, main_exists: bool) -> Detection {
 ///
 /// Returns every folder found; the registry is updated on disk.
 pub fn scan(bin: &Path, detector: &dyn Detector, now: u64, redetect: bool) -> ScanReport {
+    scan_reporting(bin, detector, now, redetect, &mut |_, _| true)
+}
+
+/// Does [`scan`] and reports each build folder before it is read.
+///
+/// * `bin` - `<data>\bin`.
+/// * `detector` - recognises folders without a manifest.
+/// * `now` - the time, Unix seconds, for `added_at`.
+/// * `redetect` - recognise folders without a manifest again even when they did not change.
+/// * `on_folder` - called before each folder with the folders done and all folders; returning
+///   `false` stops the scan there (the report is then marked `stopped`).
+///
+/// Returns every folder found; the registry is updated on disk unless the scan stopped.
+pub fn scan_reporting(
+    bin: &Path,
+    detector: &dyn Detector,
+    now: u64,
+    redetect: bool,
+    on_folder: &mut dyn FnMut(usize, usize) -> bool,
+) -> ScanReport {
     let old_registry = Registry::load(bin);
     let mut report = ScanReport::default();
     let mut registry = Registry::default();
     // A recognised PHP, so Composer can be asked its version.
     let mut php_for_composer: Option<PathBuf> = None;
-
+    let mut folders_by_kind = Vec::new();
     for kind in ComponentKind::ALL {
+        folders_by_kind.push((kind, folders_of(bin, kind)));
+    }
+    let total: usize = folders_by_kind
+        .iter()
+        .map(|(_, folders)| folders.len())
+        .sum();
+
+    for (kind, folders) in folders_by_kind {
         let mut found_here: Vec<FoundBuild> = Vec::new();
-        for (name, folder) in folders_of(bin, kind) {
+        for (name, folder) in folders {
+            if !on_folder(report.folders, total) {
+                report.stopped = true;
+                return report;
+            }
             report.folders += 1;
             let main_exists = folder.join(main_file(kind)).is_file();
             let mut manifest = read_manifest(&folder);

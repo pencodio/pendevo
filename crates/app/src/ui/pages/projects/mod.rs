@@ -1,4 +1,4 @@
-// 1.1 to 1.1h: the Projects screen.
+// 1.1 to 1.1k: the Projects screen.
 
 //! The Projects screen: header, Services strip, toolbar, the project list and its footer
 //! (spec: MVP features → Filter, search and sort; UI rules 15 and 16).
@@ -6,6 +6,7 @@
 pub mod filter;
 pub mod first_run;
 pub mod list;
+pub mod loading;
 pub mod row;
 
 use std::collections::HashMap;

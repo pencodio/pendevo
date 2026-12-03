@@ -100,6 +100,14 @@ pub fn menu(snapshot: &Snapshot) -> Menu {
     }
     items.push(open);
     items.push(MenuItem::Separator);
+    // Before the first full snapshot there is nothing to start or stop (design updates W).
+    if snapshot.loading.is_some() {
+        items.push(menu.action("Loading…", TrayAction::OpenWindow, false));
+        items.push(MenuItem::Separator);
+        items.push(menu.action("Quit PenDevo", TrayAction::Quit, true));
+        menu.items = items;
+        return menu;
+    }
 
     let mut projects: Vec<&crate::api::ProjectView> = snapshot.projects.iter().collect();
     projects.sort_by_key(|view| view.project.name.to_string().to_lowercase());
@@ -257,6 +265,9 @@ pub fn menu(snapshot: &Snapshot) -> Menu {
 ///
 /// Returns the text, at most 127 characters as Windows allows.
 pub fn tooltip(snapshot: &Snapshot) -> String {
+    if snapshot.loading.is_some() {
+        return "PenDevo · loading…".to_owned();
+    }
     let mut running = 0;
     let mut crashed = 0;
     for view in &snapshot.projects {
@@ -534,6 +545,31 @@ mod tests {
                 MenuItem::Submenu { text, .. } => format!("{text} >"),
             })
             .collect()
+    }
+
+    #[test]
+    fn while_loading_the_menu_offers_no_project_or_service_actions() {
+        let snapshot = Snapshot {
+            loading: Some(crate::api::StartProgress::default()),
+            ..Snapshot::default()
+        };
+        let built = menu(&snapshot);
+        assert_eq!(
+            labels(&built.items),
+            ["Open PenDevo", "-", "Loading…", "-", "Quit PenDevo"]
+        );
+        let MenuItem::Action { enabled, .. } = &built.items[2] else {
+            panic!("Loading… is a line");
+        };
+        assert!(!enabled);
+        assert_eq!(built.actions.len(), 3);
+        assert!(
+            built.actions.iter().all(|action| !matches!(
+                action,
+                TrayAction::Command(_) | TrayAction::StopProjects(_)
+            ))
+        );
+        assert_eq!(tooltip(&snapshot), "PenDevo · loading…");
     }
 
     #[test]

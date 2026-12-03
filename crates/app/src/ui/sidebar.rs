@@ -13,7 +13,9 @@ use crate::ui::theme::theme;
 ///
 /// * `ui` - the panel's ui.
 /// * `state` - the UI state; a click changes its page.
-pub fn show(ui: &mut Ui, state: &mut UiState) {
+/// * `locked` - PenDevo is still loading: every item but Projects is greyed out and cannot be
+///   clicked (design updates W).
+pub fn show(ui: &mut Ui, state: &mut UiState, locked: bool) {
     let theme = theme();
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(20.0);
@@ -60,11 +62,19 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
         (NavItem::Settings, icon::SLIDERS_HORIZONTAL, "Settings"),
     ];
     for (item, glyph, label) in items {
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+        let usable = !locked || item == NavItem::Projects;
+        let sense = if usable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        };
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), sense);
         let active = current == item;
-        let hovered = response.hovered();
-        let painter = ui.painter();
+        let hovered = usable && response.hovered();
+        let mut painter = ui.painter().clone();
+        if !usable {
+            painter.multiply_opacity(crate::ui::pages::projects::loading::LOCKED_OPACITY);
+        }
         if active {
             painter.rect_filled(
                 rect,
@@ -98,7 +108,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState) {
         if response.clicked() {
             state.navigate(item.page());
         }
-        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if usable {
+            response.on_hover_cursor(egui::CursorIcon::PointingHand);
+        }
         ui.add_space(4.0);
     }
 }

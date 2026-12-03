@@ -124,7 +124,7 @@ pub fn search_id() -> egui::Id {
 }
 
 /// A 220-point search box with a magnifier.
-fn search_box(ui: &mut Ui, search: &mut String) {
+pub(super) fn search_box(ui: &mut Ui, search: &mut String) {
     let theme = theme();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(220.0, 32.0), Sense::hover());
     ui.painter().rect(
@@ -248,7 +248,8 @@ fn toolbar(
     changed
 }
 
-fn sort_name(sort: ProjectSort) -> &'static str {
+/// Returns the name of a sort order, as the Sort button shows it.
+pub(super) fn sort_name(sort: ProjectSort) -> &'static str {
     match sort {
         ProjectSort::Name => "Name",
         ProjectSort::Status => "Status",

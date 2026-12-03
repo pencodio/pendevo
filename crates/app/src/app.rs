@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, CentralPanel, Frame, Key, KeyboardShortcut, Margin, Modifiers, Panel};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
@@ -23,6 +24,10 @@ use crate::ui::pages::projects::ProjectsState;
 use crate::ui::pages::projects::list::search_id;
 use crate::ui::pages::settings::SettingsState;
 use crate::ui::theme::theme;
+
+/// How long the Loading state shows only its placeholders before the status line and its bar
+/// appear (design updates W).
+const LOADING_QUIET: Duration = Duration::from_millis(300);
 
 /// The tabs of the project page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -167,6 +172,9 @@ pub struct UiState {
     pub quit_dont_ask: bool,
     /// Install the Web proxy shows its warning after Quit PenDevo (0.1c).
     pub proxy_quit_warning: bool,
+    /// While the engine loads, the status line and its bar wait until this time, so a fast
+    /// start stays quiet (design updates W). `None` shows them at once.
+    pub loading_quiet_until: Option<Instant>,
 }
 
 impl Default for UiState {
@@ -189,6 +197,7 @@ impl Default for UiState {
             hide_requested: false,
             quit_dont_ask: false,
             proxy_quit_warning: false,
+            loading_quiet_until: None,
         }
     }
 }
@@ -329,6 +338,31 @@ impl PenDevoApp {
         self
     }
 
+    /// Keeps the Loading state's status line and bar hidden for the first 0.3 s, so a fast
+    /// start stays quiet (design updates W).
+    ///
+    /// Returns the app.
+    pub fn with_quiet_loading(mut self) -> PenDevoApp {
+        self.state.loading_quiet_until = Some(Instant::now() + LOADING_QUIET);
+        self
+    }
+
+    /// Returns whether the Loading state shows its status line and bar now. While they still
+    /// wait, a repaint is asked for the moment they are due.
+    ///
+    /// * `context` - the egui context.
+    fn loading_status_shown(&self, context: &egui::Context) -> bool {
+        let Some(until) = self.state.loading_quiet_until else {
+            return true;
+        };
+        let now = Instant::now();
+        if now >= until {
+            return true;
+        }
+        context.request_repaint_after(until - now);
+        false
+    }
+
     /// Hands the app the tray icon, so the window can close to the tray.
     ///
     /// * `tray` - the tray icon.
@@ -376,7 +410,12 @@ impl PenDevoApp {
             ui::closing::show(ui, snapshot);
             return;
         }
-        read_shortcuts(ui.ctx(), &mut self.state, snapshot);
+        // Before the first full snapshot: the Loading state, a locked sidebar, and no shortcuts,
+        // dialogs or toasts (design updates W).
+        let loading = snapshot.loading.as_ref();
+        if loading.is_none() {
+            read_shortcuts(ui.ctx(), &mut self.state, snapshot);
+        }
         let theme = theme();
         let sidebar = Panel::left("nav")
             .exact_size(theme.sidebar_width)
@@ -388,7 +427,7 @@ impl PenDevoApp {
                     .inner_margin(Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
-                ui::sidebar::show(ui, &mut self.state);
+                ui::sidebar::show(ui, &mut self.state, loading.is_some());
             });
         // The sidebar's 1 pt border on the right.
         let rect = sidebar.response.rect;
@@ -399,16 +438,21 @@ impl PenDevoApp {
             ],
             theme.line_stroke(),
         );
+        let status_shown = loading.is_some() && self.loading_status_shown(ui.ctx());
         let page = CentralPanel::default()
             .frame(Frame::new().fill(theme.paper))
-            .show(ui, |ui| {
-                ui::pages::show(ui, &mut self.state, snapshot, &self.core);
+            .show(ui, |ui| match loading {
+                Some(progress) => ui::pages::projects::loading::show(ui, progress, status_shown),
+                None => ui::pages::show(ui, &mut self.state, snapshot, &self.core),
             })
             .response
             .rect
             // A page wider than the window (a wide table) must not move dialogs and toasts
             // off centre: they are placed on the visible part only.
             .intersect(ui.ctx().content_rect());
+        if loading.is_some() {
+            return;
+        }
         if ui::dialogs::install_proxy::is_needed(snapshot) {
             // Nothing else can be used before the Web proxy is installed (design updates U).
             ui::dialogs::install_proxy::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
@@ -444,6 +488,14 @@ impl PenDevoApp {
         let requested = context.input(|input| input.viewport().close_requested());
         let nothing_runs = ui::dialogs::confirm_quit::running_items(snapshot).is_empty();
         self.state.tray_available = self.has_tray();
+        if snapshot.loading.is_some() {
+            // Closing while PenDevo loads closes it at once, whatever the settings say; the
+            // engine then starts nothing (design updates W). A close request is let through.
+            if self.tray_quit.swap(false, Ordering::SeqCst) {
+                context.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
         if self.tray_quit.swap(false, Ordering::SeqCst) && !self.state.closing {
             self.state.dialog = None;
             self.state.quit_confirmed = true;

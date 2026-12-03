@@ -1,77 +1,15 @@
-//! The time each part of the engine's start takes (roadmap milestone 26). Written to the log
-//! as one line, so a slow start shows which part was slow. The stage names are the ones the
-//! Loading state shows (design updates W).
+//! The time each part of the engine's start takes (roadmap milestone 26), and the stage the
+//! window's Loading state shows meanwhile (design updates W). The times are written to the log
+//! as one line, so a slow start shows which part was slow; the stage names are the same.
 
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
-/// One part of the engine's start, in the order the parts run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Stage {
-    /// The data folders, the settings and the catalog.
-    Settings,
-    /// The project files, their folders and the watch on them.
-    Projects,
-    /// The database instances.
-    Databases,
-    /// The HTTPS certificate authority and whether Windows trusts it.
-    Https,
-    /// HeidiSQL, the default terminal shell and the log watchers.
-    Tools,
-    /// Services left running by the last session.
-    Leftovers,
-    /// Unfinished installs removed and the build folders in `bin` read.
-    BinScan,
-    /// Version pins rewritten to build ids.
-    Repin,
-    /// The Components list and the Visual C++ runtimes.
-    Components,
-    /// The PATH slots checked.
-    PathSlots,
-    /// The first snapshot built.
-    Snapshot,
-}
+use crate::api::{LoadGate, Snapshot, StartProgress};
 
-impl Stage {
-    /// Every stage, in the order the log line lists them.
-    pub(super) const ALL: [Stage; 11] = [
-        Stage::Settings,
-        Stage::Projects,
-        Stage::Databases,
-        Stage::Https,
-        Stage::Tools,
-        Stage::Leftovers,
-        Stage::BinScan,
-        Stage::Repin,
-        Stage::Components,
-        Stage::PathSlots,
-        Stage::Snapshot,
-    ];
+use super::Repaint;
 
-    /// Returns the stage's name in the log line.
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Stage::Settings => "settings",
-            Stage::Projects => "projects",
-            Stage::Databases => "databases",
-            Stage::Https => "https",
-            Stage::Tools => "tools",
-            Stage::Leftovers => "leftovers",
-            Stage::BinScan => "bin scan",
-            Stage::Repin => "repin",
-            Stage::Components => "components",
-            Stage::PathSlots => "path slots",
-            Stage::Snapshot => "snapshot",
-        }
-    }
-
-    /// Returns the stage's place in [`Stage::ALL`].
-    fn index(self) -> usize {
-        Stage::ALL
-            .iter()
-            .position(|stage| *stage == self)
-            .unwrap_or_default()
-    }
-}
+pub(super) use crate::api::StartStage as Stage;
 
 /// The time spent in each stage, and the counts the log line shows with them.
 #[derive(Debug, Clone, Default)]
@@ -126,6 +64,126 @@ impl StartTimes {
     }
 }
 
+/// Tells the window which stage of the start runs now, before the first full snapshot, and
+/// whether the window closed meanwhile.
+pub(super) struct StartReporter {
+    /// Where the progress is published, and the repaint after it; `None` reports nothing
+    /// (a Rescan, or a test).
+    target: Option<(Arc<RwLock<Arc<Snapshot>>>, Repaint)>,
+    gate: Option<Arc<LoadGate>>,
+    progress: StartProgress,
+}
+
+impl StartReporter {
+    /// Creates a reporter that publishes each change as a loading snapshot.
+    ///
+    /// * `slot` - the snapshot slot the window reads.
+    /// * `repaint` - asks the window to draw again.
+    /// * `gate` - tells whether the window closed during the load.
+    pub(super) fn new(
+        slot: Arc<RwLock<Arc<Snapshot>>>,
+        repaint: Repaint,
+        gate: Arc<LoadGate>,
+    ) -> StartReporter {
+        StartReporter {
+            target: Some((slot, repaint)),
+            gate: Some(gate),
+            progress: StartProgress::default(),
+        }
+    }
+
+    /// Returns a reporter that reports nothing and is never cancelled.
+    pub(super) fn quiet() -> StartReporter {
+        StartReporter {
+            target: None,
+            gate: None,
+            progress: StartProgress::default(),
+        }
+    }
+
+    /// Notes that a stage begins.
+    ///
+    /// * `stage` - the stage.
+    pub(super) fn stage(&mut self, stage: Stage) {
+        self.progress.stage = stage;
+        self.progress.furthest = self.progress.furthest.max(stage);
+        if stage != Stage::BinScan {
+            self.progress.folders = None;
+        }
+        self.publish();
+    }
+
+    /// Notes how many projects were found.
+    ///
+    /// * `count` - the number of projects.
+    pub(super) fn projects(&mut self, count: usize) {
+        self.progress.projects = Some(count);
+        self.publish();
+    }
+
+    /// Notes how many database instances were found.
+    ///
+    /// * `count` - the number of instances.
+    pub(super) fn databases(&mut self, count: usize) {
+        self.progress.databases = Some(count);
+        self.publish();
+    }
+
+    /// Notes the bin scan's progress, before each build folder.
+    ///
+    /// * `done` - the folders done.
+    /// * `total` - all build folders.
+    ///
+    /// Returns `false` when the window closed and the scan should stop.
+    pub(super) fn folder(&mut self, done: usize, total: usize) -> bool {
+        if self.cancelled() {
+            return false;
+        }
+        self.progress.folders = Some((done, total));
+        self.publish();
+        true
+    }
+
+    /// Returns whether the window closed during the load.
+    pub(super) fn cancelled(&self) -> bool {
+        self.gate.as_ref().is_some_and(|gate| gate.is_cancelled())
+    }
+
+    /// Returns the progress as reported so far.
+    pub(super) fn progress(&self) -> &StartProgress {
+        &self.progress
+    }
+
+    /// Publishes the progress as a loading snapshot and asks the window to draw again.
+    fn publish(&self) {
+        let Some((slot, repaint)) = &self.target else {
+            return;
+        };
+        publish_loading(slot, repaint, self.progress.clone());
+    }
+}
+
+/// Puts a loading snapshot in the slot and asks the window to draw again.
+///
+/// * `slot` - the snapshot slot the window reads.
+/// * `repaint` - asks the window to draw again.
+/// * `progress` - what the engine is loading.
+pub(super) fn publish_loading(
+    slot: &RwLock<Arc<Snapshot>>,
+    repaint: &Repaint,
+    progress: StartProgress,
+) {
+    let snapshot = Arc::new(Snapshot {
+        loading: Some(progress),
+        ..Snapshot::default()
+    });
+    match slot.write() {
+        Ok(mut guard) => *guard = snapshot,
+        Err(poisoned) => *poisoned.into_inner() = snapshot,
+    }
+    repaint();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +206,45 @@ mod tests {
              tools 0 ms, leftovers 0 ms, bin scan 996 ms (folders 14, detected 2), repin 0 ms, \
              components 0 ms, path slots 0 ms, snapshot 5 ms, other 4 ms; engine 1020 ms"
         );
+    }
+
+    #[test]
+    fn the_reporter_publishes_each_stage_and_the_bar_never_goes_back() {
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let repaint: Repaint = Arc::new(|| {});
+        let gate = Arc::new(LoadGate::loading());
+        let mut reporter = StartReporter::new(Arc::clone(&slot), repaint, Arc::clone(&gate));
+        let loading = || slot.read().unwrap().loading.clone().unwrap();
+        reporter.stage(Stage::Projects);
+        reporter.projects(12);
+        assert_eq!(loading().stage, Stage::Projects);
+        assert_eq!(loading().projects, Some(12));
+        reporter.stage(Stage::Tools);
+        reporter.stage(Stage::Databases);
+        assert_eq!(loading().stage, Stage::Databases);
+        assert_eq!(loading().furthest, Stage::Tools);
+        reporter.stage(Stage::BinScan);
+        assert!(reporter.folder(5, 14));
+        assert_eq!(loading().folders, Some((5, 14)));
+        reporter.stage(Stage::Repin);
+        assert_eq!(loading().folders, None);
+    }
+
+    #[test]
+    fn the_bin_scan_stops_once_the_window_closed() {
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let repaint: Repaint = Arc::new(|| {});
+        let gate = Arc::new(LoadGate::loading());
+        let mut reporter = StartReporter::new(slot, repaint, Arc::clone(&gate));
+        assert!(reporter.folder(0, 3));
+        let handle = crate::api::CoreHandle::with_gate(
+            std::sync::mpsc::channel().0,
+            Arc::new(RwLock::new(Arc::new(Snapshot::default()))),
+            Arc::clone(&gate),
+        );
+        assert!(handle.stop_loading());
+        assert!(!reporter.folder(1, 3));
+        assert!(!gate.finish_load());
+        assert!(StartReporter::quiet().folder(1, 3));
     }
 }

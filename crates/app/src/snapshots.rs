@@ -107,6 +107,53 @@ fn screen_1_1i_projects_shared() {
 }
 
 #[test]
+fn screen_1_1j_projects_loading() {
+    check("1.1j");
+}
+
+#[test]
+fn screen_1_1k_projects_loading_bin() {
+    check("1.1k");
+}
+
+/// Clicks the sidebar's Settings item.
+///
+/// * `harness` - the harness.
+fn click_settings_in_the_sidebar(harness: &mut Harness<'static, PenDevoApp>) {
+    let position = egui::pos2(80.0, 290.0);
+    harness
+        .input_mut()
+        .events
+        .push(egui::Event::PointerMoved(position));
+    harness.run_steps(1);
+    for pressed in [true, false] {
+        harness.input_mut().events.push(egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(1);
+    }
+}
+
+#[test]
+fn while_loading_the_sidebar_and_shortcuts_do_nothing() {
+    let mut loaded = harness("1.1");
+    loaded.run_steps(2);
+    click_settings_in_the_sidebar(&mut loaded);
+    assert_eq!(loaded.state().state.page, crate::app::Page::Settings);
+
+    let mut harness = harness("1.1k");
+    harness.run_steps(2);
+    click_settings_in_the_sidebar(&mut harness);
+    harness.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::N);
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.page, crate::app::Page::Projects);
+    assert_eq!(harness.state().state.dialog, None);
+}
+
+#[test]
 fn screen_1_2_project_menu() {
     check("1.2");
 }

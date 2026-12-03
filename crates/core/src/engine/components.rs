@@ -6,13 +6,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
-use super::start_times::{Stage, StartTimes};
+use super::start_times::{Stage, StartReporter, StartTimes};
 use super::{Core, Event, TASK_KEEP, folder_size};
 use crate::api::{Components, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState};
 use crate::builds::detect::SystemDetector;
 use crate::builds::manifest::Source;
 use crate::builds::resolve::{id_for_pin, is_build_id};
-use crate::builds::scan::{ScanReport, clean_temporary_folders, scan};
+use crate::builds::scan::{ScanReport, clean_temporary_folders, scan_reporting};
 use crate::catalog::install::{Step, install, is_installed, remove_folder};
 use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
@@ -430,30 +430,47 @@ impl Core {
     /// * `redetect` - Rescan: run the folders without a manifest again even when they did
     ///   not change (a Visual C++ runtime may have been installed since).
     pub(super) fn rescan_builds(&mut self, redetect: bool) {
-        self.rescan_builds_timed(redetect, &mut StartTimes::default());
+        self.rescan_builds_timed(
+            redetect,
+            &mut StartTimes::default(),
+            &mut StartReporter::quiet(),
+        );
     }
 
     /// Does [`Core::rescan_builds`] and adds the time of each part to the start's times.
     ///
     /// * `redetect` - run the folders without a manifest again even when they did not change.
     /// * `times` - the start's times.
-    fn rescan_builds_timed(&mut self, redetect: bool, times: &mut StartTimes) {
+    /// * `reporter` - tells the window which part runs; when the window closes during the
+    ///   start, the scan stops and nothing after it runs.
+    fn rescan_builds_timed(
+        &mut self,
+        redetect: bool,
+        times: &mut StartTimes,
+        reporter: &mut StartReporter,
+    ) {
         let mark = Instant::now();
         let bin = self.paths.bin();
         let detector = SystemDetector {
             work_dir: self.paths.run().join("detect"),
         };
-        let report = scan(&bin, &detector, now_unix(), redetect);
-        for error in &report.errors {
-            self.notify(NoticeLevel::Warning, error.clone());
-        }
+        let mut on_folder = |done: usize, total: usize| reporter.folder(done, total);
+        let report = scan_reporting(&bin, &detector, now_unix(), redetect, &mut on_folder);
         times.folders = report.folders;
         times.detected = report.detected;
         times.add(Stage::BinScan, mark.elapsed());
+        if report.stopped {
+            return;
+        }
+        for error in &report.errors {
+            self.notify(NoticeLevel::Warning, error.clone());
+        }
         let mark = Instant::now();
+        reporter.stage(Stage::Repin);
         self.repin_builds();
         times.add(Stage::Repin, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::Components);
         self.installed = self.build_rows(&report);
         let mut runtimes = Vec::new();
         for runtime in crate::builds::vcruntime::VcRuntime::ALL {
@@ -468,6 +485,7 @@ impl Core {
         self.count_folder_sizes();
         times.add(Stage::Components, mark.elapsed());
         let mark = Instant::now();
+        reporter.stage(Stage::PathSlots);
         self.check_path_slots();
         times.add(Stage::PathSlots, mark.elapsed());
     }
@@ -532,11 +550,13 @@ impl Core {
     /// Runs at start: removes unfinished installs, then scans `bin`.
     ///
     /// * `times` - the start's times; the parts of the scan are added to them.
-    pub(super) fn scan_at_start(&mut self, times: &mut StartTimes) {
+    /// * `reporter` - tells the window which part runs.
+    pub(super) fn scan_at_start(&mut self, times: &mut StartTimes, reporter: &mut StartReporter) {
         let mark = Instant::now();
+        reporter.stage(Stage::BinScan);
         clean_temporary_folders(&self.paths.bin());
         times.add(Stage::BinScan, mark.elapsed());
-        self.rescan_builds_timed(false, times);
+        self.rescan_builds_timed(false, times, reporter);
     }
 
     /// Rewrites version pins of projects, instances and the builds Settings names (from older

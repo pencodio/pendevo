@@ -14,7 +14,7 @@ mod start_log;
 mod ui;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -77,9 +77,9 @@ fn main() -> eframe::Result {
     let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
     let repaint_context = Arc::clone(&context);
     // The tray icon follows every snapshot too (tooltip, crash notifications); it is made once
-    // the engine runs.
+    // the engine thread runs, and removed as soon as the window has closed.
     #[cfg(windows)]
-    let tray_slot: Arc<OnceLock<Arc<TrayService>>> = Arc::new(OnceLock::new());
+    let tray_slot: Arc<Mutex<Option<Arc<TrayService>>>> = Arc::new(Mutex::new(None));
     #[cfg(windows)]
     let repaint_tray = Arc::clone(&tray_slot);
     let repaint: Repaint = Arc::new(move || {
@@ -87,11 +87,19 @@ fn main() -> eframe::Result {
             context.request_repaint();
         }
         #[cfg(windows)]
-        if let Some(tray) = repaint_tray.get() {
-            tray.snapshot_changed();
+        {
+            let tray = match repaint_tray.lock() {
+                Ok(slot) => slot.clone(),
+                Err(poisoned) => poisoned.into_inner().clone(),
+            };
+            if let Some(tray) = tray {
+                tray.snapshot_changed();
+            }
         }
     });
     start_log.mark("before engine");
+    // The engine loads on its own thread; the window opens meanwhile and shows the Loading
+    // state until the first full snapshot (design updates W).
     let core = match engine::start(paths.clone(), repaint) {
         Ok(core) => core,
         Err(error) => {
@@ -100,7 +108,7 @@ fn main() -> eframe::Result {
         }
     };
     let exit_handle = core.clone();
-    start_log.mark("engine");
+    start_log.mark("engine thread");
 
     // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
     let tray_quit = Arc::new(AtomicBool::new(false));
@@ -117,7 +125,7 @@ fn main() -> eframe::Result {
         match TrayService::start(core.clone(), on_quit) {
             Ok(tray) => {
                 let tray = Arc::new(tray);
-                let _ = tray_slot.set(Arc::clone(&tray));
+                set_tray(&tray_slot, Some(Arc::clone(&tray)));
                 Some(tray)
             }
             Err(error) => {
@@ -156,8 +164,9 @@ fn main() -> eframe::Result {
         Box::new(move |creation_context| {
             let _ = context.set(creation_context.egui_ctx.clone());
             start_log.mark("window");
-            let app =
-                app::PenDevoApp::new(&creation_context.egui_ctx, core).with_start_log(start_log);
+            let app = app::PenDevoApp::new(&creation_context.egui_ctx, core)
+                .with_start_log(start_log)
+                .with_quiet_loading();
             #[cfg(windows)]
             let app = match tray {
                 Some(tray) => app.with_tray(tray, tray_quit),
@@ -168,9 +177,30 @@ fn main() -> eframe::Result {
             Ok(Box::new(app))
         }),
     );
-    stop_services(&exit_handle);
+    // The window is gone: so is the tray icon.
+    #[cfg(windows)]
+    set_tray(&tray_slot, None);
+    if exit_handle.stop_loading() {
+        // Closed while the engine loaded: it starts nothing and ends after its current step.
+        exit_handle.wait_for_engine_end(EXIT_TIMEOUT);
+    } else {
+        stop_services(&exit_handle);
+    }
     drop(instance_lock);
     result
+}
+
+/// Puts the tray icon in the slot the engine's repaint reads, or takes it out, which removes
+/// the icon once the app has dropped its own copy.
+///
+/// * `slot` - the slot.
+/// * `tray` - the tray icon, or `None`.
+#[cfg(windows)]
+fn set_tray(slot: &Mutex<Option<Arc<TrayService>>>, tray: Option<Arc<TrayService>>) {
+    match slot.lock() {
+        Ok(mut guard) => *guard = tray,
+        Err(poisoned) => *poisoned.into_inner() = tray,
+    }
 }
 
 /// Stops every service before the process exits (spec: "Shutdown order") and waits until
