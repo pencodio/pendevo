@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::catalog::compare_versions;
-use crate::catalog::download::{DownloadError, Downloader};
+use crate::catalog::download::{DownloadError, Downloader, partial_path};
 use crate::catalog::verify::sha256_file;
 
 /// The page that lists every Xdebug DLL with its SHA-256.
@@ -271,6 +271,8 @@ pub fn installed_dll(php_dir: &Path) -> Option<PathBuf> {
 /// * `php` - the PHP version.
 /// * `php_dir` - `bin\php\<version>`.
 /// * `downloads` - where the unchecked file waits.
+/// * `task_id` - the task's id, which makes the name of the unchecked file its own, so two
+///   downloads of the same DLL for two PHP builds never share it.
 /// * `progress` - called with the bytes done and the total.
 /// * `cancel` - set to `true` to stop.
 ///
@@ -280,6 +282,7 @@ pub fn download(
     php: &str,
     php_dir: &Path,
     downloads: &Path,
+    task_id: u64,
     progress: &mut dyn FnMut(u64, Option<u64>),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, XdebugError> {
@@ -308,7 +311,7 @@ pub fn download(
         }
     };
     std::fs::create_dir_all(downloads).map_err(io_error("create", downloads))?;
-    let partial = downloads.join(format!("{}.part", build.file_name));
+    let partial = partial_path(downloads, &build.file_name, task_id);
     downloader.download(std::slice::from_ref(&build.url), &partial, progress, cancel)?;
     let actual = sha256_file(&partial).map_err(io_error("read", &partial))?;
     if !actual.eq_ignore_ascii_case(&build.sha256) {
@@ -318,13 +321,14 @@ pub fn download(
             actual,
         });
     }
-    // A Cancel pressed while the file was checked still leaves nothing behind.
+    let ext = php_dir.join("ext");
+    std::fs::create_dir_all(&ext).map_err(io_error("create", &ext))?;
+    // A Cancel pressed while the file was checked still leaves nothing behind. This is the
+    // last check: once the DLL is moved in, the download is done.
     if cancel.load(Ordering::SeqCst) {
         let _ = std::fs::remove_file(&partial);
         return Err(XdebugError::Download(DownloadError::Cancelled));
     }
-    let ext = php_dir.join("ext");
-    std::fs::create_dir_all(&ext).map_err(io_error("create", &ext))?;
     let target = ext.join(&build.file_name);
     std::fs::rename(&partial, &target).map_err(io_error("move", &target))?;
     Ok(target)
@@ -385,6 +389,7 @@ mod tests {
             "8.4.15",
             &php_dir,
             &root.join("downloads"),
+            1,
             &mut |_, _| {},
             &cancel,
         )
@@ -410,6 +415,7 @@ mod tests {
                 php,
                 &php_dir,
                 &root.join("downloads"),
+                1,
                 &mut |_, _| {},
                 &cancel,
             )

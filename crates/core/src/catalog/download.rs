@@ -574,12 +574,30 @@ fn check_https(url: &str) -> Result<(), DownloadError> {
     }
 }
 
+/// Returns where a task keeps a downloaded file until it is checked.
+///
+/// * `downloads` - `<data>\downloads`.
+/// * `file_name` - the name of the file on the server.
+/// * `task_id` - the task's id.
+pub fn partial_path(downloads: &Path, file_name: &str, task_id: u64) -> PathBuf {
+    downloads.join(format!("{file_name}.{task_id}.part"))
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::net::{TcpListener, TcpStream};
     use std::sync::Arc;
     use std::sync::atomic::AtomicU64;
+
+    #[test]
+    fn each_task_has_its_own_partial_file() {
+        let downloads = Path::new("downloads");
+        let first = partial_path(downloads, "php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll", 3);
+        let second = partial_path(downloads, "php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll", 4);
+        assert_ne!(first, second);
+        assert!(first.to_string_lossy().ends_with(".dll.3.part"));
+    }
 
     use super::*;
 

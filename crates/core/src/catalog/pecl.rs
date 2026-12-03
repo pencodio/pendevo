@@ -12,7 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::catalog::download::{DownloadError, Downloader};
+use crate::catalog::download::{DownloadError, Downloader, partial_path};
 use crate::catalog::verify::sha256_file;
 
 /// Where the PECL builds for Windows live.
@@ -294,6 +294,7 @@ pub fn extension_dll(php_dir: &Path, extension: &str) -> PathBuf {
 /// * `build` - the build to install.
 /// * `php_dir` - the PHP build folder.
 /// * `downloads` - where the unchecked zip waits.
+/// * `task_id` - the task's id, which makes the names of its temporary file and folder its own.
 /// * `progress` - called with the bytes done and the total.
 /// * `cancel` - set to `true` to stop.
 ///
@@ -303,11 +304,12 @@ pub fn install(
     build: &PeclBuild,
     php_dir: &Path,
     downloads: &Path,
+    task_id: u64,
     progress: &mut dyn FnMut(u64, Option<u64>),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, PeclError> {
     std::fs::create_dir_all(downloads).map_err(io_error("create", downloads))?;
-    let partial = downloads.join(format!("{}.part", build.file_name));
+    let partial = partial_path(downloads, build.file_name, task_id);
     downloader.download(&[build.url()], &partial, progress, cancel)?;
     let actual = sha256_file(&partial).map_err(io_error("read", &partial))?;
     if !actual.eq_ignore_ascii_case(build.sha256) {
@@ -318,17 +320,32 @@ pub fn install(
             actual,
         });
     }
-    let result = unpack(&partial, build.extension, php_dir, cancel);
+    let result = unpack(&partial, build.extension, php_dir, task_id, cancel);
     let _ = std::fs::remove_file(&partial);
     result
 }
 
-/// Takes the extension DLL, and for imagick ImageMagick, out of a checked zip. When it is
-/// cancelled or fails part way, the files it already wrote are deleted again.
+/// The start of the name of the folder, next to `ext` in a PHP build, where an install unpacks
+/// its files before it moves them in.
+pub const STAGING_PREFIX: &str = ".tmp-pecl-";
+
+/// Returns the folder where a task unpacks an extension.
+///
+/// * `php_dir` - the PHP build folder.
+/// * `extension` - the extension name.
+/// * `task_id` - the task's id.
+pub fn staging_dir(php_dir: &Path, extension: &str, task_id: u64) -> PathBuf {
+    php_dir.join(format!("{STAGING_PREFIX}{extension}-{task_id}"))
+}
+
+/// Takes the extension DLL, and for imagick ImageMagick, out of a checked zip. The files are
+/// unpacked into a staging folder and moved into the PHP build at the end, the DLL last, so a
+/// half install never looks installed. When it is cancelled or fails part way, nothing stays.
 ///
 /// * `zip_path` - the zip.
 /// * `extension` - the extension name.
 /// * `php_dir` - the PHP build folder.
+/// * `task_id` - the task's id, which names the staging folder.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the path of the extension DLL.
@@ -336,39 +353,36 @@ fn unpack(
     zip_path: &Path,
     extension: &str,
     php_dir: &Path,
+    task_id: u64,
     cancel: &AtomicBool,
 ) -> Result<PathBuf, PeclError> {
-    let library_dir = imagick_dir(php_dir);
-    let library_was_there = library_dir.exists();
-    let mut written = Vec::new();
-    let result = unpack_files(zip_path, extension, php_dir, cancel, &mut written);
-    if result.is_err() {
-        for path in &written {
-            let _ = std::fs::remove_file(path);
+    let staging = staging_dir(php_dir, extension, task_id);
+    let _ = std::fs::remove_dir_all(&staging);
+    let result = unpack_files(zip_path, extension, &staging, cancel).and_then(|staged| {
+        // The last check: once the files move in, the install is done.
+        if cancel.load(Ordering::SeqCst) {
+            return Err(PeclError::Cancelled);
         }
-        if !library_was_there && library_dir.is_dir() {
-            let _ = std::fs::remove_dir_all(&library_dir);
-        }
-    }
+        move_in(&staging, &staged, extension, php_dir)
+    });
+    let _ = std::fs::remove_dir_all(&staging);
     result
 }
 
-/// The body of [`unpack`]: writes the files and lists each one in `written`.
+/// Writes the files of an extension into a staging folder, laid out as in the PHP build.
 ///
 /// * `zip_path` - the zip.
 /// * `extension` - the extension name.
-/// * `php_dir` - the PHP build folder.
+/// * `staging` - the staging folder.
 /// * `cancel` - set to `true` to stop.
-/// * `written` - gets the path of every file written.
 ///
-/// Returns the path of the extension DLL.
+/// Returns the path of every file written, relative to the staging folder.
 fn unpack_files(
     zip_path: &Path,
     extension: &str,
-    php_dir: &Path,
+    staging: &Path,
     cancel: &AtomicBool,
-    written: &mut Vec<PathBuf>,
-) -> Result<PathBuf, PeclError> {
+) -> Result<Vec<PathBuf>, PeclError> {
     let unpack_error = |error: zip::result::ZipError| PeclError::Unpack {
         extension: extension.to_owned(),
         message: error.to_string(),
@@ -376,9 +390,8 @@ fn unpack_files(
     let file = std::fs::File::open(zip_path).map_err(io_error("open", zip_path))?;
     let mut archive = zip::ZipArchive::new(file).map_err(unpack_error)?;
     let dll_name = format!("php_{extension}.dll");
-    let target = extension_dll(php_dir, extension);
     let mut found_dll = false;
-    let library_dir = imagick_dir(php_dir);
+    let mut written = Vec::new();
     for index in 0..archive.len() {
         if cancel.load(Ordering::SeqCst) {
             return Err(PeclError::Cancelled);
@@ -392,11 +405,11 @@ fn unpack_files(
         };
         let text = name.to_string_lossy().replace('\\', "/");
         let lower = text.to_ascii_lowercase();
-        let destination = if lower == dll_name {
+        let relative = if lower == dll_name {
             found_dll = true;
-            target.clone()
+            PathBuf::from("ext").join(&dll_name)
         } else if extension == "imagick" && is_imagemagick_file(&lower) {
-            library_dir.join(&name)
+            PathBuf::from("imagick").join(&name)
         } else {
             continue;
         };
@@ -404,15 +417,65 @@ fn unpack_files(
         entry
             .read_to_end(&mut bytes)
             .map_err(io_error("read", zip_path))?;
-        write_file(&destination, &bytes)?;
-        written.push(destination);
+        write_file(&staging.join(&relative), &bytes)?;
+        written.push(relative);
     }
     if !found_dll {
         return Err(PeclError::NoDll {
             extension: extension.to_owned(),
         });
     }
-    Ok(target)
+    Ok(written)
+}
+
+/// Moves the unpacked files into the PHP build, the extension DLL last. When a move fails,
+/// the files already moved are deleted again.
+///
+/// * `staging` - the staging folder.
+/// * `staged` - the files in it, relative to it.
+/// * `extension` - the extension name.
+/// * `php_dir` - the PHP build folder.
+///
+/// Returns the path of the extension DLL.
+fn move_in(
+    staging: &Path,
+    staged: &[PathBuf],
+    extension: &str,
+    php_dir: &Path,
+) -> Result<PathBuf, PeclError> {
+    let dll = extension_dll(php_dir, extension);
+    let dll_relative = PathBuf::from("ext").join(format!("php_{extension}.dll"));
+    let library_dir = imagick_dir(php_dir);
+    let library_was_there = library_dir.exists();
+    let mut order: Vec<&PathBuf> = staged
+        .iter()
+        .filter(|path| **path != dll_relative)
+        .collect();
+    order.push(&dll_relative);
+    let mut moved = Vec::new();
+    for relative in order {
+        let target = php_dir.join(relative);
+        let result = move_file(&staging.join(relative), &target);
+        if let Err(error) = result {
+            for path in &moved {
+                let _ = std::fs::remove_file(path);
+            }
+            if !library_was_there && library_dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&library_dir);
+            }
+            return Err(error);
+        }
+        moved.push(target);
+    }
+    Ok(dll)
+}
+
+/// Moves one file, making its folder; a file already there is replaced.
+fn move_file(from: &Path, to: &Path) -> Result<(), PeclError> {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(io_error("create", parent))?;
+    }
+    std::fs::rename(from, to).map_err(io_error("move", to))
 }
 
 /// Tells whether a file of the imagick zip belongs to ImageMagick: its libraries, coders and
@@ -504,7 +567,7 @@ mod tests {
         writer.finish().unwrap();
         let php_dir = root.join("php");
         let cancel = AtomicBool::new(false);
-        let dll = unpack(&zip_path, "imagick", &php_dir, &cancel).unwrap();
+        let dll = unpack(&zip_path, "imagick", &php_dir, 1, &cancel).unwrap();
         assert_eq!(dll, php_dir.join("ext").join("php_imagick.dll"));
         let library = imagick_dir(&php_dir);
         assert!(library.join("CORE_RL_MagickCore_.dll").is_file());
@@ -515,6 +578,44 @@ mod tests {
         remove(&php_dir, "imagick").unwrap();
         assert!(!dll.exists());
         assert!(!library.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PenDevo killed in the middle of an unpack leaves only the staging folder: no DLL in
+    /// `ext`, so the PHP tab does not list the extension as installed.
+    #[test]
+    fn a_killed_unpack_leaves_only_the_staging_folder() {
+        let root = std::env::temp_dir().join(format!("pendevo-pecl-kill-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let zip_path = root.join("imagick.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in ["php_imagick.dll", "CORE_RL_MagickCore_.dll"] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"x").unwrap();
+        }
+        writer.finish().unwrap();
+        let php_dir = root.join("php");
+        std::fs::create_dir_all(php_dir.join("ext")).unwrap();
+        let staging = staging_dir(&php_dir, "imagick", 7);
+        let cancel = AtomicBool::new(false);
+        // Only the unpack runs, as when the process dies before the files move in.
+        let staged = unpack_files(&zip_path, "imagick", &staging, &cancel).unwrap();
+        assert_eq!(staged.len(), 2);
+        assert!(staging.join("ext").join("php_imagick.dll").is_file());
+        assert!(!extension_dll(&php_dir, "imagick").exists());
+        assert!(!imagick_dir(&php_dir).exists());
+        assert!(crate::services::php_cgi::switchable_extensions(&php_dir).is_empty());
+        // The full unpack moves the files in and drops its staging folder.
+        let dll = unpack(&zip_path, "imagick", &php_dir, 8, &cancel).unwrap();
+        assert!(dll.is_file());
+        assert!(
+            imagick_dir(&php_dir)
+                .join("CORE_RL_MagickCore_.dll")
+                .is_file()
+        );
+        assert!(!staging_dir(&php_dir, "imagick", 8).exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -535,7 +636,7 @@ mod tests {
         writer.finish().unwrap();
         let php_dir = root.join("php");
         let cancel = AtomicBool::new(false);
-        let error = unpack(&zip_path, "imagick", &php_dir, &cancel).unwrap_err();
+        let error = unpack(&zip_path, "imagick", &php_dir, 1, &cancel).unwrap_err();
         assert!(matches!(error, PeclError::NoDll { .. }), "{error}");
         assert!(!imagick_dir(&php_dir).exists());
         assert!(!extension_dll(&php_dir, "imagick").exists());

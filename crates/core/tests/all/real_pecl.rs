@@ -89,6 +89,7 @@ fn ensure_extensions(paths: &Paths, php_version: &str) {
             &build,
             &php_dir,
             &paths.downloads(),
+            1,
             &mut |_, _| {},
             &AtomicBool::new(false),
         )

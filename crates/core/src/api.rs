@@ -1166,10 +1166,13 @@ pub enum TaskKind {
     CheckForUpdates,
     /// The Xdebug DLL for a PHP version.
     Xdebug {
+        /// The PHP version, shown in the task line.
         php: String,
-        /// The project whose switch, save or start asked for it, so its PHP tab can show
-        /// the download.
-        project: ProjectId,
+        /// The PHP build folder the DLL goes into; one download runs per build.
+        php_dir: PathBuf,
+        /// The projects waiting for it (their switch, save or start asked for it): each one's
+        /// PHP tab shows the download, and each is switched on when it is done.
+        projects: Vec<ProjectId>,
     },
     /// A PECL extension going into a PHP build.
     PeclExtension {

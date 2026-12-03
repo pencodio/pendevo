@@ -159,7 +159,6 @@ enum Event {
     /// The Xdebug download for a project's switch ended.
     XdebugDownloaded {
         id: u64,
-        project: ProjectId,
         result: Result<(), TaskState>,
     },
     /// A PECL install ended: the message to show, or how it failed.
@@ -989,11 +988,7 @@ impl Core {
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::MailpitCount { count } => self.on_mailpit_count(count),
-            Event::XdebugDownloaded {
-                id,
-                project,
-                result,
-            } => self.on_xdebug_downloaded(id, &project, result),
+            Event::XdebugDownloaded { id, result } => self.on_xdebug_downloaded(id, result),
             Event::PeclInstalled { id, result } => self.on_pecl_installed(id, result),
             Event::ProjectCreated {
                 id,

@@ -2,7 +2,9 @@
 //! DLL once per PHP version when it is missing, then saves the project, which restarts it
 //! when it runs. Other projects on the same PHP version are not affected.
 
-use std::sync::atomic::Ordering;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Core, Event};
 use crate::api::{NoticeLevel, TaskKind, TaskState};
@@ -10,7 +12,7 @@ use crate::builds::version_of_pin;
 use crate::catalog::ComponentKind;
 use crate::catalog::install::component_dir;
 use crate::catalog::xdebug::{download, installed_dll};
-use crate::project::{ProjectId, Runtime};
+use crate::project::{self, ProjectId, Runtime};
 
 impl Core {
     /// Turns Xdebug on or off for one project.
@@ -72,32 +74,20 @@ impl Core {
         self.save_project(changed);
     }
 
-    /// Downloads the Xdebug DLL for a PHP version on a worker thread, as a task.
-    fn download_xdebug(
-        &mut self,
-        name: &ProjectId,
-        php_version: &str,
-        php_dir: std::path::PathBuf,
-    ) {
-        let already = self.tasks.iter().any(|entry| {
-            entry.task.state == TaskState::Running
-                && matches!(&entry.task.kind, TaskKind::Xdebug { php, .. } if php == php_version)
-        });
-        if already {
+    /// Downloads the Xdebug DLL for a PHP build on a worker thread, as a task. When a download
+    /// for the same build already runs, the project waits for that one instead.
+    ///
+    /// * `name` - the project that asks for it.
+    /// * `php_version` - the PHP version.
+    /// * `php_dir` - the PHP build folder.
+    fn download_xdebug(&mut self, name: &ProjectId, php_version: &str, php_dir: PathBuf) {
+        let Some((id, cancel)) = self.add_xdebug_task(name, php_version, &php_dir) else {
             return;
-        }
-        let (id, cancel) = self.add_task(
-            TaskKind::Xdebug {
-                php: php_version.to_owned(),
-                project: name.clone(),
-            },
-            "Downloading Xdebug",
-        );
+        };
         let downloader = self.downloader.clone();
         let downloads = self.paths.downloads();
         let events = self.events.clone();
         let php = php_version.to_owned();
-        let project = name.clone();
         std::thread::spawn(move || {
             let progress_events = events.clone();
             let mut progress = |done: u64, total: Option<u64>| {
@@ -113,6 +103,7 @@ impl Core {
                 &php,
                 &php_dir,
                 &downloads,
+                id,
                 &mut progress,
                 &cancel,
             );
@@ -125,60 +116,363 @@ impl Core {
             };
             let _ = events.send(Event::XdebugDownloaded {
                 id,
-                project,
                 result: outcome,
             });
         });
     }
 
-    /// Turns Xdebug on once its DLL is in place, or says why it could not be downloaded.
+    /// Adds a project to the running Xdebug download of a PHP build, or adds a new task for
+    /// it. A download that was asked to cancel is not joined.
+    ///
+    /// * `name` - the project.
+    /// * `php_version` - the PHP version.
+    /// * `php_dir` - the PHP build folder.
+    ///
+    /// Returns the new task's id and cancel flag, or `None` when the project joined a running
+    /// download.
+    fn add_xdebug_task(
+        &mut self,
+        name: &ProjectId,
+        php_version: &str,
+        php_dir: &Path,
+    ) -> Option<(u64, Arc<AtomicBool>)> {
+        let running = self.tasks.iter().position(|entry| {
+            entry.task.state == TaskState::Running
+                && !self.is_cancel_asked(entry.task.id)
+                && matches!(&entry.task.kind, TaskKind::Xdebug { php_dir: folder, .. } if folder == php_dir)
+        });
+        if let Some(position) = running {
+            if let TaskKind::Xdebug { projects, .. } = &mut self.tasks[position].task.kind
+                && !projects.contains(name)
+            {
+                projects.push(name.clone());
+                self.dirty = true;
+            }
+            return None;
+        }
+        Some(self.add_task(
+            TaskKind::Xdebug {
+                php: php_version.to_owned(),
+                php_dir: php_dir.to_path_buf(),
+                projects: vec![name.clone()],
+            },
+            "Downloading Xdebug",
+        ))
+    }
+
+    /// Turns Xdebug on in the waiting projects once its DLL is in place, turns their switch
+    /// off after a Cancel, or says why it could not be downloaded.
     ///
     /// * `id` - the task.
-    /// * `name` - the project whose switch started the download.
     /// * `result` - how the download ended.
-    pub(super) fn on_xdebug_downloaded(
-        &mut self,
-        id: u64,
-        name: &ProjectId,
-        result: Result<(), TaskState>,
-    ) {
+    pub(super) fn on_xdebug_downloaded(&mut self, id: u64, result: Result<(), TaskState>) {
+        let (projects, php_dir) = match self.tasks.iter().find(|entry| entry.task.id == id) {
+            Some(entry) => match &entry.task.kind {
+                TaskKind::Xdebug {
+                    projects, php_dir, ..
+                } => (projects.clone(), php_dir.clone()),
+                _ => return,
+            },
+            None => return,
+        };
         match result {
             Ok(()) => {
+                // A Cancel that came after the worker's last check: the DLL is in place, so the
+                // download is done, but no project is switched on.
+                let late_cancel = self.is_cancel_asked(id);
                 self.finish_task_quietly(id, TaskState::Done);
                 self.rescan_installed();
-                let Some(index) = self.project_index(name) else {
+                if late_cancel {
+                    self.switch_off_after_cancel(id, &projects, &php_dir);
                     return;
-                };
-                if !self.projects[index].project.xdebug {
-                    self.apply_xdebug(name, true);
-                } else if self.projects[index].is_up() {
-                    // The switch was already on (the PHP version changed): restart so the
-                    // new php.ini loads the DLL.
-                    self.restart_project(name);
+                }
+                for name in &projects {
+                    if !self.uses_php_build(name, &php_dir) {
+                        continue;
+                    }
+                    let Some(index) = self.project_index(name) else {
+                        continue;
+                    };
+                    if !self.projects[index].project.xdebug {
+                        self.apply_xdebug(name, true);
+                    } else if self.projects[index].is_up() {
+                        // The switch was already on (the PHP version changed): restart so the
+                        // new php.ini loads the DLL.
+                        self.restart_project(name);
+                    }
                 }
             }
-            Err(TaskState::Cancelled) => self.finish_task_quietly(id, TaskState::Cancelled),
+            Err(TaskState::Cancelled) => {
+                self.finish_task_quietly(id, TaskState::Cancelled);
+                self.switch_off_after_cancel(id, &projects, &php_dir);
+            }
             Err(state) => {
                 let message = match &state {
                     TaskState::Failed { message } => message.clone(),
                     _ => "unknown error".to_owned(),
                 };
                 self.finish_task_quietly(id, state);
-                // From the switch, the project was never saved with Xdebug on. After a PHP
-                // change or at start, the switch is already on and stays on.
-                let switch_is_on = self
-                    .project_index(name)
-                    .map(|index| self.projects[index].project.xdebug)
-                    .unwrap_or(false);
-                let text = if switch_is_on {
-                    format!(
-                        "Cannot download Xdebug: {message} {name} runs without Xdebug; the download is tried again on its next start."
-                    )
-                } else {
-                    format!("Cannot download Xdebug: {message} Xdebug stays off.")
-                };
-                self.notify(NoticeLevel::Error, text);
+                for name in &projects {
+                    // From the switch, the project was never saved with Xdebug on. After a PHP
+                    // change or at start, the switch is already on and stays on.
+                    let switch_is_on = self
+                        .project_index(name)
+                        .map(|index| self.projects[index].project.xdebug)
+                        .unwrap_or(false);
+                    let text = if switch_is_on {
+                        format!(
+                            "Cannot download Xdebug: {message} {name} runs without Xdebug; the download is tried again on its next start."
+                        )
+                    } else {
+                        format!("Cannot download Xdebug: {message} Xdebug stays off.")
+                    };
+                    self.notify(NoticeLevel::Error, text);
+                }
             }
         }
+    }
+
+    /// Turns the Xdebug switch off in the projects that waited for a cancelled download, so
+    /// nothing starts the download again until the user turns it on. Their `php.ini` has no
+    /// Xdebug yet, so a running project needs no restart. While PenDevo closes, the switches
+    /// stay as the user left them.
+    ///
+    /// * `id` - the task.
+    /// * `projects` - the projects that waited for it.
+    /// * `php_dir` - the PHP build folder of the download.
+    fn switch_off_after_cancel(&mut self, id: u64, projects: &[ProjectId], php_dir: &Path) {
+        if self.closing.is_some() {
+            return;
+        }
+        for name in projects {
+            if !self.uses_php_build(name, php_dir) || self.waits_in_another_download(id, name) {
+                continue;
+            }
+            let Some(index) = self.project_index(name) else {
+                continue;
+            };
+            if !self.projects[index].project.xdebug {
+                continue;
+            }
+            let mut changed = self.projects[index].project.clone();
+            changed.xdebug = false;
+            if let Err(error) = project::save(self.paths.data(), &changed) {
+                self.notify(NoticeLevel::Error, error.to_string());
+                continue;
+            }
+            self.projects[index].project = changed;
+            self.dirty = true;
+            self.notify(
+                NoticeLevel::Info,
+                format!(
+                    "Xdebug download cancelled: Xdebug is off for {name}. Turn it on again to download it."
+                ),
+            );
+        }
+    }
+
+    /// Returns whether a project still runs on a PHP build.
+    ///
+    /// * `name` - the project.
+    /// * `php_dir` - the PHP build folder.
+    fn uses_php_build(&self, name: &ProjectId, php_dir: &Path) -> bool {
+        let Some(index) = self.project_index(name) else {
+            return false;
+        };
+        let Runtime::Php(php) = &self.projects[index].project.runtime else {
+            return false;
+        };
+        component_dir(&self.paths.bin(), ComponentKind::Php, &php.php) == php_dir
+    }
+
+    /// Returns whether a project also waits for another running Xdebug download.
+    ///
+    /// * `id` - the task to leave out.
+    /// * `name` - the project.
+    fn waits_in_another_download(&self, id: u64, name: &ProjectId) -> bool {
+        self.tasks.iter().any(|entry| {
+            entry.task.id != id
+                && entry.task.state == TaskState::Running
+                && matches!(&entry.task.kind, TaskKind::Xdebug { projects, .. } if projects.contains(name))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{CreateProject, RuntimeRequest};
+    use crate::paths::Paths;
+    use crate::project::Template;
+    use crate::settings::WebServerKind;
+
+    /// Loads an engine on an empty test folder with PHP 8.4.15 (twice, as two builds) and
+    /// Nginx marked as installed.
+    fn test_core(name: &str) -> (PathBuf, Core) {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-xdebug-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        for (kind, folder, version) in [
+            (ComponentKind::Php, "8.4.15", "8.4.15"),
+            (ComponentKind::Php, "8.4.15-b", "8.4.15"),
+            (ComponentKind::Nginx, "1.30.8", "1.30.8"),
+        ] {
+            crate::builds::resolve::fake_build(&paths.bin(), kind, folder, version);
+        }
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let repaint: super::super::Repaint = std::sync::Arc::new(|| {});
+        (root, Core::load(paths, slot, repaint).0)
+    }
+
+    /// Creates a blank PHP project and waits for it.
+    fn add_project(core: &mut Core, root: &Path, name: &str) -> ProjectId {
+        core.create_project(CreateProject {
+            name: name.to_owned(),
+            folder: root.join("www").join(name),
+            domain: format!("{name}.localhost"),
+            aliases: Vec::new(),
+            template: Template::Blank,
+            runtime: RuntimeRequest::Php {
+                php: "8.4.15".to_owned(),
+                web_server: WebServerKind::Nginx,
+                web_server_version: "1.30.8".to_owned(),
+                node: None,
+            },
+            commands: None,
+            vite: crate::templates::ViteFlavour::React,
+            port: None,
+            open_terminal: false,
+        });
+        loop {
+            let event = core
+                .events_in
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("the creation did not end");
+            let done = matches!(event, Event::ProjectCreated { .. });
+            core.on_event(event);
+            if done {
+                break;
+            }
+        }
+        ProjectId::new(name).unwrap()
+    }
+
+    /// Saves a project with its Xdebug switch on, as a start or save that needs the DLL does.
+    fn switch_on_without_dll(core: &mut Core, name: &ProjectId) {
+        let index = core.project_index(name).unwrap();
+        let mut changed = core.projects[index].project.clone();
+        changed.xdebug = true;
+        project::save(core.paths.data(), &changed).unwrap();
+        core.projects[index].project = changed;
+    }
+
+    fn php_dir(core: &Core) -> PathBuf {
+        component_dir(&core.paths.bin(), ComponentKind::Php, "8.4.15")
+    }
+
+    fn saved_xdebug(core: &Core, name: &ProjectId) -> bool {
+        project::load_all(core.paths.data())
+            .0
+            .into_iter()
+            .find(|project| &project.name == name)
+            .unwrap()
+            .xdebug
+    }
+
+    fn task_state(core: &Core, id: u64) -> TaskState {
+        core.tasks
+            .iter()
+            .find(|entry| entry.task.id == id)
+            .unwrap()
+            .task
+            .state
+            .clone()
+    }
+
+    fn put_dll(php_dir: &Path) {
+        let ext = php_dir.join("ext");
+        std::fs::create_dir_all(&ext).unwrap();
+        std::fs::write(ext.join("php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll"), "x").unwrap();
+    }
+
+    /// A second project joins the running download of its PHP build; a Cancel turns the
+    /// switch off in every waiting project that had it on, so no start or save downloads again.
+    #[test]
+    fn a_cancelled_download_turns_the_waiting_switches_off() {
+        let (root, mut core) = test_core("cancel");
+        let shop = add_project(&mut core, &root, "shop");
+        let blog = add_project(&mut core, &root, "blog");
+        switch_on_without_dll(&mut core, &shop);
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        assert!(core.add_xdebug_task(&blog, "8.4.15", &php_dir).is_none());
+        assert!(core.add_xdebug_task(&blog, "8.4.15", &php_dir).is_none());
+        let waiting = match &core.tasks.last().unwrap().task.kind {
+            TaskKind::Xdebug { projects, .. } => projects.clone(),
+            _ => Vec::new(),
+        };
+        assert_eq!(waiting, vec![shop.clone(), blog.clone()]);
+
+        core.on_xdebug_downloaded(id, Err(TaskState::Cancelled));
+        assert_eq!(task_state(&core, id), TaskState::Cancelled);
+        assert!(!saved_xdebug(&core, &shop));
+        assert!(!saved_xdebug(&core, &blog));
+        let index = core.project_index(&shop).unwrap();
+        assert!(!core.projects[index].project.xdebug);
+        let tasks_before = core.tasks.len();
+        core.ensure_xdebug_dll(&shop);
+        assert_eq!(core.tasks.len(), tasks_before, "the download started again");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// When the download ends, every waiting project gets Xdebug on.
+    #[test]
+    fn a_done_download_switches_every_waiting_project_on() {
+        let (root, mut core) = test_core("done");
+        let shop = add_project(&mut core, &root, "shop");
+        let blog = add_project(&mut core, &root, "blog");
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        assert!(core.add_xdebug_task(&blog, "8.4.15", &php_dir).is_none());
+        put_dll(&php_dir);
+        core.on_xdebug_downloaded(id, Ok(()));
+        assert_eq!(task_state(&core, id), TaskState::Done);
+        assert!(saved_xdebug(&core, &shop));
+        assert!(saved_xdebug(&core, &blog));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A Cancel that comes after the worker's last check does not switch Xdebug on.
+    #[test]
+    fn a_late_cancel_does_not_switch_xdebug_on() {
+        let (root, mut core) = test_core("late");
+        let shop = add_project(&mut core, &root, "shop");
+        let php_dir = php_dir(&core);
+        let (id, _) = core.add_xdebug_task(&shop, "8.4.15", &php_dir).unwrap();
+        put_dll(&php_dir);
+        core.cancel_task(id);
+        core.on_xdebug_downloaded(id, Ok(()));
+        assert_eq!(task_state(&core, id), TaskState::Done);
+        assert!(!saved_xdebug(&core, &shop));
+        let index = core.project_index(&shop).unwrap();
+        assert!(!core.projects[index].project.xdebug);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Two PHP builds with the same version each get their own download.
+    #[test]
+    fn two_builds_of_one_version_each_get_a_download() {
+        let (root, mut core) = test_core("builds");
+        let shop = add_project(&mut core, &root, "shop");
+        let first = php_dir(&core);
+        let second = component_dir(&core.paths.bin(), ComponentKind::Php, "8.4.15-b");
+        assert_ne!(first, second);
+        assert!(core.add_xdebug_task(&shop, "8.4.15", &first).is_some());
+        assert!(core.add_xdebug_task(&shop, "8.4.15", &second).is_some());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::catalog::ComponentKind;
+use crate::catalog::pecl::STAGING_PREFIX;
 use crate::paths::Paths;
 
 /// A temporary file that is deleted when the guard is dropped, on every path out of the code
@@ -35,7 +37,8 @@ impl Drop for TempFile {
 /// Deletes what tasks of an earlier PenDevo left behind when it was killed or closed in the
 /// middle: in `<data>\downloads`, the unfinished downloads of installs (`*.download`),
 /// Xdebug and PECL (`*.part`) and CMS templates (`template-*`); in each `<data>\bin\<kind>`,
-/// the run-check logs of older PenDevo versions (`.tmp-*.check.log`); in `<data>\run`, the plain dumps of backups (`*-backup-<id>.sql`), the
+/// the run-check logs of older PenDevo versions (`.tmp-*.check.log`); in each PHP build, the
+/// staging folders of PECL installs (`.tmp-pecl-*`); in `<data>\run`, the plain dumps of backups (`*-backup-<id>.sql`), the
 /// unpacked `.zip` imports (`*-import-<id>.sql`), the SQL files and client output of
 /// `run_sql` (`*-sql-<pid>-<n>.sql` and `.out`, which can hold passwords) and the dump
 /// output (`*-dump-<pid>-<n>.out`); in each `<data>\backups\<instance>`, the unfinished
@@ -54,6 +57,14 @@ pub fn clean_task_leftovers(paths: &Paths) -> usize {
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 deleted += delete_matching(&entry.path(), is_old_check_log);
+            }
+        }
+    }
+    let php = crate::builds::component_folder(&paths.bin(), ComponentKind::Php);
+    if let Ok(entries) = std::fs::read_dir(php) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                deleted += delete_staging_folders(&entry.path());
             }
         }
     }
@@ -83,6 +94,29 @@ fn delete_matching(folder: &Path, test: fn(&str) -> bool) -> usize {
         let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_file && test(&name) && std::fs::remove_file(entry.path()).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
+/// Deletes the PECL staging folders of one PHP build.
+///
+/// * `php_dir` - the PHP build folder.
+///
+/// Returns the number of folders deleted.
+fn delete_staging_folders(php_dir: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(php_dir) else {
+        return 0;
+    };
+    let mut deleted = 0;
+    for entry in entries.flatten() {
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_folder
+            && has_stem_after(&name, STAGING_PREFIX)
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
             deleted += 1;
         }
     }
@@ -197,7 +231,8 @@ mod tests {
         let leftovers = [
             downloads.join("php-8.4.15-x64.download"),
             downloads.join("mysql-8.4.7.download"),
-            downloads.join("php_xdebug-3.4.7-8.4-nts-vs17-x86_64.dll.part"),
+            downloads.join("php_xdebug-3.4.7-8.4-nts-vs17-x86_64.dll.12.part"),
+            downloads.join("php_imagick-3.8.1-8.4-nts-vs17-x64.zip.13.part"),
             downloads.join("template-wordpress-6.8.3.zip"),
             php.join(".tmp-php-8.4.check.log"),
             run.join("mysql-8.4-shop-backup-12.sql"),
@@ -220,7 +255,16 @@ mod tests {
         for path in leftovers.iter().chain(kept.iter()) {
             std::fs::write(path, "x").unwrap();
         }
-        assert_eq!(clean_task_leftovers(&paths), leftovers.len());
+        // A PECL install killed in the middle left its staging folder in a PHP build.
+        let build =
+            crate::builds::component_folder(&paths.bin(), ComponentKind::Php).join("8.4.15");
+        let staging = crate::catalog::pecl::staging_dir(&build, "imagick", 14);
+        std::fs::create_dir_all(staging.join("ext")).unwrap();
+        std::fs::write(staging.join("ext").join("php_imagick.dll"), "x").unwrap();
+        std::fs::create_dir_all(build.join("ext")).unwrap();
+        assert_eq!(clean_task_leftovers(&paths), leftovers.len() + 1);
+        assert!(!staging.exists());
+        assert!(build.join("ext").is_dir());
         for path in &leftovers {
             assert!(!path.exists(), "{} was left", path.display());
         }

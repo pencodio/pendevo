@@ -333,7 +333,8 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             id: 9,
             kind: TaskKind::Xdebug {
                 php: "8.4.15".to_owned(),
-                project: id("joomla-demo"),
+                php_dir: std::path::PathBuf::from(r"C:\PenDevo\bin\php\8.4.15"),
+                projects: vec![id("joomla-demo")],
             },
             step: "Downloading Xdebug".to_owned(),
             done_bytes: 140_000,

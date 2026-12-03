@@ -539,7 +539,7 @@ fn xdebug_box(
     let on = view.project.xdebug;
     let download = snapshot.tasks.iter().find(|task| {
         task.state == TaskState::Running
-            && matches!(&task.kind, TaskKind::Xdebug { project, .. } if project == &view.project.name)
+            && matches!(&task.kind, TaskKind::Xdebug { projects, .. } if projects.contains(&view.project.name))
     });
     form::card(ui, |ui| {
         egui::Frame::new()

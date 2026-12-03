@@ -84,6 +84,7 @@ impl Core {
                 &build,
                 &php_dir,
                 &downloads,
+                id,
                 &mut progress,
                 &cancel,
             );
