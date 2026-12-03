@@ -28,10 +28,11 @@ use crate::ui::widgets::cancel::{self, Cancelling};
 const WIDTH: f32 = 780.0;
 const LIST_WIDTH: f32 = 140.0;
 
-/// Height of a release row, a section title, a component tab and the list's top line.
+/// Height of a release row, a section title, a component tab and the list's top line. The 13
+/// tabs, 31 points each with 2 between them (427), fit the body at the smallest window (434).
 const ROW_HEIGHT: f32 = 32.0;
 const SECTION_HEIGHT: f32 = 25.0;
-const TAB_HEIGHT: f32 = 32.0;
+const TAB_HEIGHT: f32 = 31.0;
 const HEAD_HEIGHT: f32 = 30.0;
 
 /// The shortest the release list gets when its rows do not fit: below that, the dialog's body
