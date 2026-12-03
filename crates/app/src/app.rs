@@ -435,6 +435,7 @@ impl PenDevoApp {
     /// * `snapshot` - the core's latest snapshot.
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
         self.state.cancelling.forget_ended(snapshot);
+        self.state.projects.note_snapshot(snapshot);
         if self.state.closing {
             let limit_reached = self
                 .state
