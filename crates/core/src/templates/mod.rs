@@ -21,6 +21,7 @@ use crate::project::{
     new_php_ports, save,
 };
 use crate::runtime::RunError;
+use crate::runtime::oneshot::OneShotError;
 use crate::runtime::project::ProjectRunner;
 use crate::settings::{PortRanges, Settings, SettingsError};
 
@@ -85,6 +86,18 @@ pub enum TemplateError {
         path: PathBuf,
         source: std::io::Error,
     },
+}
+
+impl TemplateError {
+    /// Returns whether this is how a cancelled step stops, rather than a failure.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(
+            self,
+            TemplateError::Download(DownloadError::Cancelled)
+                | TemplateError::Install(InstallError::Cancelled)
+                | TemplateError::Run(RunError::OneShot(OneShotError::Cancelled))
+        )
+    }
 }
 
 /// The Vite template's framework.
@@ -384,6 +397,17 @@ pub enum CreateStep {
     Package(Step),
     /// Running a scaffolder; its output goes to `create.log`.
     Running { label: String },
+    /// After a Cancel: removing the files this create made.
+    RemovingFiles,
+}
+
+/// The project folder as a create found it, for the clean-up after a Cancel.
+#[derive(Debug, Clone, Copy, Default)]
+struct FolderAtStart {
+    /// This create made the folder.
+    made: bool,
+    /// The folder existed and was completely empty.
+    was_empty: bool,
 }
 
 /// Creates projects. Holds what every creation needs.
@@ -400,15 +424,18 @@ impl Creator<'_> {
     /// [`BLANK_INDEX`]); every other template needs a missing or empty folder. When a step
     /// fails, nothing is saved and the files already written stay. When it is cancelled,
     /// what PenDevo made for the project in this create is deleted: its settings, generated
-    /// config, logs and runtime files, and the code folder only when this create made it (a
-    /// folder that already existed is never touched).
+    /// config, logs and runtime files, and the code folder when this create made it. A folder
+    /// that existed and was completely empty loses what this create wrote inside it, so it is
+    /// empty again; a folder that had any file is never touched.
     ///
     /// * `project` - from [`build_project`].
     /// * `vite` - the Vite framework (only read for Vite).
     /// * `progress` - told about each step.
     /// * `cancel` - set to `true` to stop.
     ///
-    /// Returns nothing on success.
+    /// Returns nothing on success, and [`DownloadError::Cancelled`] (inside
+    /// [`TemplateError::Download`]) when it was cancelled. Any other error is a failure, even
+    /// when Cancel was pressed after it.
     pub fn create(
         &self,
         project: &Project,
@@ -416,8 +443,8 @@ impl Creator<'_> {
         progress: &mut dyn FnMut(CreateStep),
         cancel: &AtomicBool,
     ) -> Result<(), TemplateError> {
-        let mut made_folder = false;
-        let result = self.create_files(project, vite, progress, cancel, &mut made_folder);
+        let mut start = FolderAtStart::default();
+        let result = self.create_files(project, vite, progress, cancel, &mut start);
         let result = result.and_then(|()| {
             // A Cancel pressed during the last step still saves no project.
             if cancel.load(Ordering::SeqCst) {
@@ -426,10 +453,17 @@ impl Creator<'_> {
             save(self.paths.data(), project)?;
             Ok(())
         });
-        if result.is_err() && cancel.load(Ordering::SeqCst) {
-            self.clean_up_cancelled(project, made_folder);
+        match result {
+            Ok(()) => Ok(()),
+            // The flag is read once here; the caller tells a Cancel from a failure by the
+            // error this returns, so a Cancel pressed later never turns a failure into one.
+            Err(error) if error.is_cancelled() || cancel.load(Ordering::SeqCst) => {
+                progress(CreateStep::RemovingFiles);
+                self.clean_up_cancelled(project, start);
+                Err(TemplateError::Download(DownloadError::Cancelled))
+            }
+            Err(error) => Err(error),
         }
-        result
     }
 
     /// Checks the folder and creates the project's files, without saving the project.
@@ -438,7 +472,7 @@ impl Creator<'_> {
     /// * `vite` - the Vite framework (only read for Vite).
     /// * `progress` - told about each step.
     /// * `cancel` - set to `true` to stop.
-    /// * `made_folder` - set to `true` when this call creates the project folder.
+    /// * `start` - set to how the project folder was found.
     ///
     /// Returns nothing on success.
     fn create_files(
@@ -447,7 +481,7 @@ impl Creator<'_> {
         vite: ViteFlavour,
         progress: &mut dyn FnMut(CreateStep),
         cancel: &AtomicBool,
-        made_folder: &mut bool,
+        start: &mut FolderAtStart,
     ) -> Result<(), TemplateError> {
         let folder = &project.folder;
         let is_php = matches!(project.runtime, Runtime::Php(_));
@@ -460,7 +494,8 @@ impl Creator<'_> {
                 }
             }
             Template::Blank if is_php => {
-                *made_folder = create_folder(folder)?;
+                start.was_empty = folder.is_dir() && is_empty(folder)?;
+                start.made = create_folder(folder)?;
                 if is_empty(folder)? {
                     let index = folder.join("index.php");
                     std::fs::write(&index, BLANK_INDEX).map_err(|source| TemplateError::Io {
@@ -476,7 +511,8 @@ impl Creator<'_> {
                         path: folder.clone(),
                     });
                 }
-                *made_folder = create_folder(folder)?;
+                start.was_empty = folder.is_dir();
+                start.made = create_folder(folder)?;
                 self.fill(project, vite, progress, cancel)?;
             }
         }
@@ -484,19 +520,27 @@ impl Creator<'_> {
     }
 
     /// Deletes what a cancelled create made: the project's settings, generated config, logs
-    /// and runtime files, and the code folder when `made_folder` says this create made it.
-    /// A scaffolder that was just stopped can hold its files for a moment, so the folder is
+    /// and runtime files; the code folder when this create made it; and everything inside the
+    /// code folder when it was completely empty at the start (the folder itself stays). A
+    /// scaffolder that was just stopped can hold its files for a moment, so the folder is
     /// tried again for a few seconds. Failures are left as they are: the create already
     /// reports Cancelled.
     ///
     /// * `project` - the project being created.
-    /// * `made_folder` - `true` when this create made the project folder.
-    fn clean_up_cancelled(&self, project: &Project, made_folder: bool) {
-        if made_folder {
+    /// * `start` - how the create found the project folder.
+    fn clean_up_cancelled(&self, project: &Project, start: FolderAtStart) {
+        if start.made || start.was_empty {
             for attempt in 0..CLEAN_UP_ATTEMPTS {
-                match std::fs::remove_dir_all(&project.folder) {
+                let removed = if start.made {
+                    match std::fs::remove_dir_all(&project.folder) {
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        other => other,
+                    }
+                } else {
+                    empty_folder(&project.folder)
+                };
+                match removed {
                     Ok(()) => break,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
                     Err(_) if attempt + 1 < CLEAN_UP_ATTEMPTS => {
                         std::thread::sleep(CLEAN_UP_PAUSE);
                     }
@@ -615,6 +659,60 @@ fn create_folder(folder: &Path) -> Result<bool, TemplateError> {
             Ok(false)
         }
         Err(error) => Err(io_error(error)),
+    }
+}
+
+/// Deletes everything inside a folder and keeps the folder. A folder that is gone counts as
+/// done.
+///
+/// * `folder` - the folder.
+///
+/// Returns the first error; the other entries are still tried.
+fn empty_folder(folder: &Path) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut first_error = None;
+    for entry in entries {
+        let removed = entry.and_then(|entry| {
+            let path = entry.path();
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                remove_file_even_read_only(&path)
+            }
+        });
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+            && first_error.is_none()
+        {
+            first_error = Some(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+/// Deletes a file, clearing its read-only flag first when the delete is refused.
+///
+/// * `path` - the file.
+fn remove_file_even_read_only(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            let mut permissions = std::fs::metadata(path)?.permissions();
+            #[allow(
+                clippy::permissions_set_readonly_false,
+                reason = "Windows: this only clears the read-only flag"
+            )]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+            std::fs::remove_file(path)
+        }
+        other => other,
     }
 }
 
@@ -904,18 +1002,6 @@ mod tests {
         );
         assert!(new.folder.join("mine.php").is_file());
 
-        // Blank PHP into an empty folder the user picked.
-        let mut new = new_project("empty", Template::Blank, php_choice(None));
-        new.folder = root.join("www").join("empty");
-        std::fs::create_dir_all(&new.folder).unwrap();
-        let blank = build(&new).unwrap();
-        assert!(
-            creator
-                .create(&blank, ViteFlavour::React, &mut ignore, &cancel)
-                .is_err()
-        );
-        assert!(new.folder.is_dir());
-
         // Existing folder.
         let mut new = new_project("old", Template::Existing, node_choice());
         new.folder = root.join("www").join("old");
@@ -929,6 +1015,88 @@ mod tests {
         );
         assert!(new.folder.join("package.json").is_file());
         assert!(!root.join("data").join("projects").join("old").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancelled_create_empties_a_folder_that_was_empty() {
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-create-cancel-empty-{}",
+            std::process::id()
+        ));
+        let (paths, settings, downloader) = cancel_setup(&root);
+        let creator = Creator {
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(true);
+        let mut steps = Vec::new();
+        let mut record = |step: CreateStep| steps.push(step);
+
+        // Blank PHP into an empty folder the user picked: its index.php goes again.
+        let mut new = new_project("empty", Template::Blank, php_choice(None));
+        new.folder = root.join("www").join("empty");
+        std::fs::create_dir_all(&new.folder).unwrap();
+        let blank = build(&new).unwrap();
+        let result = creator.create(&blank, ViteFlavour::React, &mut record, &cancel);
+        assert!(matches!(
+            result,
+            Err(TemplateError::Download(DownloadError::Cancelled))
+        ));
+        assert!(
+            new.folder.is_dir(),
+            "the folder the user picked was removed"
+        );
+        assert!(is_empty(&new.folder).unwrap(), "index.php stays");
+        assert!(matches!(steps.last(), Some(CreateStep::RemovingFiles)));
+
+        // What a cancelled template left inside an empty folder (a scaffold with a read-only
+        // file) is removed; the folder stays.
+        let start = FolderAtStart {
+            made: false,
+            was_empty: true,
+        };
+        std::fs::create_dir_all(new.folder.join("vendor").join("pkg")).unwrap();
+        std::fs::write(new.folder.join("vendor").join("pkg").join("a.php"), "x").unwrap();
+        let locked = new.folder.join("composer.json");
+        std::fs::write(&locked, "{}").unwrap();
+        let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&locked, permissions).unwrap();
+        creator.clean_up_cancelled(&blank, start);
+        assert!(new.folder.is_dir());
+        assert!(is_empty(&new.folder).unwrap(), "the scaffold stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_create_is_not_cleaned_up_when_cancel_comes_after_it() {
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-create-fail-then-cancel-{}",
+            std::process::id()
+        ));
+        let (paths, settings, downloader) = cancel_setup(&root);
+        let creator = Creator {
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ignore = |_step: CreateStep| {};
+        let mut new = new_project("landing", Template::Blank, node_choice());
+        new.folder = root.join("www").join("landing");
+        std::fs::create_dir_all(&new.folder).unwrap();
+        std::fs::write(new.folder.join("mine.txt"), "keep").unwrap();
+        let blank = build(&new).unwrap();
+        let result = creator.create(&blank, ViteFlavour::React, &mut ignore, &cancel);
+        cancel.store(true, Ordering::SeqCst);
+        let error = result.unwrap_err();
+        assert!(matches!(error, TemplateError::FolderNotEmpty { .. }));
+        assert!(!error.is_cancelled());
+        assert!(new.folder.join("mine.txt").is_file());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

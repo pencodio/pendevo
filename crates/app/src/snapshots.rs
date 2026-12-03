@@ -301,6 +301,92 @@ fn cancel_in_new_project_waits_for_the_core() {
     harness.get_by_label("Cancelling…");
 }
 
+/// New project (1.4) whose task left the snapshot before the dialog read how it ended (8 s
+/// after the end, with the window not drawn): with no project saved, the create counts as
+/// ended, so Create works again and Cancel closes the dialog.
+#[test]
+fn new_project_is_usable_again_when_its_task_left_the_snapshot() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let name = "joomla-demo-2";
+    let base = fixtures::snapshot("1.4");
+    let mut running = base.clone();
+    running.tasks.push(Task {
+        id: 900,
+        kind: TaskKind::CreateProject {
+            name: name.to_owned(),
+        },
+        step: "Downloading Joomla".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    });
+    let shared = Arc::new(RwLock::new(Arc::new(running)));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.4", &mut app.state);
+    if let Some(form) = app.state.dialogs.new_project.as_mut() {
+        form.creating = Some(name.to_owned());
+        form.creating_after = 899;
+    }
+    let size = fixtures::screen_size("1.4");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label_contains("Downloading Joomla");
+
+    // The task is gone and no project was saved.
+    *shared.write().unwrap() = Arc::new(base);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Creating…").is_none());
+    harness.get_by_label("Create project").click();
+    harness.run_steps(2);
+    let sent = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CreateProject(_)));
+    assert!(sent, "Create project did not send CreateProject");
+
+    // Until the core takes the new command, the create is not read as ended.
+    harness.run_steps(2);
+    harness.get_by_label("Creating…");
+}
+
+/// Import into a database (2.7) whose import task left the snapshot is no longer followed:
+/// Import works again instead of staying disabled.
+#[test]
+fn import_is_usable_again_when_its_task_left_the_snapshot() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, TaskKind};
+
+    let running = fixtures::snapshot("2.7");
+    let mut gone = running.clone();
+    gone.tasks
+        .retain(|task| !matches!(task.kind, TaskKind::Import { .. }));
+    let shared = Arc::new(RwLock::new(Arc::new(running)));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("2.7", &mut app.state);
+    let size = fixtures::screen_size("2.7");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    *shared.write().unwrap() = Arc::new(gone);
+    harness.run_steps(2);
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    let sent = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::ImportDatabase { .. }));
+    assert!(sent, "Import did not send ImportDatabase");
+}
+
 #[test]
 fn screen_0_1c_install_proxy_quit() {
     check("0.1c");

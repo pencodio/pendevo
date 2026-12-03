@@ -42,6 +42,9 @@ pub struct Following {
     pub database: String,
     /// The newest task id when Import was clicked.
     pub after: u64,
+    /// The import's task has been in a snapshot. A task leaves the snapshot a few seconds
+    /// after it ends; once it was seen, its absence means the import has ended.
+    pub seen: bool,
 }
 
 impl Form {
@@ -185,7 +188,14 @@ pub fn show(
     }
     // The dialog follows the import it started; until the core has taken the command, Import
     // stays disabled. Without an import of its own (opened again during one), it shows the
-    // import that runs.
+    // import that runs. An import whose task has left the snapshot is no longer followed.
+    if let Some(following) = form.following.as_mut() {
+        if followed_task(snapshot, following).is_some() {
+            following.seen = true;
+        } else if following.seen {
+            form.following = None;
+        }
+    }
     let followed = form
         .following
         .as_ref()
@@ -250,6 +260,7 @@ pub fn show(
             instance: form.instance.clone(),
             database: form.database.clone(),
             after: newest_task_id(snapshot),
+            seen: false,
         });
         core.send(command);
     }

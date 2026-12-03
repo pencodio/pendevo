@@ -21,7 +21,9 @@ use crate::project::{
     Runtime, Template, WebServer, check_conflicts, reassign_ports, reserved_ports,
 };
 use crate::settings::Settings;
-use crate::templates::{CreateStep, Creator, NewProject, RuntimeChoice, build_project};
+use crate::templates::{
+    CreateStep, Creator, NewProject, RuntimeChoice, TemplateError, build_project,
+};
 
 /// PHP workers of a new PHP project (spec: "the project's PHP workers, default 4").
 pub(super) const DEFAULT_WORKERS: u16 = 4;
@@ -43,6 +45,7 @@ fn describe_create(step: CreateStep) -> (String, u64, Option<u64>) {
         }
         CreateStep::Package(Step::Checking) => ("Checking".to_owned(), 0, None),
         CreateStep::Running { label } => (format!("Running {label}"), 0, None),
+        CreateStep::RemovingFiles => ("Removing the files it made…".to_owned(), 0, None),
     }
 }
 
@@ -187,19 +190,30 @@ fn run_create(
         let (text, done, total) = describe_create(step);
         send_progress(text, done, total);
     };
-    let result = creator.create(&job.project, job.vite, &mut progress, cancel);
-    let result = match result {
-        Ok(()) => Ok(Box::new(job.project)),
-        Err(_) if cancel.load(Ordering::SeqCst) => Err(TaskState::Cancelled),
-        Err(error) => Err(TaskState::Failed {
-            message: error.to_string(),
-        }),
-    };
+    let result = creator
+        .create(&job.project, job.vite, &mut progress, cancel)
+        .map(|()| Box::new(job.project))
+        .map_err(create_failure_state);
     let _ = events.send(Event::ProjectCreated {
         id,
         result,
         open_terminal: job.open_terminal,
     });
+}
+
+/// Returns how a create that did not finish ended. [`Creator::create`] has already told a
+/// Cancel from a failure, so the cancel flag is not read again: a Cancel pressed after a
+/// failure leaves it a failure.
+///
+/// * `error` - what the create returned.
+fn create_failure_state(error: TemplateError) -> TaskState {
+    if error.is_cancelled() {
+        TaskState::Cancelled
+    } else {
+        TaskState::Failed {
+            message: error.to_string(),
+        }
+    }
 }
 
 impl Core {
@@ -851,6 +865,28 @@ mod tests {
             workers: 4,
             node: node.map(str::to_owned),
         })
+    }
+
+    #[test]
+    fn a_failed_create_stays_failed_when_cancel_comes_after_it() {
+        // The cancel flag is not an input: only the error says whether the create was
+        // cancelled, so a Cancel pressed after a failure cannot hide it.
+        let failure = TemplateError::FolderNotEmpty {
+            path: std::path::PathBuf::from("C:/www/shop"),
+        };
+        assert!(matches!(
+            create_failure_state(failure),
+            TaskState::Failed { message } if message.contains("is not empty")
+        ));
+        let cancelled = TemplateError::Download(crate::catalog::download::DownloadError::Cancelled);
+        assert_eq!(create_failure_state(cancelled), TaskState::Cancelled);
+    }
+
+    #[test]
+    fn the_clean_up_after_cancel_has_its_own_step_text() {
+        let (text, _, total) = describe_create(CreateStep::RemovingFiles);
+        assert_eq!(text, "Removing the files it made…");
+        assert_eq!(total, None);
     }
 
     #[test]

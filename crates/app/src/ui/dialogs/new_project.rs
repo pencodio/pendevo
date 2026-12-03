@@ -103,6 +103,9 @@ pub struct Form {
     /// newer, so an earlier create of the same name (one that was cancelled) is never read as
     /// this one.
     pub creating_after: u64,
+    /// The creation's task has been in a snapshot. A task leaves the snapshot a few seconds
+    /// after it ends; once it was seen, its absence means the create has ended.
+    pub creating_seen: bool,
     /// Why the last create failed.
     pub error: Option<String>,
 }
@@ -138,6 +141,7 @@ impl Form {
             editing_commands: None,
             creating: None,
             creating_after: 0,
+            creating_seen: false,
             error: None,
         }
     }
@@ -383,8 +387,11 @@ pub fn show(
         .unwrap_or_else(|| Form::new(Template::Blank));
     form.fill(snapshot);
     if let Some(name) = form.creating.clone() {
-        match creation_state(snapshot, &name, form.creating_after) {
-            Creation::Running => {}
+        match creation_state(snapshot, &name, form.creating_after, form.creating_seen) {
+            Creation::Running => {
+                form.creating_seen |= creation_task(snapshot, &name, form.creating_after).is_some();
+            }
+            Creation::Ended => form.creating = None,
             Creation::Failed(message) => {
                 form.error = Some(message);
                 form.creating = None;
@@ -494,6 +501,7 @@ pub fn show(
         form.error = None;
         form.creating = Some(request.name.clone());
         form.creating_after = newest_task_id(snapshot);
+        form.creating_seen = false;
         core.send(Command::CreateProject(request));
     }
     if actions.open_databases {
@@ -509,6 +517,9 @@ enum Creation {
     Running,
     Failed(String),
     Finished,
+    /// The task left the snapshot before the dialog read how it ended (the window was not
+    /// drawn for a while) and no project was saved: the form can be used again.
+    Ended,
 }
 
 /// Returns the newest task id in the snapshot, or 0 when there is no task.
@@ -537,7 +548,8 @@ fn creation_task<'a>(snapshot: &'a Snapshot, name: &str, after: u64) -> Option<&
 /// * `snapshot` - the tasks and projects.
 /// * `name` - the project being created.
 /// * `after` - the newest task id when Create was clicked.
-fn creation_state(snapshot: &Snapshot, name: &str, after: u64) -> Creation {
+/// * `seen` - the task has been in an earlier snapshot.
+fn creation_state(snapshot: &Snapshot, name: &str, after: u64, seen: bool) -> Creation {
     let task = creation_task(snapshot, name, after);
     match task.map(|task| &task.state) {
         Some(TaskState::Running) => Creation::Running,
@@ -548,6 +560,8 @@ fn creation_state(snapshot: &Snapshot, name: &str, after: u64) -> Creation {
             let exists = snapshot.projects.iter().any(|view| view.name() == name);
             if exists {
                 Creation::Finished
+            } else if seen {
+                Creation::Ended
             } else {
                 Creation::Running
             }

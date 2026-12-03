@@ -291,6 +291,7 @@ pub fn create(
                     .unwrap_or("")
                     .to_owned(),
                 CreateStep::Running { label } => label,
+                CreateStep::RemovingFiles => "removing the files it made".to_owned(),
             };
             if line != last {
                 println!(
