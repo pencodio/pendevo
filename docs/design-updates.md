@@ -359,3 +359,29 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   the next scan of `bin` rewrites it to the id of the build it resolves to, as for projects
   (D). A default whose build was removed falls back to the newest usable build (a version that
   is no longer installed but can be downloaded is still offered in New project).
+
+## U. Installing components and the Web proxy at start (0.1, 0.1b, 0.1c, 1.1h, 3.3, 3.3b, 3.3c; roadmap milestone 25)
+
+- **Nothing is chosen for the user.** Install component (3.3) opens with no release picked: the
+  footer says "Pick a version to install." and has only Close. The notes, the "Goes to bin\…"
+  line and the Install button show once a release is picked (3.3b).
+- **Close, not Cancel, in 3.3.** The footer button only closes the dialog; an install that
+  runs goes on, with its progress on the Components page. While the picked release installs, a
+  grey box under the list shows the step, the file, the percent, a bar and a **Cancel** link
+  that stops the whole install (3.3c); the Install button is greyed out meanwhile.
+- **Install the basics (1.1h)** offers PHP, Node.js and MySQL with nothing ticked; the intro
+  says "Tick what you need". With nothing ticked the footer says "Nothing ticked yet" and has
+  only Choose versions…; ticking shows "N components · about X MB" and Install N components.
+  Nginx is no longer a row: it is installed first, by 0.1. The box shows while there are no
+  projects and nothing but Nginx and the CA bundle is installed.
+- **Install the Web proxy (0.1)** opens over the Projects page whenever PenDevo starts, or
+  runs, with no Nginx build. It has no ✕ and Esc does nothing. It names the newest Nginx in
+  the catalog, its size and the folder it goes to, with **Quit PenDevo** and **Install Nginx
+  <version>**.
+  - Downloading (0.1b): the row shows the step, the percent, a bar and Cancel; the primary
+    button reads "Installing…" and is greyed out. Cancel goes back to 0.1. A failed install
+    shows the error in a red box above the buttons and the primary button reads Retry.
+  - Quit PenDevo (0.1c) asks once more: a red box says PenDevo cannot work without the Web
+    proxy and closes now; **Go back** returns to 0.1, **Close PenDevo** closes the app (an
+    install still running is cancelled first).
+  - When the install is done the dialog closes and 1.1h shows.

@@ -5,6 +5,9 @@ Each screen's written description is in the spec under **Screen designs → <num
 
 | Screen | Title | File | Size | Drawn by (crates/app/src/ui/…) |
 |---|---|---|---|---|
+| 0.1 | Install the Web proxy, asked at start (no Nginx build) | [`screens/0.1-install-proxy.html`](screens/0.1-install-proxy.html) | 1100×640 | `crates/app/src/ui/dialogs/install_proxy.rs` |
+| 0.1b | Install the Web proxy · downloading | [`screens/0.1b-install-proxy-downloading.html`](screens/0.1b-install-proxy-downloading.html) | 1100×640 | `crates/app/src/ui/dialogs/install_proxy.rs` |
+| 0.1c | Install the Web proxy · the warning on Quit PenDevo | [`screens/0.1c-install-proxy-quit.html`](screens/0.1c-install-proxy-quit.html) | 1100×640 | `crates/app/src/ui/dialogs/install_proxy.rs` |
 | 1.1 | Projects | [`screens/1.1-projects.html`](screens/1.1-projects.html) | 1100×640 | `crates/app/src/ui/pages/projects/list.rs`, `row.rs` |
 | 1.1b | Projects · Node project starting (reinstall after Node change) | [`screens/1.1b-projects-starting.html`](screens/1.1b-projects-starting.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.1c | Projects · filtered (Running + PHP) | [`screens/1.1c-projects-filtered.html`](screens/1.1c-projects-filtered.html) | 1100×640 | `crates/app/src/ui/pages/projects/filter.rs`, `widgets/chip_row.rs` |
@@ -44,8 +47,9 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.8c | Instance config · PostgreSQL | [`screens/2.8c-instance-config-postgresql.html`](screens/2.8c-instance-config-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
 | 3.2 | Components · installed builds, folder names, scan results | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
-| 3.3 | Install component · older versions and search | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
+| 3.3 | Install component · nothing picked yet, older versions and search | [`screens/3.3-install-component.html`](screens/3.3-install-component.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
 | 3.3b | Install component · old build warning (PHP 5.6) | [`screens/3.3b-install-component-old-build.html`](screens/3.3b-install-component-old-build.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs`, `widgets/hint_box.rs` |
+| 3.3c | Install component · installing, with Cancel | [`screens/3.3c-install-component-installing.html`](screens/3.3c-install-component-installing.html) | 1100×640 | `crates/app/src/ui/dialogs/install_component.rs` |
 | 3.4 | Service log dialog (Web proxy) | [`screens/3.4-service-log.html`](screens/3.4-service-log.html) | 1100×640 | `crates/app/src/ui/dialogs/service_log.rs` |
 | 4.1 | Settings | [`screens/4.1-settings.html`](screens/4.1-settings.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 | 5.1 | Terminal PATH · XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
@@ -53,4 +57,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 4.1 and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
+Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1 and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed.
