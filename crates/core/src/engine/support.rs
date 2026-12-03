@@ -1,4 +1,4 @@
-//! Copy diagnostics and Check for updates (spec: Settings → Network and logs).
+//! Copy diagnostics and Check for updates (Settings › General, the links under Editor and logs).
 
 use super::{Core, Event};
 use std::path::{Path, PathBuf};

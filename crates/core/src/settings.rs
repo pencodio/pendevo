@@ -51,7 +51,7 @@ pub struct Settings {
     pub php: PhpSettings,
     /// HTTP proxy for downloads, empty to connect directly.
     pub download_proxy: String,
-    /// A log file over this size is rotated (Settings → Network and logs).
+    /// A log file over this size is rotated (Settings › General).
     pub max_log_size_mb: u32,
     /// Program for Open in editor and Open file; empty uses the Windows default.
     pub editor: String,

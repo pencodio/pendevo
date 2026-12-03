@@ -240,7 +240,7 @@ fn body(
         }
     } else {
         let hint = [(
-            "Connect Cloudflare in Settings › Sharing to share on your own domain.",
+            "Connect Cloudflare in Settings › Web and domains to share on your own domain.",
             Part::Plain,
         )];
         choice(ui, false, false, "Your domain", &hint);

@@ -1,4 +1,4 @@
-//! Copy diagnostics (spec: Settings → Network and logs): plain text for a bug report.
+//! Copy diagnostics (Settings › General): plain text for a bug report.
 //! Passwords, environment values and database names are left out.
 
 use crate::catalog::ComponentKind;

@@ -203,7 +203,7 @@ pub fn show(
         ui,
         "PHP",
         &format!(
-            "PHP {} (NTS) · empty or default values follow Settings → PHP defaults",
+            "PHP {} (NTS) · empty or default values follow Settings → New projects",
             format::short_version(&draft_php, 2)
         ),
     );

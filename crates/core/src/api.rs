@@ -127,7 +127,7 @@ pub enum PathWinner {
     User,
 }
 
-/// The state of PenDevo's DNS server (Settings → Web proxy).
+/// The state of PenDevo's DNS server (Settings › Web and domains).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DnsView {
     /// It answers on 127.0.0.1:53. Always false while the suffix is `.localhost`.
@@ -144,7 +144,7 @@ pub struct DnsView {
     pub remove_command: String,
 }
 
-/// Local HTTPS (Settings → Web proxy).
+/// Local HTTPS (Settings › Web and domains).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HttpsView {
     /// Whether the PenDevo CA exists and Windows trusts it.

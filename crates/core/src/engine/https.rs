@@ -132,7 +132,7 @@ impl Core {
             self.notify(
                 NoticeLevel::Error,
                 format!(
-                    "Port {port} is used by another program. Pick another HTTPS port in Settings → Web proxy, Save, then Set up HTTPS again."
+                    "Port {port} is used by another program. Pick another HTTPS port in Settings › Web and domains, Save, then Set up HTTPS again."
                 ),
             );
             return;

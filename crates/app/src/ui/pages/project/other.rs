@@ -107,7 +107,7 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
                 }
                 form::note(
                     ui,
-                    "Type only the name. The suffix is set in Settings › Web proxy and is the same for every project.",
+                    "Type only the name. The suffix is set in Settings › Web and domains and is the same for every project.",
                 );
                 if super::wordpress_address_offered(view, &saved, draft) {
                     wordpress_address_choice(ui, view, keep_wordpress_address);

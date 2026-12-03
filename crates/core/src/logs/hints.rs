@@ -155,7 +155,7 @@ fn resolve_hint(host: &str, context: &HintContext) -> Hint {
     if custom != crate::domains::DEFAULT_SUFFIX {
         text.push_str(&format!(
             " Windows resolves .{custom} only through PenDevo's DNS rule: check Settings › \
-             Web proxy."
+             Web and domains."
         ));
     }
     let mut copy = None;
@@ -303,7 +303,11 @@ mod tests {
             hint.text
         );
         assert!(hint.text.contains("http://127.0.0.1:8081"), "{}", hint.text);
-        assert!(hint.text.contains("Settings › Web proxy"), "{}", hint.text);
+        assert!(
+            hint.text.contains("Settings › Web and domains"),
+            "{}",
+            hint.text
+        );
         let localhost_only = HintContext::default();
         assert!(find_hint(&lines, &localhost_only).is_none());
         let real = [line("getaddrinfo ENOTFOUND example.com")];

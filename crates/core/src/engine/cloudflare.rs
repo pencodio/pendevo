@@ -127,7 +127,7 @@ impl Core {
                         account.tunnel_name
                     ),
                     None => format!(
-                        "Cloudflare is connected with the tunnel {}. Type the domain you picked in Settings › Sharing.",
+                        "Cloudflare is connected with the tunnel {}. Type the domain you picked in Settings › Web and domains.",
                         account.tunnel_name
                     ),
                 };
@@ -268,7 +268,7 @@ impl Core {
     ) -> Result<String, String> {
         let Some(account) = &self.cloudflare.account else {
             return Err(
-                "Connect Cloudflare in Settings › Sharing before sharing on your own domain."
+                "Connect Cloudflare in Settings › Web and domains before sharing on your own domain."
                     .to_owned(),
             );
         };

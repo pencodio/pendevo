@@ -240,7 +240,7 @@ fn body(ui: &mut Ui, old: &str, new: &str, moves: &[(String, String)]) {
                 ("Browsers find ", Part::Plain),
                 (new_ending.as_str(), Part::Code),
                 (
-                    " names once Windows' DNS rule is set up: Settings › Web proxy › Set up (one Windows prompt).",
+                    " names once Windows' DNS rule is set up: Settings › Web and domains › Set up (one Windows prompt).",
                     Part::Plain,
                 ),
             ],
