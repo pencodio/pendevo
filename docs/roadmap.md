@@ -28,6 +28,7 @@ How work is done here:
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | In progress |
+| 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | In progress |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
@@ -795,3 +796,25 @@ for a cancel at each step and for when 1.1h shows; snapshots 0.1, 0.1b, 0.1c, 1.
 and 3.3c; the real test on a MySQL 8.4 zip (the unzip stops 0.08 s after Cancel). Left to
 check by hand: the first start on a new data folder (0.1, then 1.1h), and the hand checks left
 from milestone 21.
+
+### Milestone 26: Faster builds and a faster app start
+Asked by the owner on 2026-12-03, after weighing a rewrite in Go for build speed (declined).
+
+Measured on 2026-12-03 (dev profile, `rust-lld` and `opt-level = 2` for dependencies already
+on): an edit in the app and a build: 3.5 s; an edit in core and a build: 9 s; building the tests
+after an edit: 28 s; running all tests: 13 to 21 s. The core has 18 test files, each linked as
+its own exe.
+
+Decisions (owner, 2026-12-03):
+1. The core's test files become modules of one test binary (`tests/all/`); a real test is run
+   by name filter instead of `--test real_x`. Docs and the coder agent's notes follow.
+2. Dev builds drop the debug info of dependencies (`debug = false` for `"*"`); our own
+   crates keep full debug info. Release builds do not change. If still slow, line tables only
+   is the next choice (owner to agree).
+3. `cargo-nextest` is left for later (tests that share ports or folders could clash).
+4. Then: find what slows the app start, measure it, and plan fixes with the owner.
+
+| Step | What | Status |
+|---|---|---|
+| 26.1 | One test binary for the core's tests; debug info off for dependencies; the times measured before and after | |
+| 26.2 | The app start: measure from launch to the first frame, list what runs before it, propose fixes | |
