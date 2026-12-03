@@ -188,6 +188,7 @@ mod tests {
 
     fn instance(version: &str, port: u16) -> Instance {
         Instance {
+            pinned_build: None,
             name: suggest_name(Engine::Postgresql, version, &[]),
             engine: Engine::Postgresql,
             version: version.to_owned(),

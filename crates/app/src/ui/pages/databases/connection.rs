@@ -162,6 +162,7 @@ mod tests {
     /// Returns an initialized MySQL 8.4 instance on :3307 with no users.
     fn mysql() -> Instance {
         Instance {
+            pinned_build: None,
             name: "mysql-8.4".to_owned(),
             engine: Engine::Mysql,
             version: "8.4.7".to_owned(),

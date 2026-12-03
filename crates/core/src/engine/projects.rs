@@ -1059,6 +1059,11 @@ impl Core {
             newer_installed,
             has_htaccess: entry.has_htaccess,
             share: self.share_view(&entry.project.name),
+            missing_builds: crate::api::missing_builds(
+                &self.installed,
+                self.catalog.all(),
+                &entry.project,
+            ),
             vite_hot: entry.project.template == crate::project::Template::Laravel
                 && entry.project.folder.join("public").join("hot").is_file(),
         }

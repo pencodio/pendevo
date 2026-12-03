@@ -21,7 +21,10 @@ use crate::catalog::ComponentKind;
 
 pub use manifest::{Arch, Manifest, Source, VersionSource};
 pub use registry::{find_build, find_build_folder};
-pub use resolve::{Build, id_for_pin, list_builds, newest_build, resolve, version_of_pin};
+pub use resolve::{
+    Build, PinnedBuild, describe_pin, find_by_folder, id_for_pin, list_builds, newest_build,
+    resolve, version_of_pin,
+};
 
 /// The file a folder must contain to be a build of a component: the program PenDevo runs,
 /// relative to the build folder.

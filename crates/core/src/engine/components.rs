@@ -13,12 +13,15 @@ use crate::api::{
 };
 use crate::builds::detect::SystemDetector;
 use crate::builds::manifest::Source;
-use crate::builds::resolve::{id_for_pin, is_build_id};
+use crate::builds::resolve::{
+    PinnedBuild, describe_pin, find_by_folder, id_for_pin, is_build_id, resolve,
+};
 use crate::builds::scan::{ScanReport, clean_temporary_folders, scan_reporting};
 use crate::catalog::install::{Step, install_replacing, is_installed, remove_folder};
 use crate::catalog::refresh::{RefreshReport, refresh};
 use crate::catalog::xdebug::installed_dll;
 use crate::catalog::{Catalog, ComponentKind, cache_after_refresh, read_cache, save_cache};
+use crate::project::ProjectId;
 
 /// How many ended creates, and how many ended imports, the snapshot keeps after their task
 /// has left it.
@@ -118,6 +121,28 @@ fn describe(step: Step) -> (String, u64, Option<u64>) {
         }
         Step::Checking => ("Checking".to_owned(), 0, None),
     }
+}
+
+/// Returns the id to pin instead of a build id that no folder holds any more: the build in
+/// the folder remembered for it, when that folder holds the same version under a new id.
+///
+/// * `bin` - `<data>\bin`.
+/// * `kind` - the component.
+/// * `pin` - the build id pinned now.
+/// * `remembered` - what was remembered of its build, if anything.
+///
+/// Returns the new id, or `None` to keep the pin.
+fn missing_pin_found_again(
+    bin: &Path,
+    kind: ComponentKind,
+    pin: &str,
+    remembered: Option<&PinnedBuild>,
+) -> Option<String> {
+    if !is_build_id(kind, pin) || resolve(bin, kind, pin).is_some() {
+        return None;
+    }
+    let found = find_by_folder(bin, kind, remembered?)?;
+    if found == pin { None } else { Some(found) }
 }
 
 impl Core {
@@ -831,6 +856,10 @@ impl Core {
     /// Rewrites version pins of projects, instances and the builds Settings names (from older
     /// PenDevo versions, or made before their component was installed) to the id of the build
     /// they resolve to.
+    ///
+    /// A pin whose build id no folder holds any more is pinned again to the build in the
+    /// folder it remembers, when that folder holds the same version under a new id. What each
+    /// pin's build is (version and folder name) is remembered next to it.
     fn repin_builds(&mut self) {
         let bin = self.paths.bin();
         let mut lookup = |kind: ComponentKind, pin: &str| -> Option<String> {
@@ -839,13 +868,23 @@ impl Core {
             }
             id_for_pin(&bin, kind, pin)
         };
+        let mut describe = |kind: ComponentKind, pin: &str| describe_pin(&bin, kind, pin);
         let mut failed: Vec<String> = Vec::new();
         for entry in &mut self.projects {
             if entry.is_busy() {
                 continue;
             }
             let mut project = entry.project.clone();
-            if !project.repin(&mut lookup) {
+            let remembered = project.pinned_builds.clone();
+            let mut find_again = |kind: ComponentKind, pin: &str| -> Option<String> {
+                if !is_build_id(kind, pin) {
+                    return id_for_pin(&bin, kind, pin);
+                }
+                missing_pin_found_again(&bin, kind, pin, remembered.get(pin))
+            };
+            let repinned = project.repin(&mut find_again);
+            let remembered_now = project.remember_builds(&mut describe);
+            if !repinned && !remembered_now {
                 continue;
             }
             match crate::project::save(self.paths.data(), &project) {
@@ -855,9 +894,26 @@ impl Core {
         }
         let mut instances_changed = false;
         for entry in &mut self.instances {
-            let kind = entry.instance.engine.component();
-            if let Some(id) = lookup(kind, &entry.instance.version) {
-                entry.instance.version = id;
+            let instance = &mut entry.instance;
+            let kind = instance.engine.component();
+            let new_pin = if is_build_id(kind, &instance.version) {
+                missing_pin_found_again(
+                    &bin,
+                    kind,
+                    &instance.version,
+                    instance.pinned_build.as_ref(),
+                )
+            } else {
+                id_for_pin(&bin, kind, &instance.version)
+            };
+            if let Some(id) = new_pin {
+                instance.version = id;
+                instances_changed = true;
+            }
+            if let Some(known) = describe(kind, &instance.version)
+                && instance.pinned_build.as_ref() != Some(&known)
+            {
+                instance.pinned_build = Some(known);
                 instances_changed = true;
             }
         }
@@ -866,7 +922,29 @@ impl Core {
         }
         // New project defaults and the proxy's Nginx saved as a version by an older PenDevo.
         let mut settings = self.settings.clone();
-        if settings.repin(&mut lookup) {
+        let mut settings_changed = settings.repin(&mut lookup);
+        if let Some(pin) = settings.proxy.nginx.clone() {
+            if let Some(id) = missing_pin_found_again(
+                &bin,
+                ComponentKind::Nginx,
+                &pin,
+                settings.proxy.nginx_build.as_ref(),
+            ) {
+                settings.proxy.nginx = Some(id);
+                settings_changed = true;
+            }
+            let pin = settings.proxy.nginx.clone().unwrap_or_default();
+            if let Some(known) = describe(ComponentKind::Nginx, &pin)
+                && settings.proxy.nginx_build.as_ref() != Some(&known)
+            {
+                settings.proxy.nginx_build = Some(known);
+                settings_changed = true;
+            }
+        } else if settings.proxy.nginx_build.is_some() {
+            settings.proxy.nginx_build = None;
+            settings_changed = true;
+        }
+        if settings_changed {
             match settings.save(self.paths.data()) {
                 Ok(()) => self.settings = settings,
                 Err(error) => failed.push(error.to_string()),
@@ -977,6 +1055,128 @@ impl Core {
         id_for_pin(&self.paths.bin(), ComponentKind::Nginx, pin)
     }
 
+    /// Installs the builds a project pins that are missing (design updates D.4). Each missing
+    /// build is installed again at its version; every project pinned to it is pinned to that
+    /// version now, and the scan after the install pins them to the new build's id. A build of
+    /// that version that is already there is pinned at once, with no download.
+    ///
+    /// * `name` - the project.
+    pub(super) fn install_missing_builds(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if self.projects[index].is_busy() {
+            return;
+        }
+        let project = self.projects[index].project.clone();
+        let bin = self.paths.bin();
+        let mut repins: Vec<(ComponentKind, String, String)> = Vec::new();
+        let mut installs: Vec<(ComponentKind, String)> = Vec::new();
+        for (kind, pin) in project.components() {
+            if pin.is_empty() || resolve(&bin, kind, &pin).is_some() {
+                continue;
+            }
+            let version = if is_build_id(kind, &pin) {
+                project
+                    .pinned_builds
+                    .get(&pin)
+                    .map(|pinned| pinned.version.clone())
+                    .unwrap_or_default()
+            } else {
+                pin.clone()
+            };
+            if version.is_empty() {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!(
+                        "The {} build of {} is missing and its version is not known. Choose another build on the Runtime tab.",
+                        kind.display_name(),
+                        project.name.as_str()
+                    ),
+                );
+                return;
+            }
+            if let Some(build) = resolve(&bin, kind, &version)
+                && build.main_file_exists()
+            {
+                repins.push((kind, pin, build.manifest.id));
+                continue;
+            }
+            if self.catalog.find(kind, &version).is_none() {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!(
+                        "{} {version} is not in the catalog. Install another {} build in Components, then choose it on the Runtime tab.",
+                        kind.display_name(),
+                        kind.display_name()
+                    ),
+                );
+                return;
+            }
+            repins.push((kind, pin, version.clone()));
+            installs.push((kind, version));
+        }
+        if repins.is_empty() {
+            return;
+        }
+        let mut failed: Vec<String> = Vec::new();
+        for entry in &mut self.projects {
+            if entry.is_busy() {
+                continue;
+            }
+            let mut changed = entry.project.clone();
+            let mut new_pin = |kind: ComponentKind, pin: &str| -> Option<String> {
+                repins
+                    .iter()
+                    .find(|(repin_kind, old, _)| *repin_kind == kind && old == pin)
+                    .map(|(_, _, new)| new.clone())
+            };
+            if !changed.repin(&mut new_pin) {
+                continue;
+            }
+            match crate::project::save(self.paths.data(), &changed) {
+                Ok(()) => entry.project = changed,
+                Err(error) => failed.push(error.to_string()),
+            }
+        }
+        for message in failed {
+            self.notify(NoticeLevel::Error, message);
+        }
+        for (kind, version) in installs {
+            self.install(kind, &version, crate::builds::Arch::X64);
+        }
+        self.rescan_installed();
+    }
+
+    /// Lists what projects, instances and the Web proxy remember of the builds they pin.
+    fn pinned_builds(&self) -> Vec<(ComponentKind, String, PinnedBuild)> {
+        let mut list = Vec::new();
+        for entry in &self.projects {
+            let project = &entry.project;
+            for (kind, pin) in project.components() {
+                if let Some(pinned) = project.pinned_builds.get(&pin) {
+                    list.push((kind, pin, pinned.clone()));
+                }
+            }
+        }
+        for entry in &self.instances {
+            let instance = &entry.instance;
+            if let Some(pinned) = &instance.pinned_build {
+                list.push((
+                    instance.engine.component(),
+                    instance.version.clone(),
+                    pinned.clone(),
+                ));
+            }
+        }
+        if let (Some(pin), Some(pinned)) =
+            (&self.settings.proxy.nginx, &self.settings.proxy.nginx_build)
+        {
+            list.push((ComponentKind::Nginx, pin.clone(), pinned.clone()));
+        }
+        list
+    }
+
     /// Builds the Components view.
     pub(super) fn components_view(&self) -> Components {
         let mut installed = self.installed.clone();
@@ -991,6 +1191,7 @@ impl Core {
             vc_runtimes: self.vc_runtimes.clone(),
             bin: self.paths.bin(),
             scanning: false,
+            pinned: self.pinned_builds(),
         }
     }
 }
@@ -1067,6 +1268,127 @@ mod tests {
         assert_eq!(saved[0].version, "99.0.0");
         assert!(core.catalog.find(ComponentKind::Php, "99.0.0").is_some());
         assert!(!core.catalog.releases(ComponentKind::Nginx).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Loads an engine on an empty test folder.
+    fn empty_core(name: &str) -> (PathBuf, Core) {
+        let root = std::env::temp_dir().join(format!("pendevo-pins-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        (root, Core::load(paths, slot, std::sync::Arc::new(|| {})).0)
+    }
+
+    /// Pins a PHP project to two builds and saves it as an older PenDevo did (nothing
+    /// remembered next to the pins).
+    fn old_project(core: &mut Core, php: &str, nginx: &str) {
+        let mut project = crate::project::tests::php_project("shop", 8081, 9104);
+        if let crate::project::Runtime::Php(runtime) = &mut project.runtime {
+            runtime.php = php.to_owned();
+            runtime.web_server.version = nginx.to_owned();
+        }
+        crate::project::save(core.paths.data(), &project).unwrap();
+        core.projects
+            .push(super::super::projects::ProjectEntry::new(project));
+    }
+
+    /// An older project learns the version and folder of its builds at the next scan; when
+    /// the build's manifest and builds.json are both gone and the folder gets a new id, the
+    /// project is pinned to it again by folder name; when the folder is gone, the project
+    /// still names its version.
+    #[test]
+    fn projects_remember_their_builds_and_find_them_again() {
+        use crate::builds::manifest::{read_manifest, write_manifest};
+        use crate::builds::resolve::fake_build;
+
+        let (root, mut core) = empty_core("remember");
+        let bin = core.paths.bin();
+        let php = fake_build(
+            &bin,
+            ComponentKind::Php,
+            "php-8.4.15-nts-Win32-vs17-x64",
+            "8.4.15",
+        );
+        let nginx = fake_build(&bin, ComponentKind::Nginx, "nginx-1.30.8", "1.30.8");
+        old_project(&mut core, &php.manifest.id, &nginx.manifest.id);
+        core.rescan_builds(false);
+        let (saved, _) = crate::project::load_all(core.paths.data());
+        let remembered = saved[0].pinned_builds.get(&php.manifest.id).unwrap();
+        assert_eq!(remembered.version, "8.4.15");
+        assert_eq!(remembered.folder, "php-8.4.15-nts-Win32-vs17-x64");
+
+        // The manifest and builds.json are deleted; the folder is recognised under a new id.
+        let mut manifest = read_manifest(&php.folder).unwrap();
+        std::fs::remove_file(crate::builds::registry::registry_path(&bin)).unwrap();
+        manifest.id = "php-12345678".to_owned();
+        write_manifest(&php.folder, &manifest).unwrap();
+        core.rescan_builds(false);
+        let project = &core.projects[0].project;
+        assert_eq!(project.components()[0].1, "php-12345678");
+        assert!(project.pinned_builds.contains_key("php-12345678"));
+        assert!(!project.pinned_builds.contains_key(&php.manifest.id));
+
+        // The folder is deleted: the project names the version it misses.
+        std::fs::remove_dir_all(&php.folder).unwrap();
+        core.rescan_builds(false);
+        let view = core.components_view();
+        let missing =
+            crate::api::missing_builds(&view.installed, &view.catalog, &core.projects[0].project);
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].label(), "PHP 8.4.15");
+        assert_eq!(missing[0].folder, "php-8.4.15-nts-Win32-vs17-x64");
+        assert_eq!(
+            view.version_of(ComponentKind::Php, "php-12345678"),
+            "8.4.15"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Install on a missing build uses an installed build of the same version without a
+    /// download, and refuses a version the catalog does not have.
+    #[test]
+    fn install_missing_builds_repins_or_says_why_not() {
+        use crate::builds::resolve::fake_build;
+
+        let (root, mut core) = empty_core("install-missing");
+        let bin = core.paths.bin();
+        let nginx = fake_build(&bin, ComponentKind::Nginx, "nginx-1.30.8", "1.30.8");
+        old_project(&mut core, "php-0badc0de", &nginx.manifest.id);
+        core.projects[0].project.pinned_builds.insert(
+            "php-0badc0de".to_owned(),
+            PinnedBuild {
+                version: "1.2.3".to_owned(),
+                folder: "php-1.2.3".to_owned(),
+            },
+        );
+        let name = core.projects[0].project.name.clone();
+        core.install_missing_builds(&name);
+        assert!(
+            core.notices
+                .last()
+                .is_some_and(|notice| notice.text.contains("PHP 1.2.3 is not in the catalog")),
+        );
+        assert_eq!(core.projects[0].project.components()[0].1, "php-0badc0de");
+
+        core.projects[0]
+            .project
+            .pinned_builds
+            .get_mut("php-0badc0de")
+            .unwrap()
+            .version = "8.4.15".to_owned();
+        let other = fake_build(&bin, ComponentKind::Php, "php84-custom", "8.4.15");
+        core.install_missing_builds(&name);
+        assert_eq!(
+            core.projects[0].project.components()[0].1,
+            other.manifest.id
+        );
+        assert!(core.tasks.is_empty(), "nothing was downloaded");
+        drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
 

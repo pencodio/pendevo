@@ -429,6 +429,7 @@ fn base_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
     let mut environment = BTreeMap::new();
     environment.insert("PENDEVO_TEST".to_owned(), name.to_owned());
     Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
         folder: folder.to_path_buf(),
@@ -718,6 +719,7 @@ fn mysql_closing_while_it_starts_stops_it_cleanly() {
     let catalog = Catalog::built_in().unwrap();
     let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
     let mut instance = Instance {
+        pinned_build: None,
         name: "mysql-closing-test".to_owned(),
         engine: Engine::Mysql,
         version: mysql.version,
@@ -801,6 +803,7 @@ fn mysql_keeps_its_data_across_a_restart() {
     let catalog = Catalog::built_in().unwrap();
     let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
     let mut instance = Instance {
+        pinned_build: None,
         name: "mysql-test".to_owned(),
         engine: Engine::Mysql,
         version: mysql.version,
@@ -1017,6 +1020,7 @@ fn mariadb_steps(series: &str) {
     let catalog = Catalog::built_in().unwrap();
     let mariadb = release(&catalog, ComponentKind::Mariadb, series);
     let mut instance = Instance {
+        pinned_build: None,
         name: "mariadb-test".to_owned(),
         engine: Engine::Mariadb,
         version: mariadb.version.clone(),
@@ -1443,6 +1447,7 @@ fn redis_and_mailpit_start_and_stop() {
     let redis = release(&catalog, ComponentKind::Redis, "");
     let mailpit = release(&catalog, ComponentKind::Mailpit, "");
     let instance = Instance {
+        pinned_build: None,
         name: "redis-test".to_owned(),
         engine: Engine::Redis,
         version: redis.version,
@@ -1729,6 +1734,7 @@ fn services_left_by_a_previous_session_are_re_attached() {
     let catalog = Catalog::built_in().unwrap();
     let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
     let mut instance = Instance {
+        pinned_build: None,
         name: "mysql-reattach".to_owned(),
         engine: Engine::Mysql,
         version: mysql.version,

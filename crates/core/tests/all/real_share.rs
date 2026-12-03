@@ -305,6 +305,7 @@ fn share_php_through_engine(request: ShareRequest) {
     )
     .unwrap();
     let project = Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
         folder,

@@ -8,11 +8,12 @@ use crate::api::{
     BackupInfo, DatabaseInfo, InstanceStatus, InstanceView, NoticeLevel, OpenTarget,
     PasswordChange, ProcessState,
 };
+use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
 use crate::catalog::install::is_installed;
 use crate::databases::backup::list_backups;
 use crate::databases::config::{InstanceConfig, validate_redis_password};
 use crate::databases::instance::{
-    Engine, Instance, new_instance_port, save_instances, validate_instance_name,
+    Engine, Instance, new_instance_port, save_instances, validate_instance_name, version_line,
 };
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
@@ -228,6 +229,10 @@ impl Core {
         if self.instances[index].busy.is_some() {
             return;
         }
+        if let Some(message) = self.missing_instance_build(&self.instances[index].instance) {
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
         let events = self.events.clone();
         let paths = self.paths.clone();
         let entry = &mut self.instances[index];
@@ -286,6 +291,108 @@ impl Core {
                 updated: None,
             });
         });
+    }
+
+    /// Returns why an instance cannot start because its build is not in `bin`, in words that
+    /// name the version and say how to fix it; `None` when the build is there.
+    ///
+    /// * `instance` - the instance.
+    pub(super) fn missing_instance_build(&self, instance: &Instance) -> Option<String> {
+        let kind = instance.engine.component();
+        let found = resolve(&self.paths.bin(), kind, &instance.version);
+        if found.is_some_and(|build| build.main_file_exists()) {
+            return None;
+        }
+        let engine = instance.engine.display_name();
+        let name = &instance.name;
+        let version = match &instance.pinned_build {
+            Some(pinned) if !pinned.version.is_empty() => Some(pinned.clone()),
+            _ if !is_build_id(kind, &instance.version) => Some(PinnedBuild {
+                version: instance.version.clone(),
+                folder: String::new(),
+            }),
+            _ => None,
+        };
+        Some(match version {
+            Some(pinned) => {
+                let folder = if pinned.folder.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", pinned.folder)
+                };
+                format!(
+                    "{name} cannot start: its {engine} {} build{folder} is not in the bin folder. Install {engine} {} in Components, or choose another {engine} {} build in Config.",
+                    pinned.version,
+                    pinned.version,
+                    version_line(instance.engine, &pinned.version)
+                )
+            }
+            None => format!(
+                "{name} cannot start: its {engine} build is not in the bin folder. Install {engine} in Components, then choose the build in Config."
+            ),
+        })
+    }
+
+    /// Returns the version of the build an instance runs: from the build when it is there,
+    /// else what was remembered of it.
+    ///
+    /// * `instance` - the instance.
+    fn instance_version(&self, instance: &Instance) -> Option<String> {
+        let kind = instance.engine.component();
+        if let Some(build) = resolve(&self.paths.bin(), kind, &instance.version) {
+            return Some(build.manifest.version);
+        }
+        if let Some(pinned) = &instance.pinned_build
+            && !pinned.version.is_empty()
+        {
+            return Some(pinned.version.clone());
+        }
+        if is_build_id(kind, &instance.version) {
+            None
+        } else {
+            Some(instance.version.clone())
+        }
+    }
+
+    /// Changes the build a stopped instance runs to another build of the same version line
+    /// (dialog 2.8).
+    ///
+    /// * `index` - the instance's place in the list.
+    /// * `pin` - the new build's id.
+    ///
+    /// Returns whether the build changed, or a message for the user.
+    fn change_instance_build(&mut self, index: usize, pin: &str) -> Result<bool, String> {
+        let instance = self.instances[index].instance.clone();
+        if instance.version == pin {
+            return Ok(false);
+        }
+        let name = &instance.name;
+        if self.instances[index].is_up() {
+            return Err(format!("Stop {name} before changing its build."));
+        }
+        let kind = instance.engine.component();
+        let bin = self.paths.bin();
+        let Some(build) = resolve(&bin, kind, pin).filter(|build| build.main_file_exists()) else {
+            return Err("That build is not in the bin folder any more. Rescan in Components and choose again.".to_owned());
+        };
+        let engine = instance.engine;
+        if let Some(current) = self.instance_version(&instance) {
+            let line = version_line(engine, &current);
+            let new_line = version_line(engine, &build.manifest.version);
+            if line != new_line {
+                return Err(format!(
+                    "{name} holds {} {line} data, which {} {new_line} cannot open. Choose a {line} build, or add a new instance for {new_line}.",
+                    engine.display_name(),
+                    engine.display_name()
+                ));
+            }
+        }
+        let entry = &mut self.instances[index];
+        entry.instance.version = build.manifest.id.clone();
+        entry.instance.pinned_build = describe_pin(&bin, kind, &build.manifest.id);
+        // A Redis service holds the old program; it is built again at the next start.
+        entry.redis = None;
+        Ok(true)
     }
 
     /// Returns whether an instance is a MySQL, MariaDB or PostgreSQL instance, which stops
@@ -607,6 +714,7 @@ impl Core {
             }
         };
         let instance = Instance {
+            pinned_build: None,
             name: name.to_owned(),
             engine,
             version: version.to_owned(),
@@ -648,11 +756,14 @@ impl Core {
     /// * `name` - the instance.
     /// * `config` - the new fields; its password is ignored.
     /// * `password` - what happens to the Redis password.
+    /// * `build` - the build id to run from now on, only for a stopped instance and only of
+    ///   the same version line; `None` keeps the build.
     pub(super) fn set_instance_config(
         &mut self,
         name: &str,
         config: InstanceConfig,
         password: PasswordChange,
+        build: Option<String>,
     ) {
         let Some(index) = self.instance_index(name) else {
             return;
@@ -704,12 +815,33 @@ impl Core {
         } else {
             config.password = None;
         }
+        let build_changed = match &build {
+            Some(pin) => match self.change_instance_build(index, pin) {
+                Ok(changed) => changed,
+                Err(message) => {
+                    self.notify(NoticeLevel::Error, message);
+                    return;
+                }
+            },
+            None => false,
+        };
         if config == self.instances[index].instance.config {
+            if build_changed {
+                self.save_instances();
+                self.rescan_installed();
+                self.notify(
+                    NoticeLevel::Success,
+                    format!("Saved the config of {name}. It is used on the next start."),
+                );
+            }
             return;
         }
         let running = self.instances[index].is_up();
         self.instances[index].instance.config = config;
         self.save_instances();
+        if build_changed {
+            self.rescan_installed();
+        }
         if engine == Engine::Redis {
             // The service holds the old redis.conf and the old password for its stop, so it
             // is built again: now when it runs, else at the next start.
@@ -935,6 +1067,7 @@ mod tests {
 
     fn instance(name: &str, engine: Engine, port: u16) -> Instance {
         Instance {
+            pinned_build: None,
             name: name.to_owned(),
             engine,
             version: "1.0.0".to_owned(),
@@ -1023,11 +1156,16 @@ mod tests {
             max_connections: 0,
             ..InstanceConfig::default()
         };
-        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep);
+        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep, None);
         assert_eq!(core.instances[0].instance.config.max_connections, 151);
 
         config.max_connections = 500;
-        core.set_instance_config("mysql-8.4", config, PasswordChange::Set("x".to_owned()));
+        core.set_instance_config(
+            "mysql-8.4",
+            config,
+            PasswordChange::Set("x".to_owned()),
+            None,
+        );
         let saved = load_instances(core.paths.data()).unwrap();
         assert_eq!(saved[0].config.max_connections, 500);
         assert!(
@@ -1044,6 +1182,7 @@ mod tests {
             "redis-8",
             redis.clone(),
             PasswordChange::Set("two words".to_owned()),
+            None,
         );
         assert!(
             core.instances[1].instance.config.password.is_none(),
@@ -1053,6 +1192,7 @@ mod tests {
             "redis-8",
             redis.clone(),
             PasswordChange::Set("s3cret".to_owned()),
+            None,
         );
         let secret = core.instances[1].instance.config.password.clone().unwrap();
         assert_eq!(secret.reveal().unwrap(), "s3cret");
@@ -1060,9 +1200,9 @@ mod tests {
             core.instances[1].instance.config.persistence,
             Persistence::Off
         );
-        core.set_instance_config("redis-8", redis.clone(), PasswordChange::Keep);
+        core.set_instance_config("redis-8", redis.clone(), PasswordChange::Keep, None);
         assert_eq!(core.instances[1].instance.config.password, Some(secret));
-        core.set_instance_config("redis-8", redis, PasswordChange::Clear);
+        core.set_instance_config("redis-8", redis, PasswordChange::Clear, None);
         let saved = load_instances(core.paths.data()).unwrap();
         assert!(saved[1].config.password.is_none());
         assert_eq!(saved[1].config.maxmemory, "64M");
@@ -1098,7 +1238,7 @@ mod tests {
             max_connections: 500,
             ..InstanceConfig::default()
         };
-        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep);
+        core.set_instance_config("mysql-8.4", config.clone(), PasswordChange::Keep, None);
         let tail =
             " while the backup of shop runs. Wait for it to end or cancel it, then try again.";
         assert_eq!(
@@ -1134,8 +1274,79 @@ mod tests {
         );
         core.stop_instance("redis-8");
         assert_eq!(errors(&core).len(), 5);
-        core.set_instance_config("mysql-8.4", config, PasswordChange::Keep);
+        core.set_instance_config("mysql-8.4", config, PasswordChange::Keep, None);
         assert_eq!(core.instances[0].instance.config.max_connections, 151);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Start says plainly that the build is missing; Config changes the build of a stopped
+    /// instance only to a build of the same version line.
+    #[test]
+    fn a_missing_build_is_named_and_the_build_changes_within_its_line() {
+        use crate::builds::resolve::fake_build;
+        use crate::catalog::ComponentKind;
+
+        let (root, mut core) = test_core("missing-build");
+        let errors = |core: &Core| {
+            core.notices
+                .iter()
+                .filter(|notice| notice.level == NoticeLevel::Error)
+                .map(|notice| notice.text.clone())
+                .collect::<Vec<_>>()
+        };
+        core.instances[0].instance.version = "mysql-0badc0de".to_owned();
+        core.instances[0].instance.pinned_build = Some(PinnedBuild {
+            version: "8.4.3".to_owned(),
+            folder: "mysql-8.4.3-winx64".to_owned(),
+        });
+        core.start_instance("mysql-8.4");
+        assert!(core.instances[0].busy.is_none(), "nothing was started");
+        assert_eq!(
+            errors(&core),
+            [
+                "mysql-8.4 cannot start: its MySQL 8.4.3 build (mysql-8.4.3-winx64) is not in the bin folder. Install MySQL 8.4.3 in Components, or choose another MySQL 8.4 build in Config."
+            ]
+        );
+
+        let bin = core.paths.bin();
+        let other_line = fake_build(&bin, ComponentKind::Mysql, "mysql-8.0.40-winx64", "8.0.40");
+        let same_line = fake_build(&bin, ComponentKind::Mysql, "mysql-8.4.7-winx64", "8.4.7");
+        let config = core.instances[0].instance.config.clone();
+        core.set_instance_config(
+            "mysql-8.4",
+            config.clone(),
+            PasswordChange::Keep,
+            Some(other_line.manifest.id),
+        );
+        assert_eq!(core.instances[0].instance.version, "mysql-0badc0de");
+        assert!(
+            errors(&core)
+                .last()
+                .is_some_and(|text| text.contains("holds MySQL 8.4 data")),
+            "{:?}",
+            errors(&core)
+        );
+
+        core.set_instance_config(
+            "mysql-8.4",
+            config,
+            PasswordChange::Keep,
+            Some(same_line.manifest.id.clone()),
+        );
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert_eq!(saved[0].version, same_line.manifest.id);
+        assert_eq!(
+            saved[0].pinned_build,
+            Some(PinnedBuild {
+                version: "8.4.7".to_owned(),
+                folder: "mysql-8.4.7-winx64".to_owned(),
+            })
+        );
+        assert!(
+            core.missing_instance_build(&core.instances[0].instance)
+                .is_none()
+        );
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

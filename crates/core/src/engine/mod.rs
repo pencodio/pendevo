@@ -804,6 +804,7 @@ impl Core {
             Command::RestartProcess { project, process } => {
                 self.restart_process(&project, &process);
             }
+            Command::InstallMissingBuilds(name) => self.install_missing_builds(&name),
             Command::StartInstance(name) => self.start_instance(&name),
             Command::StopInstance(name) => self.stop_instance(&name),
             Command::RestartInstance(name) => self.restart_instance(&name),
@@ -824,7 +825,8 @@ impl Core {
                 instance,
                 config,
                 password,
-            } => self.set_instance_config(&instance, config, password),
+                build,
+            } => self.set_instance_config(&instance, config, password, build),
             Command::OpenInstanceOverride(instance) => self.open_instance_override(&instance),
             Command::CreateDatabase {
                 instance,
@@ -1477,6 +1479,7 @@ mod tests {
         let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
         let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
         let instance = Instance {
+            pinned_build: None,
             name: "mysql-8.4".to_owned(),
             engine: Engine::Mysql,
             version: "8.4.7".to_owned(),

@@ -383,6 +383,11 @@ pub struct Project {
     /// Set when the Node major version or the engine changed: the next start reinstalls.
     #[serde(default)]
     pub needs_reinstall: bool,
+    /// The version and folder name of each build the project pins, by build id, so a build
+    /// whose folder is gone can still be named and installed again. Filled at each scan of
+    /// `bin`; a project saved by an older PenDevo gets it at its first scan.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned_builds: BTreeMap<String, crate::builds::PinnedBuild>,
 }
 
 fn schema_one() -> u32 {
@@ -460,8 +465,44 @@ impl Project {
     /// * `bin` - `<data>\\bin`.
     pub fn with_versions(&self, bin: &std::path::Path) -> Project {
         let mut copy = self.clone();
-        copy.repin(&mut |kind, pin| Some(crate::builds::version_of_pin(bin, kind, pin)));
+        copy.repin(&mut |kind, pin| {
+            if let Some(build) = crate::builds::resolve(bin, kind, pin) {
+                return Some(build.manifest.version);
+            }
+            match self.pinned_builds.get(pin) {
+                Some(pinned) if !pinned.version.is_empty() => Some(pinned.version.clone()),
+                _ => Some(pin.to_owned()),
+            }
+        });
         copy
+    }
+
+    /// Updates what the project remembers of the builds it pins (version and folder name)
+    /// and forgets builds it no longer pins.
+    ///
+    /// * `describe` - given a component and a pin, returns what is known of its build now,
+    ///   or `None` to keep what was remembered.
+    ///
+    /// Returns whether anything changed.
+    pub fn remember_builds(
+        &mut self,
+        describe: &mut dyn FnMut(ComponentKind, &str) -> Option<crate::builds::PinnedBuild>,
+    ) -> bool {
+        let mut changed = false;
+        let pins = self.components();
+        for (kind, pin) in &pins {
+            let Some(known) = describe(*kind, pin) else {
+                continue;
+            };
+            if self.pinned_builds.get(pin) != Some(&known) {
+                self.pinned_builds.insert(pin.clone(), known);
+                changed = true;
+            }
+        }
+        let before = self.pinned_builds.len();
+        self.pinned_builds
+            .retain(|id, _| pins.iter().any(|(_, pin)| pin == id));
+        changed || self.pinned_builds.len() != before
     }
 
     /// Rewrites the component pins of the project, for example from an old version pin
@@ -961,6 +1002,7 @@ pub(crate) mod tests {
     /// A PHP project for tests.
     pub(crate) fn php_project(name: &str, backend: u16, fastcgi: u16) -> Project {
         Project {
+            pinned_builds: Default::default(),
             schema: 1,
             name: ProjectId::new(name).unwrap(),
             folder: PathBuf::from(format!("D:\\PenDevo\\www\\{name}")),

@@ -118,6 +118,7 @@ fn project(
     let folder = root().join("www").join(name);
     std::fs::create_dir_all(folder.join("public")).unwrap();
     Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
         folder,
@@ -334,6 +335,7 @@ fn the_servers_accept_the_generated_config() {
 
     // MySQL: mysqld --validate-config.
     let instance = Instance {
+        pinned_build: None,
         name: "mysql-8.4".to_owned(),
         engine: Engine::Mysql,
         version: mysql.version.clone(),

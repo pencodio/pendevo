@@ -189,6 +189,10 @@ pub struct ProxySettings {
     /// The build id of the proxy's own Nginx (an older settings file holds a version);
     /// `None` means the newest installed one.
     pub nginx: Option<String>,
+    /// The version and folder name of that Nginx build, so a build whose folder is gone can
+    /// still be named. Filled at each scan of `bin`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nginx_build: Option<crate::builds::PinnedBuild>,
     pub start_on_open: bool,
     /// The domain suffix of projects without its dot: `localhost` (the default) or one served
     /// by PenDevo's DNS server, such as `test` (milestone 10).
@@ -202,6 +206,7 @@ impl Default for ProxySettings {
         ProxySettings {
             port: Port(80),
             nginx: None,
+            nginx_build: None,
             start_on_open: true,
             domain_suffix: crate::domains::DEFAULT_SUFFIX.to_owned(),
             https_port: Port(443),

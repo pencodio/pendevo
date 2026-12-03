@@ -960,6 +960,7 @@ mod tests {
         let paths = Paths::at(&root);
         std::fs::create_dir_all(paths.run()).unwrap();
         let mut instance = Instance {
+            pinned_build: None,
             name: "mysql-84".to_owned(),
             engine: Engine::Mysql,
             version: "8.4.3".to_owned(),

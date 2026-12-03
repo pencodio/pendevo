@@ -85,6 +85,7 @@ fn php_project(
     let mut environment = BTreeMap::new();
     environment.insert("PENDEVO_TEST".to_owned(), name.to_owned());
     Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
         folder,

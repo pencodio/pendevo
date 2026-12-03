@@ -1,6 +1,7 @@
 // 2.8, 2.8b, 2.8c: Instance config.
 
-//! Instance config (milestone 11): the few options of one database instance, each with a
+//! Instance config (milestone 11): the build the instance runs (another build of the same
+//! version line, while it is stopped), the few options of one database instance, each with a
 //! "changed" chip and Reset, the Redis password, and the button that opens the instance's
 //! override file for everything else. Saving restarts a running instance.
 
@@ -11,7 +12,7 @@ use pendevo_core::api::{
 use pendevo_core::databases::config::{
     InstanceConfig, MAXMEMORY_POLICIES, Persistence, validate_redis_password,
 };
-use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::instance::{Engine, version_line};
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -30,6 +31,10 @@ const GAP: f32 = 16.0;
 pub struct Form {
     pub instance: String,
     pub engine: Engine,
+    /// The build the instance runs, as picked (a build id).
+    pub build: String,
+    /// The build the instance ran when the dialog opened.
+    pub saved_build: String,
     pub buffer_pool: String,
     pub max_allowed_packet: String,
     pub max_connections: String,
@@ -64,6 +69,8 @@ impl Form {
         Form {
             instance: view.instance.name.clone(),
             engine: view.instance.engine,
+            build: view.instance.version.clone(),
+            saved_build: view.instance.version.clone(),
             buffer_pool: config.innodb_buffer_pool_size.clone(),
             max_allowed_packet: config.max_allowed_packet.clone(),
             max_connections: config.max_connections.to_string(),
@@ -141,10 +148,12 @@ impl Form {
             validate_redis_password(&self.password)?;
             PasswordChange::Set(self.password.clone())
         };
+        let build = (self.build != self.saved_build).then(|| self.build.clone());
         Ok(Command::SetInstanceConfig {
             instance: self.instance.clone(),
             config,
             password,
+            build,
         })
     }
 }
@@ -176,6 +185,7 @@ pub fn show(
     let request = form.request();
     let running = matches!(view.state, ProcessState::Running | ProcessState::Starting);
     let busy = view.busy.is_some();
+    let builds = builds(snapshot, view, running || busy);
     let instance_label = crate::ui::format::instance_label(&view.instance, &snapshot.components);
     let override_name = view
         .override_file
@@ -193,7 +203,7 @@ pub fn show(
         WIDTH,
         &mut form,
         |ui, form| {
-            if body(ui, form, &instance_label, &override_name) {
+            if body(ui, form, &builds, &instance_label, &override_name) {
                 open_override = true;
             }
         },
@@ -238,15 +248,158 @@ pub fn show(
     state.dialogs.instance_config = Some(form);
 }
 
-/// Draws the instance line, the fields of its engine and the override box.
+/// The builds the Build field offers, and the note next to it.
+struct Builds {
+    /// The build ids, in the order of `labels`.
+    values: Vec<String>,
+    labels: Vec<form::BuildChoice>,
+    /// The note next to the dropdown.
+    note: String,
+    /// The note is a problem (the build is missing), shown in red.
+    problem: bool,
+    /// The instance runs or is busy: the build cannot change now.
+    locked: bool,
+}
+
+/// Lists the builds an instance may run: the usable builds of its engine in the same version
+/// line, with its own build added when it is missing.
+///
+/// * `snapshot` - the installed builds.
+/// * `view` - the instance.
+/// * `locked` - the instance runs or is busy.
+fn builds(snapshot: &Snapshot, view: &InstanceView, locked: bool) -> Builds {
+    let components = &snapshot.components;
+    let instance = &view.instance;
+    let kind = instance.engine.component();
+    let engine = instance.engine.display_name();
+    let current = &instance.version;
+    let version = components.version_of(kind, current);
+    // A build id that nothing remembers has no known version, so no line to keep to.
+    let line = (version != *current || !pendevo_core::builds::resolve::is_build_id(kind, current))
+        .then(|| version_line(instance.engine, &version));
+    let current_build = components.build(kind, current);
+    let mut values = Vec::new();
+    let mut labels = Vec::new();
+    for build in components.usable_builds(kind) {
+        if line
+            .as_ref()
+            .is_some_and(|line| version_line(instance.engine, &build.version) != *line)
+        {
+            continue;
+        }
+        // The instance's own build keeps its pin (an older instance pins a version), so
+        // opening the dialog changes nothing.
+        let is_current = current_build.is_some_and(|found| std::ptr::eq(found, build));
+        if is_current {
+            values.push(current.clone());
+        } else {
+            values.push(crate::ui::format::build_pin(build));
+        }
+        labels.push(form::BuildChoice::of_build(build));
+    }
+    let missing = !values.iter().any(|value| value == current);
+    if missing {
+        let pinned = components.pinned_build(kind, current);
+        let title = match pinned {
+            Some(pinned) if !pinned.folder.is_empty() => pinned.folder.clone(),
+            _ => version.clone(),
+        };
+        values.insert(0, current.clone());
+        labels.insert(
+            0,
+            form::BuildChoice::plain(&title).with_note(&format!("{version} · missing")),
+        );
+    }
+    let line_text = line.unwrap_or_default();
+    let (note, problem) = if missing {
+        (
+            format!(
+                "{engine} {version} is not in the bin folder. Install it in Components, or choose another {engine} {line_text} build."
+            ),
+            true,
+        )
+    } else if locked {
+        (
+            format!("Stop {} to change its build.", instance.name),
+            false,
+        )
+    } else {
+        (
+            format!("Only {engine} {line_text} builds can open this instance's data."),
+            false,
+        )
+    };
+    Builds {
+        values,
+        labels,
+        note,
+        problem,
+        locked,
+    }
+}
+
+/// Draws the Build field: the build the instance runs and the note next to it.
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
+/// * `builds` - the builds offered.
+fn build_field(ui: &mut Ui, form: &mut Form, builds: &Builds) {
+    let theme = theme();
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    if cell_header(ui, "Build", form.build != form.saved_build, "", column) {
+        form.build = form.saved_build.clone();
+    }
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        let mut selected = builds
+            .values
+            .iter()
+            .position(|value| *value == form.build)
+            .unwrap_or(0);
+        ui.add_enabled_ui(!builds.locked, |ui| {
+            if form::build_select(
+                ui,
+                "Build",
+                &mut selected,
+                &builds.labels,
+                column,
+                FIELD_HEIGHT,
+            ) && let Some(value) = builds.values.get(selected)
+            {
+                form.build = value.clone();
+            }
+        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(column, FIELD_HEIGHT),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                let color = if builds.problem {
+                    theme.error_text
+                } else {
+                    theme.muted
+                };
+                pen::wrapped(ui, &builds.note, theme.body(12.0), color);
+            },
+        );
+    });
+}
+
+/// Draws the instance line, the Build field, the fields of its engine and the override box.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `builds` - the builds the Build field offers.
 /// * `instance_label` - the instance, "MySQL 8.4".
 /// * `override_name` - the override file's name.
 ///
 /// Returns whether the override button was clicked.
-fn body(ui: &mut Ui, form: &mut Form, instance_label: &str, override_name: &str) -> bool {
+fn body(
+    ui: &mut Ui,
+    form: &mut Form,
+    builds: &Builds,
+    instance_label: &str,
+    override_name: &str,
+) -> bool {
     let theme = theme();
     let on = format!(" on {instance_label}");
     dialogs::paragraph(
@@ -261,6 +414,8 @@ fn body(ui: &mut Ui, form: &mut Form, instance_label: &str, override_name: &str)
         theme.ink,
     );
     ui.add_space(14.0);
+    build_field(ui, form, builds);
+    ui.add_space(12.0);
     match form.engine {
         Engine::Mysql | Engine::Mariadb => sql_fields(ui, form),
         Engine::Redis => redis_fields(ui, form),

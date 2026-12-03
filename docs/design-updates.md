@@ -583,3 +583,44 @@ a Loading state instead of data.
   The subtitle is "Shared services that are not databases." The Services page behind the 3.4
   dialog follows. Projects keep their processes, PIDs and logs on the Projects screen.
 - PenDevo no longer samples the memory of project processes (the table was its only reader).
+
+## Z. Builds deleted by mistake (1.1l, 1.3i, 2.8, 2.8b, 2.8c; roadmap 26.8)
+
+- **A deleted `pendevo.json` keeps the id.** A build folder whose manifest is gone gets back
+  the id `builds.json` recorded for the same component and folder name, unless another folder
+  of that component holds the id now (a copy). Its new manifest says `source: "hand"`.
+- **Pins remember their build.** Next to each pinned build id, projects, database instances
+  and the Web proxy's Nginx in Settings save the build's version and folder name
+  (`pinned_builds`, `pinned_build`, `nginx_build`). Files from older versions get them at
+  the next scan of `bin` (from the manifest, or the folder name `builds.json` recorded).
+  When both the manifest and `builds.json` are gone and the folder is recognised under a new
+  id, a pin finds it again by folder name and version.
+- **A missing build is named, not shown as an id** (D.4). Everywhere a version is shown, a
+  missing build shows the remembered version ("PHP 7.4", not "PHP php-7a4c3e21").
+- **Project row (1.1l).** A stopped or crashed project with a missing build: the chip of that
+  build (runtime or server) turns red, the status reads "PHP 7.4.33 missing" in red (with
+  "+1" when two are missing), and **Install** takes the place of Start or Restart. Install
+  downloads the same version from the catalog and pins this project, and every project pinned
+  to the same missing build, to the new one; a build of that version already in `bin` is
+  used without a download. While it downloads the button reads "Installing…". When the
+  catalog does not have the version, Install is greyed and its hover says to install another
+  build in Components and choose it on the Runtime tab.
+- **Project page (1.3i).** The status line under the name adds "PHP 7.4.33 missing" in red;
+  Install (primary) takes the place of Start. On the Runtime tab the dropdown shows the
+  missing build's folder name, with "7.4.33 · missing" in its list, and a red note: "PHP 7.4.33
+  is not in the bin folder. Install puts it back, or choose another build."
+- **Instance config (2.8, 2.8b, 2.8c)** gets a **Build** field at the top: the build the
+  instance runs, picked by folder name, among the usable builds of the same version line only
+  (MySQL and MariaDB: the same series, such as 8.4; PostgreSQL and Redis: the same major
+  version). The note next to it says "Only MySQL 8.4 builds can open this instance's data.";
+  while the instance runs or is busy the field is greyed with "Stop mysql-8.4 to change its
+  build."; a missing build shows in red with how to fix it. The change is saved with Save
+  and used on the next start.
+- **Start of an instance whose build is missing** does nothing but say so plainly: "mysql-8.4
+  cannot start: its MySQL 8.4.3 build (mysql-8.4.3-winx64) is not in the bin folder. Install
+  MySQL 8.4.3 in Components, or choose another MySQL 8.4 build in Config." Installing that
+  version again unpacks to the same folder name, so the instance finds it at the next scan.
+- **`catalog.cache.json`** keeps only what Check for new versions found in the official
+  sources (a source that failed keeps its last list). Entries of components no check reads
+  (Apache, Nginx, MySQL, MariaDB, PostgreSQL, the CA bundle) are ignored when the cache is
+  read, so a stale cache never hides a corrected built-in entry.

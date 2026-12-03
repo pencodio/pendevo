@@ -218,6 +218,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             }
         }
         "1.1b" => node_starting(&mut snapshot, now),
+        "1.1l" => missing_builds(&mut snapshot, screen),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
         "0.1" | "0.1b" | "0.1b-cancelling" | "0.1c" => {
@@ -388,6 +389,66 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "docs-vite" if screen == "1.3g" => docs_vite_terminal(view, &logs, now),
             _ => {}
         }
+    }
+    if screen == "1.3i" {
+        // The PHP 7.4.33 build was deleted, and no other 7.4.33 build is installed.
+        snapshot
+            .components
+            .installed
+            .retain(|build| !(build.kind == ComponentKind::Php && build.version == "7.4.33"));
+        missing_builds(snapshot, screen);
+    }
+}
+
+/// 1.1l and 1.3i: builds deleted by hand from `bin` (design updates D.4). legacy-site's PHP
+/// 7.4.33 is missing and the catalog has it, so Install is offered; in 1.1l blog-wp's Apache
+/// 2.4.66 is missing too, and the catalog no longer has that version, so its Install is
+/// greyed.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+fn missing_builds(snapshot: &mut Snapshot, screen: &str) {
+    let php_id = "php-7a4c3e21";
+    let php_folder = "php-7.4.33-nts-Win32-vc15-x64";
+    let apache_id = "apache-5d02b9f4";
+    let apache_folder = "httpd-2.4.66-250207-win64-VS17";
+    for view in &mut snapshot.projects {
+        let (kind, id, version, folder, in_catalog) = match view.name() {
+            "legacy-site" => (ComponentKind::Php, php_id, "7.4.33", php_folder, true),
+            "blog-wp" if screen == "1.1l" => (
+                ComponentKind::Apache,
+                apache_id,
+                "2.4.66",
+                apache_folder,
+                false,
+            ),
+            _ => continue,
+        };
+        if let Runtime::Php(php) = &mut view.project.runtime {
+            if kind == ComponentKind::Php {
+                php.php = id.to_owned();
+            } else {
+                php.web_server.version = id.to_owned();
+            }
+        }
+        let pinned = pendevo_core::builds::PinnedBuild {
+            version: version.to_owned(),
+            folder: folder.to_owned(),
+        };
+        view.project
+            .pinned_builds
+            .insert(id.to_owned(), pinned.clone());
+        snapshot
+            .components
+            .pinned
+            .push((kind, id.to_owned(), pinned));
+        view.missing_builds = vec![pendevo_core::api::MissingBuild {
+            kind,
+            pin: id.to_owned(),
+            version: version.to_owned(),
+            folder: folder.to_owned(),
+            in_catalog,
+        }];
     }
 }
 
@@ -2088,6 +2149,7 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3d" => ("shop-next", ProjectTab::Logs),
         "1.3e" => ("shop-api", ProjectTab::Logs),
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
+        "1.3i" => ("legacy-site", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));
@@ -2157,6 +2219,7 @@ fn id(name: &str) -> ProjectId {
 /// A project with the settings every fixture shares.
 fn project(name: &str, template: Template, runtime: Runtime) -> Project {
     Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: id(name),
         folder: PathBuf::from(format!(r"D:\PenDevo\www\{name}")),
@@ -2240,6 +2303,7 @@ fn view(project: Project, status: ProjectStatus) -> ProjectView {
         newer_installed: Vec::new(),
         has_htaccess: false,
         share: None,
+        missing_builds: Vec::new(),
         vite_hot: false,
     }
 }
@@ -2456,6 +2520,7 @@ fn projects(now: u64) -> Vec<ProjectView> {
 
 fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
     Instance {
+        pinned_build: None,
         name: name.to_owned(),
         engine,
         version: version.to_owned(),

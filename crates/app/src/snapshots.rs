@@ -643,6 +643,11 @@ fn screen_1_1k_projects_loading_bin() {
     check("1.1k");
 }
 
+#[test]
+fn screen_1_1l_projects_missing_build() {
+    check("1.1l");
+}
+
 /// Clicks the sidebar's Settings item.
 ///
 /// * `harness` - the harness.
@@ -723,6 +728,11 @@ fn screen_1_3f_project_behaviour() {
 #[test]
 fn screen_1_3g_project_logs_terminal() {
     check("1.3g");
+}
+
+#[test]
+fn screen_1_3i_project_runtime_missing_build() {
+    check("1.3i");
 }
 
 #[test]

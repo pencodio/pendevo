@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -10,9 +10,10 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, OpenTarget, ProcessKind, ProcessState, ProcessView, ProjectStatus,
-    ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
+    Command, CoreHandle, MissingBuild, OpenTarget, ProcessKind, ProcessState, ProcessView,
+    ProjectStatus, ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
 };
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::Runtime;
 use pendevo_core::services::php_cgi::XDEBUG_PORT;
 
@@ -22,6 +23,7 @@ use crate::ui::format::{self, duration, now_ms};
 use crate::ui::pen::{self, ButtonKind, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::{Column, ListColumns};
+use crate::ui::widgets::missing_build;
 use crate::ui::widgets::project_menu;
 
 /// Draws one row and, when it is open, its details.
@@ -184,18 +186,30 @@ pub fn show(
         );
     }
 
-    // Runtime and server chips.
+    // Runtime and server chips; the chip of a missing build is red (1.1l).
+    let missing = missing_build::missing_builds(project);
+    let runtime_missing = missing.iter().any(|build| {
+        matches!(
+            (&project.project.runtime, build.kind),
+            (Runtime::Php(_), ComponentKind::Php) | (Runtime::Js(_), _)
+        )
+    });
+    let server_missing = missing
+        .iter()
+        .any(|build| matches!(build.kind, ComponentKind::Apache | ComponentKind::Nginx));
     paint_chip(
         &painter,
         columns.runtime,
         center_y,
         &format::runtime_label(&project.project.runtime, &snapshot.components),
+        runtime_missing,
     );
     paint_chip(
         &painter,
         columns.server,
         center_y,
         &format::server_label(project),
+        server_missing,
     );
 
     // Port and On start on a wide window.
@@ -225,14 +239,24 @@ pub fn show(
         );
     }
 
-    // Status word.
-    painter.text(
-        Pos2::new(columns.status.left, center_y),
-        Align2::LEFT_CENTER,
-        format::status_word(project.status),
-        theme.body(12.0),
-        status_color(project.status),
-    );
+    // Status word, or what is missing (it may run into the free space of the actions).
+    if missing.is_empty() {
+        painter.text(
+            Pos2::new(columns.status.left, center_y),
+            Align2::LEFT_CENTER,
+            format::status_word(project.status),
+            theme.body(12.0),
+            status_color(project.status),
+        );
+    } else {
+        painter.text(
+            Pos2::new(columns.status.left, center_y),
+            Align2::LEFT_CENTER,
+            missing_build::missing_text(&missing),
+            theme.body(12.0),
+            theme.error_text,
+        );
+    }
 
     // Actions.
     let actions_rect = Rect::from_min_max(
@@ -245,7 +269,7 @@ pub fn show(
             .layout(Layout::right_to_left(Align::Center)),
     );
     actions.spacing_mut().item_spacing.x = 6.0;
-    row_actions(&mut actions, state, project, snapshot, core);
+    row_actions(&mut actions, state, project, &missing, snapshot, core);
 
     let _ = row_response;
     let mut bottom = rect.bottom();
@@ -313,16 +337,22 @@ fn cell(column: Column, row: Rect, size: f32) -> Rect {
     )
 }
 
-/// Paints a grey chip at the left of a column, cut to the column's width.
-fn paint_chip(painter: &egui::Painter, column: Column, center_y: f32, text: &str) {
+/// Paints a grey chip at the left of a column, cut to the column's width; red when it names a
+/// missing build.
+fn paint_chip(painter: &egui::Painter, column: Column, center_y: f32, text: &str, missing: bool) {
     let theme = theme();
-    let galley = painter.layout_no_wrap(text.to_owned(), theme.body(12.0), theme.ink2);
+    let (fill, color) = if missing {
+        (theme.error_box, theme.error_text)
+    } else {
+        (theme.chip, theme.ink2)
+    };
+    let galley = painter.layout_no_wrap(text.to_owned(), theme.body(12.0), color);
     let width = (galley.size().x + 16.0).min(column.width);
     let rect = Rect::from_min_size(
         Pos2::new(column.left, center_y - 11.0),
         Vec2::new(width, 22.0),
     );
-    painter.rect_filled(rect, CornerRadius::same(theme.radius_chip), theme.chip);
+    painter.rect_filled(rect, CornerRadius::same(theme.radius_chip), fill);
     let clipped = painter.with_clip_rect(
         rect.shrink2(Vec2::new(4.0, 0.0))
             .intersect(painter.clip_rect()),
@@ -330,7 +360,7 @@ fn paint_chip(painter: &egui::Painter, column: Column, center_y: f32, text: &str
     clipped.galley(
         Pos2::new(rect.left() + 8.0, center_y - galley.size().y / 2.0),
         galley,
-        theme.ink2,
+        color,
     );
 }
 
@@ -355,6 +385,7 @@ fn row_actions(
     ui: &mut Ui,
     state: &mut UiState,
     project: &ProjectView,
+    missing: &[MissingBuild],
     snapshot: &Snapshot,
     core: &CoreHandle,
 ) {
@@ -374,6 +405,11 @@ fn row_actions(
     }
     project_menu::show(&menu, state, project, snapshot, core);
     let row = |text: &str| PenButton::new(text).size(ButtonSize::Row).enabled(enabled);
+    if !missing.is_empty() {
+        // A missing build cannot start: Install takes the place of Start or Restart (1.1l).
+        missing_build::install_button(ui, project, missing, snapshot, core, true);
+        return;
+    }
     match project.status {
         ProjectStatus::Running => {
             share_button(ui, state, project, core);

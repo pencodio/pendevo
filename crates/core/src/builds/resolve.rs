@@ -7,10 +7,13 @@
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
+
 use crate::builds::component_folder;
 use crate::builds::main_file;
 use crate::builds::manifest::{Manifest, Source, read_manifest};
-use crate::builds::registry::find_build;
+use crate::builds::names::guess_from_folder_name;
+use crate::builds::registry::{Registry, find_build};
 use crate::catalog::{ComponentKind, compare_versions};
 
 /// A recognised build: its folder and manifest.
@@ -122,6 +125,77 @@ pub fn version_of_pin(bin: &Path, kind: ComponentKind, pin: &str) -> String {
     match resolve(bin, kind, pin) {
         Some(build) => build.manifest.version,
         None => pin.to_owned(),
+    }
+}
+
+/// What PenDevo remembers of a pinned build, saved next to the pin in projects, instances and
+/// the Web proxy settings, so a build whose folder is gone can still be named ("PHP 8.4.15
+/// missing"), installed again or found again by its folder name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PinnedBuild {
+    /// The build's version ("8.4.15"); empty when it was never known.
+    #[serde(default)]
+    pub version: String,
+    /// The build's folder name under `bin\<component>`.
+    #[serde(default)]
+    pub folder: String,
+}
+
+/// Returns the version and folder name of the build a pin names: read from its manifest when
+/// the build is there, else from the folder name `builds.json` last recorded for the id.
+///
+/// * `bin` - `<data>\bin`.
+/// * `kind` - the component.
+/// * `pin` - a build id; a version pin gives `None`.
+///
+/// Returns what is known, or `None` when nothing is.
+pub fn describe_pin(bin: &Path, kind: ComponentKind, pin: &str) -> Option<PinnedBuild> {
+    if !is_build_id(kind, pin) {
+        return None;
+    }
+    if let Some(build) = resolve(bin, kind, pin) {
+        let folder = build
+            .folder
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Some(PinnedBuild {
+            version: build.manifest.version,
+            folder,
+        });
+    }
+    let registry = Registry::load(bin);
+    let known = registry.folder_of(pin)?;
+    if known.kind != kind {
+        return None;
+    }
+    let version = guess_from_folder_name(kind, &known.folder)
+        .map(|guess| guess.version)
+        .unwrap_or_default();
+    Some(PinnedBuild {
+        version,
+        folder: known.folder.clone(),
+    })
+}
+
+/// Finds a build again by the folder name and version remembered for a pin whose id no
+/// folder holds any more (its manifest and `builds.json` were both deleted).
+///
+/// * `bin` - `<data>\bin`.
+/// * `kind` - the component.
+/// * `pinned` - what was remembered of the build.
+///
+/// Returns the id of the build in that folder when its version is the same.
+pub fn find_by_folder(bin: &Path, kind: ComponentKind, pinned: &PinnedBuild) -> Option<String> {
+    if pinned.folder.is_empty() || pinned.version.is_empty() {
+        return None;
+    }
+    let folder = component_folder(bin, kind).join(&pinned.folder);
+    let manifest = read_manifest(&folder)?;
+    if manifest.component == kind && manifest.version == pinned.version {
+        Some(manifest.id)
+    } else {
+        None
     }
 }
 
@@ -279,6 +353,60 @@ mod tests {
         let mut versions = installed_versions(&bin, ComponentKind::Php);
         versions.sort();
         assert_eq!(versions, vec!["8.4.15", "8.5.13"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_pin_is_described_and_found_again_by_its_folder() {
+        let root = std::env::temp_dir().join(format!("pendevo-describe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let bin = root.join("bin");
+        add(
+            &bin,
+            "php-8.4.15-nts-Win32-vs17-x64",
+            "php-aaaaaaaa",
+            "8.4.15",
+            Source::Install,
+        );
+        let described = describe_pin(&bin, ComponentKind::Php, "php-aaaaaaaa").unwrap();
+        assert_eq!(described.version, "8.4.15");
+        assert_eq!(described.folder, "php-8.4.15-nts-Win32-vs17-x64");
+        assert_eq!(describe_pin(&bin, ComponentKind::Php, "8.4.15"), None);
+
+        // The folder lost its manifest and was given a new id: found again by folder name.
+        add(
+            &bin,
+            "php-8.4.15-nts-Win32-vs17-x64",
+            "php-bbbbbbbb",
+            "8.4.15",
+            Source::Hand,
+        );
+        assert_eq!(
+            find_by_folder(&bin, ComponentKind::Php, &described).as_deref(),
+            Some("php-bbbbbbbb")
+        );
+        let other_version = PinnedBuild {
+            version: "8.4.14".to_owned(),
+            folder: described.folder,
+        };
+        assert_eq!(
+            find_by_folder(&bin, ComponentKind::Php, &other_version),
+            None
+        );
+
+        // A deleted folder is still named from the folder name builds.json recorded.
+        crate::builds::registry::Registry::record(
+            &bin,
+            crate::builds::registry::KnownBuild {
+                id: "php-cccccccc".to_owned(),
+                kind: ComponentKind::Php,
+                folder: "php-8.3.28-nts-Win32-vs16-x64".to_owned(),
+            },
+        )
+        .unwrap();
+        let gone = describe_pin(&bin, ComponentKind::Php, "php-cccccccc").unwrap();
+        assert_eq!(gone.version, "8.3.28");
+        assert_eq!(gone.folder, "php-8.3.28-nts-Win32-vs16-x64");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

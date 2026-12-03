@@ -91,6 +91,7 @@ fn fresh_instance(
     config: InstanceConfig,
 ) -> Instance {
     let instance = Instance {
+        pinned_build: None,
         name: name.to_owned(),
         engine: Engine::Postgresql,
         version: version.to_owned(),

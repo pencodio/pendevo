@@ -512,6 +512,9 @@ pub struct ProjectView {
     pub has_htaccess: bool,
     /// The project is shared on the internet through a Cloudflare tunnel.
     pub share: Option<ShareView>,
+    /// The builds the project pins that are not in `bin` (design updates D.4); it cannot
+    /// start until they are installed again or other builds are chosen.
+    pub missing_builds: Vec<MissingBuild>,
     /// A Laravel project has Vite's `public/hot` file: the dev server runs, and visitors of a
     /// shared address would get no CSS or JS.
     pub vite_hot: bool,
@@ -914,6 +917,99 @@ pub struct Components {
     pub bin: PathBuf,
     /// A scan of `bin` runs (Rescan).
     pub scanning: bool,
+    /// What projects, instances and the Web proxy remember of the builds they pin: the
+    /// component, the build id, and the build's version and folder name. Names a build whose
+    /// folder is gone ("PHP 8.4.15 missing").
+    pub pinned: Vec<(ComponentKind, String, crate::builds::PinnedBuild)>,
+}
+
+/// Finds the build a pin names among the installed builds: by id, or a usable build of the
+/// version an older project pins.
+///
+/// * `installed` - the installed builds.
+/// * `kind` - the component.
+/// * `pin` - a build id, or a version.
+pub fn find_installed<'a>(
+    installed: &'a [InstalledComponent],
+    kind: ComponentKind,
+    pin: &str,
+) -> Option<&'a InstalledComponent> {
+    let by_id = installed
+        .iter()
+        .find(|component| component.kind == kind && component.id.as_deref() == Some(pin));
+    if by_id.is_some() {
+        return by_id;
+    }
+    // Two usable builds of that version: the first by folder name, as the dropdowns list them.
+    installed
+        .iter()
+        .filter(|component| {
+            component.kind == kind && component.is_usable() && component.version == pin
+        })
+        .min_by(|first, second| first.folder_name.cmp(&second.folder_name))
+}
+
+/// Lists the builds a project pins that are not in `bin` (design updates D.4).
+///
+/// * `installed` - the installed builds.
+/// * `catalog` - the installable releases.
+/// * `project` - the project.
+pub fn missing_builds(
+    installed: &[InstalledComponent],
+    catalog: &[Release],
+    project: &Project,
+) -> Vec<MissingBuild> {
+    let mut list = Vec::new();
+    for (kind, pin) in project.components() {
+        if pin.is_empty() || find_installed(installed, kind, &pin).is_some() {
+            continue;
+        }
+        let (version, folder) = match project.pinned_builds.get(&pin) {
+            Some(pinned) => (pinned.version.clone(), pinned.folder.clone()),
+            None if crate::builds::resolve::is_build_id(kind, &pin) => {
+                (String::new(), String::new())
+            }
+            None => (pin.clone(), String::new()),
+        };
+        let in_catalog = !version.is_empty()
+            && catalog
+                .iter()
+                .any(|release| release.kind == kind && release.version == version);
+        list.push(MissingBuild {
+            kind,
+            pin,
+            version,
+            folder,
+            in_catalog,
+        });
+    }
+    list
+}
+
+/// A build a project pins that is not in `bin` (design updates D.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingBuild {
+    pub kind: ComponentKind,
+    /// The pin: a build id, or a version.
+    pub pin: String,
+    /// The build's version; empty when it was never known.
+    pub version: String,
+    /// The build's folder name; empty when it was never known.
+    pub folder: String,
+    /// The catalog has this version, so Install can download it again.
+    pub in_catalog: bool,
+}
+
+impl MissingBuild {
+    /// Returns how the build is named to the user: "PHP 8.4.15", or "PHP build" when its
+    /// version is not known.
+    pub fn label(&self) -> String {
+        if self.version.is_empty() {
+            format!("{} build", self.kind.display_name())
+        } else {
+            format!("{} {}", self.kind.display_name(), self.version)
+        }
+    }
 }
 
 impl Components {
@@ -954,16 +1050,7 @@ impl Components {
     /// * `kind` - the component.
     /// * `pin` - a build id, or a version from an older project.
     pub fn build(&self, kind: ComponentKind, pin: &str) -> Option<&InstalledComponent> {
-        let by_id = self
-            .installed
-            .iter()
-            .find(|component| component.kind == kind && component.id.as_deref() == Some(pin));
-        if by_id.is_some() {
-            return by_id;
-        }
-        self.usable_builds(kind)
-            .into_iter()
-            .find(|component| component.version == pin)
+        find_installed(&self.installed, kind, pin)
     }
 
     /// Returns the build a new project (or a project switching runtime) starts with: the one
@@ -1005,10 +1092,29 @@ impl Components {
     /// * `kind` - the component.
     /// * `pin` - a build id, or a version.
     pub fn version_of(&self, kind: ComponentKind, pin: &str) -> String {
-        match self.build(kind, pin) {
-            Some(component) => component.version.clone(),
-            None => pin.to_owned(),
+        if let Some(component) = self.build(kind, pin) {
+            return component.version.clone();
         }
+        match self.pinned_build(kind, pin) {
+            Some(pinned) if !pinned.version.is_empty() => pinned.version.clone(),
+            _ => pin.to_owned(),
+        }
+    }
+
+    /// Returns what is remembered of the build a pin names (version and folder name), for a
+    /// build whose folder may be gone.
+    ///
+    /// * `kind` - the component.
+    /// * `pin` - a build id.
+    pub fn pinned_build(
+        &self,
+        kind: ComponentKind,
+        pin: &str,
+    ) -> Option<&crate::builds::PinnedBuild> {
+        self.pinned
+            .iter()
+            .find(|(pinned_kind, id, _)| *pinned_kind == kind && id == pin)
+            .map(|(_, _, pinned)| pinned)
     }
 
     /// Returns the releases of one component, newest first.
@@ -1422,6 +1528,9 @@ pub enum Command {
         /// The new fields; its `password` is ignored, `password` below says what changes.
         config: InstanceConfig,
         password: PasswordChange,
+        /// The build id to run from now on (only while the instance is stopped, and only of
+        /// the same version line); `None` keeps the build.
+        build: Option<String>,
     },
     /// Open the instance's override file in the editor, creating it first when missing.
     OpenInstanceOverride(String),
@@ -1498,6 +1607,11 @@ pub enum Command {
         on: bool,
     },
 
+    /// Install the builds a project pins that are missing (design updates D.4): each is
+    /// installed again from the catalog at its version, and every project pinned to the same
+    /// missing build is pinned to the new one. A build of that version that is already
+    /// installed is used instead of a download.
+    InstallMissingBuilds(ProjectId),
     /// Download and install a release; `arch` picks between the x64 and x86 builds of one
     /// version, when the catalog has both.
     Install {

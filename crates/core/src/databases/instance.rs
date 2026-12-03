@@ -84,8 +84,13 @@ pub struct Instance {
     /// Also the folder name under `data`, `logs` and `backups`.
     pub name: String,
     pub engine: Engine,
-    /// Exact version, run from `bin\<engine>\<version>`.
+    /// The build id the instance runs (an older file, or an instance added while its build
+    /// was still downloading, holds a version instead).
     pub version: String,
+    /// The version and folder name of that build, so a build whose folder is gone can still
+    /// be named. Filled at each scan of `bin`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_build: Option<crate::builds::PinnedBuild>,
     pub port: Port,
     #[serde(default)]
     pub start_on_open: bool,
@@ -157,6 +162,19 @@ impl Instance {
             }
             Engine::Redis => Ok(()),
         }
+    }
+}
+
+/// Returns the version line an instance's data belongs to; an instance may only change to
+/// another build of the same line: "8.4" for MySQL and MariaDB (one release series), "18" for
+/// PostgreSQL and "7" for Redis (one major version).
+///
+/// * `engine` - the engine.
+/// * `version` - an exact version.
+pub fn version_line(engine: Engine, version: &str) -> String {
+    match engine {
+        Engine::Mysql | Engine::Mariadb => series(version),
+        Engine::Postgresql | Engine::Redis => major(version).to_owned(),
     }
 }
 
@@ -288,6 +306,7 @@ mod tests {
 
     fn mysql(name: &str, version: &str, port: u16) -> Instance {
         Instance {
+            pinned_build: None,
             name: name.to_owned(),
             engine: Engine::Mysql,
             version: version.to_owned(),

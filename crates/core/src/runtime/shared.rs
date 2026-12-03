@@ -357,6 +357,7 @@ mod tests {
 
     fn redis(version: &str) -> Instance {
         Instance {
+            pinned_build: None,
             name: crate::databases::instance::suggest_name(
                 crate::databases::instance::Engine::Redis,
                 version,

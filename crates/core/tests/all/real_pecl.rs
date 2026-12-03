@@ -107,6 +107,7 @@ fn project(setup: &Setup, name: &str, php_version: &str, backend: u16, fastcgi: 
         php.extensions.insert(extension.to_owned(), true);
     }
     Project {
+        pinned_builds: Default::default(),
         schema: 1,
         name: ProjectId::new(name).unwrap(),
         folder,
@@ -159,6 +160,7 @@ fn redis_apcu_and_imagick_work_on_php_7_4_and_8_4() {
 
     let redis = release(&catalog, ComponentKind::Redis, "");
     let instance = Instance {
+        pinned_build: None,
         name: "redis-pecl".to_owned(),
         engine: Engine::Redis,
         version: redis.version,

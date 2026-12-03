@@ -178,6 +178,7 @@ mod tests {
 
     fn engine_instance(engine: Engine, version: &str, port: u16) -> Instance {
         Instance {
+            pinned_build: None,
             name: suggest_name(engine, version, &[]),
             engine,
             version: version.to_owned(),

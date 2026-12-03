@@ -524,6 +524,7 @@ mod tests {
             newer_installed: Vec::new(),
             has_htaccess: false,
             share: None,
+            missing_builds: Vec::new(),
             vite_hot: false,
         }
     }

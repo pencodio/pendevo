@@ -399,6 +399,7 @@ mod tests {
 
     fn instance(name: &str, engine: Engine) -> Instance {
         Instance {
+            pinned_build: None,
             name: name.to_owned(),
             engine,
             version: "8.4.13".to_owned(),

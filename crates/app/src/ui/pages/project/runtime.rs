@@ -104,13 +104,44 @@ fn versions(snapshot: &Snapshot, kind: ComponentKind, current: &str) -> Versions
         labels.push(label);
     }
     if !current.is_empty() && !values.iter().any(|value| value == current) {
+        // A missing build shows its folder name with "8.4.15 · missing" (1.3i).
+        let version = components.version_of(kind, current);
+        let title = match components.pinned_build(kind, current) {
+            Some(pinned) if !pinned.folder.is_empty() => pinned.folder.clone(),
+            _ => version.clone(),
+        };
         values.push(current.to_owned());
-        labels.push(form::BuildChoice::plain(&format!(
-            "{} (missing)",
-            components.version_of(kind, current)
-        )));
+        labels.push(form::BuildChoice::plain(&title).with_note(&format!("{version} · missing")));
     }
     Versions { values, labels }
+}
+
+/// Draws a red note under a build dropdown whose build is missing (1.3i).
+///
+/// * `ui` - where to draw.
+/// * `snapshot` - the installed builds.
+/// * `kind` - the component.
+/// * `pin` - the pin picked in the draft.
+///
+/// Returns whether the build is missing and the note was drawn.
+fn missing_note(ui: &mut Ui, snapshot: &Snapshot, kind: ComponentKind, pin: &str) -> bool {
+    if pin.is_empty() || snapshot.components.build(kind, pin).is_some() {
+        return false;
+    }
+    let theme = crate::ui::theme::theme();
+    let version = snapshot.components.version_of(kind, pin);
+    let name = if pendevo_core::builds::resolve::is_build_id(kind, &version) {
+        format!("This {} build", kind.display_name())
+    } else {
+        format!("{} {version}", kind.display_name())
+    };
+    pen::wrapped(
+        ui,
+        format!("{name} is not in the bin folder. Install puts it back, or choose another build."),
+        theme.body(12.0),
+        theme.error_text,
+    );
+    true
 }
 
 /// Draws a build dropdown and writes the picked pin back.
@@ -215,7 +246,9 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
             status(&current, "php"),
             |ui| {
                 version_select(ui, "PHP version", &php_versions, &mut runtime.php, 240.0);
-                form::note(ui, "Restarts php-cgi only.");
+                if !missing_note(ui, snapshot, ComponentKind::Php, &runtime.php) {
+                    form::note(ui, "Restarts php-cgi only.");
+                }
             },
         ) {
             undo = Some("php");
@@ -261,7 +294,9 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                         210.0,
                     );
                 });
-                if runtime.web_server != old.web_server {
+                let server_component = format::server_component(runtime.web_server.kind);
+                if missing_note(ui, snapshot, server_component, &runtime.web_server.version) {
+                } else if runtime.web_server != old.web_server {
                     form::note(
                         ui,
                         &format!(
@@ -536,6 +571,12 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                         210.0,
                     );
                 });
+                missing_note(
+                    ui,
+                    snapshot,
+                    engine_component(runtime.engine),
+                    &runtime.version,
+                );
                 let mut parts: Vec<(String, bool)> = Vec::new();
                 if runtime.engine != old.engine || runtime.version != old.version {
                     parts.push((

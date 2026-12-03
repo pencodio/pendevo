@@ -299,6 +299,7 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let catalog = Catalog::built_in().unwrap();
     let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
     let mut instance = Instance {
+        pinned_build: None,
         name: "mysql-templates".to_owned(),
         engine: Engine::Mysql,
         version: mysql.version,

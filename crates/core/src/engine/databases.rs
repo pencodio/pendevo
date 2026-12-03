@@ -1867,6 +1867,7 @@ mod tests {
         )));
         let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
         let mut instance = Instance {
+            pinned_build: None,
             name: "pg-18".to_owned(),
             engine: Engine::Postgresql,
             version: "18.1".to_owned(),
@@ -1917,6 +1918,7 @@ mod tests {
         assert!(message.contains("stopped in blog_db"), "{message}");
         assert!(message.contains("shop_db"), "{message}");
         let mut instance = Instance {
+            pinned_build: None,
             name: "pg-18".to_owned(),
             engine: Engine::Postgresql,
             version: "18.1".to_owned(),
@@ -1963,6 +1965,7 @@ mod tests {
         )));
         let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
         let instance = Instance {
+            pinned_build: None,
             name: "mysql-8.4".to_owned(),
             engine: Engine::Mysql,
             version: "8.4.7".to_owned(),
@@ -2029,6 +2032,7 @@ mod tests {
 
     fn instance() -> Instance {
         Instance {
+            pinned_build: None,
             name: "mysql-84".to_owned(),
             engine: Engine::Mysql,
             version: "8.4.3".to_owned(),

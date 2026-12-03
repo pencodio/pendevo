@@ -19,6 +19,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1i | Projects · a shared project, its row open | [`screens/1.1i-projects-shared.html`](screens/1.1i-projects-shared.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.1j | Projects · loading at start, reading projects | [`screens/1.1j-projects-loading.html`](screens/1.1j-projects-loading.html) | 1100×640 | `crates/app/src/ui/pages/projects/loading.rs`, `sidebar.rs` |
 | 1.1k | Projects · loading at start, scanning bin | [`screens/1.1k-projects-loading-bin.html`](screens/1.1k-projects-loading-bin.html) | 1100×640 | `crates/app/src/ui/pages/projects/loading.rs`, `sidebar.rs` |
+| 1.1l | Projects · builds deleted from bin: PHP missing (Install), Apache missing and not in the catalog (Install greyed) | [`screens/1.1l-projects-missing-build.html`](screens/1.1l-projects-missing-build.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs`, `widgets/missing_build.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -29,6 +30,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.3e | Project page · Logs tab, many processes, All selected | [`screens/1.3e-project-logs-all.html`](screens/1.3e-project-logs-all.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/log_view.rs` |
 | 1.3f | Project page · Behaviour, run app processes in a terminal window | [`screens/1.3f-project-behaviour.html`](screens/1.3f-project-behaviour.html) | 1100×640 | `crates/app/src/ui/pages/project/behaviour.rs` |
 | 1.3g | Project page · Logs tab when the app runs in a terminal window | [`screens/1.3g-project-logs-terminal.html`](screens/1.3g-project-logs-terminal.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `widgets/empty_state.rs` |
+| 1.3i | Project page · Runtime of a project whose PHP build is missing | [`screens/1.3i-project-runtime-missing-build.html`](screens/1.3i-project-runtime-missing-build.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `runtime.rs`, `widgets/missing_build.rs` |
 | 1.4 | New project | [`screens/1.4-new-project.html`](screens/1.4-new-project.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4b | New project · Blank with Node.js | [`screens/1.4b-new-project-blank.html`](screens/1.4b-new-project-blank.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.5 | On start commands | [`screens/1.5-on-start-commands.html`](screens/1.5-on-start-commands.html) | 1100×640 | `crates/app/src/ui/dialogs/on_start.rs` |
@@ -45,8 +47,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
 | 2.7 | Import into a database | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
-| 2.8 | Instance config (MySQL) | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
-| 2.8b | Instance config · Redis, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
+| 2.8 | Instance config (MySQL, running: the build cannot change) | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
+| 2.8b | Instance config · Redis, stopped, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8c | Instance config · PostgreSQL | [`screens/2.8c-instance-config-postgresql.html`](screens/2.8c-instance-config-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 3.1 | Services | [`screens/3.1-services.html`](screens/3.1-services.html) | 1100×640 | `crates/app/src/ui/pages/services.rs` |
 | 3.2 | Components · installed builds, folder names, scan results | [`screens/3.2-components.html`](screens/3.2-components.html) | 1100×640 | `crates/app/src/ui/pages/components.rs` |
@@ -63,4 +65,4 @@ Each screen's written description is in the spec under **Screen designs → <num
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
 
-Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.2, 1.2b, 1.7, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.
+Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3i, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 4.1, 4.1b, 4.1c, 4.1d and 5.1 changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.

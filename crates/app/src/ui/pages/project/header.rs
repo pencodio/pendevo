@@ -1,4 +1,4 @@
-// 1.3 to 1.3g: the header of the project page.
+// 1.3 to 1.3i: the header of the project page.
 
 //! The project page header: back button, name, status line and the main actions
 //! (spec: Project menu and Project settings → project page).
@@ -15,6 +15,7 @@ use crate::ui::format;
 use crate::ui::pages::projects::row;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::missing_build;
 use crate::ui::widgets::project_menu;
 
 /// Height of the header: the title line and the status line.
@@ -90,7 +91,13 @@ pub fn show(
         theme.bold(24.0),
         theme.ink,
     );
-    status_line(ui, Pos2::new(text_left, rect.top() + 45.0), view);
+    let missing = missing_build::missing_builds(view);
+    status_line(
+        ui,
+        Pos2::new(text_left, rect.top() + 45.0),
+        view,
+        &missing_build::missing_text(&missing),
+    );
 }
 
 /// Draws Open and Stop, Restart or Start, depending on the status.
@@ -109,6 +116,12 @@ fn actions(
 ) {
     let id = view.project.name.clone();
     let enabled = !view.busy;
+    let missing = missing_build::missing_builds(view);
+    if !missing.is_empty() {
+        // A missing build cannot start: Install takes the place of Start or Restart (1.3i).
+        missing_build::install_button(ui, view, &missing, snapshot, core, false);
+        return;
+    }
     match view.status {
         ProjectStatus::Running | ProjectStatus::Starting | ProjectStatus::Stopping => {
             if view.status == ProjectStatus::Running {
@@ -175,12 +188,14 @@ fn actions(
     }
 }
 
-/// Paints "● Running · domain · framework · folder".
+/// Paints "● Running · domain · framework · folder", with "PHP 8.4.15 missing" in red after
+/// the status word when a build is missing.
 ///
 /// * `ui` - where to paint.
 /// * `left_center` - the middle of the line's left edge.
 /// * `view` - the project.
-fn status_line(ui: &Ui, left_center: Pos2, view: &ProjectView) {
+/// * `missing` - the words for the missing builds; empty when none is missing.
+fn status_line(ui: &Ui, left_center: Pos2, view: &ProjectView, missing: &str) {
     let theme = theme();
     let (color, style) = row::status_dot(view.status);
     let painter = ui.painter();
@@ -191,16 +206,29 @@ fn status_line(ui: &Ui, left_center: Pos2, view: &ProjectView) {
         color,
         style,
     );
-    let mut text = format!(
-        "{} · {} · ",
-        format::status_word(view.status),
-        view.project.domain
+    let mut job = LayoutJob::default();
+    job.append(
+        &format!("{} · ", format::status_word(view.status)),
+        0.0,
+        egui::TextFormat::simple(theme.body(12.0), theme.muted),
     );
+    if !missing.is_empty() {
+        job.append(
+            missing,
+            0.0,
+            egui::TextFormat::simple(theme.body(12.0), theme.error_text),
+        );
+        job.append(
+            " · ",
+            0.0,
+            egui::TextFormat::simple(theme.body(12.0), theme.muted),
+        );
+    }
+    let mut text = format!("{} · ", view.project.domain);
     if let Some(framework) = &view.framework {
         text.push_str(framework);
         text.push_str(" · ");
     }
-    let mut job = LayoutJob::default();
     job.append(
         &text,
         0.0,
