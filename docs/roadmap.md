@@ -29,7 +29,7 @@ How work is done here:
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | In progress |
-| 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03 | Scope only |
+| 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature) | Scope only |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 
 ## Milestone 11: config of each database instance
