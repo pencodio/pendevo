@@ -164,6 +164,36 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 ..Default::default()
             });
         }
+        "closing-tasks" | "closing-limit" => {
+            // Closing during a download and a new project: both are cancelled first.
+            pin_mysql_instances_to_builds(&mut snapshot);
+            snapshot.closing = Some(Closing {
+                waiting_for: vec!["mysql-8.4".to_owned(), "shop-api".to_owned()],
+                ..Default::default()
+            });
+            snapshot.tasks.push(Task {
+                id: 21,
+                kind: TaskKind::Install {
+                    kind: ComponentKind::Mysql,
+                    version: "8.4.13".to_owned(),
+                    arch: Arch::X64,
+                },
+                step: "Downloading".to_owned(),
+                done_bytes: 120_000_000,
+                total_bytes: Some(310_000_000),
+                state: TaskState::Running,
+            });
+            snapshot.tasks.push(Task {
+                id: 22,
+                kind: TaskKind::CreateProject {
+                    name: "shop".to_owned(),
+                },
+                step: "Downloading Joomla".to_owned(),
+                done_bytes: 0,
+                total_bytes: None,
+                state: TaskState::Running,
+            });
+        }
         "closing-long" => {
             let mut waiting_for = vec!["mysql-8.4".to_owned()];
             for number in 1..=30 {
@@ -1904,8 +1934,18 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         }
         // Sorted by name, the starting row would be below the fold.
         "1.1b" => view.sort = ProjectSort::LastStarted,
-        "closing" | "closing-long" | "closing-starting" | "closing-initializing" => {
+        "closing"
+        | "closing-long"
+        | "closing-starting"
+        | "closing-initializing"
+        | "closing-tasks" => {
             state.closing = true;
+        }
+        "closing-limit" => {
+            // The closing began longer ago than the limit: Close anyway shows.
+            state.closing = true;
+            state.closing_started = std::time::Instant::now()
+                .checked_sub(crate::ui::closing::LIMIT + std::time::Duration::from_secs(1));
         }
         "1.2" => state.projects.menu = Some(id("joomla-demo")),
         "1.2b" => {

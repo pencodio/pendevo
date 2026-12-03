@@ -158,6 +158,10 @@ pub struct UiState {
     pub toasts: ToastState,
     /// The window is closing: the "Stopping services" view replaces every page.
     pub closing: bool,
+    /// When the closing began; after `closing::LIMIT` the view offers Close anyway.
+    pub closing_started: Option<Instant>,
+    /// Close anyway was clicked: the window closes without waiting for the rest.
+    pub close_anyway: bool,
     /// The user answered Stop all and quit; the next frame starts closing.
     pub quit_confirmed: bool,
     /// Ctrl+S was pressed this frame: the open settings tab saves, if it can.
@@ -192,6 +196,8 @@ impl Default for UiState {
             settings: SettingsState::default(),
             toasts: ToastState::default(),
             closing: false,
+            closing_started: None,
+            close_anyway: false,
             quit_confirmed: false,
             save_shortcut: false,
             leftovers_answered: false,
@@ -303,6 +309,9 @@ pub struct PenDevoApp {
     tray_quit: Arc<AtomicBool>,
     /// The start's times until the first frame is drawn, then written to the log.
     start_log: Option<crate::start_log::StartLog>,
+    /// Set when the window closes through Close anyway: `main` then exits without waiting
+    /// for the services.
+    closed_anyway: Arc<AtomicBool>,
 }
 
 impl PenDevoApp {
@@ -328,6 +337,7 @@ impl PenDevoApp {
             tray: None,
             tray_quit: Arc::new(AtomicBool::new(false)),
             start_log: None,
+            closed_anyway: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -338,6 +348,16 @@ impl PenDevoApp {
     /// Returns the app.
     pub fn with_start_log(mut self, start_log: crate::start_log::StartLog) -> PenDevoApp {
         self.start_log = Some(start_log);
+        self
+    }
+
+    /// Hands the app the flag it sets when the window closes through Close anyway.
+    ///
+    /// * `flag` - read by `main` once the window has closed.
+    ///
+    /// Returns the app.
+    pub fn with_closed_anyway(mut self, flag: Arc<AtomicBool>) -> PenDevoApp {
+        self.closed_anyway = flag;
         self
     }
 
@@ -411,7 +431,13 @@ impl PenDevoApp {
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
         self.state.cancelling.forget_ended(snapshot);
         if self.state.closing {
-            ui::closing::show(ui, snapshot);
+            let limit_reached = self
+                .state
+                .closing_started
+                .is_some_and(|started| started.elapsed() >= ui::closing::LIMIT);
+            if ui::closing::show(ui, snapshot, limit_reached) {
+                self.state.close_anyway = true;
+            }
             return;
         }
         // Before the first full snapshot: the Loading state, a locked sidebar, and no shortcuts,
@@ -477,10 +503,11 @@ impl PenDevoApp {
 
     /// Handles closing the window (spec: UI rules 9, design updates R). Settings › General ›
     /// When the window is closed decides: Keep running in the tray hides the window; Stop
-    /// everything and quit stops at once; Ask shows Quit PenDevo? while projects or services
-    /// run. With nothing running but the Web proxy, Ask and Quit close the window at once and
-    /// the proxy stops after it. Once the snapshot says everything has stopped, the window
-    /// closes. The tray's Quit PenDevo starts the stop without asking.
+    /// everything and quit stops at once; Ask shows Quit PenDevo? while projects, services or
+    /// tasks run. With nothing running but the Web proxy, Ask and Quit close the window at once
+    /// and the proxy stops after it. Once the snapshot says every task has ended and everything
+    /// has stopped, the window closes; Close anyway, offered after `closing::LIMIT`, closes it
+    /// at once. The tray's Quit PenDevo starts the stop without asking.
     ///
     /// * `context` - the egui context.
     /// * `snapshot` - the core's latest snapshot.
@@ -510,7 +537,9 @@ impl PenDevoApp {
         }
         if requested && !done {
             if self.state.closing {
-                context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.state.close_anyway {
+                    context.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
             } else {
                 match snapshot.settings.close_action {
                     CloseAction::KeepInTray if self.has_tray() => {
@@ -535,10 +564,15 @@ impl PenDevoApp {
         if self.state.quit_confirmed {
             self.state.quit_confirmed = false;
             self.state.closing = true;
+            self.state.closing_started = Some(Instant::now());
             self.core.send(Command::StopAllForExit);
         }
         if self.state.closing {
-            if done {
+            if self.state.close_anyway && !done {
+                // What still stops or cancels is ended with PenDevo (its Job Object).
+                self.closed_anyway.store(true, Ordering::SeqCst);
+                context.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if done {
                 context.send_viewport_cmd(egui::ViewportCommand::Close);
             } else {
                 context.request_repaint_after(std::time::Duration::from_millis(100));

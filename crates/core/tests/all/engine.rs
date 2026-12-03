@@ -402,6 +402,42 @@ fn a_cancelled_mysql_download_removes_the_instance_that_waited_for_it() {
     }
 }
 
+/// Closing PenDevo during a download cancels it and ends only after the download has ended.
+#[test]
+fn closing_cancels_a_running_download_and_ends_after_it() {
+    use pendevo_core::builds::Arch;
+    use pendevo_core::catalog::ComponentKind;
+    let port = silent_server();
+    let release = local_release(ComponentKind::Php, "8.4.99", Arch::X64, port);
+    let core = start_engine_with_catalog("closing-download", &[release]);
+    core.send(Command::Install {
+        kind: ComponentKind::Php,
+        version: "8.4.99".to_owned(),
+        arch: Arch::X64,
+    });
+    let running = |snapshot: &Snapshot| {
+        snapshot
+            .tasks
+            .iter()
+            .any(|task| task.state == TaskState::Running)
+    };
+    wait_for(&core, running);
+    core.send(Command::StopAllForExit);
+    let snapshot = wait_long(&core, |snapshot| {
+        snapshot
+            .closing
+            .as_ref()
+            .is_some_and(|closing| closing.done)
+    });
+    assert!(!running(&snapshot), "the closing ended before the download");
+    let task = snapshot
+        .tasks
+        .iter()
+        .find(|task| matches!(task.kind, TaskKind::Install { .. }))
+        .unwrap();
+    assert_eq!(task.state, TaskState::Cancelled);
+}
+
 /// The x64 and x86 builds of one version are two downloads, each with its own task.
 #[test]
 fn the_x64_and_x86_builds_of_one_version_download_as_two_tasks() {

@@ -129,6 +129,9 @@ fn main() -> eframe::Result {
 
     // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
     let tray_quit = Arc::new(AtomicBool::new(false));
+    // Set by the closing view's Close anyway: the window closed before everything stopped.
+    let closed_anyway = Arc::new(AtomicBool::new(false));
+    let app_closed_anyway = Arc::clone(&closed_anyway);
     #[cfg(windows)]
     let tray = {
         let quit_flag = Arc::clone(&tray_quit);
@@ -183,7 +186,8 @@ fn main() -> eframe::Result {
             start_log.mark("window");
             let app = app::PenDevoApp::new(&creation_context.egui_ctx, core)
                 .with_start_log(start_log)
-                .with_quiet_loading();
+                .with_quiet_loading()
+                .with_closed_anyway(app_closed_anyway);
             #[cfg(windows)]
             let app = match tray {
                 Some(tray) => app.with_tray(tray, tray_quit),
@@ -204,6 +208,9 @@ fn main() -> eframe::Result {
     if exit_handle.stop_loading() {
         // Closed while the engine loaded: it starts nothing and ends after its current step.
         exit_handle.wait_for_engine_end(EXIT_TIMEOUT);
+    } else if closed_anyway.load(Ordering::SeqCst) {
+        // Close anyway: what still runs ends with this process, through its Job Object.
+        pendevo_core::applog::info(&closed_anyway_line(&exit_handle.snapshot()));
     } else {
         stop_services(&exit_handle);
     }
@@ -222,6 +229,29 @@ fn set_tray(slot: &Mutex<Option<Arc<TrayService>>>, tray: Option<Arc<TrayService
         Ok(mut guard) => *guard = tray,
         Err(poisoned) => *poisoned.into_inner() = tray,
     }
+}
+
+/// Returns the log line of a Close anyway: what was still stopping or cancelling.
+///
+/// * `snapshot` - the engine's latest snapshot.
+fn closed_anyway_line(snapshot: &pendevo_core::api::Snapshot) -> String {
+    let mut left: Vec<String> = Vec::new();
+    for task in &snapshot.tasks {
+        if task.state == pendevo_core::api::TaskState::Running {
+            left.push(ui::format::task_title(&task.kind));
+        }
+    }
+    if let Some(closing) = &snapshot.closing {
+        left.extend(closing.waiting_for.iter().cloned());
+    }
+    format!(
+        "Closed anyway after the closing time limit; ended with PenDevo: {}",
+        if left.is_empty() {
+            "nothing".to_owned()
+        } else {
+            left.join(", ")
+        }
+    )
 }
 
 /// Stops every service before the process exits (spec: "Shutdown order") and waits until

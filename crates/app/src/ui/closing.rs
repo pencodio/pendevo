@@ -2,14 +2,28 @@
 // updates X).
 
 //! The view drawn instead of every page after the user closes the window (spec: UI rules 9):
-//! the core stops projects, the proxy, Mailpit, Redis and MySQL; the window closes when the
-//! snapshot says everything has stopped.
+//! the core cancels the running tasks, waits for their clean-up, then stops projects, the
+//! proxy, Mailpit, Redis and MySQL; the window closes when the snapshot says everything has
+//! stopped. After [`LIMIT`] the view offers Close anyway.
+
+use std::time::Duration;
 
 use eframe::egui::{self, Align, Layout, Margin, Ui, Vec2};
-use pendevo_core::api::{Closing, Snapshot};
+use pendevo_core::api::{Closing, Snapshot, TaskKind, TaskState};
 
-use crate::ui::pen;
+use crate::ui::format;
+use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
+
+/// How long the view waits before it offers Close anyway: room for a data folder creation on
+/// a hard disk (75 s seen) followed by a clean stop of MySQL (20 s) or PostgreSQL (30 s).
+pub const LIMIT: Duration = Duration::from_secs(120);
+
+/// The text above Close anyway once [`LIMIT`] has passed.
+const LIMIT_TEXT: &str = "This takes longer than 2 minutes. Close anyway ends what is left at once: a database checks its files on its next start, and a data folder that was being made is made again.";
+/// The space above the limit text and above the button, and the button's height.
+const LIMIT_SPACING: f32 = 12.0;
+const BUTTON_HEIGHT: f32 = 28.0;
 
 /// The card's height without the "Waiting for" list.
 const CARD_HEIGHT_WITHOUT_LIST: f32 = 115.0;
@@ -47,24 +61,45 @@ fn item_line(snapshot: &Snapshot, closing: &Closing, name: &str) -> String {
     }
 }
 
+/// Returns the line of a task the closing cancelled and waits for:
+/// "Installing MySQL 8.4.13: cancelling…".
+///
+/// * `kind` - the task.
+fn task_line(kind: &TaskKind) -> String {
+    let title = format::task_title(kind);
+    match kind {
+        TaskKind::CreateProject { .. } => format!("{title}: cancelling and removing its files…"),
+        _ => format!("{title}: cancelling…"),
+    }
+}
+
 /// Draws the "Stopping services" card in the middle of the window.
 ///
 /// * `ui` - the whole window.
 /// * `snapshot` - the core's latest snapshot.
-pub fn show(ui: &mut Ui, snapshot: &Snapshot) {
+/// * `limit_reached` - [`LIMIT`] has passed: the card offers Close anyway.
+///
+/// Returns whether Close anyway was clicked.
+pub fn show(ui: &mut Ui, snapshot: &Snapshot, limit_reached: bool) -> bool {
     let theme = theme();
     let closing = snapshot.closing.clone().unwrap_or_default();
-    // A database instance that still starts has the blue dot of a starting project; the
-    // others are stopping (amber).
-    let waiting: Vec<(String, egui::Color32)> = closing
-        .waiting_for
-        .iter()
-        .map(|name| {
-            let starting = closing.still_starting.iter().any(|item| &item.name == name);
-            let color = if starting { theme.primary } else { theme.warn };
-            (item_line(snapshot, &closing, name), color)
-        })
-        .collect();
+    let mut close_anyway = false;
+    // The running tasks come first: they are cancelled before anything stops. A database
+    // instance that still starts has the blue dot of a starting project; the others are
+    // stopping (amber).
+    let mut waiting: Vec<(String, egui::Color32)> = Vec::new();
+    if !closing.done {
+        for task in &snapshot.tasks {
+            if task.state == TaskState::Running {
+                waiting.push((task_line(&task.kind), theme.warn));
+            }
+        }
+    }
+    for name in &closing.waiting_for {
+        let starting = closing.still_starting.iter().any(|item| &item.name == name);
+        let color = if starting { theme.primary } else { theme.warn };
+        waiting.push((item_line(snapshot, &closing, name), color));
+    }
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(theme.paper))
         .show(ui, |ui| {
@@ -89,14 +124,33 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot) {
                     ROW_HEIGHT + (wrapped - line_height).max(0.0)
                 })
                 .sum();
+            // Once the limit has passed, the text and Close anyway go under the list.
+            let limit_height = if limit_reached {
+                let text = ui
+                    .painter()
+                    .layout(
+                        LIMIT_TEXT.to_owned(),
+                        theme.body(13.0),
+                        theme.ink2,
+                        card_width - 48.0,
+                    )
+                    .size()
+                    .y;
+                2.0 * LIMIT_SPACING + text + BUTTON_HEIGHT
+            } else {
+                0.0
+            };
             // The card is centred; a long list scrolls so the card stays inside the window.
             let (list_height, card_height) = if waiting.is_empty() {
-                (0.0, CARD_HEIGHT_WITHOUT_LIST)
+                (0.0, CARD_HEIGHT_WITHOUT_LIST + limit_height)
             } else {
-                let room = (window_height - 2.0 * CARD_SPACE - CARD_HEIGHT_WITH_LIST)
+                let room = (window_height
+                    - 2.0 * CARD_SPACE
+                    - CARD_HEIGHT_WITH_LIST
+                    - limit_height)
                     .max(LIST_MIN_HEIGHT);
                 let list = rows_height.min(room);
-                (list, CARD_HEIGHT_WITH_LIST + list)
+                (list, CARD_HEIGHT_WITH_LIST + list + limit_height)
             };
             let top = ((window_height - card_height) / 2.0).max(CARD_SPACE);
             ui.add_space(top);
@@ -156,8 +210,20 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot) {
                             }
                                 });
                         }
+                        if limit_reached {
+                            ui.add_space(LIMIT_SPACING);
+                            pen::wrapped(ui, LIMIT_TEXT, theme.body(13.0), theme.ink2);
+                            ui.add_space(LIMIT_SPACING);
+                            if ui
+                                .add(PenButton::new("Close anyway").kind(ButtonKind::Danger))
+                                .clicked()
+                            {
+                                close_anyway = true;
+                            }
+                        }
                     });
                 });
             });
         });
+    close_anyway
 }

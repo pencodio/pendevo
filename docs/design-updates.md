@@ -524,8 +524,9 @@ a Loading state instead of data.
   `mysql-8.4 (mysql-8.4.13-winx64) · :3307 · starting`.
 - **Closing while a database starts.** A starting instance counts as running, so Close/Quit asks
   first (Settings permitting) and the window stays on the "Stopping services" view (no design
-  file). Closing always waits: there is no way to cut a start or a data folder creation short
-  (owner, 2026-12-03; the Close now link of 26.4b is gone). The view waits for the start to
+  file). Closing waits: a start or a data folder creation is never cut short (owner,
+  2026-12-03; the Close now link of 26.4b is gone), only Close anyway after the time limit
+  below ends it. The view waits for the start to
   finish and then stops the instance cleanly with the others. Its line says what it waits for,
   with a `primary` dot instead of the `warn` dot of the items that stop:
   - first start, while the data folder is made (`mysqld --initialize-insecure`,
@@ -537,6 +538,27 @@ a Loading state instead of data.
   The creation of a data folder is never cut. Should PenDevo still be killed during it, the
   half-made folder is found by its marker file and made again on the next start.
   Previews: `closing-starting` (one starting, one creating), `closing-initializing`.
+- **Closing while tasks run** (owner, 2026-12-03; roadmap 26.4e). A running task (a download,
+  a new project, a backup, an import, a check) counts as running: Close/Quit asks first
+  (Settings permitting), and Quit PenDevo? lists each one as `Installing MySQL 8.4.13 ·
+  cancelled on quit`. Closing cancels every task, waits until each has run its clean-up and
+  reported its end (it does not wait for the task to finish), then stops the services as
+  before. The "Stopping services" list shows the tasks first, with a `warn` dot:
+  `Installing MySQL 8.4.13: cancelling…`, `Creating project shop: cancelling and removing its
+  files…`, and `<task>: cancelling…` for the others (`Backing up shop on mysql-8.4`,
+  `Importing into shop on mysql-8.4`, `Checking for new versions`, `Checking for updates`,
+  `Downloading Xdebug for PHP 8.4`, `Installing the redis extension for <PHP build>`). Close
+  PenDevo in the Install the Web proxy warning (0.1c) takes the same path. Preview:
+  `closing-tasks`.
+- **Time limit: Close anyway.** After 2 minutes on the "Stopping services" view (room for a
+  data folder creation on a hard disk, 75 s seen, followed by MySQL's 20 s or PostgreSQL's
+  30 s clean stop), the card adds under the list, in `ink2` 13 px: "This takes longer than 2
+  minutes. Close anyway ends what is left at once: a database checks its files on its next
+  start, and a data folder that was being made is made again." and a red (Danger) **Close
+  anyway** button. The view keeps waiting until it is clicked; when everything ends first,
+  the window closes as usual. Close anyway closes the window at once and PenDevo exits; its
+  Job Object ends what still runs, and `pendevo.log` names what was left. Preview:
+  `closing-limit`.
 - **Initializing in the log and the status.** The instance's status is Initializing only while
   its data folder is made, then Starting until the server is up (Databases page, Services strip,
   tray and the closing view all follow). `pendevo.log` gets `mysql-8.4: Stopped -> Initializing

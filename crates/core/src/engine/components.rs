@@ -220,6 +220,27 @@ impl Core {
         }
     }
 
+    /// Asks every running task to stop, for the closing of PenDevo.
+    ///
+    /// Returns how many tasks were running.
+    pub(super) fn cancel_all_tasks(&mut self) -> usize {
+        let mut count = 0;
+        for entry in &self.tasks {
+            if entry.task.state == TaskState::Running {
+                entry.cancel.store(true, Ordering::SeqCst);
+                count += 1;
+            }
+        }
+        count
+    }
+
+    /// Returns whether a task still runs (it has not reported its end yet).
+    pub(super) fn has_running_tasks(&self) -> bool {
+        self.tasks
+            .iter()
+            .any(|entry| entry.task.state == TaskState::Running)
+    }
+
     /// Returns whether Cancel was asked for a task.
     ///
     /// * `id` - the task.

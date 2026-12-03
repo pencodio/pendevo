@@ -692,6 +692,39 @@ impl Core {
         for entry in &self.projects {
             entry.cancel_start();
         }
+        // Running tasks are cancelled first; the services stop once each task has run its
+        // clean-up and reported its end (see `continue_closing`).
+        let cancelled = self.cancel_all_tasks();
+        if cancelled > 0 {
+            tracing::info!(
+                "Closing: cancelled {cancelled} running task(s); services stop once they have ended"
+            );
+            self.closing_waits_for_tasks = true;
+            return;
+        }
+        self.run_shutdown_plan(plan);
+    }
+
+    /// Stops the services of a closing that waited for its cancelled tasks, once none of them
+    /// runs any more. Called on every tick of the engine.
+    pub(super) fn continue_closing(&mut self) {
+        if !self.closing_waits_for_tasks || self.has_running_tasks() {
+            return;
+        }
+        self.closing_waits_for_tasks = false;
+        // A task may have started something before it saw Cancel: the plan is made now.
+        let plan = self.shutdown_plan();
+        if let Some(closing) = &mut self.closing {
+            closing.waiting_for = plan.names();
+        }
+        self.dirty = true;
+        self.run_shutdown_plan(plan);
+    }
+
+    /// Runs a shutdown plan on its own thread; it reports each stopped item and then the end.
+    ///
+    /// * `plan` - what to stop.
+    fn run_shutdown_plan(&self, plan: ShutdownPlan) {
         let events = self.events.clone();
         std::thread::spawn(move || {
             let progress = events.clone();
@@ -736,6 +769,7 @@ impl Core {
         for entry in &self.projects {
             entry.cancel_start();
         }
+        self.cancel_all_tasks();
         self.stop_all_shares_now();
         self.shutdown_plan().run(&|_| {});
     }

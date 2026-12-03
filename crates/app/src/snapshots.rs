@@ -654,6 +654,63 @@ fn closing_waits_for_a_data_folder_that_is_being_made() {
     check("closing-initializing");
 }
 
+/// Closing during a download and a new project lists both tasks as cancelling.
+#[test]
+fn closing_lists_the_tasks_it_cancels() {
+    check("closing-tasks");
+}
+
+/// After the time limit the closing view offers Close anyway.
+#[test]
+fn closing_offers_close_anyway_after_the_limit() {
+    check("closing-limit");
+}
+
+/// Close anyway, offered after the limit, closes the window without waiting.
+#[test]
+fn close_anyway_closes_without_waiting() {
+    use egui_kittest::kittest::Queryable;
+
+    let mut harness = harness("closing-limit");
+    harness.run_steps(2);
+    harness.get_by_label("Close anyway").click();
+    harness.run_steps(2);
+    assert!(harness.state().state.close_anyway);
+}
+
+/// Close PenDevo in the Install the Web proxy warning (0.1c) goes through the closing view,
+/// which cancels the download and waits for it, instead of quitting at once.
+#[test]
+fn close_pendevo_during_the_proxy_download_goes_through_the_closing_view() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, TaskState};
+
+    let mut snapshot = fixtures::snapshot("0.1b");
+    for task in &mut snapshot.tasks {
+        task.state = TaskState::Running;
+    }
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("0.1c", &mut app.state);
+    let size = fixtures::screen_size("0.1c");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Close PenDevo").click();
+    harness.run_steps(3);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::StopAllForExit))
+    );
+    assert!(harness.state().state.closing);
+    harness.get_by_label_contains(": cancelling…");
+}
+
 #[test]
 fn a_starting_database_shows_in_the_services_strip() {
     check("strip-starting");

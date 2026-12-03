@@ -48,7 +48,7 @@ pub fn show(
     let task = nginx_task(snapshot);
     dialogs::dim_page(ctx, page);
     if state.proxy_quit_warning {
-        show_warning(ctx, page, state, task, core);
+        show_warning(ctx, page, state);
     } else {
         show_question(ctx, page, state, release.as_ref(), task, core);
     }
@@ -269,16 +269,8 @@ fn progress(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &CoreHa
 ///
 /// * `ctx` - the egui context.
 /// * `page` - the page area.
-/// * `state` - the UI state.
-/// * `task` - the latest Nginx install, cancelled when PenDevo closes.
-/// * `core` - for Cancel.
-fn show_warning(
-    ctx: &egui::Context,
-    page: egui::Rect,
-    state: &mut UiState,
-    task: Option<&Task>,
-    core: &CoreHandle,
-) {
+/// * `state` - the UI state. Close PenDevo starts the closing, which cancels the download.
+fn show_warning(ctx: &egui::Context, page: egui::Rect, state: &mut UiState) {
     let theme = theme();
     let mut back = false;
     let mut close = false;
@@ -316,11 +308,7 @@ fn show_warning(
         state.proxy_quit_warning = false;
     }
     if close {
-        if let Some(task) = task
-            && task.state == TaskState::Running
-        {
-            state.cancelling.ask(core, task.id);
-        }
+        // The closing view cancels the download and waits for its clean-up, like every task.
         state.quit_confirmed = true;
     }
 }

@@ -8,7 +8,7 @@
 //! saves the choice as the setting. With nothing running PenDevo closes at once.
 
 use eframe::egui::{self, Rect};
-use pendevo_core::api::{Command, CoreHandle, ProjectStatus, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, ProjectStatus, Snapshot, TaskState};
 use pendevo_core::settings::CloseAction;
 
 use crate::app::UiState;
@@ -56,11 +56,13 @@ pub fn remember(state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle, act
 }
 
 /// Returns what closing PenDevo would stop: running projects first, then database
-/// instances and Mailpit. The Web proxy is left out: it stops with PenDevo without asking.
+/// instances, Mailpit and the running tasks, which closing cancels. The Web proxy is left out:
+/// it stops with PenDevo without asking.
 ///
 /// * `snapshot` - the latest snapshot.
 ///
-/// Returns one line per project or service, for example "shop-api" or "MySQL 8.4 · :3307".
+/// Returns one line per project, service or task, for example "shop-api", "MySQL 8.4 · :3307"
+/// or "Installing MySQL 8.4.13 · cancelled on quit".
 pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
     let mut items = Vec::new();
     for view in &snapshot.projects {
@@ -83,6 +85,14 @@ pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
     }
     if snapshot.mailpit.state.is_up() {
         items.push("Mailpit".to_owned());
+    }
+    for task in &snapshot.tasks {
+        if task.state == TaskState::Running {
+            items.push(format!(
+                "{} · cancelled on quit",
+                format::task_title(&task.kind)
+            ));
+        }
     }
     items
 }
@@ -180,4 +190,36 @@ pub fn show(
         dialogs::close(state);
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pendevo_core::api::{Task, TaskKind};
+
+    /// A running task (an install, a new project) counts as running, so closing asks first
+    /// instead of quitting at once; a task that has ended does not.
+    #[test]
+    fn a_running_task_counts_as_running_and_an_ended_one_does_not() {
+        let task = |id: u64, state: TaskState| Task {
+            id,
+            kind: TaskKind::CreateProject {
+                name: "shop".to_owned(),
+            },
+            step: String::new(),
+            done_bytes: 0,
+            total_bytes: None,
+            state,
+        };
+        let mut snapshot = Snapshot {
+            tasks: vec![task(1, TaskState::Cancelled)],
+            ..Snapshot::default()
+        };
+        assert!(running_items(&snapshot).is_empty());
+        snapshot.tasks.push(task(2, TaskState::Running));
+        assert_eq!(
+            running_items(&snapshot),
+            vec!["Creating project shop · cancelled on quit".to_owned()]
+        );
+    }
 }

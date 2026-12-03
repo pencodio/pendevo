@@ -470,6 +470,8 @@ struct Core {
     tails: HashMap<PathBuf, LogTail>,
     log_watcher: LogWatcher,
     closing: Option<Closing>,
+    /// The closing cancelled running tasks and stops the services once they have ended.
+    closing_waits_for_tasks: bool,
     version: u64,
     /// Something changed that the service states do not show; publish on the next tick.
     dirty: bool,
@@ -656,6 +658,7 @@ impl Core {
             tails: HashMap::new(),
             log_watcher,
             closing: None,
+            closing_waits_for_tasks: false,
             version: 0,
             dirty: true,
             last_signature: String::new(),
@@ -746,6 +749,7 @@ impl Core {
                 self.on_event(event);
                 self.dirty = true;
             }
+            self.continue_closing();
             self.forget_old_tasks();
             self.count_mail();
             self.check_shares();
@@ -768,7 +772,9 @@ impl Core {
             let _ = done.send(());
             return;
         }
-        if self.closing.is_some() {
+        // While closing, only Cancel of a task is still taken (closing cancels every task
+        // anyway, so it changes nothing).
+        if self.closing.is_some() && !matches!(command, Command::CancelTask(_)) {
             return;
         }
         match command {
@@ -1371,6 +1377,67 @@ mod tests {
                 .exists()
         );
         drop(handle);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Closing cancels every running task and stops the services only once each task has
+    /// reported its end; Cancel of a task is still taken while closing.
+    #[test]
+    fn closing_cancels_tasks_and_stops_services_after_they_end() {
+        use crate::api::{TaskKind, TaskState};
+        use std::sync::atomic::Ordering;
+
+        let root =
+            std::env::temp_dir().join(format!("pendevo-closing-tasks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let (create, create_cancel) = core.add_task(
+            TaskKind::CreateProject {
+                name: "shop".to_owned(),
+            },
+            "Downloading Joomla",
+        );
+        let (backup, backup_cancel) = core.add_task(
+            TaskKind::Backup {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Dumping",
+        );
+
+        core.stop_all_for_exit();
+        assert!(create_cancel.load(Ordering::SeqCst));
+        assert!(backup_cancel.load(Ordering::SeqCst));
+        core.handle(Command::CancelTask(backup));
+        assert!(core.is_cancel_asked(backup));
+
+        // One task still runs its clean-up: nothing stops yet.
+        core.on_task_finished(backup, TaskState::Cancelled);
+        core.continue_closing();
+        assert!(core.closing_waits_for_tasks);
+        std::thread::sleep(Duration::from_millis(100));
+        let stopping = core
+            .events_in
+            .try_iter()
+            .any(|event| matches!(event, Event::ClosingDone | Event::ClosingProgress { .. }));
+        assert!(!stopping, "the services began to stop");
+
+        // The last task has ended: the services stop and the closing ends.
+        core.on_task_finished(create, TaskState::Cancelled);
+        core.continue_closing();
+        assert!(!core.closing_waits_for_tasks);
+        let started = Instant::now();
+        let mut done = false;
+        while started.elapsed() < Duration::from_secs(5) && !done {
+            if let Ok(event) = core.events_in.recv_timeout(Duration::from_millis(100)) {
+                done = matches!(event, Event::ClosingDone);
+            }
+        }
+        assert!(done, "the closing never ended");
+        drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -2,7 +2,9 @@
 
 //! Formatting helpers shared by the pages.
 
-use pendevo_core::api::{Components, InstalledComponent, ProcessState, ProjectStatus, ProjectView};
+use pendevo_core::api::{
+    Components, InstalledComponent, ProcessState, ProjectStatus, ProjectView, TaskKind,
+};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::project::{JsEngine, Runtime, Template, WebServer};
@@ -359,6 +361,40 @@ pub fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
         .unwrap_or(0)
+}
+
+/// Returns what a running task does, for the lists of Quit PenDevo? and the closing view:
+/// "Installing MySQL 8.4.13", "Creating project shop".
+///
+/// * `kind` - the task.
+pub fn task_title(kind: &TaskKind) -> String {
+    match kind {
+        TaskKind::Install {
+            kind,
+            version,
+            arch,
+        } => match arch {
+            pendevo_core::builds::Arch::X64 => {
+                format!("Installing {} {version}", kind.display_name())
+            }
+            pendevo_core::builds::Arch::X86 => {
+                format!("Installing {} {version} (x86)", kind.display_name())
+            }
+        },
+        TaskKind::CreateProject { name } => format!("Creating project {name}"),
+        TaskKind::Backup { instance, database } => {
+            format!("Backing up {database} on {instance}")
+        }
+        TaskKind::Import {
+            instance, database, ..
+        } => format!("Importing into {database} on {instance}"),
+        TaskKind::RefreshCatalog => "Checking for new versions".to_owned(),
+        TaskKind::CheckForUpdates => "Checking for updates".to_owned(),
+        TaskKind::Xdebug { php, .. } => format!("Downloading Xdebug for PHP {php}"),
+        TaskKind::PeclExtension { php, extension } => {
+            format!("Installing the {extension} extension for {php}")
+        }
+    }
 }
 
 #[cfg(test)]
