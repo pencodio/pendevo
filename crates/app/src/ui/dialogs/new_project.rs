@@ -34,6 +34,21 @@ use crate::ui::theme::theme;
 /// Width of the dialog.
 const WIDTH: f32 = 760.0;
 
+/// The width of the label column of a runtime row.
+const LABEL_WIDTH: f32 = 140.0;
+
+/// The width of a build dropdown, wide enough for a full folder name.
+const SELECT_WIDTH: f32 = 300.0;
+
+/// The width of the port field.
+const PORT_WIDTH: f32 = 160.0;
+
+/// Space between the label, the field and the hint of a runtime row.
+const COLUMN_GAP: f32 = 16.0;
+
+/// Space between runtime rows.
+const ROW_GAP: f32 = 8.0;
+
 /// The templates in the order of the grid.
 const TEMPLATES: [Template; 8] = [
     Template::Blank,
@@ -675,7 +690,7 @@ fn template_detail(template: Template) -> &'static str {
     }
 }
 
-/// Draws the two-column fields: name, folder, domain, aliases, runtime and ports.
+/// Draws the fields: name, folder, domain and aliases in two columns, then the runtime rows.
 ///
 /// * `ui` - the body.
 /// * `form` - the form.
@@ -737,14 +752,8 @@ fn fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, actions: &mut Actio
             );
         },
     );
-    ui.add_space(14.0);
-    two_columns(
-        ui,
-        column,
-        form,
-        |ui, form| runtime_fields(ui, form, snapshot, column),
-        |ui, form| server_fields(ui, form, snapshot, column),
-    );
+    ui.add_space(18.0);
+    runtime_rows(ui, form, snapshot);
 }
 
 /// Lays out two equal columns side by side.
@@ -826,37 +835,26 @@ pub fn domain_field(ui: &mut Ui, domain: &mut String, ending: &str, width: f32) 
     dialogs::edit_in(ui, text_rect, "Domain", domain, true, "")
 }
 
-/// Draws the left part of the runtime row: PHP version, or Runtime and Version.
+/// Draws the runtime and web server rows, one field per row with its label on the left and
+/// the picked build's version in grey beside it (as Settings, 4.1b), so build folder names
+/// show in full: Runtime (unless the template needs PHP), the PHP, Node.js or Bun build, Web
+/// server and its build for PHP, Framework for Vite, and the port.
 ///
-/// * `ui` - the left column.
+/// * `ui` - the body.
 /// * `form` - the form.
-/// * `snapshot` - the versions.
-/// * `width` - the column's width.
-fn runtime_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) {
-    let needs = needs_php(form.template);
-    if needs == Some(true) {
-        dialogs::label(ui, "PHP version");
-        version_select(
-            ui,
-            "PHP version",
-            snapshot,
-            ComponentKind::Php,
-            &mut form.php,
-            width,
-        );
-        return;
-    }
-    let mut kinds = Vec::new();
-    if needs.is_none() {
-        kinds.push(RuntimeKind::Php);
-    }
-    kinds.push(RuntimeKind::Node);
-    kinds.push(RuntimeKind::Bun);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let segment_width = ui
-            .vertical(|ui| {
-                dialogs::label(ui, "Runtime");
+/// * `snapshot` - versions and ports.
+fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(0.0, ROW_GAP);
+        let needs = needs_php(form.template);
+        if needs != Some(true) {
+            let mut kinds = Vec::new();
+            if needs.is_none() {
+                kinds.push(RuntimeKind::Php);
+            }
+            kinds.push(RuntimeKind::Node);
+            kinds.push(RuntimeKind::Bun);
+            field_row(ui, "Runtime", "", |ui| {
                 let labels: Vec<Segment<'_>> = kinds
                     .iter()
                     .map(|kind| {
@@ -875,58 +873,18 @@ fn runtime_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32)
                     form.runtime = kinds[selected];
                     form.commands = None;
                 }
-            })
-            .response
-            .rect
-            .width();
-        ui.vertical(|ui| {
-            dialogs::label(ui, "Version");
-            let rest = width - segment_width - 10.0;
-            match form.runtime {
-                RuntimeKind::Php => version_select(
+            });
+        }
+        match form.runtime {
+            RuntimeKind::Php => {
+                version_row(
                     ui,
                     "PHP version",
                     snapshot,
                     ComponentKind::Php,
                     &mut form.php,
-                    rest,
-                ),
-                RuntimeKind::Node => version_select(
-                    ui,
-                    "Node.js version",
-                    snapshot,
-                    ComponentKind::Node,
-                    &mut form.node,
-                    rest,
-                ),
-                RuntimeKind::Bun => version_select(
-                    ui,
-                    "Bun version",
-                    snapshot,
-                    ComponentKind::Bun,
-                    &mut form.bun,
-                    rest,
-                ),
-            }
-        });
-    });
-}
-
-/// Draws the right part of the runtime row: web server, its version and the backend port,
-/// or the app port (and React | Vue for Vite).
-///
-/// * `ui` - the right column.
-/// * `form` - the form.
-/// * `snapshot` - versions and ports.
-/// * `width` - the column's width.
-fn server_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        let mut used = 0.0;
-        if form.runtime == RuntimeKind::Php {
-            used += ui
-                .vertical(|ui| {
-                    dialogs::label(ui, "Web server");
+                );
+                field_row(ui, "Web server", "", |ui| {
                     let mut selected = match form.web_server {
                         WebServerKind::Apache => 0,
                         WebServerKind::Nginx => 1,
@@ -940,69 +898,164 @@ fn server_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, width: f32) 
                         };
                         form.server_version = default_server(snapshot, form.web_server);
                     }
-                })
-                .response
-                .rect
-                .width()
-                + 10.0;
-            ui.vertical(|ui| {
-                dialogs::label(ui, "Version");
-                let kind = match form.web_server {
-                    WebServerKind::Apache => ComponentKind::Apache,
-                    WebServerKind::Nginx => ComponentKind::Nginx,
+                });
+                let (label, kind) = match form.web_server {
+                    WebServerKind::Apache => ("Apache version", ComponentKind::Apache),
+                    WebServerKind::Nginx => ("Nginx version", ComponentKind::Nginx),
                 };
-                version_select(
+                version_row(ui, label, snapshot, kind, &mut form.server_version);
+            }
+            RuntimeKind::Node => {
+                version_row(
                     ui,
-                    "Web server version",
+                    "Node.js version",
                     snapshot,
-                    kind,
-                    &mut form.server_version,
-                    106.0,
+                    ComponentKind::Node,
+                    &mut form.node,
                 );
-            });
-            used += 116.0;
-        } else if form.template == Template::Vite {
-            used += ui
-                .vertical(|ui| {
-                    dialogs::label(ui, "Framework");
-                    let mut selected = match form.vite {
-                        ViteFlavour::React => 0,
-                        ViteFlavour::Vue => 1,
-                    };
-                    let segments = [Segment::new("React"), Segment::new("Vue")];
-                    if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
-                        form.vite = if selected == 0 {
-                            ViteFlavour::React
-                        } else {
-                            ViteFlavour::Vue
-                        };
-                    }
-                })
-                .response
-                .rect
-                .width()
-                + 10.0;
+            }
+            RuntimeKind::Bun => {
+                version_row(
+                    ui,
+                    "Bun version",
+                    snapshot,
+                    ComponentKind::Bun,
+                    &mut form.bun,
+                );
+            }
         }
-        ui.vertical(|ui| {
-            let (label, port) = if form.runtime == RuntimeKind::Php {
-                (
-                    "Backend port",
-                    next_port(snapshot, snapshot.settings.ports.web),
-                )
-            } else {
-                (
-                    "App port",
-                    next_port(snapshot, snapshot.settings.ports.node),
-                )
-            };
-            dialogs::label(ui, label);
-            let hint = match port {
-                Some(port) => format!("Auto ({port})"),
-                None => "Auto".to_owned(),
-            };
-            dialogs::input(ui, label, &mut form.port, width - used, false, &hint);
+        if form.runtime != RuntimeKind::Php && form.template == Template::Vite {
+            field_row(ui, "Framework", "", |ui| {
+                let mut selected = match form.vite {
+                    ViteFlavour::React => 0,
+                    ViteFlavour::Vue => 1,
+                };
+                let segments = [Segment::new("React"), Segment::new("Vue")];
+                if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
+                    form.vite = if selected == 0 {
+                        ViteFlavour::React
+                    } else {
+                        ViteFlavour::Vue
+                    };
+                }
+            });
+        }
+        let (label, port) = if form.runtime == RuntimeKind::Php {
+            (
+                "Backend port",
+                next_port(snapshot, snapshot.settings.ports.web),
+            )
+        } else {
+            (
+                "App port",
+                next_port(snapshot, snapshot.settings.ports.node),
+            )
+        };
+        let hint = match port {
+            Some(port) => format!("Auto ({port})"),
+            None => "Auto".to_owned(),
+        };
+        field_row(ui, label, "", |ui| {
+            dialogs::input(ui, label, &mut form.port, PORT_WIDTH, false, &hint);
         });
     });
+}
+
+/// Draws one runtime row: the label on the left, the field, and a grey hint on the right, all
+/// centred on the row.
+///
+/// * `ui` - the body.
+/// * `label` - the label.
+/// * `hint` - the grey text beside the field, such as "8.3.14 · NTS x64"; empty for none.
+/// * `field` - draws the field, at most [`SELECT_WIDTH`] wide.
+fn field_row(ui: &mut Ui, label: &str, hint: &str, field: impl FnOnce(&mut Ui)) {
+    let theme = theme();
+    let width = ui.available_width();
+    let field_left = LABEL_WIDTH + COLUMN_GAP;
+    let hint_left = field_left + SELECT_WIDTH + COLUMN_GAP;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, FIELD_HEIGHT), Sense::hover());
+    let middle = rect.center().y;
+    let painter = ui.painter();
+    painter.text(
+        Pos2::new(rect.left(), middle),
+        Align2::LEFT_CENTER,
+        label,
+        theme.body(13.0),
+        theme.ink,
+    );
+    if !hint.is_empty() {
+        let mut job = LayoutJob::single_section(
+            hint.to_owned(),
+            egui::TextFormat::simple(theme.body(12.0), theme.muted),
+        );
+        job.wrap.max_width = (width - hint_left).max(40.0);
+        job.wrap.max_rows = 1;
+        job.wrap.overflow_character = Some('…');
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        ui.painter().galley(
+            Pos2::new(rect.left() + hint_left, middle - galley.size().y / 2.0),
+            galley,
+            theme.muted,
+        );
+    }
+    let field_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + field_left, rect.top()),
+        Vec2::new(SELECT_WIDTH, FIELD_HEIGHT),
+    );
+    let mut field_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    field(&mut field_ui);
+}
+
+/// Draws a runtime row with a build dropdown and the picked build's version beside it.
+///
+/// * `ui` - the body.
+/// * `label` - the row's label, also the dropdown's name for screen readers.
+/// * `snapshot` - the components.
+/// * `kind` - the component.
+/// * `current` - the picked version, changed on a pick.
+fn version_row(
+    ui: &mut Ui,
+    label: &str,
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+    current: &mut String,
+) {
+    let (values, choices) = version_choices(snapshot, kind);
+    let hint = choices
+        .get(picked_index(snapshot, kind, current, &values))
+        .map(|choice| choice.detail.clone())
+        .unwrap_or_default();
+    field_row(ui, label, &hint, |ui| {
+        version_select(ui, label, snapshot, kind, current, SELECT_WIDTH);
+    });
+}
+
+/// Returns the position of the picked version among a dropdown's values; 0 when it is not
+/// there. A version (from Settings → Defaults) finds the build it resolves to.
+///
+/// * `snapshot` - the components.
+/// * `kind` - the component.
+/// * `current` - the picked version.
+/// * `values` - the dropdown's values.
+fn picked_index(
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+    current: &str,
+    values: &[String],
+) -> usize {
+    let pin = snapshot
+        .components
+        .build(kind, current)
+        .map(format::build_pin)
+        .unwrap_or_else(|| current.to_owned());
+    values
+        .iter()
+        .position(|value| value == current || *value == pin)
+        .unwrap_or(0)
 }
 
 /// Draws a version dropdown: installed versions first, then downloadable ones.
@@ -1034,16 +1087,7 @@ fn version_select(
         );
         return;
     }
-    // A version (from Settings → Defaults) picks the build it resolves to.
-    let pin = snapshot
-        .components
-        .build(kind, current)
-        .map(format::build_pin)
-        .unwrap_or_else(|| current.clone());
-    let mut selected = values
-        .iter()
-        .position(|value| value == current || *value == pin)
-        .unwrap_or(0);
+    let mut selected = picked_index(snapshot, kind, current, &values);
     if form::build_select(ui, name, &mut selected, &labels, width, FIELD_HEIGHT)
         && let Some(value) = values.get(selected)
     {

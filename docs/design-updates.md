@@ -428,3 +428,11 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
   their part of the page.
 - **Dialogs** opened from Settings (Change the domain suffix, Orphans, Install cloudflared) work
   as before from their tab.
+- **New project (1.4, 1.4b)**: the runtime and web server fields are no longer split into
+  columns. Under Name, Folder, Domain and Aliases they sit one per row as in 4.1b: the label on
+  the left (140 points), the field (build dropdowns 300 points, the port 160) and the picked
+  build's version in grey beside it ("2.4.71 · x64"). The rows are Runtime (when the template
+  allows more than one), the PHP, Node.js or Bun build, Web server and its build ("Apache
+  version", "Nginx version"), Framework for Vite, and the Backend or App port. Folder names such
+  as `httpd-2.4.71-250207-win64-VS17` show in full. The body scrolls as before; the dialog keeps
+  its height.
