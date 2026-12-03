@@ -1296,11 +1296,21 @@ fn blank_states(snapshot: &mut Snapshot, now: u64) {
     });
 }
 
-/// 1.1h: nothing installed yet; the catalog offers the basics.
+/// 1.1h: only the Web proxy's Nginx installed; the catalog offers the basics.
 fn first_run(snapshot: &mut Snapshot, now: u64) {
     snapshot.projects.clear();
     snapshot.instances.clear();
-    snapshot.proxy = SharedService::default();
+    // Install the Web proxy (0.1) has put Nginx in first.
+    snapshot.components.installed = vec![installed_build(
+        ComponentKind::Nginx,
+        "1.30.8",
+        "nginx-1.30.8",
+        2,
+    )];
+    snapshot.proxy = SharedService {
+        version: Some("1.30.8".to_owned()),
+        ..SharedService::default()
+    };
     snapshot.mailpit = SharedService::default();
     snapshot.components.catalog = vec![
         release(ComponentKind::Nginx, "1.30.8", "", 2, false),

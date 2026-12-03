@@ -1,8 +1,9 @@
 // 1.1h: Projects · first run, Install the basics.
 
-//! The first-run box on the Projects screen (spec: MVP features → First run). It offers
-//! Nginx (required), PHP, Node.js and MySQL, downloads the ticked ones one after another and
-//! shows the progress of each row. It never comes back once anything is installed.
+//! The first-run box on the Projects screen (spec: MVP features → First run; design updates
+//! U). It offers PHP, Node.js and MySQL with nothing ticked, downloads the ticked ones and
+//! shows the progress of each row. Nginx is installed before it, by Install the Web proxy
+//! (0.1). It never comes back once anything else is installed.
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
@@ -26,25 +27,15 @@ const FIRST_MYSQL_PORT: u16 = 3307;
 pub struct Basic {
     pub release: Release,
     pub purpose: &'static str,
-    /// Nginx: always ticked.
-    pub required: bool,
 }
 
-/// Returns the components the box offers: the newest Nginx, the newest supported PHP NTS
-/// x64, the newest Node.js LTS and the newest MySQL 8.4. A component missing from the
-/// catalog is left out.
+/// Returns the components the box offers: the newest supported PHP NTS x64, the newest
+/// Node.js LTS and the newest MySQL 8.4. A component missing from the catalog is left out.
 ///
 /// * `snapshot` - the core's snapshot with the catalog.
 pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
     let components = &snapshot.components;
     let mut list = Vec::new();
-    if let Some(release) = components.releases(ComponentKind::Nginx).first() {
-        list.push(Basic {
-            release: (*release).clone(),
-            purpose: "Web proxy for *.localhost · required",
-            required: true,
-        });
-    }
     let php = components
         .releases(ComponentKind::Php)
         .into_iter()
@@ -55,7 +46,6 @@ pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
         list.push(Basic {
             release: release.clone(),
             purpose: "For PHP projects, with Composer",
-            required: false,
         });
     }
     let node = components
@@ -66,7 +56,6 @@ pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
         list.push(Basic {
             release: release.clone(),
             purpose: "For Node projects, with npm and corepack",
-            required: false,
         });
     }
     let mysql = components
@@ -77,14 +66,13 @@ pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
         list.push(Basic {
             release: release.clone(),
             purpose: "One instance on :3307, created after the download",
-            required: false,
         });
     }
     list
 }
 
 /// Returns whether the Projects screen shows the first-run box: no projects and nothing
-/// installed, or a first-run download still in progress.
+/// installed but the Web proxy's Nginx and the CA bundle, or a download still in progress.
 ///
 /// * `snapshot` - the core's snapshot.
 pub fn should_show(snapshot: &Snapshot) -> bool {
@@ -94,7 +82,10 @@ pub fn should_show(snapshot: &Snapshot) -> bool {
     let downloading = snapshot.tasks.iter().any(|task| {
         matches!(task.kind, TaskKind::Install { .. }) && task.state == TaskState::Running
     });
-    snapshot.components.installed.is_empty() || downloading
+    let only_basics_of_pendevo = snapshot.components.installed.iter().all(|component| {
+        component.kind == ComponentKind::Nginx || component.kind == ComponentKind::CaBundle
+    });
+    only_basics_of_pendevo || downloading
 }
 
 /// Draws the hatched empty state with the Install the basics box.
@@ -128,7 +119,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     }
     if install {
         for row in &rows {
-            if row.required || !state.projects.basics_unticked.contains(&row.release.kind) {
+            if state.projects.basics_ticked.contains(&row.release.kind) {
                 send_install(core, &row.release);
             }
         }
@@ -160,7 +151,7 @@ fn box_contents(
         );
         intro.append("<data>\\bin", 0.0, mono);
         intro.append(
-            ". Untick what you don't need; everything else is in Components.",
+            ". Tick what you need; everything else is in Components.",
             0.0,
             muted,
         );
@@ -172,14 +163,14 @@ fn box_contents(
         let mut count = 0;
         for row in rows {
             let task = task_of(snapshot, &row.release);
-            let mut ticked = row.required || !projects.basics_unticked.contains(&row.release.kind);
+            let mut ticked = projects.basics_ticked.contains(&row.release.kind);
             if basic_row(ui, row, &mut ticked, task, core) {
                 if ticked {
-                    projects
-                        .basics_unticked
-                        .retain(|kind| *kind != row.release.kind);
+                    projects.basics_ticked.push(row.release.kind);
                 } else {
-                    projects.basics_unticked.push(row.release.kind);
+                    projects
+                        .basics_ticked
+                        .retain(|kind| *kind != row.release.kind);
                 }
             }
             if ticked {
@@ -195,14 +186,19 @@ fn box_contents(
         });
         let (footer, _) =
             ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::hover());
-        ui.painter().text(
-            Pos2::new(footer.left(), footer.center().y),
-            Align2::LEFT_CENTER,
+        let summary = if count == 0 {
+            "Nothing ticked yet".to_owned()
+        } else {
             format!(
                 "{} · about {}",
                 crate::ui::format::plural(u64::try_from(count).unwrap_or(0), "component"),
                 megabytes(total_bytes)
-            ),
+            )
+        };
+        ui.painter().text(
+            Pos2::new(footer.left(), footer.center().y),
+            Align2::LEFT_CENTER,
+            summary,
             theme.body(12.0),
             theme.muted,
         );
@@ -216,9 +212,10 @@ fn box_contents(
             "Install {}",
             crate::ui::format::plural(u64::try_from(count).unwrap_or(0), "component")
         );
-        if buttons
-            .add(PenButton::primary(label).enabled(count > 0 && !busy))
-            .clicked()
+        if count > 0
+            && buttons
+                .add(PenButton::primary(label).enabled(!busy))
+                .clicked()
         {
             *install = true;
         }
@@ -242,7 +239,7 @@ fn basic_row(
     let (rect, response) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
     let painter = ui.painter();
-    let locked = row.required || task.is_some();
+    let locked = task.is_some();
     let box_rect = Rect::from_center_size(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Vec2::splat(16.0),
@@ -425,7 +422,45 @@ mod tests {
             .iter()
             .map(|basic| basic.release.version.clone())
             .collect();
-        assert_eq!(picked, ["1.30.8", "8.4.15", "24.11.0", "8.4.7"]);
+        assert_eq!(picked, ["8.4.15", "24.11.0", "8.4.7"]);
         assert!(should_show(&snapshot));
+    }
+
+    /// An installed build of a component, for `should_show`.
+    fn installed(kind: ComponentKind) -> pendevo_core::api::InstalledComponent {
+        pendevo_core::api::InstalledComponent {
+            kind,
+            id: Some(format!("{}-1", kind.folder_name())),
+            folder_name: kind.folder_name().to_owned(),
+            folder: std::path::PathBuf::new(),
+            version: "1.0".to_owned(),
+            build: String::new(),
+            added_by_hand: false,
+            health: pendevo_core::builds::detect::Health::Ready,
+            folder_name_says: None,
+            xdebug: None,
+            php_extensions: Vec::new(),
+            pecl_offers: Vec::new(),
+            size_bytes: 0,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+            used_by_proxy: false,
+            used_by_adminer: false,
+        }
+    }
+
+    #[test]
+    fn the_box_stays_with_only_nginx_and_the_ca_bundle_installed() {
+        let mut snapshot = Snapshot::default();
+        snapshot.components.installed = vec![
+            installed(ComponentKind::Nginx),
+            installed(ComponentKind::CaBundle),
+        ];
+        assert!(should_show(&snapshot));
+        snapshot
+            .components
+            .installed
+            .push(installed(ComponentKind::Php));
+        assert!(!should_show(&snapshot));
     }
 }

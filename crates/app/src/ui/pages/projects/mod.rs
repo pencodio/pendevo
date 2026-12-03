@@ -32,8 +32,8 @@ pub struct ProjectsState {
     pub menu: Option<ProjectId>,
     /// A row drawn as hovered without a pointer (design preview only).
     pub preview_hover: Option<ProjectId>,
-    /// Components the user unticked in Install the basics.
-    pub basics_unticked: Vec<ComponentKind>,
+    /// Components the user ticked in Install the basics.
+    pub basics_ticked: Vec<ComponentKind>,
 }
 
 impl ProjectsState {
