@@ -812,7 +812,9 @@ Decisions (owner, 2026-12-03):
    crates keep full debug info. Release builds do not change. If still slow, line tables only
    is the next choice (owner to agree).
 3. `cargo-nextest` is left for later (tests that share ports or folders could clash).
-4. Then: find what slows the app start, measure it, and plan fixes with the owner.
+4. Then: find what slows the app start, measure it, and plan fixes with the owner. The owner
+   runs PenDevo from a hard disk (HDD), where a cold start is sometimes slow: count the files
+   read and folders walked before the first frame, and measure cold starts, not only warm ones.
 
 | Step | What | Status |
 |---|---|---|
