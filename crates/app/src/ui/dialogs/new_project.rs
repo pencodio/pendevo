@@ -1178,7 +1178,8 @@ fn version_select(
 
 /// Returns what a build dropdown offers: the installed builds newest first, each shown by its
 /// folder name with "8.4.16 · NTS x64" (design updates T) and saved as its id, then the
-/// catalog's other releases as "8.2.29 (download)", saved as the version.
+/// catalog's other releases as "8.2.29 (download)", saved as the version. Archived releases
+/// (older builds and older Node.js majors) are not offered unless they are installed.
 ///
 /// * `snapshot` - the components.
 /// * `kind` - the component.
@@ -1204,7 +1205,8 @@ fn version_choices(
         values.push(format::build_pin(build));
     }
     for release in components.releases(kind) {
-        if builds.iter().any(|build| build.version == release.version)
+        if release.archived
+            || builds.iter().any(|build| build.version == release.version)
             || !new_enough(&release.version)
         {
             continue;
@@ -1275,7 +1277,7 @@ fn leaves_out_old_node(snapshot: &Snapshot, minimum: NodeMinimum) -> bool {
     let old_release = components
         .releases(ComponentKind::Node)
         .iter()
-        .any(|release| !minimum.allows(&release.version));
+        .any(|release| !release.archived && !minimum.allows(&release.version));
     old_build || old_release
 }
 
@@ -1761,6 +1763,37 @@ mod tests {
         blank.set_template(Template::NextJs);
         blank.fill(&snapshot);
         assert_eq!(blank.node, format::build_pin(&new));
+    }
+
+    /// Archived releases (older Node.js majors) are not offered for download; an installed
+    /// build of an archived major stays.
+    #[test]
+    fn archived_releases_are_offered_only_when_installed() {
+        use crate::dev::fixtures::installed_build;
+        let catalog = pendevo_core::catalog::Catalog::built_in().unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = catalog
+            .releases(ComponentKind::Node)
+            .into_iter()
+            .cloned()
+            .collect();
+        let old = installed_build(ComponentKind::Node, "16.20.2", "node-v16.20.2-win-x64", 30);
+        snapshot.components.installed = vec![old.clone()];
+
+        let (values, _) = version_choices(&snapshot, ComponentKind::Node, None);
+        assert_eq!(values[0], format::build_pin(&old));
+        for release in &snapshot.components.catalog {
+            assert_eq!(
+                values.contains(&release.version),
+                !release.archived && release.version != old.version,
+                "Node.js {}",
+                release.version
+            );
+        }
+        // Only archived majors are older than Next.js needs: nothing offered is left out.
+        let minimum = node_minimum(Template::NextJs).unwrap();
+        snapshot.components.installed.clear();
+        assert!(!leaves_out_old_node(&snapshot, minimum));
     }
 
     #[test]

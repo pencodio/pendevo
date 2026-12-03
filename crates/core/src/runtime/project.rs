@@ -699,7 +699,9 @@ impl ProjectRunner {
                     });
                 }
                 InstallStep::Node | InstallStep::Bun => {
-                    if !folder.join("package.json").is_file() {
+                    // A package.json without dependencies leaves npm and Bun nothing to
+                    // write, so the install would run again at every start.
+                    if !folder.join("package.json").is_file() || !has_node_dependencies(folder) {
                         continue;
                     }
                     let reinstall = project.needs_reinstall;
@@ -1116,6 +1118,35 @@ fn node_install_marker(folder: &Path) -> (PathBuf, PathBuf) {
     (npm_marker, folder.join("package-lock.json"))
 }
 
+/// Returns whether a project's `package.json` names anything to install: dependencies of any
+/// kind or workspaces. A file that cannot be read or parsed counts as having some, so the
+/// package manager reports the problem.
+///
+/// * `folder` - the project folder.
+fn has_node_dependencies(folder: &Path) -> bool {
+    let Ok(text) = std::fs::read_to_string(folder.join("package.json")) else {
+        return true;
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    let fields = [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+        "bundleDependencies",
+        "bundledDependencies",
+        "workspaces",
+    ];
+    fields.iter().any(|field| match parsed.get(field) {
+        Some(serde_json::Value::Object(map)) => !map.is_empty(),
+        Some(serde_json::Value::Array(list)) => !list.is_empty(),
+        Some(serde_json::Value::Null) | None => false,
+        Some(_) => true,
+    })
+}
+
 /// The file PenDevo writes in `node_modules` after a successful npm install.
 const NPM_MARKER: &str = ".pendevo-npm-install";
 
@@ -1390,6 +1421,30 @@ mod tests {
         std::fs::write(&lockfile, "{ }").unwrap();
         assert!(is_stale(&marker, &[lockfile]));
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_package_json_without_dependencies_needs_no_install() {
+        let folder = std::env::temp_dir().join(format!("pendevo-no-deps-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let package = folder.join("package.json");
+        for (text, expected) in [
+            (
+                r#"{"name": "app", "scripts": {"dev": "node server.js"}}"#,
+                false,
+            ),
+            (r#"{"dependencies": {}, "devDependencies": {}}"#, false),
+            (r#"{"dependencies": {"express": "^4.0.0"}}"#, true),
+            (r#"{"devDependencies": {"vite": "^7.0.0"}}"#, true),
+            (r#"{"workspaces": ["packages/*"]}"#, true),
+            ("not json", true),
+        ] {
+            std::fs::write(&package, text).unwrap();
+            assert_eq!(has_node_dependencies(&folder), expected, "{text}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert!(has_node_dependencies(&folder));
     }
 
     #[test]

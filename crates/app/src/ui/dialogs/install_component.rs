@@ -807,13 +807,17 @@ fn section_text(release: &Release, title: &str) -> String {
 }
 
 /// Returns the grey note at the right of a release: its own note, "current release" for the
-/// newest one of a series, or "archives".
+/// newest one of a series, or "archives". A Node.js release shows only its LTS code name, and
+/// nothing for a major that is not LTS (design updates AB).
 ///
 /// * `row` - the release.
 /// * `list` - every listed release, to find the newest of the series.
 fn note(row: &Row<'_>, list: &[Row<'_>]) -> String {
     if let Some(note) = &row.release.note {
         return note.clone();
+    }
+    if row.release.kind == ComponentKind::Node {
+        return String::new();
     }
     if row.release.archived {
         // "archives" only tells archived builds apart when releases are listed with them.
@@ -1197,6 +1201,25 @@ mod tests {
             section_text(&php, &group_title(&php)),
             "PHP 5.6 · end of life since 2018"
         );
+    }
+
+    /// A Node.js row shows its LTS code name, and nothing for a major that is not LTS, never
+    /// "archives" or "current release".
+    #[test]
+    fn node_rows_show_only_their_lts_code_name() {
+        let mut hydrogen = node("18.20.8", true, true);
+        hydrogen.note = Some("Hydrogen".to_owned());
+        let current = node("25.9.0", false, false);
+        let old = node("17.9.1", true, true);
+        let row = |release| Row {
+            release,
+            installed: false,
+            task: None,
+        };
+        let list = vec![row(&current), row(&hydrogen), row(&old)];
+        assert_eq!(note(&list[0], &list), "");
+        assert_eq!(note(&list[1], &list), "Hydrogen");
+        assert_eq!(note(&list[2], &list), "");
     }
 
     /// The CA bundle that a PHP install started shows its progress and Cancel on the PHP tab,
