@@ -12,11 +12,11 @@ use pendevo_core::api::{Command, CoreHandle, Snapshot, Task, TaskKind, TaskState
 use pendevo_core::catalog::{ComponentKind, Release};
 use pendevo_core::databases::instance::Engine;
 
-use super::ProjectsState;
 use crate::app::{Page, UiState};
 use crate::ui::format::megabytes;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 use crate::ui::widgets::empty_state;
 
 /// The port of the MySQL instance created after the first-run download.
@@ -105,7 +105,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             ui.set_width(476.0);
             box_contents(
                 ui,
-                &mut state.projects,
+                state,
                 snapshot,
                 core,
                 &rows,
@@ -129,7 +129,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
 /// The title, the rows and the footer of the box.
 fn box_contents(
     ui: &mut Ui,
-    projects: &mut ProjectsState,
+    state: &mut UiState,
     snapshot: &Snapshot,
     core: &CoreHandle,
     rows: &[Basic],
@@ -163,12 +163,13 @@ fn box_contents(
         let mut count = 0;
         for row in rows {
             let task = task_of(snapshot, &row.release);
-            let mut ticked = projects.basics_ticked.contains(&row.release.kind);
-            if basic_row(ui, row, &mut ticked, task, core) {
+            let mut ticked = state.projects.basics_ticked.contains(&row.release.kind);
+            if basic_row(ui, row, &mut ticked, task, &mut state.cancelling, core) {
                 if ticked {
-                    projects.basics_ticked.push(row.release.kind);
+                    state.projects.basics_ticked.push(row.release.kind);
                 } else {
-                    projects
+                    state
+                        .projects
                         .basics_ticked
                         .retain(|kind| *kind != row.release.kind);
                 }
@@ -232,6 +233,7 @@ fn basic_row(
     row: &Basic,
     ticked: &mut bool,
     task: Option<&Task>,
+    cancelling: &mut Cancelling,
     core: &CoreHandle,
 ) -> bool {
     let theme = theme();
@@ -287,7 +289,7 @@ fn basic_row(
                 theme.muted,
             );
         }
-        Some(task) => task_status(ui, right, task, &row.release, core),
+        Some(task) => task_status(ui, right, task, &row.release, cancelling, core),
     }
     if !locked
         && response
@@ -301,7 +303,14 @@ fn basic_row(
 }
 
 /// The right side of a row with a download: progress and Cancel, Retry, or Installed.
-fn task_status(ui: &mut Ui, area: Rect, task: &Task, release: &Release, core: &CoreHandle) {
+fn task_status(
+    ui: &mut Ui,
+    area: Rect,
+    task: &Task,
+    release: &Release,
+    cancelling: &mut Cancelling,
+    core: &CoreHandle,
+) {
     let theme = theme();
     let mut right = ui.new_child(
         UiBuilder::new()
@@ -311,9 +320,7 @@ fn task_status(ui: &mut Ui, area: Rect, task: &Task, release: &Release, core: &C
     right.spacing_mut().item_spacing.x = 8.0;
     match &task.state {
         TaskState::Running => {
-            if pen::link(&mut right, "Cancel", 12.0).clicked() {
-                core.send(Command::CancelTask(task.id));
-            }
+            cancel::link(&mut right, cancelling, core, task.id, 12.0);
             let (bar, _) = right.allocate_exact_size(Vec2::new(60.0, 6.0), Sense::hover());
             let painter = right.painter();
             painter.rect_filled(bar, CornerRadius::same(3), theme.chip);

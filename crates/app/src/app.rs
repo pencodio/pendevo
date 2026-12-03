@@ -175,6 +175,8 @@ pub struct UiState {
     /// While the engine loads, the status line and its bar wait until this time, so a fast
     /// start stays quiet (design updates W). `None` shows them at once.
     pub loading_quiet_until: Option<Instant>,
+    /// The running installs whose Cancel was clicked: their Cancel reads "Cancelling…".
+    pub cancelling: crate::ui::widgets::cancel::Cancelling,
 }
 
 impl Default for UiState {
@@ -198,6 +200,7 @@ impl Default for UiState {
             quit_dont_ask: false,
             proxy_quit_warning: false,
             loading_quiet_until: None,
+            cancelling: Default::default(),
         }
     }
 }
@@ -406,6 +409,7 @@ impl PenDevoApp {
     /// * `ui` - the root ui.
     /// * `snapshot` - the core's latest snapshot.
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
+        self.state.cancelling.forget_ended(snapshot);
         if self.state.closing {
             ui::closing::show(ui, snapshot);
             return;

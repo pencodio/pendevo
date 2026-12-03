@@ -85,6 +85,15 @@ fn cancel_in_install_the_web_proxy_cancels_the_download() {
         .try_iter()
         .any(|command| matches!(command, Command::CancelTask(id) if id == task));
     assert!(cancelled, "Cancel did not send CancelTask({task})");
+    // Until the task ends, the link reads Cancelling… and cannot be clicked again.
+    assert!(harness.query_by_label("Cancel").is_none());
+    harness.get_by_label("Cancelling…");
+}
+
+/// Not a design screen: 0.1b after Cancel was clicked.
+#[test]
+fn screen_0_1b_install_proxy_cancelling() {
+    check("0.1b-cancelling");
 }
 
 #[test]
@@ -347,6 +356,12 @@ fn screen_3_3b_install_component_old_build() {
 #[test]
 fn screen_3_3c_install_component_installing() {
     check("3.3c");
+}
+
+/// Not a design screen: 3.3c after Cancel was clicked.
+#[test]
+fn screen_3_3c_install_component_cancelling() {
+    check("3.3c-cancelling");
 }
 
 #[test]

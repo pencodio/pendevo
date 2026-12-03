@@ -14,6 +14,7 @@ use crate::ui::dialogs::{self, Part};
 use crate::ui::format::megabytes;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// Width of the dialog.
 const WIDTH: f32 = 520.0;
@@ -116,7 +117,13 @@ fn show_question(
             );
             ui.add_space(12.0);
             match release {
-                Some(release) => nginx_row(ui, release, task.filter(|_| running), core),
+                Some(release) => nginx_row(
+                    ui,
+                    release,
+                    task.filter(|_| running),
+                    &mut state.cancelling,
+                    core,
+                ),
                 None => {
                     pen::wrapped(
                         ui,
@@ -172,8 +179,15 @@ fn show_question(
 /// * `ui` - the dialog body.
 /// * `release` - the Nginx release.
 /// * `task` - the running install, if any.
+/// * `cancelling` - the tasks already asked to cancel.
 /// * `core` - for Cancel.
-fn nginx_row(ui: &mut Ui, release: &Release, task: Option<&Task>, core: &CoreHandle) {
+fn nginx_row(
+    ui: &mut Ui,
+    release: &Release,
+    task: Option<&Task>,
+    cancelling: &mut Cancelling,
+    core: &CoreHandle,
+) {
     let theme = theme();
     Frame::new()
         .stroke(Stroke::new(theme.stroke_line, theme.line))
@@ -190,7 +204,7 @@ fn nginx_row(ui: &mut Ui, release: &Release, task: Option<&Task>, core: &CoreHan
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     match task {
-                        Some(task) => progress(ui, task, core),
+                        Some(task) => progress(ui, task, cancelling, core),
                         None => {
                             let size = release.size.map(megabytes).unwrap_or_default();
                             pen::text(ui, size, theme.body(12.0), theme.muted);
@@ -221,16 +235,15 @@ fn nginx_row(ui: &mut Ui, release: &Release, task: Option<&Task>, core: &CoreHan
         });
 }
 
-/// Draws the step, the percent, a bar and Cancel, right to left.
+/// Draws the step, the percent, a bar and Cancel (or Cancelling…), right to left.
 ///
 /// * `ui` - the right side of the row.
 /// * `task` - the running install.
+/// * `cancelling` - the tasks already asked to cancel.
 /// * `core` - for Cancel.
-fn progress(ui: &mut Ui, task: &Task, core: &CoreHandle) {
+fn progress(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &CoreHandle) {
     let theme = theme();
-    if pen::link(ui, "Cancel", 12.0).clicked() {
-        core.send(Command::CancelTask(task.id));
-    }
+    cancel::link(ui, cancelling, core, task.id, 12.0);
     let (bar, _) = ui.allocate_exact_size(egui::vec2(80.0, 6.0), egui::Sense::hover());
     let fraction = task.fraction().unwrap_or(0.0).clamp(0.0, 1.0);
     ui.painter()
@@ -306,7 +319,7 @@ fn show_warning(
         if let Some(task) = task
             && task.state == TaskState::Running
         {
-            core.send(Command::CancelTask(task.id));
+            state.cancelling.ask(core, task.id);
         }
         state.quit_confirmed = true;
     }

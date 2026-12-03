@@ -21,6 +21,7 @@ use crate::ui::dialogs::{self, Part};
 use crate::ui::pages::components;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// Width of the dialog and of its component list.
 const WIDTH: f32 = 780.0;
@@ -291,7 +292,7 @@ pub fn show(
                         notes(ui, snapshot, core, release);
                         if let Some(task) = task {
                             ui.add_space(10.0);
-                            progress(ui, task, release, core);
+                            progress(ui, task, release, &mut state.cancelling, core);
                         }
                     }
                     if ca_bundle.is_some() {
@@ -920,8 +921,15 @@ fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release)
 /// * `ui` - the right column.
 /// * `task` - the install.
 /// * `release` - the release being installed.
+/// * `cancelling` - the tasks already asked to cancel.
 /// * `core` - for Cancel.
-fn progress(ui: &mut Ui, task: &Task, release: &Release, core: &CoreHandle) {
+fn progress(
+    ui: &mut Ui,
+    task: &Task,
+    release: &Release,
+    cancelling: &mut Cancelling,
+    core: &CoreHandle,
+) {
     let theme = theme();
     if task.state != TaskState::Running || !matches!(task.kind, TaskKind::Install { .. }) {
         return;
@@ -943,9 +951,7 @@ fn progress(ui: &mut Ui, task: &Task, release: &Release, core: &CoreHandle) {
         pen::text_and_buttons(
             ui,
             |ui| {
-                if pen::link(ui, "Cancel", 12.0).clicked() {
-                    core.send(Command::CancelTask(task.id));
-                }
+                cancel::link(ui, cancelling, core, task.id, 12.0);
                 pen::text(
                     ui,
                     format!("{}%", crate::ui::format::percent(fraction)),

@@ -385,6 +385,11 @@ The preload file `pendevo-dns.cjs` must check that `dns.promises` exists before 
     proxy and closes now; **Go back** returns to 0.1, **Close PenDevo** closes the app (an
     install still running is cancelled first).
   - When the install is done the dialog closes and 1.1h shows.
+- **Cancelling… (0.1b, 1.1h, 3.2, 3.3c; milestone 26 follow-up).** Clicking Cancel on an
+  install's progress turns it at once into a greyed "Cancelling…" that cannot be clicked
+  (on the Components page the Cancel button greys out the same way), until the task ends;
+  then the view goes back as before (0.1b to 0.1, the 3.3c box and the download row go away).
+  Previews: `0.1b-cancelling`, `3.3c-cancelling`.
 
 ## V. Settings in tabs (4.1, 4.1b, 4.1c, 4.1d; roadmap milestone 24)
 

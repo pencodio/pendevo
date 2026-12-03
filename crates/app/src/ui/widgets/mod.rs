@@ -1,5 +1,6 @@
 //! Widgets shared by several pages.
 
+pub mod cancel;
 pub mod empty_state;
 pub mod hint_box;
 pub mod list_columns;

@@ -26,6 +26,7 @@ use crate::app::{Dialog, UiState};
 use crate::ui::format::{self, now_ms};
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
+use crate::ui::widgets::cancel::Cancelling;
 
 /// The components that have a tab, in the order of the tabs.
 const TABS: [ComponentKind; 13] = [
@@ -769,7 +770,7 @@ fn hint(ui: &mut Ui, kind: ComponentKind) {
 /// * `state` - the tab and the search.
 /// * `snapshot` - builds, projects and tasks.
 /// * `core` - for sending commands.
-fn table(ui: &mut Ui, rect: Rect, state: &UiState, snapshot: &Snapshot, core: &CoreHandle) {
+fn table(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
     let radius = CornerRadius::same(8);
     ui.painter().rect_filled(rect, radius, theme.surface);
@@ -826,7 +827,7 @@ fn table(ui: &mut Ui, rect: Rect, state: &UiState, snapshot: &Snapshot, core: &C
                     Line::Section { title, attention } => section_row(ui, &title, attention),
                     Line::Build(build) => build_row(ui, snapshot, core, build),
                     Line::Xdebug(row) => xdebug_line(ui, core, &row),
-                    Line::Download(task) => download_row(ui, core, task),
+                    Line::Download(task) => download_row(ui, core, &mut state.cancelling, task),
                     Line::Empty(text) => empty_row(ui, &text),
                 }
             }
@@ -1344,12 +1345,14 @@ fn xdebug_line(ui: &mut Ui, core: &CoreHandle, row: &XdebugRow) {
     }
 }
 
-/// Draws a download that is running: version, progress and Cancel.
+/// Draws a download that is running: version, progress and Cancel (or a greyed Cancelling…
+/// once Cancel was clicked).
 ///
 /// * `ui` - the list.
 /// * `core` - for Cancel.
+/// * `cancelling` - the tasks already asked to cancel.
 /// * `task` - the install task.
-fn download_row(ui: &mut Ui, core: &CoreHandle, task: &Task) {
+fn download_row(ui: &mut Ui, core: &CoreHandle, cancelling: &mut Cancelling, task: &Task) {
     let theme = theme();
     let TaskKind::Install { kind, version } = &task.kind else {
         return;
@@ -1409,12 +1412,20 @@ fn download_row(ui: &mut Ui, core: &CoreHandle, task: &Task) {
             .max_rect(columns.actions)
             .layout(Layout::right_to_left(Align::Center)),
     );
-    if actions
+    if cancelling.is_asked(task.id) {
+        actions
+            .add(
+                PenButton::new("Cancelling…")
+                    .size(ButtonSize::RowSmall)
+                    .enabled(false),
+            )
+            .accessible_name(format!("Cancelling {} {version}", kind.display_name()));
+    } else if actions
         .add(PenButton::new("Cancel").size(ButtonSize::RowSmall))
         .accessible_name(format!("Cancel {} {version}", kind.display_name()))
         .clicked()
     {
-        core.send(Command::CancelTask(task.id));
+        cancelling.ask(core, task.id);
     }
 }
 

@@ -190,7 +190,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1h" => first_run(&mut snapshot, now),
-        "0.1" | "0.1b" | "0.1c" => {
+        "0.1" | "0.1b" | "0.1b-cancelling" | "0.1c" => {
             first_run(&mut snapshot, now);
             no_proxy_yet(&mut snapshot, screen);
         }
@@ -199,7 +199,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
         "3.1" | "3.4" => services(&mut snapshot, now),
-        "3.2" | "3.3" | "3.3b" | "3.3c" => {
+        "3.2" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
         }
@@ -1383,14 +1383,15 @@ fn first_run(snapshot: &mut Snapshot, now: u64) {
     });
 }
 
-/// 0.1: the first start, before the Web proxy's Nginx is installed; 0.1b while it downloads.
+/// 0.1: the first start, before the Web proxy's Nginx is installed; 0.1b while it downloads
+/// ("0.1b-cancelling" after its Cancel was clicked).
 ///
 /// * `snapshot` - the 1.1h snapshot to change.
-/// * `screen` - "0.1", "0.1b" or "0.1c".
+/// * `screen` - "0.1", "0.1b", "0.1b-cancelling" or "0.1c".
 fn no_proxy_yet(snapshot: &mut Snapshot, screen: &str) {
     snapshot.components.installed.clear();
     snapshot.proxy = SharedService::default();
-    if screen == "0.1b" {
+    if screen.starts_with("0.1b") {
         snapshot.tasks.push(Task {
             id: 3,
             kind: TaskKind::Install {
@@ -1557,12 +1558,12 @@ fn release(kind: ComponentKind, version: &str, build: &str, megabytes: u64, lts:
 /// Visual C++ runtime but 2012 x86.
 ///
 /// * `snapshot` - the snapshot to change.
-/// * `screen` - "3.3", "3.3b" or "3.3c"; other screens get nothing.
+/// * `screen` - "3.3", "3.3b", "3.3c" or "3.3c-cancelling"; other screens get nothing.
 fn install_releases(snapshot: &mut Snapshot, screen: &str) {
-    if screen != "3.3" && screen != "3.3b" && screen != "3.3c" {
+    if !matches!(screen, "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling") {
         return;
     }
-    if screen == "3.3c" {
+    if screen.starts_with("3.3c") {
         snapshot.tasks.push(Task {
             id: 8,
             kind: TaskKind::Install {
@@ -1981,14 +1982,16 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
         "0.1c" => state.proxy_quit_warning = true,
-        "3.3" | "3.3b" | "3.3c" => {
+        // Not a design screen: 0.1b after Cancel was clicked (design updates U).
+        "0.1b-cancelling" => state.cancelling.remember(3),
+        "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Php);
             state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
             let mut form = install_component::Form::new(ComponentKind::Php);
             if screen == "3.3" {
                 form.search = "8.5".to_owned();
-            } else if screen == "3.3c" {
+            } else if screen.starts_with("3.3c") {
                 form.search = "8.5".to_owned();
                 form.picked = Some(("8.5.12".to_owned(), Arch::X64));
             } else {
@@ -1996,6 +1999,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
                 form.picked = Some(("5.6.40".to_owned(), Arch::X86));
             }
             state.dialogs.install_component = Some(form);
+            if screen == "3.3c-cancelling" {
+                // Not a design screen: 3.3c after Cancel was clicked (design updates U).
+                state.cancelling.remember(8);
+            }
         }
         "3.4" => {
             state.navigate(Page::Services);
