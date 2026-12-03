@@ -526,8 +526,9 @@ struct Core {
     https_state: crate::certs::TrustState,
     /// Set up or Remove waits for the Windows dialog.
     https_busy: bool,
-    /// The instances that run an SQL job of [`Core::run_admin`] now, one entry per job.
-    admin_running: Vec<String>,
+    /// The instances that run an SQL job of [`Core::run_admin`] now, one entry per job, each
+    /// with the job's name when it changes a user ("the deletion of user shop").
+    admin_running: Vec<(String, Option<String>)>,
     /// SQL jobs that wait for the job before them on the same instance.
     admin_waiting: std::collections::VecDeque<databases::AdminJob>,
 }

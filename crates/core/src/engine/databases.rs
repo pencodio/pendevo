@@ -66,6 +66,9 @@ pub(super) struct AdminJob {
     changes: Vec<UserChange>,
     /// Set for a user's deletion on PostgreSQL: what to save when a step fails.
     stepwise: Option<StepwiseDelete>,
+    /// Set for a job that changes a user, which keeps backups and imports of the instance
+    /// waiting: its name for their messages ("the creation of user shop").
+    user_job: Option<String>,
 }
 
 /// A user's deletion on PostgreSQL, run one database at a time. When a step fails, what the
@@ -192,6 +195,7 @@ impl Core {
             success,
             changes,
             stepwise: None,
+            user_job: None,
         });
     }
 
@@ -199,11 +203,16 @@ impl Core {
     ///
     /// * `job` - the job.
     fn run_admin_job(&mut self, job: AdminJob) {
-        if self.admin_running.contains(&job.instance.name) {
+        let busy = self
+            .admin_running
+            .iter()
+            .any(|(running, _)| *running == job.instance.name);
+        if busy {
             self.admin_waiting.push_back(job);
             return;
         }
-        self.admin_running.push(job.instance.name.clone());
+        self.admin_running
+            .push((job.instance.name.clone(), job.user_job.clone()));
         let events = self.events.clone();
         let paths = self.paths.clone();
         std::thread::spawn(move || {
@@ -255,6 +264,28 @@ impl Core {
         true
     }
 
+    /// Returns the name of a user job that runs or waits on a PostgreSQL instance, if any. A
+    /// backup or an import of the instance waits for it: `pg_dump` and `psql` would hold the
+    /// locks the change needs, and the change would give up.
+    ///
+    /// * `instance` - the instance.
+    fn pending_user_job(&self, instance: &Instance) -> Option<String> {
+        if instance.engine != Engine::Postgresql {
+            return None;
+        }
+        let running = self
+            .admin_running
+            .iter()
+            .filter(|(name, _)| *name == instance.name)
+            .find_map(|(_, user_job)| user_job.clone());
+        running.or_else(|| {
+            self.admin_waiting
+                .iter()
+                .filter(|job| job.instance.name == instance.name)
+                .find_map(|job| job.user_job.clone())
+        })
+    }
+
     /// Returns whether an SQL job of [`Core::run_admin`] still runs or waits.
     pub(super) fn has_admin_jobs(&self) -> bool {
         !self.admin_running.is_empty() || !self.admin_waiting.is_empty()
@@ -267,7 +298,7 @@ impl Core {
         if let Some(position) = self
             .admin_running
             .iter()
-            .position(|running| running == name)
+            .position(|(running, _)| running == name)
         {
             self.admin_running.remove(position);
         }
@@ -495,13 +526,14 @@ impl Core {
         else {
             return;
         };
-        let success = format!("Created user {user} on {name}.");
-        self.run_admin(
+        self.run_admin_job(AdminJob {
             instance,
-            statements,
-            success,
-            vec![UserChange::Add(new_user)],
-        );
+            steps: vec![statements],
+            success: format!("Created user {user} on {name}."),
+            changes: vec![UserChange::Add(new_user)],
+            stepwise: None,
+            user_job: Some(format!("the creation of user {user}")),
+        });
     }
 
     /// Returns a user PenDevo created, or tells the user it does not know it.
@@ -550,12 +582,18 @@ impl Core {
         if statements.is_empty() {
             return;
         }
-        let success = format!("Changed what {user} can use on {name}.");
         let change = UserChange::Access {
             user: user.to_owned(),
             access,
         };
-        self.run_admin(instance, statements, success, vec![change]);
+        self.run_admin_job(AdminJob {
+            instance,
+            steps: vec![statements],
+            success: format!("Changed what {user} can use on {name}."),
+            changes: vec![change],
+            stepwise: None,
+            user_job: Some(format!("the access change of user {user}")),
+        });
     }
 
     /// Sets a new password for a user (screen 2.6).
@@ -645,6 +683,7 @@ impl Core {
             success: format!("Deleted user {user} from {name}."),
             changes: vec![UserChange::Remove(user.to_owned())],
             stepwise,
+            user_job: Some(format!("the deletion of user {user}")),
         });
     }
 
@@ -832,6 +871,16 @@ impl Core {
             );
             return;
         }
+        if let Some(job) = self.pending_user_job(&instance) {
+            self.notify(
+                NoticeLevel::Error,
+                format!(
+                    "{database} cannot be backed up while {job} runs on {}. Wait for it to end, then try again.",
+                    instance.name
+                ),
+            );
+            return;
+        }
         let already_running = self
             .tasks
             .iter()
@@ -972,6 +1021,11 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return Err(format!("There is no instance named {name}."));
         };
+        if let Some(job) = self.pending_user_job(&self.instances[index].instance) {
+            return Err(format!(
+                "{database} cannot be imported into while {job} runs on {name}. Wait for it to end, then try again."
+            ));
+        }
         let instance = self.sql_instance(index).map_err(|(_, text)| text)?;
         if !self.has_database(name, database) {
             return Err(format!("{name} has no database named {database}."));
@@ -1938,7 +1992,7 @@ mod tests {
             "second".to_owned(),
             Vec::new(),
         );
-        assert_eq!(core.admin_running, vec!["mysql-8.4".to_owned()]);
+        assert_eq!(core.admin_running, vec![("mysql-8.4".to_owned(), None)]);
         assert_eq!(core.admin_waiting.len(), 1, "the second job waits");
 
         core.stop_all_for_exit();
@@ -2507,6 +2561,72 @@ mod tests {
                 .starts_with("blog cannot be backed up while the import into blog runs.")
         });
         assert!(said);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PostgreSQL backup or import waits for a user job that runs or waits on the instance,
+    /// and the message names the job; a MySQL instance does not wait.
+    #[test]
+    fn postgres_backups_and_imports_wait_for_a_user_job_of_the_instance() {
+        let root = std::env::temp_dir().join(format!("pendevo-user-job-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut instance = instance();
+        instance.name = "pg-18".to_owned();
+        instance.engine = Engine::Postgresql;
+        let entry = super::super::InstanceEntry::new(instance.clone(), &core.paths, core.clock());
+        core.instances.push(entry);
+        core.admin_running.push(("pg-18".to_owned(), None));
+        assert!(
+            core.pending_user_job(&instance).is_none(),
+            "a password change"
+        );
+
+        core.admin_waiting.push_back(AdminJob {
+            instance: instance.clone(),
+            steps: Vec::new(),
+            success: String::new(),
+            changes: Vec::new(),
+            stepwise: None,
+            user_job: Some("the deletion of user shop".to_owned()),
+        });
+        let refused = core
+            .check_import("pg-18", "shop", std::path::Path::new("shop.sql"), false)
+            .unwrap_err();
+        assert!(
+            refused.starts_with(
+                "shop cannot be imported into while the deletion of user shop runs on pg-18."
+            ),
+            "{refused}"
+        );
+        let tasks_before = core.tasks.len();
+        core.start_backup(instance.clone(), "blog", None);
+        assert_eq!(core.tasks.len(), tasks_before, "a backup started");
+        let said = core.notices.iter().any(|notice| {
+            notice.text.starts_with(
+                "blog cannot be backed up while the deletion of user shop runs on pg-18.",
+            )
+        });
+        assert!(said);
+
+        // The job runs now instead of waiting: still refused.
+        core.admin_waiting.clear();
+        core.admin_running = vec![(
+            "pg-18".to_owned(),
+            Some("the creation of user blog".to_owned()),
+        )];
+        assert_eq!(
+            core.pending_user_job(&instance).as_deref(),
+            Some("the creation of user blog")
+        );
+        instance.engine = Engine::Mysql;
+        assert!(core.pending_user_job(&instance).is_none());
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

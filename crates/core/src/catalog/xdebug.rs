@@ -272,6 +272,41 @@ pub fn installed_dll(php_dir: &Path) -> Option<PathBuf> {
     best.map(|(_, path)| path)
 }
 
+/// Finds the Xdebug build for a PHP series: on the download page, then on the page of older
+/// releases, then in the built-in list. A page that cannot be read is skipped, but a Cancel
+/// during either page stops the search.
+///
+/// * `series` - the PHP series, for example `8.4`.
+/// * `cancel` - set to `true` to stop.
+/// * `fetch` - reads one page's text.
+///
+/// Returns the build, Cancelled, or NoBuild when no source lists one.
+fn find_build(
+    series: &str,
+    cancel: &AtomicBool,
+    fetch: &mut dyn FnMut(&str) -> Result<String, DownloadError>,
+) -> Result<XdebugBuild, XdebugError> {
+    for page in [DOWNLOAD_PAGE, HISTORICAL_PAGE] {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(XdebugError::Download(DownloadError::Cancelled));
+        }
+        match fetch(page) {
+            Ok(html) => {
+                if let Some(build) = parse_download_page(&html, series) {
+                    return Ok(build);
+                }
+            }
+            Err(DownloadError::Cancelled) => {
+                return Err(XdebugError::Download(DownloadError::Cancelled));
+            }
+            Err(_) => {}
+        }
+    }
+    built_in(series).ok_or_else(|| XdebugError::NoBuild {
+        php: series.to_owned(),
+    })
+}
+
 /// Downloads the Xdebug DLL for a PHP version, checks it and puts it into its `ext` folder.
 ///
 /// * `downloader` - the HTTPS client.
@@ -294,21 +329,9 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, XdebugError> {
     let series = php_series(php);
-    let mut from_page = None;
-    for page in [DOWNLOAD_PAGE, HISTORICAL_PAGE] {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(XdebugError::Download(DownloadError::Cancelled));
-        }
-        if let Ok(html) = downloader.get_text_unless_cancelled(page, cancel) {
-            from_page = parse_download_page(&html, &series);
-        }
-        if from_page.is_some() {
-            break;
-        }
-    }
-    let Some(build) = from_page.or_else(|| built_in(&series)) else {
-        return Err(XdebugError::NoBuild { php: series });
-    };
+    let build = find_build(&series, cancel, &mut |page| {
+        downloader.get_text_unless_cancelled(page, cancel)
+    })?;
     let io_error = |action: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source: std::io::Error| XdebugError::Io {
@@ -382,6 +405,26 @@ mod tests {
         assert!(parse_download_page(page, "7.1").is_none());
         assert_eq!(built_in("7.1").unwrap().version, "2.9.8");
         assert_eq!(php_series("8.4.15"), "8.4");
+    }
+
+    #[test]
+    fn a_cancel_during_the_second_page_is_a_cancel_not_no_build() {
+        let cancel = AtomicBool::new(false);
+        let mut pages = Vec::new();
+        let error = find_build("7.1", &cancel, &mut |page| {
+            pages.push(page.to_owned());
+            if page == HISTORICAL_PAGE {
+                Err(DownloadError::Cancelled)
+            } else {
+                Ok("<html></html>".to_owned())
+            }
+        })
+        .unwrap_err();
+        assert!(error.is_cancelled(), "{error}");
+        assert_eq!(pages, [DOWNLOAD_PAGE, HISTORICAL_PAGE]);
+        // Pages that only fail fall back to the built-in list.
+        let build = find_build("7.1", &cancel, &mut |_| Ok(String::new())).unwrap();
+        assert_eq!(build.version, "2.9.8");
     }
 
     #[test]

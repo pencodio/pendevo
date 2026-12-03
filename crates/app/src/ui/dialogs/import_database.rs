@@ -147,6 +147,22 @@ fn followed_task<'a>(snapshot: &'a Snapshot, following: &Following) -> Option<&'
         .or_else(|| snapshot.ended_imports.iter().rev().find(is_this_import))
 }
 
+/// Returns whether the dialog stops following its import and offers Import again: the import
+/// was seen and has left the snapshot, or it ended well and has left the tasks (an import
+/// that failed stays shown from `ended_imports`, so the dialog still says why).
+///
+/// * `snapshot` - the tasks.
+/// * `task` - the followed import's task, if it is still found.
+/// * `seen` - whether the import's task has been in a snapshot.
+fn stops_following(snapshot: &Snapshot, task: Option<&Task>, seen: bool) -> bool {
+    match task {
+        Some(task) => {
+            task.state == TaskState::Done && !snapshot.tasks.iter().any(|known| known.id == task.id)
+        }
+        None => seen,
+    }
+}
+
 /// Returns the running backup of a database, if any.
 ///
 /// * `snapshot` - the tasks.
@@ -222,11 +238,14 @@ pub fn show(
     }
     // The dialog follows the import it started; until the core has taken the command, Import
     // stays disabled. Without an import of its own (opened again during one), it shows the
-    // import that runs. An import whose task has left the snapshot is no longer followed.
+    // import that runs. An import whose task has left the snapshot is no longer followed, and
+    // neither is one that ended well and left the tasks, so another import can start.
     if let Some(following) = form.following.as_mut() {
-        if followed_task(snapshot, following).is_some() {
+        let task = followed_task(snapshot, following);
+        if task.is_some() {
             following.seen = true;
-        } else if following.seen {
+        }
+        if stops_following(snapshot, task, following.seen) {
             form.following = None;
         }
     }
@@ -692,5 +711,43 @@ mod tests {
         let after = newest_task_id(&snapshot);
         assert_eq!(after, 5);
         assert!(followed_task(&snapshot, &following(after)).is_none());
+    }
+
+    /// A finished import is shown while its task is in the tasks; once it has left them, the
+    /// dialog offers Import again instead of only Close. A failed one stays shown.
+    #[test]
+    fn a_finished_import_that_left_the_tasks_is_no_longer_followed() {
+        let done = import(5, TaskState::Done);
+        let shown = Snapshot {
+            tasks: vec![done.clone()],
+            ended_imports: vec![done.clone()],
+            ..Snapshot::default()
+        };
+        let task = followed_task(&shown, &following(4));
+        assert!(!stops_following(&shown, task, true));
+
+        let left = Snapshot {
+            ended_imports: vec![done],
+            ..Snapshot::default()
+        };
+        let task = followed_task(&left, &following(4));
+        assert!(task.is_some(), "ended_imports still keeps it");
+        assert!(stops_following(&left, task, true));
+
+        let failed = Snapshot {
+            ended_imports: vec![import(
+                5,
+                TaskState::Failed {
+                    message: "dump.sql does not exist.".to_owned(),
+                },
+            )],
+            ..Snapshot::default()
+        };
+        let task = followed_task(&failed, &following(4));
+        assert!(!stops_following(&failed, task, false));
+        assert!(!stops_following(&failed, task, true));
+        // An import not taken yet is waited for; one seen and gone is dropped.
+        assert!(!stops_following(&Snapshot::default(), None, false));
+        assert!(stops_following(&Snapshot::default(), None, true));
     }
 }

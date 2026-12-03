@@ -12,9 +12,10 @@
 mod common;
 
 use std::net::TcpListener;
+use std::ops::Range;
 use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::{
@@ -26,10 +27,68 @@ use pendevo_core::power::{Clock, SleepAwareClock};
 use pendevo_core::process::state::{CrashReason, Illegal, ServiceState, StateKind};
 use pendevo_core::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
 
-/// Returns a port that was free a moment ago.
+/// Returns a free port that no other test of this run gets.
+///
+/// The port comes from a block outside the TCP dynamic port range. A port from that range
+/// (one bound to port 0 and let go) can be taken again at any moment: by the local end of a
+/// connection another test makes, or by another test that binds port 0. The service would
+/// then find its port busy and fail to start.
 fn free_port() -> Port {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    Port(listener.local_addr().unwrap().port())
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let block = test_port_block();
+    let size = block.end - block.start;
+    // Two test runs at once start at different places in the block.
+    let offset = std::process::id().wrapping_mul(7919) % size;
+    loop {
+        let index = NEXT.fetch_add(1, Ordering::SeqCst);
+        assert!(index < size, "no free test port left");
+        let port = Port(u16::try_from(block.start + (offset + index) % size).unwrap());
+        if ports::is_free(port) {
+            return port;
+        }
+    }
+}
+
+/// Returns the block of ports the tests use: the first one of a few that lies outside the
+/// TCP dynamic port range of this computer.
+fn test_port_block() -> Range<u32> {
+    static BLOCK: OnceLock<Range<u32>> = OnceLock::new();
+    BLOCK
+        .get_or_init(|| {
+            let dynamic = dynamic_port_range();
+            [
+                20_000..30_000,
+                30_000..40_000,
+                40_000..49_000,
+                2_000..12_000,
+            ]
+            .into_iter()
+            .find(|block| block.end <= dynamic.start || block.start >= dynamic.end)
+            .expect("every test port block lies in the dynamic port range")
+        })
+        .clone()
+}
+
+/// Returns the TCP dynamic port range, read from `netsh`, or the Windows default when it
+/// cannot be read.
+fn dynamic_port_range() -> Range<u32> {
+    let default = 49_152..65_536;
+    let Ok(output) = std::process::Command::new("netsh")
+        .args(["int", "ipv4", "show", "dynamicport", "tcp"])
+        .output()
+    else {
+        return default;
+    };
+    let text = String::from_utf8_lossy(&output.stdout);
+    let numbers: Vec<u32> = text
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .filter_map(|(_, value)| value.trim().parse().ok())
+        .collect();
+    match numbers.as_slice() {
+        [start, count] => *start..start + count,
+        _ => default,
+    }
 }
 
 /// A fakesvc service that listens on `port` with the extra flags.
@@ -385,19 +444,36 @@ fn a_service_without_a_port_runs_once_started() {
     assert_eq!(service.stop().unwrap().state, ServiceState::Stopped);
 }
 
-/// A clock whose resume count the test can raise.
-struct ResumableClock {
-    inner: SleepAwareClock,
+/// A clock the test moves by hand, whose resume count it can raise. It notes how often the
+/// supervisor read the resume count and whether it has read the raised one.
+struct ManualClock {
+    now_ms: AtomicU64,
     resumes: AtomicU64,
+    resume_reads: AtomicU64,
+    resume_seen: AtomicBool,
 }
 
-impl Clock for ResumableClock {
+impl Clock for ManualClock {
     fn now(&self) -> Duration {
-        self.inner.now()
+        Duration::from_millis(self.now_ms.load(Ordering::SeqCst))
     }
 
     fn resume_count(&self) -> u64 {
-        self.resumes.load(Ordering::SeqCst)
+        let resumes = self.resumes.load(Ordering::SeqCst);
+        if resumes > 0 {
+            self.resume_seen.store(true, Ordering::SeqCst);
+        }
+        self.resume_reads.fetch_add(1, Ordering::SeqCst);
+        resumes
+    }
+}
+
+/// Waits until a condition holds, for at most 10 s.
+fn wait_until(what: &str, check: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !check() {
+        assert!(started.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
@@ -405,19 +481,33 @@ impl Clock for ResumableClock {
 fn a_resume_gives_a_start_its_full_timeout_again() {
     let folder = temp_dir("resume");
     let port = free_port();
-    // The port opens after 3 s, but the timeout is 2 s: only the reset at 1.8 s lets it pass.
-    let mut spec = spec(&folder, port, &["--listen-delay", "3000"], false);
+    // The ready port opens when the test says so; the clock moves only when the test moves it.
+    let ready = free_port();
+    let mut spec = spec(&folder, port, &[], false);
+    spec.ready_port = Some(ready);
     spec.start_timeout = Duration::from_secs(2);
-    let clock = Arc::new(ResumableClock {
-        inner: SleepAwareClock::new(),
+    let clock = Arc::new(ManualClock {
+        now_ms: AtomicU64::new(0),
         resumes: AtomicU64::new(0),
+        resume_reads: AtomicU64::new(0),
+        resume_seen: AtomicBool::new(false),
     });
     let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
 
     let starter = Arc::clone(&service);
     let start_thread = std::thread::spawn(move || starter.start());
-    std::thread::sleep(Duration::from_millis(1800));
+    // The wait for the ready port has begun once it read the resume count twice.
+    wait_until("the wait for the ready port did not begin", || {
+        clock.resume_reads.load(Ordering::SeqCst) >= 2
+    });
+    clock.now_ms.store(1_800, Ordering::SeqCst);
     clock.resumes.fetch_add(1, Ordering::SeqCst);
+    wait_until("the resume was not noticed", || {
+        clock.resume_seen.load(Ordering::SeqCst)
+    });
+    // Past the first 2 s timeout, within the one the resume began at 1.8 s.
+    clock.now_ms.store(3_000, Ordering::SeqCst);
+    let _listener = TcpListener::bind(("127.0.0.1", ready.0)).unwrap();
     let status = start_thread.join().unwrap().unwrap();
     assert_eq!(status.state, ServiceState::Running);
     service.stop().unwrap();
