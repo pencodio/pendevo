@@ -106,11 +106,7 @@ pub fn show(ui: &mut Ui, snapshot: &Snapshot) {
                     ui.with_layout(Layout::top_down(Align::Min), |ui| {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 10.0;
-                            ui.add(
-                                egui::Spinner::new()
-                                    .size(16.0)
-                                    .color(theme.primary),
-                            );
+                            pen::spinner(ui, 16.0, theme.primary);
                             pen::text(ui, "Stopping services", theme.bold(16.0), theme.ink);
                         });
                         ui.add_space(8.0);

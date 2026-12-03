@@ -611,10 +611,9 @@ fn downloading(ui: &mut Ui, task: &Task, cancelling: &mut Cancelling, core: &Cor
     let (rect, _) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::hover());
     let spinner_rect =
         Rect::from_center_size(rect.center() + Vec2::new(0.0, 8.0), Vec2::splat(18.0));
-    ui.put(
-        spinner_rect,
-        egui::Spinner::new().size(18.0).color(theme.primary),
-    );
+    ui.put(spinner_rect, |ui: &mut Ui| {
+        pen::spinner(ui, 18.0, theme.primary)
+    });
     let php = match &task.kind {
         TaskKind::Xdebug { php, .. } => php.clone(),
         _ => String::new(),
