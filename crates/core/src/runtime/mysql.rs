@@ -218,11 +218,13 @@ impl MysqlServer {
         let my_ini = write_my_ini(&self.paths, instance)?;
         let data_folder = instance.data_folder(self.paths.data());
         crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
+        let mut made_now = false;
         if !instance.initialized && is_empty_folder(&data_folder) {
             crate::runtime::initialize_marked(&instance.name, &data_folder, || {
                 self.initialize(instance, &my_ini)
             })?;
             data_folder_made();
+            made_now = true;
         }
         if instance.admin_password.is_none() {
             let password = generate_password().map_err(|error| RunError::Database {
@@ -252,7 +254,11 @@ impl MysqlServer {
         let spec = self.spec(instance, &my_ini, init_file.as_deref())?;
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
-        let result = service.start();
+        let result = if made_now {
+            service.start_after_initializing()
+        } else {
+            service.start()
+        };
         let mut ready = false;
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running

@@ -230,6 +230,9 @@ impl Widget for PenButton {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(size, sense);
+        let enabled = self.enabled;
+        let label = self.text.clone();
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
         if ui.is_rect_visible(rect) {
             let hovered = self.enabled && response.hovered();
             let pressed = self.enabled && response.is_pointer_button_down_on();

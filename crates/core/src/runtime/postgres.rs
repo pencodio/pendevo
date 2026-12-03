@@ -118,6 +118,7 @@ impl PostgresServer {
         let conf = write_postgres_conf(&self.paths, instance)?;
         let data_folder = instance.data_folder(self.paths.data());
         crate::runtime::discard_half_made(&data_folder, instance.initialized)?;
+        let mut made_now = false;
         if !data_folder.join("PG_VERSION").is_file() {
             if !is_empty_folder(&data_folder) {
                 return Err(RunError::Database {
@@ -131,12 +132,17 @@ impl PostgresServer {
                 self.initialize(instance)
             })?;
             data_folder_made();
+            made_now = true;
         }
         let spec = self.spec(instance, &conf);
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
         let label = service_label(&self.paths, instance);
-        let result = service.start();
+        let result = if made_now {
+            service.start_after_initializing()
+        } else {
+            service.start()
+        };
         let mut ready = false;
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running

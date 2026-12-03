@@ -31,6 +31,39 @@ fn now_unix() -> u64 {
     super::now_ms() / 1000
 }
 
+/// Names a task for PenDevo's log, such as "Create project shop" or "Install PHP 8.4.15".
+///
+/// * `kind` - what the task does.
+fn task_title(kind: &TaskKind) -> String {
+    match kind {
+        TaskKind::Install { kind, version } => {
+            format!("Install {} {version}", kind.display_name())
+        }
+        TaskKind::CreateProject { name } => format!("Create project {name}"),
+        TaskKind::Backup { instance, database } => {
+            format!("Backup of {database} on {instance}")
+        }
+        TaskKind::Import {
+            instance, database, ..
+        } => format!("Import into {database} on {instance}"),
+        TaskKind::RefreshCatalog => "Check for new versions".to_owned(),
+        TaskKind::Xdebug { php, .. } => format!("Xdebug download for PHP {php}"),
+        TaskKind::PeclExtension { php, extension } => {
+            format!("PECL extension {extension} for PHP {php}")
+        }
+    }
+}
+
+/// Writes "<task> cancelled" to PenDevo's log when a running task ends as cancelled.
+///
+/// * `task` - the task before it ends.
+/// * `state` - how it ends.
+fn log_if_cancelled(task: &Task, state: &TaskState) {
+    if task.state == TaskState::Running && *state == TaskState::Cancelled {
+        tracing::info!("{} cancelled", task_title(&task.kind));
+    }
+}
+
 /// Turns an install step into the task's step text and byte counts.
 ///
 /// * `step` - what the installer does now.
@@ -161,6 +194,7 @@ impl Core {
     /// * `state` - how it ended.
     pub(super) fn finish_task_quietly(&mut self, id: u64, state: TaskState) {
         if let Some(entry) = self.task_mut(id) {
+            log_if_cancelled(&entry.task, &state);
             entry.task.state = state;
             entry.finished = Some(Instant::now());
         }
@@ -195,6 +229,7 @@ impl Core {
         let Some(entry) = self.task_mut(id) else {
             return;
         };
+        log_if_cancelled(&entry.task, &state);
         entry.task.state = state.clone();
         entry.finished = Some(Instant::now());
         let kind = entry.task.kind.clone();
@@ -728,5 +763,27 @@ impl Core {
             bin: self.paths.bin(),
             scanning: false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cancelled_task_is_named_for_the_log() {
+        let create = TaskKind::CreateProject {
+            name: "joomla".to_owned(),
+        };
+        assert_eq!(task_title(&create), "Create project joomla");
+        let install = TaskKind::Install {
+            kind: ComponentKind::Php,
+            version: "8.4.15".to_owned(),
+        };
+        assert_eq!(task_title(&install), "Install PHP 8.4.15");
+        assert_eq!(
+            task_title(&TaskKind::RefreshCatalog),
+            "Check for new versions"
+        );
     }
 }

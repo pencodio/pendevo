@@ -12,6 +12,7 @@
 use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -187,6 +188,9 @@ pub struct Service {
     spec: ServiceSpec,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
+    /// The next Stopped -> Starting is not logged: the log already says "Initializing ->
+    /// Starting" for it (see [`Service::start_after_initializing`]).
+    quiet_start: AtomicBool,
 }
 
 impl Service {
@@ -205,6 +209,7 @@ impl Service {
                 machine,
                 process: None,
             }),
+            quiet_start: AtomicBool::new(false),
         })
     }
 
@@ -245,6 +250,18 @@ impl Service {
     /// Returns the status afterwards, or `Illegal` when the service is being stopped.
     pub fn start(self: &Arc<Self>) -> Result<ServiceStatus, Illegal> {
         self.command(Event::Start)
+    }
+
+    /// Starts the service right after its data folder was made, like [`Service::start`]. The
+    /// log already has "Initializing -> Starting" for this start, so the Stopped -> Starting
+    /// line is left out.
+    ///
+    /// Returns the status afterwards, or `Illegal` when the service is being stopped.
+    pub fn start_after_initializing(self: &Arc<Self>) -> Result<ServiceStatus, Illegal> {
+        self.quiet_start.store(true, Ordering::SeqCst);
+        let result = self.command(Event::Start);
+        self.quiet_start.store(false, Ordering::SeqCst);
+        result
     }
 
     /// Stops the service and waits until its process has exited and its ports are free.
@@ -370,7 +387,12 @@ impl Service {
 
     /// Does the quick part of a transition under the lock and returns the slow part.
     fn carry_out(self: &Arc<Self>, inner: &mut Inner, transition: &Transition) -> Option<Work> {
-        log_transition(&self.spec.name, inner, transition);
+        let logged_already = transition.from == StateKind::Stopped
+            && transition.to == StateKind::Starting
+            && self.quiet_start.swap(false, Ordering::SeqCst);
+        if !logged_already {
+            log_transition(&self.spec.name, inner, transition);
+        }
         let crashed_now =
             transition.to == StateKind::Crashed && transition.from != StateKind::Crashed;
         let keeps_window = matches!(&self.spec.terminal, Some(terminal) if terminal.keep_open);

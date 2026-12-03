@@ -124,6 +124,96 @@ fn cancel_in_import_keeps_the_dialog_with_cancelling() {
     assert!(harness.query_by_label("Cancel").is_none());
 }
 
+/// Cancel in New project (1.4) keeps a greyed Cancelling… until the core reports the
+/// creation cancelled, and a create of the same name after it is followed, not mistaken for
+/// the cancelled one.
+#[test]
+fn cancel_in_new_project_waits_for_the_core() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, Task, TaskKind, TaskState};
+
+    let name = "joomla-demo-2";
+    let creation = |id: u64, state: TaskState| Task {
+        id,
+        kind: TaskKind::CreateProject {
+            name: name.to_owned(),
+        },
+        step: "Downloading Joomla".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state,
+    };
+    let base = fixtures::snapshot("1.4");
+    let with_tasks = |tasks: Vec<Task>| {
+        let mut snapshot = base.clone();
+        snapshot.tasks.extend(tasks);
+        Arc::new(snapshot)
+    };
+    let shared = Arc::new(RwLock::new(with_tasks(vec![creation(
+        900,
+        TaskState::Running,
+    )])));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.4", &mut app.state);
+    if let Some(form) = app.state.dialogs.new_project.as_mut() {
+        form.creating = Some(name.to_owned());
+        form.creating_after = 899;
+    }
+    let size = fixtures::screen_size("1.4");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    let set = |tasks: Vec<Task>| {
+        *shared.write().unwrap() = with_tasks(tasks);
+    };
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(900)));
+    assert!(cancelled, "Cancel did not send CancelTask(900)");
+
+    // The core still works on it: the button stays greyed.
+    harness.run_steps(4);
+    harness.get_by_label("Cancelling…");
+    assert!(harness.query_by_label("Cancel").is_none());
+
+    // The core reports the end: the form can be used again.
+    set(vec![creation(900, TaskState::Cancelled)]);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Cancelling…").is_none());
+    harness.get_by_label("Cancelled.");
+
+    // Create again: until the core takes the command, the old cancelled task is not read
+    // as the new create.
+    harness.get_by_label("Create project").click();
+    harness.run_steps(2);
+    let sent = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CreateProject(_)));
+    assert!(sent, "Create project did not send CreateProject");
+    harness.get_by_label("Creating…");
+    assert!(harness.query_by_label("Cancelled.").is_none());
+
+    // The new create runs and can be cancelled in turn.
+    set(vec![
+        creation(900, TaskState::Cancelled),
+        creation(901, TaskState::Running),
+    ]);
+    harness.run_steps(2);
+    harness.get_by_label("Cancel").click();
+    harness.run_steps(2);
+    let cancelled = receiver
+        .try_iter()
+        .any(|command| matches!(command, Command::CancelTask(901)));
+    assert!(cancelled, "Cancel did not send CancelTask(901)");
+    harness.get_by_label("Cancelling…");
+}
+
 #[test]
 fn screen_0_1c_install_proxy_quit() {
     check("0.1c");

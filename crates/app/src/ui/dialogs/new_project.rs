@@ -13,7 +13,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, TaskKind, TaskState,
+    Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, Task, TaskKind,
+    TaskState,
 };
 use pendevo_core::builds::resolve::is_build_id;
 use pendevo_core::catalog::ComponentKind;
@@ -98,6 +99,10 @@ pub struct Form {
     pub editing_commands: Option<on_start::Form>,
     /// The name of the project being created, while the core works on it.
     pub creating: Option<String>,
+    /// The newest task id in the snapshot when Create was clicked. The creation's task is
+    /// newer, so an earlier create of the same name (one that was cancelled) is never read as
+    /// this one.
+    pub creating_after: u64,
     /// Why the last create failed.
     pub error: Option<String>,
 }
@@ -132,6 +137,7 @@ impl Form {
             commands: None,
             editing_commands: None,
             creating: None,
+            creating_after: 0,
             error: None,
         }
     }
@@ -377,7 +383,7 @@ pub fn show(
         .unwrap_or_else(|| Form::new(Template::Blank));
     form.fill(snapshot);
     if let Some(name) = form.creating.clone() {
-        match creation_state(snapshot, &name) {
+        match creation_state(snapshot, &name, form.creating_after) {
             Creation::Running => {}
             Creation::Failed(message) => {
                 form.error = Some(message);
@@ -393,12 +399,11 @@ pub fn show(
     let request = form.request(snapshot, open_terminal);
     let busy = form.creating.is_some();
     // The running creation, so Cancel can stop it.
-    let creation_task = form.creating.as_ref().and_then(|name| {
-        snapshot.tasks.iter().rev().find(|task| {
-            task.state == TaskState::Running
-                && matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
-        })
-    });
+    let creation_task = form
+        .creating
+        .as_ref()
+        .and_then(|name| creation_task(snapshot, name, form.creating_after))
+        .filter(|task| task.state == TaskState::Running);
     let cancel_asked = creation_task.is_some_and(|task| state.cancelling.is_asked(task.id));
     let mut actions = Actions::default();
     let mut create = false;
@@ -488,6 +493,7 @@ pub fn show(
     if create && let Ok(request) = request {
         form.error = None;
         form.creating = Some(request.name.clone());
+        form.creating_after = newest_task_id(snapshot);
         core.send(Command::CreateProject(request));
     }
     if actions.open_databases {
@@ -505,14 +511,34 @@ enum Creation {
     Finished,
 }
 
+/// Returns the newest task id in the snapshot, or 0 when there is no task.
+///
+/// * `snapshot` - the tasks.
+fn newest_task_id(snapshot: &Snapshot) -> u64 {
+    snapshot.tasks.iter().map(|task| task.id).max().unwrap_or(0)
+}
+
+/// Finds the task of the create the dialog started.
+///
+/// * `snapshot` - the tasks.
+/// * `name` - the project being created.
+/// * `after` - the newest task id when Create was clicked; older tasks are earlier creates.
+///
+/// Returns the task, or `None` while the core has not taken the command yet.
+fn creation_task<'a>(snapshot: &'a Snapshot, name: &str, after: u64) -> Option<&'a Task> {
+    snapshot.tasks.iter().rev().find(|task| {
+        task.id > after
+            && matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
+    })
+}
+
 /// Reads the creation task of a project from the snapshot.
 ///
 /// * `snapshot` - the tasks and projects.
 /// * `name` - the project being created.
-fn creation_state(snapshot: &Snapshot, name: &str) -> Creation {
-    let task = snapshot.tasks.iter().rev().find(|task| {
-        matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
-    });
+/// * `after` - the newest task id when Create was clicked.
+fn creation_state(snapshot: &Snapshot, name: &str, after: u64) -> Creation {
+    let task = creation_task(snapshot, name, after);
     match task.map(|task| &task.state) {
         Some(TaskState::Running) => Creation::Running,
         Some(TaskState::Failed { message }) => Creation::Failed(message.clone()),
@@ -544,9 +570,7 @@ fn footer_text(
 ) {
     let theme = theme();
     if let Some(name) = &form.creating {
-        let task = snapshot.tasks.iter().rev().find(|task| {
-            matches!(&task.kind, TaskKind::CreateProject { name: task_name } if task_name == name)
-        });
+        let task = creation_task(snapshot, name, form.creating_after);
         let text = match task {
             Some(task) => match task.total_bytes {
                 Some(total) if total > 0 => {

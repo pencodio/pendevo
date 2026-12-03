@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 use pendevo_core::catalog::download::Downloader;
+use pendevo_core::catalog::install::Step;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::{self, Access};
 use pendevo_core::databases::instance::{Engine, Instance};
@@ -95,9 +96,16 @@ fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour) -> Project {
     project
 }
 
-/// Creates a project into a missing folder and presses Cancel a few seconds after its
-/// scaffolder started, then checks that the create made nothing that stays.
-fn create_and_cancel(setup: &Setup, new: &NewProject) {
+/// Creates a project into a missing folder and presses Cancel `after` the first step that
+/// `stage` picks, then checks that the create ended within `limit` of the Cancel and made
+/// nothing that stays.
+fn create_and_cancel(
+    setup: &Setup,
+    new: &NewProject,
+    stage: &(dyn Fn(&CreateStep) -> bool + Sync),
+    after: Duration,
+    limit: Duration,
+) {
     let _ = std::fs::remove_dir_all(&new.folder);
     let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
     let downloader = Downloader::new();
@@ -108,51 +116,70 @@ fn create_and_cancel(setup: &Setup, new: &NewProject) {
         clock: clock(),
     };
     let cancel = AtomicBool::new(false);
-    let scaffolder_started = AtomicBool::new(false);
+    let stage_reached = AtomicBool::new(false);
+    let cancelled_at: Mutex<Option<Instant>> = Mutex::new(None);
     let started = Instant::now();
     let result = std::thread::scope(|scope| {
         scope.spawn(|| {
-            while !scaffolder_started.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(50));
+            while !stage_reached.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(10));
             }
-            std::thread::sleep(Duration::from_secs(4));
+            std::thread::sleep(after);
             println!(
                 "[{:>5.1}s] {} Cancel",
                 started.elapsed().as_secs_f32(),
                 new.name
             );
+            *cancelled_at.lock().unwrap() = Some(Instant::now());
             cancel.store(true, Ordering::SeqCst);
         });
+        let mut last = String::new();
         let result = creator.create(
             &project,
             ViteFlavour::React,
             &mut |step| {
-                if let CreateStep::Running { label } = step {
+                let line = match &step {
+                    CreateStep::Checking => "checking the latest release".to_owned(),
+                    CreateStep::Package(package) => format!("{package:?}")
+                        .split([' ', '{'])
+                        .next()
+                        .unwrap_or("")
+                        .to_owned(),
+                    CreateStep::Running { label } => label.clone(),
+                };
+                if line != last {
                     println!(
-                        "[{:>5.1}s] {} {label}",
+                        "[{:>5.1}s] {} {line}",
                         started.elapsed().as_secs_f32(),
                         new.name
                     );
-                    scaffolder_started.store(true, Ordering::SeqCst);
+                    last = line;
+                }
+                if stage(&step) {
+                    stage_reached.store(true, Ordering::SeqCst);
                 }
             },
             &cancel,
         );
-        // Lets the canceller end when the create failed before its scaffolder.
-        scaffolder_started.store(true, Ordering::SeqCst);
+        // Lets the canceller end when the create failed before the stage.
+        stage_reached.store(true, Ordering::SeqCst);
         result
     });
+    let ended = Instant::now();
     println!(
         "[{:>5.1}s] {} ended: {result:?}",
         started.elapsed().as_secs_f32(),
         new.name
     );
     assert!(result.is_err(), "{} was not cancelled", new.name);
-    assert!(
-        cancel.load(Ordering::SeqCst),
-        "{} failed before Cancel",
-        new.name
-    );
+    let cancelled_at = cancelled_at
+        .lock()
+        .unwrap()
+        .expect("Cancel was not pressed");
+    assert!(cancelled_at <= ended, "{} failed before Cancel", new.name);
+    let took = ended - cancelled_at;
+    println!("{} stopped {} ms after Cancel", new.name, took.as_millis());
+    assert!(took <= limit, "{} took {took:?} to stop", new.name);
     assert!(!new.folder.exists(), "{} folder stays", new.name);
     let name = new.name.as_str();
     assert!(!setup.paths.project_logs(name).exists(), "{name} logs stay");
@@ -656,6 +683,7 @@ fn a_cancel_during_composer_or_npm_deletes_the_new_folder() {
     let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Composer, "")]);
     let catalog = Catalog::built_in().unwrap();
     let node = release(&catalog, ComponentKind::Node, "24.");
+    let scaffolder = |step: &CreateStep| matches!(step, CreateStep::Running { .. });
     create_and_cancel(
         &setup,
         &new_project(
@@ -663,6 +691,9 @@ fn a_cancel_during_composer_or_npm_deletes_the_new_folder() {
             Template::Laravel,
             php_choice(&setup, WebServerKind::Nginx, Some(node.version.clone())),
         ),
+        &scaffolder,
+        Duration::from_secs(4),
+        SCAFFOLDER_STOP,
     );
     create_and_cancel(
         &setup,
@@ -674,5 +705,81 @@ fn a_cancel_during_composer_or_npm_deletes_the_new_folder() {
                 version: node.version,
             },
         ),
+        &scaffolder,
+        Duration::from_secs(4),
+        SCAFFOLDER_STOP,
     );
+}
+
+/// How long a scaffolder may take to stop and have its folder deleted after Cancel.
+const SCAFFOLDER_STOP: Duration = Duration::from_secs(15);
+
+/// How long a CMS download or unpack may take to stop after Cancel (design updates: Cancel
+/// stops every stage within a second).
+const CMS_STOP: Duration = Duration::from_secs(1);
+
+/// Picks the first progress report of the release download that has received bytes.
+fn downloading(step: &CreateStep) -> bool {
+    matches!(step, CreateStep::Package(Step::Downloading { done, .. }) if *done > 0)
+}
+
+/// Picks the progress report of the unpack once a few hundred files are out.
+fn unpacking(step: &CreateStep) -> bool {
+    matches!(step, CreateStep::Package(Step::Unpacking { done, .. }) if *done >= 300)
+}
+
+#[test]
+#[ignore = "downloads Joomla; run with --ignored"]
+fn a_cancel_during_the_joomla_download_or_unpack_deletes_the_new_folder() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[]);
+    for (stage, name) in [
+        (
+            downloading as fn(&CreateStep) -> bool,
+            "tpl-cancel-joomla-download",
+        ),
+        (unpacking, "tpl-cancel-joomla-unpack"),
+    ] {
+        create_and_cancel(
+            &setup,
+            &new_project(
+                name,
+                Template::Joomla,
+                php_choice(&setup, WebServerKind::Apache, None),
+            ),
+            &stage,
+            Duration::ZERO,
+            CMS_STOP,
+        );
+    }
+}
+
+#[test]
+#[ignore = "downloads WordPress; run with --ignored"]
+fn a_cancel_during_the_wordpress_download_or_unpack_deletes_the_new_folder() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[]);
+    for (stage, name) in [
+        (
+            downloading as fn(&CreateStep) -> bool,
+            "tpl-cancel-wordpress-download",
+        ),
+        (unpacking, "tpl-cancel-wordpress-unpack"),
+    ] {
+        create_and_cancel(
+            &setup,
+            &new_project(
+                name,
+                Template::WordPress,
+                php_choice(&setup, WebServerKind::Nginx, None),
+            ),
+            &stage,
+            Duration::ZERO,
+            CMS_STOP,
+        );
+    }
 }
