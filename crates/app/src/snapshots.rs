@@ -282,6 +282,21 @@ fn screen_4_1_settings() {
 }
 
 #[test]
+fn screen_4_1b_settings_new_projects() {
+    check("4.1b");
+}
+
+#[test]
+fn screen_4_1c_settings_web_and_domains() {
+    check("4.1c");
+}
+
+#[test]
+fn screen_4_1d_settings_ports_and_network() {
+    check("4.1d");
+}
+
+#[test]
 fn screen_5_1_terminal_path() {
     check("5.1");
 }

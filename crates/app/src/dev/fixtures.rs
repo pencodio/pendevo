@@ -41,6 +41,7 @@ use crate::ui::dialogs::{
     add_instance, create_database, create_user, edit_access, import_database, install_component,
     new_project, reset_password,
 };
+use crate::ui::pages::settings::{self, SettingsTab};
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -167,8 +168,8 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 }
             }
         }
-        "4.1" | "sharing" => {
-            // "sharing" is not a design screen: Settings tall enough to show the Sharing card.
+        "4.1" | "4.1b" | "4.1c" | "4.1d" | "sharing" => {
+            // "sharing" is not a design screen: Web and domains down to the Sharing group.
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
             connect_cloudflare(&mut snapshot);
@@ -1743,17 +1744,12 @@ fn terminal_path_page(snapshot: &mut Snapshot) {
 pub fn screen_size(screen: &str) -> [f32; 2] {
     if screen == "1.1f" {
         [1600.0, 900.0]
-    } else if screen == "sharing" {
-        [1100.0, 1300.0]
     } else if screen == "1.3h" || screen == "1.3h-switch" {
         // The PHP tab down to the Extensions card.
         [1100.0, 1250.0]
-    } else if screen == "dns" {
-        // Tall enough to show the DNS part at the bottom of the Web proxy card.
-        [1100.0, 1100.0]
-    } else if screen == "https" || screen == "suffix" {
-        // Tall enough to show Local HTTPS at the bottom of the Web proxy card, and the
-        // WordPress choice at the bottom of the Change the domain suffix confirmation.
+    } else if screen == "suffix" {
+        // Tall enough to show the WordPress choice at the bottom of the Change the domain
+        // suffix confirmation.
         [1100.0, 900.0]
     } else {
         crate::WINDOW_SIZE
@@ -1839,7 +1835,29 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Adminer);
         }
-        "4.1" | "https" | "sharing" => state.navigate(Page::Settings),
+        "4.1" => state.navigate(Page::Settings),
+        "4.1b" => {
+            // An unsaved edit on New projects: memory_limit 512M changed to 1G.
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::NewProjects;
+            let snapshot = snapshot("4.1b");
+            let mut form = settings::Form::from_settings(&snapshot.settings, &snapshot);
+            form.memory_limit = "1G".to_owned();
+            state.settings.form = Some(form);
+        }
+        "4.1c" | "https" | "sharing" | "dns" => {
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::WebAndDomains;
+        }
+        "4.1d" => {
+            // A field typed wrong on Web and domains while Ports and network is open.
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::PortsAndNetwork;
+            let snapshot = snapshot("4.1d");
+            let mut form = settings::Form::from_settings(&snapshot.settings, &snapshot);
+            form.https_port = form.proxy_port.clone();
+            state.settings.form = Some(form);
+        }
         "5.1" => state.navigate(Page::TerminalPath),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
@@ -1857,9 +1875,9 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.dialog = Some(Dialog::ConfirmQuit);
             state.tray_available = true;
         }
-        "dns" => state.navigate(Page::Settings),
         "suffix" => {
             state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::WebAndDomains;
             let mut settings = snapshot("suffix").settings;
             settings.proxy.domain_suffix = "test".to_owned();
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
