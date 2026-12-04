@@ -204,6 +204,73 @@ fn skipped_folders_are_left_out() {
     assert!(!installed.join("doc").exists());
 }
 
+/// The MongoDB zip: debug symbols, one program and two installers inside `bin` are left out,
+/// the server and the licences stay.
+#[test]
+fn skipped_files_and_file_types_are_left_out() {
+    let folder = temp_dir("skip-files");
+    let archive = folder.join("mongodb-like.zip");
+    make_zip(
+        &archive,
+        &[
+            ("mongodb-win32-x86_64-windows-8.0.38/", b""),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/LICENSE-Community.txt",
+                b"licence",
+            ),
+            ("mongodb-win32-x86_64-windows-8.0.38/bin/", b""),
+            ("mongodb-win32-x86_64-windows-8.0.38/composer.phar", b"phar"),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/mongod.exe",
+                b"server",
+            ),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/MONGOD.PDB",
+                b"symbols",
+            ),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/mongos.exe",
+                b"router",
+            ),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/mongos.pdb",
+                b"symbols",
+            ),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/sub/kept.pdb",
+                b"deeper",
+            ),
+            (
+                "mongodb-win32-x86_64-windows-8.0.38/bin/Install-Compass.ps1",
+                b"script",
+            ),
+            ("mongodb-win32-x86_64-windows-8.0.38/top.pdb", b"top"),
+        ],
+    );
+    let mut entry = release(ComponentKind::Composer, "2.4", &archive);
+    entry.skip = vec![
+        "bin/*.pdb".to_owned(),
+        "bin/mongos.exe".to_owned(),
+        "bin/install-compass.ps1".to_owned(),
+    ];
+    entry.file_name = None;
+    let bin = folder.join("bin");
+    let installed = run(&archive, &entry, &bin).unwrap().folder;
+    assert!(installed.join("LICENSE-Community.txt").is_file());
+    assert!(installed.join("composer.phar").is_file());
+    assert!(installed.join("bin").join("mongod.exe").is_file());
+    assert!(installed.join("bin").join("sub").join("kept.pdb").is_file());
+    assert!(installed.join("top.pdb").is_file());
+    for left_out in [
+        "MONGOD.PDB",
+        "mongos.exe",
+        "mongos.pdb",
+        "Install-Compass.ps1",
+    ] {
+        assert!(!installed.join("bin").join(left_out).exists(), "{left_out}");
+    }
+}
+
 #[test]
 fn a_path_leaving_the_folder_is_refused() {
     let folder = temp_dir("slip");
@@ -689,6 +756,10 @@ fn the_official_version_lists_can_be_read() {
         ComponentKind::Bun,
         ComponentKind::Composer,
         ComponentKind::Cloudflared,
+        ComponentKind::Mariadb,
+        ComponentKind::Mongodb,
+        ComponentKind::Mongosh,
+        ComponentKind::MongodbTools,
     ] {
         assert!(
             report.releases.iter().any(|release| release.kind == kind),

@@ -44,6 +44,15 @@ static POSTGRESQL: LazyLock<Option<Regex>> =
 /// A short name for a copied PostgreSQL folder: "postgresql-17.12", "pgsql 16.16".
 static POSTGRESQL_SHORT: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:postgresql|postgres|pgsql)[-_ ]?v?(\d+\.\d+)(?:$|[-_ ])"));
+/// The MongoDB zip and its top folder: "mongodb-windows-x86_64-8.0.38",
+/// "mongodb-win32-x86_64-windows-8.0.38".
+static MONGODB: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    pattern(r"(?i)^mongodb-(?:windows|win32)-x86_64-(?:windows-)?(\d+\.\d+\.\d+)")
+});
+static MONGOSH: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^mongosh-(\d+\.\d+\.\d+)(?:-win32-(x64))?"));
+static MONGODB_TOOLS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^mongodb-database-tools-windows-x86_64-(\d+\.\d+\.\d+)"));
 static TOOL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:bun|mailpit|composer|adminer)-v?(\d+\.\d+\.\d+)"));
 static CA_BUNDLE: LazyLock<Option<Regex>> =
@@ -52,7 +61,7 @@ static CA_BUNDLE: LazyLock<Option<Regex>> =
 /// "apache-2.4.62". The first word must be the component's own name.
 static SHORT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(php|node|mysql|mariadb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
+        r"(?i)^(php|node|mysql|mariadb|mongodb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
     )
 });
 /// A folder named after the bare version, as PenDevo installed before folder names were kept.
@@ -98,6 +107,9 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         ComponentKind::Apache => APACHE.as_ref()?,
         ComponentKind::Redis => REDIS.as_ref()?,
         ComponentKind::Postgresql => POSTGRESQL.as_ref()?,
+        ComponentKind::Mongodb => MONGODB.as_ref()?,
+        ComponentKind::Mongosh => MONGOSH.as_ref()?,
+        ComponentKind::MongodbTools => MONGODB_TOOLS.as_ref()?,
         ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Composer
@@ -169,6 +181,9 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Nginx => word == "nginx",
         ComponentKind::Redis => word == "redis",
         ComponentKind::Postgresql => false,
+        ComponentKind::Mongodb => word == "mongodb",
+        // "mongosh-2.14.3" already matches the download name.
+        ComponentKind::Mongosh | ComponentKind::MongodbTools => false,
         ComponentKind::Bun => word == "bun",
         ComponentKind::Mailpit => word == "mailpit",
         ComponentKind::Composer => word == "composer",
@@ -293,6 +308,36 @@ mod tests {
             "16.16"
         );
         assert_eq!(guess(ComponentKind::Postgresql, "mysql-8.4.7-winx64"), None);
+
+        for name in [
+            "mongodb-windows-x86_64-8.0.38",
+            "mongodb-win32-x86_64-windows-8.0.38",
+            "mongodb-8.0.38",
+        ] {
+            assert_eq!(
+                guess(ComponentKind::Mongodb, name).unwrap().version,
+                "8.0.38",
+                "{name}"
+            );
+        }
+        let mongosh = guess(ComponentKind::Mongosh, "mongosh-2.14.3-win32-x64").unwrap();
+        assert_eq!(
+            (mongosh.version.as_str(), mongosh.arch),
+            ("2.14.3", Some(Arch::X64))
+        );
+        assert_eq!(
+            guess(
+                ComponentKind::MongodbTools,
+                "mongodb-database-tools-windows-x86_64-100.20.1"
+            )
+            .unwrap()
+            .version,
+            "100.20.1"
+        );
+        assert_eq!(
+            guess(ComponentKind::MongodbTools, "mongodb-windows-x86_64-8.0.38"),
+            None
+        );
     }
 
     #[test]

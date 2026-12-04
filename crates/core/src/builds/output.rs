@@ -39,6 +39,9 @@ static REDIS_VERSION: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"v=(\d
 static REDIS_BITS: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"bits=(64|32)"));
 static POSTGRESQL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"\(PostgreSQL\) (\d+\.\d+)"));
+static MONGODB: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"db version v(\d+\.\d+\.\d+)"));
+static MONGODB_TOOLS: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"mongodump version: (\d+\.\d+\.\d+)"));
 static PLAIN: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"v?(\d+\.\d+\.\d+)"));
 static COMPOSER: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"Composer (?:version )?(\d+\.\d+\.\d+)"));
@@ -274,6 +277,29 @@ pub fn parse_postgresql(text: &str) -> Option<RunInfo> {
     })
 }
 
+/// Reads `mongod --version`: "db version v8.0.38" followed by the build info. The Windows
+/// builds are all x64.
+///
+/// * `text` - stdout and stderr.
+pub fn parse_mongodb(text: &str) -> Option<RunInfo> {
+    let captures = MONGODB.as_ref()?.captures(text)?;
+    Some(RunInfo {
+        version: captures.get(1)?.as_str().to_owned(),
+        ..RunInfo::default()
+    })
+}
+
+/// Reads `mongodump --version`: "mongodump version: 100.20.1" followed by the Go build.
+///
+/// * `text` - stdout and stderr.
+pub fn parse_mongodb_tools(text: &str) -> Option<RunInfo> {
+    let captures = MONGODB_TOOLS.as_ref()?.captures(text)?;
+    Some(RunInfo {
+        version: captures.get(1)?.as_str().to_owned(),
+        ..RunInfo::default()
+    })
+}
+
 /// Reads the version output of any component.
 ///
 /// * `kind` - the component that printed it.
@@ -289,10 +315,14 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         ComponentKind::Mariadb => parse_mariadb(text),
         ComponentKind::Redis => parse_redis(text),
         ComponentKind::Postgresql => parse_postgresql(text),
+        ComponentKind::Mongodb => parse_mongodb(text),
+        ComponentKind::MongodbTools => parse_mongodb_tools(text),
+        // mongosh prints the bare version: "2.14.3".
         ComponentKind::Node
         | ComponentKind::Bun
         | ComponentKind::Mailpit
-        | ComponentKind::Cloudflared => parse_plain(text),
+        | ComponentKind::Cloudflared
+        | ComponentKind::Mongosh => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
         ComponentKind::CaBundle | ComponentKind::Adminer => None,
     }
@@ -399,6 +429,24 @@ mod tests {
             "18.7"
         );
         assert_eq!(parse_postgresql("postgres: command not found"), None);
+
+        let mongod = "db version v8.0.38\r\nBuild Info: {\r\n    \"version\": \"8.0.38\",\r\n}";
+        assert_eq!(
+            parse(ComponentKind::Mongodb, mongod).unwrap().version,
+            "8.0.38"
+        );
+        assert_eq!(
+            parse(ComponentKind::Mongosh, "2.14.3\n").unwrap().version,
+            "2.14.3"
+        );
+        let mongodump = "mongodump version: 100.20.1\ngit version: 99fd6bc\nGo version: go1.27.3\n";
+        assert_eq!(
+            parse(ComponentKind::MongodbTools, mongodump)
+                .unwrap()
+                .version,
+            "100.20.1"
+        );
+        assert_eq!(parse_mongodb("mongod: not found"), None);
     }
 
     #[test]

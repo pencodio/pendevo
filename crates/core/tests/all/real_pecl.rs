@@ -1,5 +1,6 @@
 //! Milestone 15 with the real PECL builds from downloads.php.net: redis, apcu and imagick install
-//! into PHP 7.4 and PHP 8.4 from PenDevo's pinned list, load in php-cgi through the project's
+//! into PHP 7.4 and PHP 8.4 from PenDevo's pinned list (with mongodb, the fourth entry since
+//! milestone 17, whose own use is tested with MongoDB), load in php-cgi through the project's
 //! `php.ini`, and work in a real project page: Redis talks to a PenDevo Redis server, APCu keeps
 //! a value, and Imagick writes and reads a PNG with the ImageMagick files PenDevo unpacked.
 //!

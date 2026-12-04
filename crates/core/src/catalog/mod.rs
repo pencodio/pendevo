@@ -1,6 +1,8 @@
-//! The component catalog: which versions of PHP, Apache, Nginx, MySQL, Redis, Mailpit,
-//! Node.js, Bun, Composer and the CA bundle can be installed, where they come from and their
-//! SHA-256 (spec: "Components screen", "Downloads look like what they are").
+//! The component catalog: which versions of PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL,
+//! MongoDB, Redis, Mailpit, Node.js, Bun, Composer, the CA bundle and the helpers PenDevo
+//! installs itself (Adminer, cloudflared, MongoDB Shell, MongoDB Database Tools) can be
+//! installed, where they come from and their SHA-256 (spec: "Components screen", "Downloads
+//! look like what they are").
 //!
 //! The list is built from three layers, later ones replacing entries of earlier ones with the
 //! same component and version:
@@ -43,6 +45,7 @@ pub enum ComponentKind {
     Mariadb,
     Redis,
     Postgresql,
+    Mongodb,
     Mailpit,
     Node,
     Bun,
@@ -50,11 +53,17 @@ pub enum ComponentKind {
     CaBundle,
     Adminer,
     Cloudflared,
+    /// MongoDB Shell (`mongosh`): PenDevo installs the newest one with the first MongoDB
+    /// instance and uses it for databases, users and the graceful stop.
+    Mongosh,
+    /// MongoDB Database Tools (`mongodump`, `mongorestore`): PenDevo installs the newest
+    /// ones on the first MongoDB backup or import.
+    MongodbTools,
 }
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 14] = [
+    pub const ALL: [ComponentKind; 17] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
@@ -62,6 +71,7 @@ impl ComponentKind {
         ComponentKind::Mariadb,
         ComponentKind::Redis,
         ComponentKind::Postgresql,
+        ComponentKind::Mongodb,
         ComponentKind::Mailpit,
         ComponentKind::Node,
         ComponentKind::Bun,
@@ -69,6 +79,8 @@ impl ComponentKind {
         ComponentKind::CaBundle,
         ComponentKind::Adminer,
         ComponentKind::Cloudflared,
+        ComponentKind::Mongosh,
+        ComponentKind::MongodbTools,
     ];
 
     /// Returns the folder name under `<data>\bin`.
@@ -81,6 +93,7 @@ impl ComponentKind {
             ComponentKind::Mariadb => "mariadb",
             ComponentKind::Redis => "redis",
             ComponentKind::Postgresql => "postgresql",
+            ComponentKind::Mongodb => "mongodb",
             ComponentKind::Mailpit => "mailpit",
             ComponentKind::Node => "node",
             ComponentKind::Bun => "bun",
@@ -88,6 +101,8 @@ impl ComponentKind {
             ComponentKind::CaBundle => "cacert",
             ComponentKind::Adminer => "adminer",
             ComponentKind::Cloudflared => "cloudflared",
+            ComponentKind::Mongosh => "mongosh",
+            ComponentKind::MongodbTools => "mongodb-tools",
         }
     }
 
@@ -101,6 +116,7 @@ impl ComponentKind {
             ComponentKind::Mariadb => "MariaDB",
             ComponentKind::Redis => "Redis",
             ComponentKind::Postgresql => "PostgreSQL",
+            ComponentKind::Mongodb => "MongoDB",
             ComponentKind::Mailpit => "Mailpit",
             ComponentKind::Node => "Node.js",
             ComponentKind::Bun => "Bun",
@@ -108,6 +124,8 @@ impl ComponentKind {
             ComponentKind::CaBundle => "CA bundle",
             ComponentKind::Adminer => "Adminer",
             ComponentKind::Cloudflared => "cloudflared",
+            ComponentKind::Mongosh => "MongoDB Shell",
+            ComponentKind::MongodbTools => "MongoDB Database Tools",
         }
     }
 }
@@ -166,8 +184,9 @@ pub struct Release {
     /// folder is unpacked in place of the zip root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
-    /// Top-level folders of the installed root that are left out when the zip is unpacked
-    /// ("pgAdmin 4" in the PostgreSQL zip).
+    /// What is left out when the zip is unpacked, as paths inside the installed root with `/`
+    /// between folders: a top-level folder ("pgAdmin 4" in the PostgreSQL zip), a file
+    /// ("bin/mongos.exe") or every file of one type in a folder ("bin/*.pdb").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip: Vec<String>,
     /// The file name for a single-file download.
@@ -520,9 +539,11 @@ pub fn validate(release: &Release) -> Result<(), String> {
     {
         return Err(format!("root {root:?} must be one plain folder name"));
     }
-    for folder in &release.skip {
-        if !is_plain_folder_name(folder) {
-            return Err(format!("skip {folder:?} must be one folder name"));
+    for path in &release.skip {
+        if !is_skip_path(path) {
+            return Err(format!(
+                "skip {path:?} must be a path inside the build, such as \"doc\" or \"bin/*.pdb\""
+            ));
         }
     }
     match release.archive {
@@ -547,12 +568,32 @@ fn is_safe_name(name: &str) -> bool {
 }
 
 /// Returns `true` for a non-empty folder name that is not "." or ".." and holds no path
-/// separator or drive colon. Spaces are allowed ("pgAdmin 4").
+/// separator, drive colon or wildcard. Spaces are allowed ("pgAdmin 4").
 fn is_plain_folder_name(name: &str) -> bool {
     if name.trim().is_empty() || name == "." || name == ".." {
         return false;
     }
-    !name.contains(['/', '\\', ':'])
+    !name.contains(['/', '\\', ':', '*'])
+}
+
+/// Returns `true` for a path that can only point inside a build: plain names joined by `/`,
+/// where the last name may be "*.<type>" for every file of that type ("bin/*.pdb").
+///
+/// * `path` - an entry of [`Release::skip`].
+fn is_skip_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let last = parts.len() - 1;
+    for (index, part) in parts.iter().enumerate() {
+        let name = if index == last {
+            part.strip_prefix("*.").unwrap_or(part)
+        } else {
+            part
+        };
+        if !is_plain_folder_name(name) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Compares two version strings part by part ("8.4.10" is newer than "8.4.9"). Parts are
@@ -689,6 +730,35 @@ mod tests {
         assert_eq!(listed_bun, 3);
     }
 
+    /// Every MongoDB series of current.json once, the end-of-life ones archived, each leaving
+    /// out what PenDevo does not run; one MongoDB Shell and one Database Tools release, the
+    /// newest, which PenDevo installs itself (milestone 17).
+    #[test]
+    fn the_built_in_catalog_has_every_mongodb_series_and_the_newest_helpers() {
+        let catalog = Catalog::built_in().unwrap();
+        let mut series: Vec<String> = Vec::new();
+        for release in catalog.releases(ComponentKind::Mongodb) {
+            let line = crate::builds::series(&release.version);
+            assert!(!series.contains(&line), "MongoDB {line} twice");
+            series.push(line);
+            assert_eq!(release.archived, release.end_of_life, "{}", release.version);
+            assert_eq!(
+                release.end_of_life,
+                refresh::mongodb_is_end_of_life(&release.version, "2026-12-04"),
+                "{}",
+                release.version
+            );
+            assert_eq!(release.skip, refresh::mongodb_skip(), "{}", release.version);
+            assert!(release.urls[0].starts_with("https://fastdl.mongodb.org/windows/"));
+        }
+        assert_eq!(
+            series,
+            vec!["9.0", "8.3", "8.2", "8.0", "7.0", "6.0", "5.0", "4.4"]
+        );
+        assert_eq!(catalog.releases(ComponentKind::Mongosh).len(), 1);
+        assert_eq!(catalog.releases(ComponentKind::MongodbTools).len(), 1);
+    }
+
     #[test]
     fn the_milestone_components_are_in_the_built_in_catalog() {
         let catalog = Catalog::built_in().unwrap();
@@ -733,11 +803,27 @@ mod tests {
     }
 
     #[test]
-    fn skipped_folders_must_be_single_folder_names() {
+    fn skipped_paths_stay_inside_the_build() {
         let mut entry = release(ComponentKind::Postgresql, "18.7");
-        entry.skip = vec!["pgAdmin 4".to_owned(), "doc".to_owned()];
+        entry.skip = vec![
+            "pgAdmin 4".to_owned(),
+            "doc".to_owned(),
+            "bin/mongos.exe".to_owned(),
+            "bin/*.pdb".to_owned(),
+        ];
         assert_eq!(validate(&entry), Ok(()));
-        for bad in ["..", "", "bin/../..", "C:\\Windows", "a\\b"] {
+        for bad in [
+            "..",
+            "",
+            "bin/../..",
+            "C:\\Windows",
+            "a\\b",
+            "/bin",
+            "bin/",
+            "bin/*",
+            "*/mongod.pdb",
+            "bin/*.p*b",
+        ] {
             entry.skip = vec![bad.to_owned()];
             assert!(validate(&entry).is_err(), "{bad:?}");
         }

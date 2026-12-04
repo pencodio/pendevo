@@ -3,7 +3,9 @@
 //! The Components page (design updates B, C and E): the builds in `<data>\bin`, one row each,
 //! with tabs per component on the left. PHP rows are grouped by series with the Xdebug of the
 //! series below them; folders that cannot be used come first under NEEDS ATTENTION. Remove
-//! is greyed out while a project, an instance or the Web proxy uses the build.
+//! is greyed out while a project, an instance or the Web proxy uses the build. MongoDB Shell
+//! and MongoDB Database Tools, which PenDevo installs for MongoDB, are listed in the MongoDB tab
+//! under their own titles.
 
 use std::cmp::Ordering;
 
@@ -29,7 +31,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 13] = [
+const TABS: [ComponentKind; 14] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -37,6 +39,7 @@ const TABS: [ComponentKind; 13] = [
     ComponentKind::Mariadb,
     ComponentKind::Redis,
     ComponentKind::Postgresql,
+    ComponentKind::Mongodb,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,
@@ -147,17 +150,35 @@ struct XdebugRow {
     on_in: Vec<String>,
 }
 
+/// Returns the tab a component's builds are listed in: its own, or MongoDB for MongoDB Shell
+/// and MongoDB Database Tools, which PenDevo installs for MongoDB. The CA bundle has none.
+///
+/// * `kind` - the component.
+fn tab_of(kind: ComponentKind) -> Option<ComponentKind> {
+    match kind {
+        ComponentKind::Mongosh | ComponentKind::MongodbTools => Some(ComponentKind::Mongodb),
+        _ if TABS.contains(&kind) => Some(kind),
+        _ => None,
+    }
+}
+
+/// Returns whether a component's builds are listed under a tab; `None` is All.
+///
+/// * `tab` - the selected tab.
+/// * `kind` - the component.
+fn in_tab(tab: Option<ComponentKind>, kind: ComponentKind) -> bool {
+    match tab_of(kind) {
+        Some(own) => tab.is_none_or(|selected| selected == own),
+        None => false,
+    }
+}
+
 /// Returns whether a build is in the selected tab and matches the search.
 ///
 /// * `state` - the tab and the search text.
 /// * `build` - the build.
 fn shown(state: &ComponentsState, build: &InstalledComponent) -> bool {
-    if !TABS.contains(&build.kind) {
-        return false;
-    }
-    if let Some(tab) = state.tab
-        && tab != build.kind
-    {
+    if !in_tab(state.tab, build.kind) {
         return false;
     }
     matches_search(
@@ -246,10 +267,15 @@ fn lines<'a>(snapshot: &'a Snapshot, state: &ComponentsState) -> Vec<Line<'a>> {
         .filter(|build| shown(state, build))
         .collect();
     builds.sort_by(|first, second| {
-        let first_tab = TABS.iter().position(|kind| *kind == first.kind);
-        let second_tab = TABS.iter().position(|kind| *kind == second.kind);
+        let first_tab = TABS
+            .iter()
+            .position(|kind| Some(*kind) == tab_of(first.kind));
+        let second_tab = TABS
+            .iter()
+            .position(|kind| Some(*kind) == tab_of(second.kind));
         first_tab
             .cmp(&second_tab)
+            .then_with(|| first.kind.cmp(&second.kind))
             .then_with(|| newest_first(&first.version, &second.version))
             .then_with(|| first.added_by_hand.cmp(&second.added_by_hand))
             .then_with(|| first.folder_name.cmp(&second.folder_name))
@@ -262,8 +288,7 @@ fn lines<'a>(snapshot: &'a Snapshot, state: &ComponentsState) -> Vec<Line<'a>> {
         .filter(|task| {
             task.state == TaskState::Running
                 && matches!(&task.kind, TaskKind::Install { kind, version, .. }
-                    if TABS.contains(kind)
-                        && state.tab.is_none_or(|tab| tab == *kind)
+                    if in_tab(state.tab, *kind)
                         && matches_search(&state.search, *kind, version, ""))
         })
         .collect();
@@ -446,7 +471,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     let all_builds: Vec<&InstalledComponent> = components
         .installed
         .iter()
-        .filter(|build| TABS.contains(&build.kind))
+        .filter(|build| tab_of(build.kind).is_some())
         .collect();
     let total: u64 = all_builds.iter().map(|build| build.size_bytes).sum();
     pen::text_and_buttons(
@@ -1458,4 +1483,84 @@ fn empty_row(ui: &mut Ui, text: &str) {
         galley,
         theme.muted,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An installed, usable build.
+    fn installed(kind: ComponentKind, version: &str) -> InstalledComponent {
+        InstalledComponent {
+            kind,
+            id: Some(format!("{}-{version}", kind.folder_name())),
+            folder_name: format!("{}-{version}", kind.folder_name()),
+            folder: std::path::PathBuf::new(),
+            version: version.to_owned(),
+            build: String::new(),
+            added_by_hand: false,
+            health: Health::Ready,
+            folder_name_says: None,
+            xdebug: None,
+            php_extensions: Vec::new(),
+            pecl_offers: Vec::new(),
+            corepack: false,
+            size_bytes: 0,
+            used_by_projects: Vec::new(),
+            used_by_instances: Vec::new(),
+            used_by_proxy: false,
+            used_by_adminer: false,
+        }
+    }
+
+    /// Returns the section titles and build versions of a tab, in order.
+    fn listed(snapshot: &Snapshot, tab: Option<ComponentKind>) -> Vec<String> {
+        let state = ComponentsState {
+            tab,
+            search: String::new(),
+        };
+        let mut found = Vec::new();
+        for line in lines(snapshot, &state) {
+            match line {
+                Line::Section { title, .. } => found.push(title),
+                Line::Build(build) => found.push(build.version.clone()),
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// MongoDB Shell and MongoDB Database Tools are listed in the MongoDB tab, each under its
+    /// own title after the MongoDB builds; the CA bundle stays out of every tab.
+    #[test]
+    fn the_mongodb_helpers_are_listed_in_the_mongodb_tab() {
+        let mut snapshot = Snapshot::default();
+        snapshot.components.installed = vec![
+            installed(ComponentKind::MongodbTools, "100.20.1"),
+            installed(ComponentKind::Mongosh, "2.14.3"),
+            installed(ComponentKind::Mongodb, "7.0.48"),
+            installed(ComponentKind::CaBundle, "2026-11-05"),
+            installed(ComponentKind::Mongodb, "8.0.38"),
+            installed(ComponentKind::Redis, "8.2.3"),
+        ];
+        let mongodb = [
+            "MongoDB",
+            "8.0.38",
+            "7.0.48",
+            "MongoDB Shell",
+            "2.14.3",
+            "MongoDB Database Tools",
+            "100.20.1",
+        ];
+        assert_eq!(listed(&snapshot, Some(ComponentKind::Mongodb)), mongodb);
+        let mut all = vec!["Redis".to_owned(), "8.2.3".to_owned()];
+        all.extend(mongodb.iter().map(|text| (*text).to_owned()));
+        assert_eq!(listed(&snapshot, None), all);
+        let counts = tab_counts(&snapshot);
+        let mongodb_tab = TABS
+            .iter()
+            .position(|kind| *kind == ComponentKind::Mongodb)
+            .unwrap();
+        assert_eq!(counts[mongodb_tab], (4, 0));
+    }
 }

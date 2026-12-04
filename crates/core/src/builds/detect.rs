@@ -109,10 +109,16 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Mariadb => &["bin\\mariadbd.exe"],
         ComponentKind::Redis => &["redis-server.exe"],
         ComponentKind::Postgresql => &["bin\\postgres.exe"],
+        ComponentKind::Mongodb => &["bin\\mongod.exe"],
+        ComponentKind::Mongosh => &["bin\\mongosh.exe"],
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
         ComponentKind::Cloudflared => &["cloudflared.exe"],
-        ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => &[],
+        // mongodump.exe has no version resource.
+        ComponentKind::Composer
+        | ComponentKind::CaBundle
+        | ComponentKind::Adminer
+        | ComponentKind::MongodbTools => &[],
     }
 }
 
@@ -203,7 +209,11 @@ fn version_command(
         ComponentKind::Mysql | ComponentKind::Mariadb => {
             Some((folder.join(main_file(kind)), arguments(&["--version"])))
         }
-        ComponentKind::Redis | ComponentKind::Postgresql => {
+        ComponentKind::Redis
+        | ComponentKind::Postgresql
+        | ComponentKind::Mongodb
+        | ComponentKind::Mongosh
+        | ComponentKind::MongodbTools => {
             Some((folder.join(main_file(kind)), arguments(&["--version"])))
         }
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),

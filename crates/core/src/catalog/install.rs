@@ -757,17 +757,48 @@ fn copy_unless_cancelled(
     }
 }
 
-/// Returns whether an entry lies in one of the skipped top-level folders.
+/// Returns whether an entry is left out: it lies in a skipped folder, is a skipped file, or
+/// is a file of a skipped type ("bin/*.pdb").
 ///
 /// * `relative` - the entry's path inside the installed root.
-/// * `skip` - the folders to leave out, compared without regard to case.
+/// * `skip` - the paths to leave out (see [`Release::skip`]), compared without regard to
+///   case.
 fn is_skipped(relative: &Path, skip: &[String]) -> bool {
-    let Some(Component::Normal(first)) = relative.components().next() else {
+    let mut names: Vec<String> = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return false;
+        };
+        names.push(name.to_string_lossy().to_ascii_lowercase());
+    }
+    skip.iter().any(|path| skip_path_matches(&names, path))
+}
+
+/// Returns whether one skipped path covers an entry.
+///
+/// * `names` - the entry's folder and file names inside the installed root, in lower case.
+/// * `path` - one entry of [`Release::skip`].
+fn skip_path_matches(names: &[String], path: &str) -> bool {
+    let parts: Vec<String> = path
+        .split('/')
+        .map(|part| part.to_ascii_lowercase())
+        .collect();
+    if names.len() < parts.len() {
         return false;
-    };
-    let first = first.to_string_lossy();
-    skip.iter()
-        .any(|folder| folder.eq_ignore_ascii_case(&first))
+    }
+    let last = parts.len() - 1;
+    for (index, part) in parts.iter().enumerate() {
+        if index == last
+            && let Some(extension) = part.strip_prefix('*')
+        {
+            // "*.pdb" covers the files right in that folder, not deeper ones.
+            return names.len() == parts.len() && names[index].ends_with(extension);
+        }
+        if names[index] != *part {
+            return false;
+        }
+    }
+    true
 }
 
 /// Returns the top-level folder when every entry lies inside one and the same folder.
@@ -807,6 +838,9 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::Mariadb => Some(("bin\\mariadbd.exe", &["--version"])),
         ComponentKind::Redis => Some(("redis-server.exe", &["--version"])),
         ComponentKind::Postgresql => Some(("bin\\postgres.exe", &["--version"])),
+        ComponentKind::Mongodb => Some(("bin\\mongod.exe", &["--version"])),
+        ComponentKind::Mongosh => Some(("bin\\mongosh.exe", &["--version"])),
+        ComponentKind::MongodbTools => Some(("bin\\mongodump.exe", &["--version"])),
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
         ComponentKind::Cloudflared => Some(("cloudflared.exe", &["--version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
@@ -838,7 +872,10 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Redis
         | ComponentKind::Mailpit
         | ComponentKind::Bun
-        | ComponentKind::Cloudflared => &[],
+        | ComponentKind::Cloudflared
+        | ComponentKind::Mongodb
+        | ComponentKind::Mongosh => &[],
+        ComponentKind::MongodbTools => &["bin\\mongorestore.exe"],
         ComponentKind::Node => &["npm.cmd"],
         ComponentKind::Composer => &["composer.phar"],
         ComponentKind::CaBundle => &["cacert.pem"],

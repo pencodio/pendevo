@@ -461,6 +461,205 @@
       "archived": true
     },
     {
+      "kind": "mongodb",
+      "version": "9.0.8",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.8.zip"
+      ],
+      "sha256": "ee18c81847efebd869564e8ec42ca37b0cac7fe353c321969c5db16c3b7e4e8e",
+      "size": 992283654,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.3.17",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.3.17.zip"
+      ],
+      "sha256": "a858f6140a640aab173c96d6ba9e7d321c666746185c994a91a22dcc3fb2a266",
+      "size": 924774587,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.2.12",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.2.12.zip"
+      ],
+      "sha256": "a45fca0ea0ff5dd8ab00bc10b103df33177cb519839e05f36dfe841a84cd21cd",
+      "size": 820489913,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.0.38",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.38.zip"
+      ],
+      "sha256": "85147ae32f9bb9a2e5a0a3875b0ffcc4423ab7a49bc4f75cb4bbc9811883d3de",
+      "size": 809171598,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb",
+      "version": "7.0.48",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.48.zip"
+      ],
+      "sha256": "7f2e23e8bdd794fc89179d3e683726e75949020b3e690727a2faf1859df773ac",
+      "size": 636894850,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb",
+      "version": "6.0.30",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-6.0.30.zip"
+      ],
+      "sha256": "dbe6989de4a4e6a1d335d872cade9e5a7f6301e778ea9cbd7f81347eb9efa2c9",
+      "size": 539622261,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mongodb",
+      "version": "5.0.35",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-5.0.35.zip"
+      ],
+      "sha256": "f45fae230af831c4edf3d63c6da63ee5c3973601a83ed9bcfb15c112a8131644",
+      "size": 388154782,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mongodb",
+      "version": "4.4.32",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-4.4.32.zip"
+      ],
+      "sha256": "0182e635d832e34edfe8c7c7f7c4d57436a2da8ba274767371366a2e94f1465d",
+      "size": 291339939,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mongosh",
+      "version": "2.14.3",
+      "build": "win32 x64",
+      "urls": [
+        "https://downloads.mongodb.com/compass/mongosh-2.14.3-win32-x64.zip",
+        "https://github.com/mongodb-js/mongosh/releases/download/v2.14.3/mongosh-2.14.3-win32-x64.zip"
+      ],
+      "sha256": "f45e7dd80269c436300e6c8501c13a3f482d8dca47dc2c363c083c939120bcf0",
+      "size": 63471516,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb_tools",
+      "version": "100.20.1",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/tools/db/mongodb-database-tools-windows-x86_64-100.20.1.zip"
+      ],
+      "sha256": "5a1a8aa2c87ca0685ffdcad403601b110d495d44afe579473b8f75ec46621c80",
+      "size": 45744557,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "redis",
       "version": "8.12.0",
       "build": "x64 msys2 (redis-windows)",

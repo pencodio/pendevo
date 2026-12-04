@@ -39,6 +39,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::Mariadb => "bin\\mariadbd.exe",
         ComponentKind::Redis => "redis-server.exe",
         ComponentKind::Postgresql => "bin\\postgres.exe",
+        ComponentKind::Mongodb => "bin\\mongod.exe",
         ComponentKind::Mailpit => "mailpit.exe",
         ComponentKind::Node => "node.exe",
         ComponentKind::Bun => "bun.exe",
@@ -46,6 +47,8 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::CaBundle => "cacert.pem",
         ComponentKind::Adminer => "adminer.php",
         ComponentKind::Cloudflared => "cloudflared.exe",
+        ComponentKind::Mongosh => "bin\\mongosh.exe",
+        ComponentKind::MongodbTools => "bin\\mongodump.exe",
     }
 }
 

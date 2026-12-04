@@ -28,19 +28,20 @@ use crate::ui::widgets::cancel::{self, Cancelling};
 const WIDTH: f32 = 780.0;
 const LIST_WIDTH: f32 = 140.0;
 
-/// Height of a release row, a section title, a component tab and the list's top line. The 13
-/// tabs, 31 points each with 2 between them (427), fit the body at the smallest window (434).
+/// Height of a release row, a section title, a component tab and the list's top line. The 14
+/// tabs, 29 points each with 2 between them (432), fit the body at the smallest window (434).
 const ROW_HEIGHT: f32 = 32.0;
 const SECTION_HEIGHT: f32 = 25.0;
-const TAB_HEIGHT: f32 = 31.0;
+const TAB_HEIGHT: f32 = 29.0;
 const HEAD_HEIGHT: f32 = 30.0;
 
 /// The shortest the release list gets when its rows do not fit: below that, the dialog's body
 /// scrolls instead.
 const LIST_MIN_HEIGHT: f32 = 230.0;
 
-/// The components offered, in the order of the tabs.
-const KINDS: [ComponentKind; 13] = [
+/// The components offered, in the order of the tabs. MongoDB Shell and MongoDB Database Tools
+/// are not offered: PenDevo installs their newest release itself when MongoDB needs them.
+const KINDS: [ComponentKind; 14] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -48,6 +49,7 @@ const KINDS: [ComponentKind; 13] = [
     ComponentKind::Mariadb,
     ComponentKind::Redis,
     ComponentKind::Postgresql,
+    ComponentKind::Mongodb,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,
@@ -94,13 +96,15 @@ fn source(kind: ComponentKind) -> &'static str {
         ComponentKind::Mysql => "dev.mysql.com",
         ComponentKind::Mariadb => "mariadb.org",
         ComponentKind::Postgresql => "enterprisedb.com",
+        ComponentKind::Mongodb | ComponentKind::MongodbTools => "downloads.mongodb.org",
         ComponentKind::Node => "nodejs.org",
         ComponentKind::Composer => "getcomposer.org",
         ComponentKind::Redis
         | ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Adminer
-        | ComponentKind::Cloudflared => "GitHub releases",
+        | ComponentKind::Cloudflared
+        | ComponentKind::Mongosh => "GitHub releases",
         ComponentKind::CaBundle => "curl.se",
     }
 }
@@ -143,6 +147,7 @@ fn group_title(release: &Release) -> String {
         | ComponentKind::Mysql
         | ComponentKind::Mariadb
         | ComponentKind::Redis
+        | ComponentKind::Mongodb
         | ComponentKind::Bun
         | ComponentKind::Composer => format!("{name} {}", series(&release.version)),
         ComponentKind::Node | ComponentKind::Postgresql => {
@@ -163,8 +168,8 @@ struct Row<'a> {
 }
 
 /// Returns whether a release's series is past its end of life: from the PHP schedule, or from
-/// the catalog's mark for Node.js, MariaDB, Composer and PostgreSQL, whose sources say when a
-/// line ends.
+/// the catalog's mark for Node.js, MariaDB, Composer, PostgreSQL and MongoDB, whose sources say
+/// when a line ends.
 ///
 /// * `release` - the release.
 fn is_end_of_life(release: &Release) -> bool {
@@ -173,7 +178,8 @@ fn is_end_of_life(release: &Release) -> bool {
         ComponentKind::Node
         | ComponentKind::Mariadb
         | ComponentKind::Composer
-        | ComponentKind::Postgresql => release.end_of_life,
+        | ComponentKind::Postgresql
+        | ComponentKind::Mongodb => release.end_of_life,
         _ => false,
     }
 }
