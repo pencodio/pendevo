@@ -126,9 +126,10 @@ in the instance log, Redis with a password saves on stop and keeps its key.
 Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
 design screens) agreed with the owner before work starts; the notes below are only the scope.
 
-Order of the work left (owner, 2026-12-04): milestone 22 (CLI) next, then 33 (MCP server), then 27 (self-update), then
-the PostgreSQL follow-up of 28.5 (EDB's official hashes, 18.7 build 2), then 23 (user guide)
-last. Not started yet: milestone 22 needs its plan agreed first.
+Order of the work left (owner, 2026-12-04): the PostgreSQL follow-up of 28.5 first (EDB's
+official hashes for the other PostgreSQL entries, 18.7 build 2), then milestone 22 (CLI), then
+33 (MCP server), then 27 (self-update), then 23 (user guide) last. Nothing started yet;
+milestone 22 needs its plan agreed first.
 
 ### Milestone 12: local HTTPS
 
