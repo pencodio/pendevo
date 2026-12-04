@@ -126,7 +126,7 @@ in the instance log, Redis with a password saves on stop and keeps its key.
 Asked for by the owner on 2026-12-02. Each one gets its own detailed plan (decisions, steps,
 design screens) agreed with the owner before work starts; the notes below are only the scope.
 
-Order of the work left (owner, 2026-12-04): milestone 22 (CLI) next, then 27 (self-update), then
+Order of the work left (owner, 2026-12-04): milestone 22 (CLI) next, then 33 (MCP server), then 27 (self-update), then
 the PostgreSQL follow-up of 28.5 (EDB's official hashes, 18.7 build 2), then 23 (user guide)
 last. Not started yet: milestone 22 needs its plan agreed first.
 
@@ -1203,3 +1203,17 @@ picked build that was removed falls back to the newest one (the setting stays as
 Left: an archive with `metadata.json` that Meilisearch still cannot import fails as before,
 with the os error 32 text; the 1.4d design (five groups, about 294 px) predates the limit, so
 that list now scrolls a little.
+
+## Milestone 33: MCP server
+Asked by the owner on 2026-12-04, to come right after milestone 22 (CLI). Scope only: the plan
+(decisions, steps, design screens) is agreed with the owner before work starts.
+- An MCP server inside the same `pendevo.exe` (such as `pendevo mcp`, over stdio), so AI coding
+  tools (Claude Code, Cursor, VS Code and others) can use PenDevo: list projects and instances
+  with their status, ports and URLs; start, stop and restart them; create a database and give
+  its connection details or `.env` lines; read the last lines of a project's or an instance's log.
+- Built on the CLI of milestone 22: the same commands and the same way of talking to a running
+  app, so the MCP tools add no new behaviour of their own.
+- Open: which actions are offered (read only by default, or start and stop too; never remove or
+  drop without a separate opt-in); a Settings switch to turn it on, with the lines to paste into
+  each tool's MCP config (a Copy button); whether passwords and keys are ever returned; how the
+  tools behave when the app is not running.
