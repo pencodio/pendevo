@@ -95,6 +95,24 @@ Decisions (owner, 2026-12-02):
 | 11.5 | Real tests: MySQL, MariaDB and Redis start with fields and an override (`SHOW VARIABLES`, `CONFIG GET`); an override that sets `port` or `datadir` changes nothing; a broken override leaves a clear error in the instance log; Redis with a password stops gracefully and keeps a key written just before the stop | ✅ Done: `tests/real_instance_config.rs`, 3 tests pass (MySQL 8.4, MariaDB 12.3, Redis 8.12) |
 | 11.6 | Docs: section L in `docs/design-updates.md`, the Settings and Databases texts in the spec, this plan and the milestone summary | ✅ Done |
 
+
+### Milestone 32 summary
+
+Closed 2026-12-05. The Databases list shows each instance on one 28 px line (status dot, name,
+port, a tooltip with the address and state) under folding group headers per engine with the
+count, how many run and how many crashed; folded groups are kept in the settings. From six
+instances an engine filter of wrapping chips narrows the list (not saved). The instance page
+header gives the database count (the index count for Meilisearch) while it runs. Restore on
+Meilisearch first checks that the file is a dump (a gzipped tar archive with
+`metadata.json`) and refuses others before anything stops, which replaces the os error 32
+message of milestone 18 for that case. The Start with list in New project keeps to 280 px and
+scrolls, so it no longer covers the dialog title. Services › Mailpit has a Build list: Newest
+installed by default, a picked build is saved and used at the next start or Restart, and a
+picked build that was removed falls back to the newest one (the setting stays as it was).
+Left: an archive with `metadata.json` that Meilisearch still cannot import fails as before,
+with the os error 32 text; the 1.4d design (five groups, about 294 px) predates the limit, so
+that list now scrolls a little.
+
 ### Milestone 11 summary
 
 **Built**
@@ -1176,4 +1194,4 @@ Redis and Meilisearch stay in Databases, and the page keeps its name (owner, 202
 |---|---|---|
 | 32.1 | Design: the denser list with folding groups and the engine filter (2.1 and its variants), the Mailpit Build list (3.1), the Start with height limit (1.4ds); owner approves | Done (ed1616f): 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s, 2.1sb, new 2.1g and 2.1gf, 3.1, new 3.1b, 3.4, new 1.4ds; design updates AP; approved by the owner on 2026-12-04, with the database or index count added to the instance page header line |
 | 32.2 | Build the Databases list (rows, folding groups remembered, filter) with previews compared | ✅ Done (3d5044d): one 28 px line per instance with its tooltip, folding group headers with running and crashed counts, folded groups saved in the settings, the engine filter from 6 instances (wrapping, not saved), the database or index count in the instance page header; previews 2.1, 2.1g, 2.1gf and the variants compared with the renders |
-| 32.3 | Dump file check before a Meilisearch restore, the Start with height limit, the Mailpit build choice; tests and previews | Planned |
+| 32.3 | Dump file check before a Meilisearch restore, the Start with height limit, the Mailpit build choice; tests and previews | ✅ Done (2ca6e95): a file that is not a gzipped tar archive with `metadata.json` is refused before anything stops or changes, with the AP wording; the Start with list keeps to 280 px and scrolls (1.4ds); Services › Mailpit › Build with Newest installed by default, saved in the settings, used at the next start or Restart, falling back to the newest build when the picked one is gone; real tests updated and passing; previews 1.4d, 1.4ds, 3.1, 3.1b compared with the renders |
