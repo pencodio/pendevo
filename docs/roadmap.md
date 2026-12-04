@@ -1052,3 +1052,31 @@ covers HTTPS, hot reload on .localhost and .test, the stale warning and PHP 8.1.
 on PHP 8.1 or older fails at Composer's advisory block (owner: leave it); a retried create
 appends to the same create.log; the M23 guide should show old Laravel and old JS framework
 versions made in a Blank terminal.
+
+## Milestone 31: Git as a component
+Asked by the owner on 2026-12-04. Done when: Git installs from Components, a new terminal opened
+after choosing it in Terminal PATH runs `git --version` with that build, and a project's
+terminal has it on PATH.
+
+Checked on 2026-12-04: Git for Windows publishes each release on GitHub
+(git-for-windows/git) with a SHA-256 per asset (the asset digest and the release notes). Only the
+newest release is maintained. The full build comes as `Git-<v>-64-bit.tar.bz2` (about 120 MB,
+208 MB for 2.56.1.windows.2), MinGit as a zip, PortableGit as a 7z self-extractor. The owner's
+PATH today has Laragon's PortableGit 2.18.0 (`D:\laragon\bin\git`).
+
+Decisions (owner, 2026-12-04):
+1. **The full Git for Windows build** (Git Bash, `less`, `ssh`, Git Credential Manager), not
+   MinGit, from the `.tar.bz2` asset.
+2. **The built-in catalog has only the newest release; Check for new versions fetches the newest
+   release of each of the three newest lines** (for example 2.56, 2.55, 2.54); the two older
+   lines are marked end of life and listed below (section AD).
+
+Technical choices (Claude, to confirm while building): Git gets its own Components tab and a
+Terminal PATH slot (`git`, and `bash` only if it does not clash with other slots: decide and
+say); the project terminal environment adds the newest installed Git (Git is not
+pinned per project). Unneeded parts of the archive (HTML docs, debug files) are left out. PenDevo
+never writes the user's `~/.gitconfig` or credentials.
+
+| Step | What | Status |
+|---|---|---|
+| 31.1 | Catalog, install, Components tab, Terminal PATH slot, project terminal; unit tests, a real install and a real Terminal PATH check; docs | Planned |
