@@ -20,7 +20,7 @@ How work is done here:
 | 14 | Share a project over the internet with a Cloudflare tunnel (`cloudflared`). Agreed on 2026-12-02 | Done |
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs. Agreed on 2026-12-02 | Done |
 | 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | Done |
-| 17 | MongoDB as a database engine | Scope only |
+| 17 | MongoDB as a database engine | ✅ Done (2026-12-04) |
 | 18 | Meilisearch as a search engine | Scope only |
 | 19 | RabbitMQ | Scope only |
 | 20 | Caddy as a web server, and FrankenPHP | Scope only |
@@ -607,8 +607,24 @@ Technical choices (Claude, to confirm while building):
 | 17.4 | Runtime: first start, readiness, graceful stop, re-attach, auth on and off, databases and users through mongosh, backups and import with Database Tools fetched on first use; tests | ✅ Done (827826a): runtime/mongodb.rs; readiness by mongosh ping; Database Tools read the password from a temporary config file; PenDevo's mongosh keeps its own settings in <data>\run\mongosh with telemetry off; Create database makes an empty `_pendevo` collection; a start with auth on and no working pendevo_admin starts once without auth to make it |
 | 17.5 | Engine and Compass: commands, Start with links, Compass detection and Open in Compass; tests | ✅ Done (0df8da9): Command::OpenCompass, snapshot `compass`; detection in %LOCALAPPDATA%\MongoDBCompass, Program Files\MongoDB Compass and the uninstall entries (fake paths only, hand check by the owner); Claude: mongosh is downloaded only on Add instance or a Start click (Start on open and a project start fail with a message to click Start); with auth on, the password is in Compass's command line (MongoDB offers no other way; local only); Compass needs MongoDB 7.0+, so older series show no Open in Compass |
 | 17.6 | UI for 17.1's screens; previews and snapshots | ✅ Done (71a2c4b): previews 2.1m, 2.1mb, 2.2m, 2.8m, 4.1d; titles use the series ("MongoDB 8.0") like other engines; with auth off Create database hides its user box and notes the empty `_pendevo` collection |
-| 17.7 | Real tests: every series starts and stops keeping data; databases, users, auth; backup and import round trip; a PHP project with the `mongodb` extension | Planned |
-| 17.8 | Docs and the milestone summary | Planned |
+| 17.7 | Real tests: every series starts and stops keeping data; databases, users, auth; backup and import round trip; a PHP project with the `mongodb` extension | ✅ Done (3b6d534): 9 real tests; 9.0, 8.3, 8.0, 7.0 and 4.4 start in about 2 s and stop in about 1 s keeping data; PHP 8.6 (2.5.10), 8.0 and 7.4 (1.20.1) read and write with a project user |
+| 17.8 | Docs and the milestone summary | ✅ Done (aa3c0a6): design updates AI.10-16, spec, README |
+
+### Milestone 17 summary
+
+Closed 2026-12-04. MongoDB is the fifth database engine: series 9.0, 8.3, 8.0 and 7.0 (8.2,
+6.0, 5.0 and 4.4 listed as end of life), installed without debug symbols (78 MB for 8.0), its
+own port range from 27018 and a data folder per series. Auth is off by default (127.0.0.1 only)
+and a switch in Config turns it on with PenDevo's own `pendevo_admin`; three config fields plus
+`mongod.override.yaml`. Databases, users, Backup and Import work like the SQL engines; mongosh
+comes with the first instance and Database Tools with the first Backup or Import, both newest
+only. Compass is the user's own install: a Get Compass link, or Open in Compass for 7.0 and
+newer. The PECL `mongodb` extension covers PHP 7.4 to 8.6. MongoDB instances link to projects
+(Start with). Real tests: every supported series and 4.4, config and override, auth, backup and
+import, PHP pages on 8.6, 8.0 and 7.4, re-attach.
+Left: Open in Compass is checked only with fake paths (owner to check by hand); mongosh.json
+had a wrong SHA-256, so the Shell list comes from GitHub; moving data to a new series is a new
+instance plus Backup and Import.
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
   SHA-256), its own port and data folder, graceful stop (`shutdown` through `mongosh` or
   `db.adminCommand`), the instance config and override file of milestone 11 (`mongod.cfg`).
