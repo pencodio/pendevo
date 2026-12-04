@@ -2,13 +2,16 @@
 
 //! Import into a database (spec: 2.7): the instance and database, the source (a dump file or
 //! one of PenDevo's backups of that database), back up first and drop all tables, and the
-//! progress of the running import.
+//! progress of the running import. MongoDB takes mongodump archives and drops collections
+//! instead of tables; its first import gets MongoDB Database Tools first (design updates
+//! AI.5).
 
 use eframe::egui::{self, CornerRadius, Margin, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
-    BackupInfo, Command, CoreHandle, ImportSource, InstanceView, Snapshot, Task, TaskKind,
-    TaskState,
+    BackupInfo, Command, CoreHandle, GETTING_DATABASE_TOOLS_STEP, ImportSource, InstanceView,
+    Snapshot, Task, TaskKind, TaskState,
 };
+use pendevo_core::databases::instance::Engine;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -91,7 +94,20 @@ impl Form {
                 return Err(String::new());
             }
             let lower = path.to_lowercase();
-            if !(lower.ends_with(".sql") || lower.ends_with(".sql.gz") || lower.ends_with(".zip")) {
+            if view.instance.engine == Engine::Mongodb {
+                let archive = lower.ends_with(".archive.gz")
+                    || lower.ends_with(".archive")
+                    || lower.ends_with(".zip");
+                if !archive {
+                    return Err(
+                        "Pick a .archive.gz, .archive or .zip file (a zipped mongodump folder)."
+                            .to_owned(),
+                    );
+                }
+            } else if !(lower.ends_with(".sql")
+                || lower.ends_with(".sql.gz")
+                || lower.ends_with(".zip"))
+            {
                 return Err("Pick a .sql, .sql.gz or .zip file.".to_owned());
             }
             ImportSource::File(path.into())
@@ -435,11 +451,19 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
     ui.add_space(14.0);
 
     dialogs::label(ui, "Source");
-    let file_choice = db_form::choice_card(
-        ui,
-        !form.from_backup,
-        true,
-        "A file",
+    let is_mongodb = view.instance.engine == Engine::Mongodb;
+    let file_kinds: &[(&str, Part)] = if is_mongodb {
+        &[
+            (".archive.gz", Part::Code),
+            (" or ", Part::Plain),
+            (".archive", Part::Code),
+            (" from ", Part::Plain),
+            ("mongodump", Part::Code),
+            (", or a ", Part::Plain),
+            (".zip", Part::Code),
+            (" of a mongodump folder.", Part::Plain),
+        ]
+    } else {
         &[
             (".sql", Part::Code),
             (", ", Part::Plain),
@@ -450,8 +474,9 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
                 " with one .sql inside. Dumps from phpMyAdmin, Adminer, mysqldump and hosting panels work.",
                 Part::Plain,
             ),
-        ],
-    );
+        ]
+    };
+    let file_choice = db_form::choice_card(ui, !form.from_backup, true, "A file", file_kinds);
     if file_choice {
         form.from_backup = false;
     }
@@ -461,18 +486,20 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
             ui.add_space(30.0);
             ui.spacing_mut().item_spacing.x = 6.0;
             let field = ui.available_width() - 76.0 - 6.0;
-            dialogs::input(
-                ui,
-                "File",
-                &mut form.path,
-                field,
-                true,
-                "C:\\path\\to\\dump.sql.gz",
-            );
+            let placeholder = if is_mongodb {
+                "C:\\path\\to\\dump.archive.gz"
+            } else {
+                "C:\\path\\to\\dump.sql.gz"
+            };
+            dialogs::input(ui, "File", &mut form.path, field, true, placeholder);
             if ui.add(PenButton::new("Browse").min_width(76.0)).clicked() {
-                let picked = rfd::FileDialog::new()
-                    .add_filter("SQL dumps", &["sql", "gz", "zip"])
-                    .pick_file();
+                let picked = if is_mongodb {
+                    rfd::FileDialog::new()
+                        .add_filter("mongodump archives", &["archive", "gz", "zip"])
+                } else {
+                    rfd::FileDialog::new().add_filter("SQL dumps", &["sql", "gz", "zip"])
+                }
+                .pick_file();
                 if let Some(path) = picked {
                     form.path = path.display().to_string();
                 }
@@ -520,7 +547,16 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
     }
     ui.add_space(14.0);
 
-    let backup_path = format!("(backups\\{}\\{}-…sql.gz)", form.instance, form.database);
+    let extension = if is_mongodb { "archive.gz" } else { "sql.gz" };
+    let backup_path = format!(
+        "(backups\\{}\\{}-…{extension})",
+        form.instance, form.database
+    );
+    let (drop_name, drop_lead) = if is_mongodb {
+        ("Drop all collections first", "Drop all collections in ")
+    } else {
+        ("Drop all tables first", "Drop all tables in ")
+    };
     let database = form.database.clone();
     option_line(
         ui,
@@ -537,9 +573,9 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
     option_line(
         ui,
         &mut form.drop_tables,
-        "Drop all tables first",
+        drop_name,
         &[
-            ("Drop all tables in ", Part::Plain),
+            (drop_lead, Part::Plain),
             (database.as_str(), Part::Code),
             (" before importing", Part::Plain),
         ],
@@ -606,7 +642,34 @@ fn progress(ui: &mut Ui, task: &Task) {
         ),
         None => format!(" · {} read", format::megabytes(task.done_bytes)),
     };
-    let mut status = task.step.clone();
+    // The first MongoDB import gets Database Tools before it reads the file.
+    let getting_tools =
+        task.state == TaskState::Running && task.step == GETTING_DATABASE_TOOLS_STEP;
+    let tools_line = match task.total_bytes {
+        Some(total) => format!(
+            "{GETTING_DATABASE_TOOLS_STEP}… {} of {}",
+            format::megabytes(task.done_bytes),
+            format::megabytes(total)
+        ),
+        None => format!(
+            "{GETTING_DATABASE_TOOLS_STEP}… {}",
+            format::megabytes(task.done_bytes)
+        ),
+    };
+    let headline: Vec<(&str, Part)> = if getting_tools {
+        vec![(tools_line.as_str(), Part::Plain)]
+    } else {
+        vec![
+            (verb, Part::Plain),
+            (file, Part::Code),
+            (amount.as_str(), Part::Plain),
+        ]
+    };
+    let mut status = if getting_tools {
+        String::new()
+    } else {
+        task.step.clone()
+    };
     if !changes.is_empty() {
         status.push_str(&format!(" · collations mapped: {}", changes.join(", ")));
     }
@@ -631,17 +694,7 @@ fn progress(ui: &mut Ui, task: &Task) {
                     );
                 },
                 |ui| {
-                    dialogs::paragraph(
-                        ui,
-                        &[
-                            (verb, Part::Plain),
-                            (file, Part::Code),
-                            (amount.as_str(), Part::Plain),
-                        ],
-                        12.0,
-                        color,
-                        theme.ink,
-                    );
+                    dialogs::paragraph(ui, &headline, 12.0, color, theme.ink);
                 },
             );
             ui.add_space(6.0);

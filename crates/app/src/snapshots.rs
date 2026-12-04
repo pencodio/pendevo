@@ -952,6 +952,26 @@ fn screen_2_1p_databases_postgresql() {
 }
 
 #[test]
+fn screen_2_1m_databases_mongodb() {
+    check("2.1m");
+}
+
+#[test]
+fn screen_2_1mb_databases_mongodb_auth() {
+    check("2.1mb");
+}
+
+#[test]
+fn screen_2_2m_add_instance_mongodb() {
+    check("2.2m");
+}
+
+#[test]
+fn screen_2_8m_instance_config_mongodb() {
+    check("2.8m");
+}
+
+#[test]
 fn screen_2_8c_instance_config_postgresql() {
     check("2.8c");
 }

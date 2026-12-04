@@ -1,12 +1,12 @@
-// 2.8, 2.8b, 2.8c: Instance config.
+// 2.8, 2.8b, 2.8c, 2.8m: Instance config.
 
 //! Instance config (milestone 11): the build the instance runs (another build of the same
 //! version line, while it is stopped), the few options of one database instance, each with a
-//! "changed" chip and Reset, the Redis password, and the button that opens the instance's
-//! override file for everything else. Saving restarts a running instance. Remove instance…
+//! "changed" chip and Reset, the Redis password, MongoDB's Authentication switch, and the
+//! button that opens the instance's override file for everything else. Saving restarts a running instance. Remove instance…
 //! at the bottom left opens Remove instance (2.9) over it.
 
-use eframe::egui::{self, Align, Layout, Margin, Rect, Ui, Vec2};
+use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
     Command, CoreHandle, InstanceView, PasswordChange, ProcessState, Snapshot,
 };
@@ -53,6 +53,8 @@ pub struct Form {
     pub log_min_duration: String,
     /// MongoDB's authentication switch.
     pub auth: bool,
+    /// The switch as saved when the dialog opened, for the warning while it is being turned on.
+    pub saved_auth: bool,
     pub cache_size_gb: String,
     pub max_incoming_connections: String,
     pub slow_op_threshold_ms: String,
@@ -91,6 +93,7 @@ impl Form {
             pg_max_connections: config.pg_max_connections.to_string(),
             log_min_duration: config.log_min_duration_statement.to_string(),
             auth: config.auth,
+            saved_auth: config.auth,
             cache_size_gb: config.cache_size_gb.clone(),
             max_incoming_connections: config.max_incoming_connections.to_string(),
             slow_op_threshold_ms: config.slow_op_threshold_ms.to_string(),
@@ -489,11 +492,10 @@ fn body(
         Engine::Mysql | Engine::Mariadb => sql_fields(ui, form),
         Engine::Redis => redis_fields(ui, form),
         Engine::Postgresql => postgres_fields(ui, form),
-        // The MongoDB fields (2.8m) are drawn with the rest of its screens (roadmap 17.6).
-        Engine::Mongodb => {}
+        Engine::Mongodb => mongodb_fields(ui, form),
     }
     ui.add_space(16.0);
-    override_box(ui, override_name)
+    override_box(ui, override_name, form.engine)
 }
 
 /// Draws the MySQL and MariaDB fields.
@@ -598,6 +600,134 @@ fn postgres_fields(ui: &mut Ui, form: &mut Form) {
         theme.body(12.0),
         theme.muted,
     );
+}
+
+/// Draws the MongoDB fields (2.8m): the Authentication switch, then cacheSizeGB,
+/// maxIncomingConnections and slowOpThresholdMs.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+fn mongodb_fields(ui: &mut Ui, form: &mut Form) {
+    let theme = theme();
+    let defaults = InstanceConfig::default();
+    authentication(ui, form, defaults.auth);
+    ui.add_space(12.0);
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "cacheSizeGB",
+            &mut form.cache_size_gb,
+            &defaults.cache_size_gb,
+            column,
+            "MongoDB picks",
+        );
+        text_cell(
+            ui,
+            "maxIncomingConnections",
+            &mut form.max_incoming_connections,
+            &defaults.max_incoming_connections.to_string(),
+            column,
+            "",
+        );
+    });
+    ui.add_space(12.0);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        text_cell(
+            ui,
+            "slowOpThresholdMs",
+            &mut form.slow_op_threshold_ms,
+            &defaults.slow_op_threshold_ms.to_string(),
+            column,
+            "",
+        );
+        // The note sits at the bottom of the row, beside the field.
+        ui.allocate_ui_with_layout(
+            Vec2::new(column, 20.0 + 4.0 + FIELD_HEIGHT),
+            Layout::bottom_up(Align::Min),
+            |ui| {
+                pen::wrapped(
+                    ui,
+                    "cacheSizeGB is the WiredTiger cache in GB (such as 0.5); empty lets MongoDB pick. Slower operations than slowOpThresholdMs are logged.",
+                    theme.body(12.0),
+                    theme.muted,
+                );
+            },
+        );
+    });
+}
+
+/// Draws MongoDB's Authentication switch with its text, the "changed" chip and Reset, and
+/// the amber warning while it is being turned on.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+/// * `default` - the switch's default (off).
+fn authentication(ui: &mut Ui, form: &mut Form, default: bool) {
+    let theme = theme();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        if switch(ui, form.auth).clicked() {
+            form.auth = !form.auth;
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 20.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    pen::text(ui, "Authentication", theme.bold(13.0), theme.ink);
+                    if form.auth != default {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if pen::link(ui, "Reset", 12.0).clicked() {
+                                form.auth = default;
+                            }
+                            form::changed_chip(ui);
+                        });
+                    }
+                },
+            );
+            pen::wrapped(
+                ui,
+                "When on, projects connect with a user and password. PenDevo adds its own admin user.",
+                theme.body(12.0),
+                theme.muted,
+            );
+            if form.auth && !form.saved_auth {
+                pen::wrapped(
+                    ui,
+                    "Projects that connect without a user stop working; create users in Databases after saving.",
+                    theme.body(12.0),
+                    theme.warn_text,
+                );
+            }
+        });
+    });
+}
+
+/// Draws a 36 × 20 switch. Returns its response; a click means "toggle".
+///
+/// * `ui` - where to draw.
+/// * `on` - whether it is on.
+fn switch(ui: &mut Ui, on: bool) -> egui::Response {
+    let theme = theme();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
+    let painter = ui.painter();
+    let fill = if on { theme.primary } else { theme.control };
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    let knob_x = if on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    painter.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, theme.surface);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .accessible_name("Authentication")
 }
 
 /// Draws the Redis fields.
@@ -764,23 +894,38 @@ fn cell_header(ui: &mut Ui, name: &str, changed: bool, default: &str, width: f32
 ///
 /// * `ui` - the dialog body.
 /// * `override_name` - the file's name.
+/// * `engine` - the engine; MongoDB merges the file into `mongod.cfg` instead of reading it.
 ///
 /// Returns whether the button was clicked.
-fn override_box(ui: &mut Ui, override_name: &str) -> bool {
+fn override_box(ui: &mut Ui, override_name: &str, engine: Engine) -> bool {
     let theme = theme();
     let mut clicked = false;
     pen::card(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        dialogs::paragraph(
-            ui,
-            &[
+        let parts: Vec<(&str, Part)> = if engine == Engine::Mongodb {
+            vec![
+                ("Every other option goes in ", Part::Plain),
+                (override_name, Part::Code),
+                (". PenDevo merges it into ", Part::Plain),
+                ("mongod.cfg", Part::Code),
+                (
+                    " on every start and never changes it; the port, listen address, data folder and logs stay PenDevo's.",
+                    Part::Plain,
+                ),
+            ]
+        } else {
+            vec![
                 ("Every other option goes in ", Part::Plain),
                 (override_name, Part::Code),
                 (
                     ". PenDevo reads it after these fields on every start and never changes it; the port, data folder and logs stay PenDevo's.",
                     Part::Plain,
                 ),
-            ],
+            ]
+        };
+        dialogs::paragraph(
+            ui,
+            &parts,
             12.0,
             theme.ink2,
             theme.ink,

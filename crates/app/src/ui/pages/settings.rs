@@ -154,6 +154,7 @@ pub struct Form {
     pub fastcgi: String,
     pub mysql: String,
     pub postgresql: String,
+    pub mongodb: String,
     pub redis: String,
     /// "1025 / 8025".
     pub mailpit: String,
@@ -188,6 +189,7 @@ impl Form {
             fastcgi: settings.ports.fastcgi.0.to_string(),
             mysql: settings.ports.mysql.0.to_string(),
             postgresql: settings.ports.postgresql.0.to_string(),
+            mongodb: settings.ports.mongodb.0.to_string(),
             redis: settings.ports.redis.0.to_string(),
             mailpit: format!(
                 "{} / {}",
@@ -317,6 +319,7 @@ impl Form {
         settings.ports.fastcgi = port("PHP FastCGI", &self.fastcgi)?;
         settings.ports.mysql = port("MySQL", &self.mysql)?;
         settings.ports.postgresql = port("PostgreSQL", &self.postgresql)?;
+        settings.ports.mongodb = port("MongoDB", &self.mongodb)?;
         settings.ports.redis = port("Redis", &self.redis)?;
         let Some((smtp, inbox)) = self.mailpit.split_once('/') else {
             return Err(
@@ -366,6 +369,7 @@ impl Form {
                     || typed(&self.fastcgi, &saved.fastcgi)
                     || typed(&self.mysql, &saved.mysql)
                     || typed(&self.postgresql, &saved.postgresql)
+                    || typed(&self.mongodb, &saved.mongodb)
                     || typed(&self.redis, &saved.redis)
                     || typed(&self.mailpit, &saved.mailpit)
                     || typed(&self.download_proxy, &saved.download_proxy)
@@ -1366,7 +1370,12 @@ fn port_ranges(ui: &mut Ui, form: &mut Form) {
         ],
     );
     ui.add_space(10.0);
-    let (postgresql, redis, mailpit) = (&mut form.postgresql, &mut form.redis, &mut form.mailpit);
+    let (postgresql, mongodb, redis, mailpit) = (
+        &mut form.postgresql,
+        &mut form.mongodb,
+        &mut form.redis,
+        &mut form.mailpit,
+    );
     field_row(
         ui,
         4,
@@ -1375,6 +1384,12 @@ fn port_ranges(ui: &mut Ui, form: &mut Form) {
                 "PostgreSQL",
                 Box::new(|ui: &mut Ui, width: f32| {
                     text_field(ui, "PostgreSQL", postgresql, width, false)
+                }),
+            ),
+            (
+                "MongoDB",
+                Box::new(|ui: &mut Ui, width: f32| {
+                    text_field(ui, "MongoDB", mongodb, width, false)
                 }),
             ),
             (

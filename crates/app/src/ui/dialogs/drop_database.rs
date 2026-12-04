@@ -4,7 +4,8 @@
 //! Delete for a user. Both use the shared dialog frame.
 
 use eframe::egui::{self, Rect};
-use pendevo_core::api::{Command, CoreHandle};
+use pendevo_core::api::{Command, CoreHandle, Snapshot};
+use pendevo_core::databases::instance::Engine;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
@@ -16,6 +17,7 @@ use crate::ui::theme::theme;
 /// * `ctx` - the egui context.
 /// * `page` - the page area.
 /// * `state` - the UI state with the typed name.
+/// * `snapshot` - the instances, for the engine (MongoDB backs up to `.archive.gz`).
 /// * `core` - for sending the command.
 /// * `instance` - the instance.
 /// * `database` - the database.
@@ -23,13 +25,29 @@ pub fn show_drop(
     ctx: &egui::Context,
     page: Rect,
     state: &mut UiState,
+    snapshot: &Snapshot,
     core: &CoreHandle,
     instance: &str,
     database: &str,
 ) {
     let theme = theme();
     let mut typed = std::mem::take(&mut state.dialogs.delete_typed);
-    let backup = format!("backups\\{instance}\\{database}-….sql.gz");
+    let is_mongodb = snapshot
+        .instances
+        .iter()
+        .any(|view| view.instance.name == instance && view.instance.engine == Engine::Mongodb);
+    let (extension, contents) = if is_mongodb {
+        (
+            "archive.gz",
+            " and all its collections. PenDevo makes a backup first: ",
+        )
+    } else {
+        (
+            "sql.gz",
+            " and all its tables. PenDevo makes a backup first: ",
+        )
+    };
+    let backup = format!("backups\\{instance}\\{database}-….{extension}");
     let mut drop = false;
     let mut cancel = false;
     let closed = dialogs::frame(
@@ -45,10 +63,7 @@ pub fn show_drop(
                 &[
                     ("This deletes ", Part::Plain),
                     (database, Part::Bold),
-                    (
-                        " and all its tables. PenDevo makes a backup first: ",
-                        Part::Plain,
-                    ),
+                    (contents, Part::Plain),
                     (backup.as_str(), Part::Code),
                     (".", Part::Plain),
                 ],

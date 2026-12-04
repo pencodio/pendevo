@@ -1,11 +1,14 @@
 // 2.5: Edit access.
 
 //! Edit access (spec: 2.5): the databases a user can use, with the GRANT and REVOKE
-//! statements that Save changes runs.
+//! statements that Save changes runs; on MongoDB the `updateUser` call that sets the user's
+//! roles (design updates AI.4).
 
 use eframe::egui::{self, Margin, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::databases::admin::change_access;
+use pendevo_core::databases::instance::Engine;
+use pendevo_core::databases::mongodb::change_access_script;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::db_form::Ticks;
@@ -62,7 +65,21 @@ pub fn show(
         },
     };
     let after = form.ticks.access();
-    let statements = change_access(user, &before, &after).unwrap_or_default();
+    let engine = view.instance.engine;
+    let statements = if engine != Engine::Mongodb {
+        change_access(user, &before, &after).unwrap_or_default()
+    } else if after == before {
+        Vec::new()
+    } else {
+        change_access_script(user, &after)
+            .map(|script| vec![script.trim_end().to_owned()])
+            .unwrap_or_default()
+    };
+    let hosts = if engine == Engine::Mongodb {
+        "Signs in to admin · password stored encrypted"
+    } else {
+        "Hosts 127.0.0.1 and localhost · password stored encrypted"
+    };
     let mut save = false;
     let mut cancel = false;
     let mut reset = false;
@@ -102,12 +119,7 @@ pub fn show(
                                     theme.ink,
                                     theme.ink,
                                 );
-                                pen::text(
-                                    ui,
-                                    "Hosts 127.0.0.1 and localhost · password stored encrypted",
-                                    theme.body(12.0),
-                                    theme.muted,
-                                );
+                                pen::text(ui, hosts, theme.body(12.0), theme.muted);
                             });
                         },
                     );
@@ -116,7 +128,7 @@ pub fn show(
             dialogs::label(ui, "Databases this user can use");
             db_form::checklist(ui, &view.databases, &mut form.ticks, Some(&before));
             ui.add_space(14.0);
-            db_form::privileges(ui);
+            db_form::privileges(ui, engine);
             ui.add_space(14.0);
             on_save(ui, &statements);
         },

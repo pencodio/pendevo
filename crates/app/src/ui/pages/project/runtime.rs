@@ -9,6 +9,7 @@
 use eframe::egui::{self, Align, Align2, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2};
 use pendevo_core::api::{Components, InstanceView, ProjectView, Snapshot};
 use pendevo_core::catalog::ComponentKind;
+use pendevo_core::databases::instance::Engine;
 use pendevo_core::ports::Port;
 use pendevo_core::project::{JsEngine, Project, Runtime, Template};
 use pendevo_core::settings::WebServerKind;
@@ -969,10 +970,10 @@ fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<Database
         }
         match &details.password {
             Some(secret) => {
-                let hint = if details.engine.is_sql() {
-                    "set in Databases"
-                } else {
-                    "set in the instance Config"
+                let hint = match details.engine {
+                    Engine::Mongodb => "made by PenDevo",
+                    engine if engine.is_sql() => "set in Databases",
+                    _ => "set in the instance Config",
                 };
                 detail_row(
                     ui,
@@ -1004,7 +1005,7 @@ fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<Database
             }
             None => {}
         }
-        if details.engine.is_sql() {
+        if details.engine.has_databases() {
             detail_row(
                 ui,
                 "Database",

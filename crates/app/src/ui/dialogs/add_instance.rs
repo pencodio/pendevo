@@ -1,11 +1,13 @@
-// 2.2: Add database instance.
+// 2.2, 2.2m: Add database instance.
 
 //! Add database instance (spec: 2.2): engine, name, installed version, port and Start when
-//! PenDevo opens. MongoDB comes after the MVP and is shown disabled; MariaDB (design updates
-//! J.2) and PostgreSQL (design updates N) were added later.
+//! PenDevo opens. MariaDB (design updates J.2), PostgreSQL (design updates N) and MongoDB
+//! (design updates AI.1) were added later; while MongoDB Shell is not installed, MongoDB
+//! shows a blue note that it comes with the first MongoDB instance.
 
-use eframe::egui::{self, Rect, Ui};
+use eframe::egui::{self, Margin, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
+use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::{
     Engine, new_instance_port, suggest_name, validate_instance_name,
 };
@@ -16,6 +18,7 @@ use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::format;
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, PenButton, Segment};
+use crate::ui::theme::theme;
 
 /// Width of the dialog.
 const WIDTH: f32 = 640.0;
@@ -217,7 +220,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         Segment::new("MySQL"),
         Segment::new("MariaDB"),
         Segment::new("PostgreSQL"),
-        Segment::new("MongoDB · later").enabled(false),
+        Segment::new("MongoDB"),
         Segment::new("Redis"),
     ];
     let mut selected = match form.engine {
@@ -231,6 +234,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         form.engine = match selected {
             1 => Engine::Mariadb,
             2 => Engine::Postgresql,
+            3 => Engine::Mongodb,
             4 => Engine::Redis,
             _ => Engine::Mysql,
         };
@@ -299,7 +303,12 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
     ui.add_space(14.0);
 
-    let folder = format!("data\\{}", form.name.trim());
+    // MongoDB names the folder it really uses (design updates AI.1); the others keep the
+    // shorter name of their approved screens.
+    let folder = match form.engine {
+        Engine::Mongodb => format!("data\\databases\\{}", form.name.trim()),
+        _ => format!("data\\{}", form.name.trim()),
+    };
     let parts: Vec<(&str, Part)> = match form.engine {
         Engine::Mysql | Engine::Mariadb => vec![
             (
@@ -337,7 +346,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ),
             (folder.as_str(), Part::Code),
             (
-                ". Authentication is off: anyone on this computer can connect; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
+                " (a few seconds). Authentication is off: anyone on this computer can connect without a password; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],
@@ -351,4 +360,46 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         ],
     };
     db_form::note(ui, &parts);
+    if form.engine == Engine::Mongodb && !mongosh_installed(snapshot) {
+        ui.add_space(14.0);
+        mongosh_note(ui);
+    }
+}
+
+/// Returns whether a usable MongoDB Shell (`mongosh`) is installed.
+///
+/// * `snapshot` - the installed builds.
+fn mongosh_installed(snapshot: &Snapshot) -> bool {
+    !snapshot
+        .components
+        .usable_builds(ComponentKind::Mongosh)
+        .is_empty()
+}
+
+/// Draws the blue note that MongoDB Shell comes with the first MongoDB instance (2.2m).
+///
+/// * `ui` - the dialog body.
+fn mongosh_note(ui: &mut Ui) {
+    let theme = theme();
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(8)
+        .inner_margin(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            dialogs::paragraph(
+                ui,
+                &[
+                    ("MongoDB Shell (", Part::Plain),
+                    ("mongosh", Part::Code),
+                    (
+                        ", about 63 MB) is downloaded with the first MongoDB instance; PenDevo uses it to make databases and users and to stop MongoDB safely.",
+                        Part::Plain,
+                    ),
+                ],
+                12.0,
+                theme.primary_dark,
+                theme.primary_dark,
+            );
+        });
 }

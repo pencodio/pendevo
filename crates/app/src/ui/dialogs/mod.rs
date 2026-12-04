@@ -162,7 +162,7 @@ pub fn show(
             create_database::show(ctx, page, state, snapshot, core, &instance)
         }
         Dialog::DropDatabase(instance, database) => {
-            drop_database::show_drop(ctx, page, state, core, &instance, &database)
+            drop_database::show_drop(ctx, page, state, snapshot, core, &instance, &database)
         }
         Dialog::ImportDatabase(instance, database) => import_database::show(
             ctx,

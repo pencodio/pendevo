@@ -1,12 +1,13 @@
 // 2.4: Create user.
 
-//! Create user (spec: 2.4): instance, name, password and the databases the user can use.
+//! Create user (spec: 2.4): instance, name, password and the databases the user can use. On
+//! MongoDB the user gets read and write on them, or on every database (design updates AI.4).
 
 use eframe::egui::{self, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::databases::admin::{ADMIN_USER, Access, validate_password, validate_user_name};
 use pendevo_core::databases::instance::Engine;
-use pendevo_core::databases::postgres;
+use pendevo_core::databases::{mongodb, postgres};
 
 use crate::app::UiState;
 use crate::ui::dialogs::db_form::Ticks;
@@ -49,11 +50,12 @@ impl Form {
         if name.is_empty() {
             return Err(String::new());
         }
-        let is_postgres = view.instance.engine == Engine::Postgresql;
-        let valid_name = if is_postgres {
-            postgres::validate_user_name(name)
-        } else {
-            validate_user_name(name)
+        let engine = view.instance.engine;
+        let is_postgres = engine == Engine::Postgresql;
+        let valid_name = match engine {
+            Engine::Postgresql => postgres::validate_user_name(name),
+            Engine::Mongodb => mongodb::validate_user_name(name),
+            _ => validate_user_name(name),
         };
         valid_name.map_err(|error| error.0)?;
         let reserved = !is_postgres && (name == "root" || name == ADMIN_USER);
@@ -132,6 +134,39 @@ pub fn show(
     state.dialogs.create_user = Some(form);
 }
 
+/// Draws the note of what Create user does on MongoDB: a user in `admin` with
+/// `readWrite` on the ticked databases, or `readWriteAnyDatabase`.
+///
+/// * `ui` - the dialog body.
+/// * `access` - the ticked databases.
+fn mongodb_note(ui: &mut Ui, access: &Access) {
+    let roles = match access {
+        Access::All => "readWriteAnyDatabase".to_owned(),
+        Access::Databases(names) if names.is_empty() => String::new(),
+        Access::Databases(names) => names
+            .iter()
+            .map(|name| format!("readWrite on {name}"))
+            .collect::<Vec<String>>()
+            .join(", "),
+    };
+    let mut parts = vec![
+        ("Runs ", Part::Plain),
+        ("createUser", Part::Code),
+        (" in ", Part::Plain),
+        ("admin", Part::Code),
+    ];
+    if roles.is_empty() {
+        parts.push((" with no databases yet", Part::Plain));
+    } else {
+        parts.push((" with ", Part::Plain));
+        parts.push((roles.as_str(), Part::Code));
+    }
+    parts.push((". Projects sign in with ", Part::Plain));
+    parts.push(("?authSource=admin", Part::Code));
+    parts.push((", which Copy URL adds.", Part::Plain));
+    db_form::note(ui, &parts);
+}
+
 /// Draws Create user's fields.
 ///
 /// * `ui` - the dialog body.
@@ -166,8 +201,15 @@ fn create_body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         .unwrap_or_default();
     db_form::checklist(ui, &databases, &mut form.ticks, None);
     ui.add_space(14.0);
-    db_form::privileges(ui);
+    let engine = db_form::instance(snapshot, &form.instance)
+        .map(|view| view.instance.engine)
+        .unwrap_or(Engine::Mysql);
+    db_form::privileges(ui, engine);
     ui.add_space(14.0);
+    if engine == Engine::Mongodb {
+        mongodb_note(ui, &form.ticks.access());
+        return;
+    }
 
     let grant = match form.ticks.access() {
         Access::All => "GRANT ALL ON *.*".to_owned(),

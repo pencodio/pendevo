@@ -1,4 +1,4 @@
-// 2.1, 2.1p: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb: Databases.
 
 //! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
 //! selected instance on the right with its databases, users and connection details.
@@ -30,6 +30,8 @@ const LIST_WIDTH: f32 = 210.0;
 pub struct DatabasesState {
     /// The selected instance; the first one when none is.
     pub selected: Option<String>,
+    /// The database whose Copy .env shows its tooltip without a pointer (design preview only).
+    pub preview_env_tip: Option<String>,
 }
 
 /// Draws the Databases page.
@@ -138,6 +140,7 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
                 ("MYSQL", Engine::Mysql),
                 ("MARIADB", Engine::Mariadb),
                 ("POSTGRESQL", Engine::Postgresql),
+                ("MONGODB", Engine::Mongodb),
                 ("CACHE", Engine::Redis),
             ] {
                 let views: Vec<&InstanceView> = snapshot
@@ -238,7 +241,7 @@ fn instance_item(
 ///
 /// * `view` - the instance.
 fn state_line(view: &InstanceView) -> String {
-    if view.status == InstanceStatus::Running && view.instance.engine.is_sql() {
+    if view.status == InstanceStatus::Running && view.instance.engine.has_databases() {
         return format::plural(view.databases.len() as u64, "database");
     }
     view.status.word().to_lowercase()
@@ -296,7 +299,8 @@ fn instance_detail(
     let ui = &mut content;
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let name = view.instance.name.clone();
-    let is_mysql = view.instance.engine.is_sql();
+    let has_databases = view.instance.engine.has_databases();
+    let auth_off = view.instance.engine == Engine::Mongodb && !view.instance.config.auth;
     let busy = view.busy.is_some();
     let running = view.state == ProcessState::Running;
 
@@ -416,24 +420,20 @@ fn instance_detail(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            if is_mysql {
+            if has_databases {
                 tables::databases_card(ui, state, snapshot, core, view);
                 ui.add_space(12.0);
-                tables::users_card(ui, state, view);
+                if auth_off {
+                    tables::users_off_card(ui, state, view);
+                } else {
+                    tables::users_card(ui, state, view);
+                }
                 ui.add_space(12.0);
             } else {
                 tables::redis_card(ui, view);
                 ui.add_space(12.0);
             }
-            tables::connection_box(
-                ui,
-                core,
-                view,
-                snapshot.heidisql.is_some(),
-                tables::adminer_installed(snapshot),
-                tables::adminer_download(snapshot),
-                &mut state.cancelling,
-            );
+            tables::connection_box(ui, core, view, snapshot, &mut state.cancelling);
             ui.add_space(24.0);
         });
 }

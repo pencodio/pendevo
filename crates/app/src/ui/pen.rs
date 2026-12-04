@@ -676,14 +676,6 @@ impl<'a> Segment<'a> {
         self.count = Some(count);
         self
     }
-
-    /// Enables or disables the choice.
-    ///
-    /// * `enabled` - whether it can be picked.
-    pub fn enabled(mut self, enabled: bool) -> Segment<'a> {
-        self.enabled = enabled;
-        self
-    }
 }
 
 /// Draws a segmented control (status tabs, Apache | Nginx). The selected choice is filled

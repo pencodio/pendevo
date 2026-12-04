@@ -40,7 +40,7 @@ use crate::ui::dialogs::db_form::Ticks;
 use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::dialogs::{
     add_instance, create_database, create_user, edit_access, import_database, install_component,
-    new_project, reset_password,
+    instance_config, new_project, reset_password,
 };
 use crate::ui::pages::settings::{self, SettingsTab};
 
@@ -757,6 +757,14 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if screen == "2.1p" || screen == "2.8c" {
         add_postgresql(snapshot, now);
     }
+    if matches!(screen, "2.1m" | "2.1mb" | "2.8m") {
+        add_mongodb(snapshot, screen, now);
+    }
+    if screen == "2.2m" {
+        // MongoDB 8.0 is installed, MongoDB Shell not yet: the first instance brings it.
+        let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
+        snapshot.components.installed.append(&mut installed);
+    }
     if screen == "2.2" {
         // The design adds the MySQL 8.0 instance, so it does not exist yet.
         snapshot
@@ -891,6 +899,71 @@ fn add_postgresql(snapshot: &mut Snapshot, now: u64) {
     snapshot.instances.push(view);
 }
 
+/// Adds the MongoDB screens' instances (2.1m, 2.1mb, 2.8m): MongoDB 8.0 running with shop
+/// and analytics, PostgreSQL 18 stopped, and no MySQL 8.0. In 2.1mb authentication is on with
+/// the user shop, Compass is installed and the first Backup of shop gets MongoDB Database
+/// Tools; in 2.8m the Authentication switch is being turned on.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn add_mongodb(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let day = 86_400_000;
+    snapshot
+        .instances
+        .retain(|view| view.instance.name != "mysql-8.0");
+    add_postgresql(snapshot, now);
+    if let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "postgresql-18")
+    {
+        view.state = ProcessState::Stopped;
+        view.status = InstanceStatus::from_parts(None, &view.state);
+        view.started_ms = None;
+        view.databases.clear();
+        view.disk_bytes = None;
+    }
+    let mut installed = simple_builds(&[
+        (ComponentKind::Mongodb, "8.0.38"),
+        (ComponentKind::Mongosh, "2.14.3"),
+    ]);
+    snapshot.components.installed.append(&mut installed);
+    let mut instance = instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018);
+    if screen == "2.1mb" {
+        instance.config.auth = true;
+        instance.admin_password = Secret::protect("fixture-admin-password").ok();
+        if let Ok(password) = Secret::protect("fixture-password") {
+            instance.users.push(DbUser {
+                name: "shop".to_owned(),
+                password,
+                access: Access::Databases(vec!["shop".to_owned()]),
+            });
+        }
+        snapshot.compass = Some(PathBuf::from(
+            r"C:\Users\you\AppData\Local\MongoDBCompass\MongoDBCompass.exe",
+        ));
+        snapshot.tasks.push(Task {
+            id: 9,
+            kind: TaskKind::Backup {
+                instance: "mongodb-8.0".to_owned(),
+                database: "shop".to_owned(),
+            },
+            step: pendevo_core::api::GETTING_DATABASE_TOOLS_STEP.to_owned(),
+            done_bytes: 12_000_000,
+            total_bytes: Some(46_000_000),
+            state: TaskState::Running,
+        });
+    }
+    let mut view = instance_view(instance, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(164_000_000);
+    view.databases = vec![
+        database("shop", 18, Some(now - day)),
+        database("analytics", 140, None),
+    ];
+    snapshot.instances.push(view);
+}
+
 /// Opens the Databases page and the dialog of a 2.x screen, with the passwords of the
 /// designs instead of random ones.
 ///
@@ -961,6 +1034,35 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.8c" => {
             state.databases.selected = Some("postgresql-18".to_owned());
             Some(Dialog::InstanceConfig("postgresql-18".to_owned()))
+        }
+        "2.1m" | "2.1mb" => {
+            state.databases.selected = Some("mongodb-8.0".to_owned());
+            if screen == "2.1m" {
+                state.databases.preview_env_tip = Some("shop".to_owned());
+            }
+            None
+        }
+        "2.2m" => {
+            state.dialogs.add_instance = Some(add_instance::Form {
+                engine: Engine::Mongodb,
+                ..add_instance::Form::default()
+            });
+            Some(Dialog::AddInstance)
+        }
+        "2.8m" => {
+            state.databases.selected = Some("mongodb-8.0".to_owned());
+            // Authentication is being turned on and is not saved yet.
+            let fixture = snapshot(screen);
+            if let Some(view) = fixture
+                .instances
+                .iter()
+                .find(|view| view.instance.name == "mongodb-8.0")
+            {
+                let mut form = instance_config::Form::new(view);
+                form.auth = true;
+                state.dialogs.instance_config = Some(form);
+            }
+            Some(Dialog::InstanceConfig("mongodb-8.0".to_owned()))
         }
         "2.8b" => {
             state.databases.selected = Some("redis".to_owned());
@@ -1798,6 +1900,7 @@ fn download_folder_name(kind: ComponentKind, version: &str) -> String {
             format!("{}-{version}-winx64", kind.folder_name())
         }
         ComponentKind::Postgresql => format!("postgresql-{version}-windows-x64"),
+        ComponentKind::Mongodb => format!("mongodb-win32-x86_64-windows-{version}"),
         _ => format!("{}-{version}", kind.folder_name()),
     }
 }
@@ -2191,6 +2294,8 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "2.1x" {
         // Down to the connection box with its Adminer download line.
         [1100.0, 760.0]
+    } else if screen == "2.1mb" {
+        [1100.0, 700.0]
     } else if screen == "1.4c" || screen == "1.4e" {
         // New project in a taller window: the whole form fits.
         [1100.0, 940.0]

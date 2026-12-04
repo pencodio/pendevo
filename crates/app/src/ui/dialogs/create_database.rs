@@ -1,16 +1,18 @@
 // 2.3: Create database.
 
 //! Create database (spec: 2.3): instance, name, character set and collation, and an optional
-//! user that gets all privileges on the new database.
+//! user that gets all privileges on the new database. PostgreSQL has no character set fields;
+//! MongoDB has none either, and offers the user only while its authentication is on (design
+//! updates AI).
 
 use eframe::egui::{self, Margin, Rect, Stroke, Ui};
-use pendevo_core::api::{Command, CoreHandle, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, InstanceView, Snapshot};
 use pendevo_core::databases::admin::{
     ADMIN_USER, DEFAULT_CHARSET, DEFAULT_COLLATION, validate_database_name, validate_password,
     validate_user_name,
 };
 use pendevo_core::databases::instance::Engine;
-use pendevo_core::databases::postgres;
+use pendevo_core::databases::{mongodb, postgres};
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -81,22 +83,23 @@ impl Form {
         if name.is_empty() {
             return Err(String::new());
         }
-        let is_postgres = view.instance.engine == Engine::Postgresql;
-        let valid_name = if is_postgres {
-            postgres::validate_database_name(name)
-        } else {
-            validate_database_name(name)
+        let engine = view.instance.engine;
+        let is_postgres = engine == Engine::Postgresql;
+        let valid_name = match engine {
+            Engine::Postgresql => postgres::validate_database_name(name),
+            Engine::Mongodb => mongodb::validate_database_name(name),
+            _ => validate_database_name(name),
         };
         valid_name.map_err(|error| error.0)?;
         if view.databases.iter().any(|database| database.name == name) {
             return Err(format!("{name} already exists on this instance."));
         }
-        let user = if self.with_user {
+        let user = if self.with_user && offers_user(view) {
             let user = self.user.trim();
-            let valid_user = if is_postgres {
-                postgres::validate_user_name(user)
-            } else {
-                validate_user_name(user)
+            let valid_user = match engine {
+                Engine::Postgresql => postgres::validate_user_name(user),
+                Engine::Mongodb => mongodb::validate_user_name(user),
+                _ => validate_user_name(user),
             };
             valid_user.map_err(|error| error.0)?;
             let reserved = !is_postgres && (user == "root" || user == ADMIN_USER);
@@ -125,6 +128,14 @@ impl Form {
             user,
         })
     }
+}
+
+/// Returns whether the dialog offers a user for the new database: not on MongoDB while its
+/// authentication is off, where nobody signs in (design updates AI.3).
+///
+/// * `view` - the instance.
+fn offers_user(view: &InstanceView) -> bool {
+    view.instance.engine != Engine::Mongodb || view.instance.config.auth
 }
 
 /// Draws Create database.
@@ -211,9 +222,25 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     );
     ui.add_space(12.0);
 
-    let is_postgres = db_form::instance(snapshot, &form.instance)
-        .is_some_and(|view| view.instance.engine == Engine::Postgresql);
-    if is_postgres {
+    let view = db_form::instance(snapshot, &form.instance);
+    let engine = view.map(|view| view.instance.engine);
+    if engine == Some(Engine::Mongodb) {
+        // MongoDB makes collections as a project writes them; there is nothing to pick.
+        dialogs::paragraph(
+            ui,
+            &[
+                ("PenDevo adds an empty ", Part::Plain),
+                ("_pendevo", Part::Code),
+                (
+                    " collection so MongoDB keeps the database; collections come as your project writes them.",
+                    Part::Plain,
+                ),
+            ],
+            12.0,
+            theme.muted,
+            theme.ink2,
+        );
+    } else if engine == Some(Engine::Postgresql) {
         // PostgreSQL databases take the instance's UTF8 encoding and C locale.
         dialogs::paragraph(
             ui,
@@ -231,8 +258,10 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     } else {
         charset_fields(ui, form, width);
     }
-    ui.add_space(16.0);
-    user_box(ui, form, is_postgres);
+    if view.is_some_and(offers_user) {
+        ui.add_space(16.0);
+        user_box(ui, form, engine.unwrap_or(Engine::Mysql));
+    }
 }
 
 /// Draws the character set and collation selects of MySQL and MariaDB.
@@ -291,9 +320,9 @@ fn charset_fields(ui: &mut Ui, form: &mut Form, width: f32) {
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
-/// * `is_postgres` - the instance is PostgreSQL, whose users sign in with a password from
-///   127.0.0.1 only.
-fn user_box(ui: &mut Ui, form: &mut Form, is_postgres: bool) {
+/// * `engine` - the instance's engine: PostgreSQL users sign in with a password from
+///   127.0.0.1 only, and MongoDB users get read and write.
+fn user_box(ui: &mut Ui, form: &mut Form, engine: Engine) {
     let theme = theme();
     let (fill, stroke) = if form.with_user {
         (
@@ -344,19 +373,26 @@ fn user_box(ui: &mut Ui, form: &mut Form, is_postgres: bool) {
             } else {
                 form.name.trim().to_owned()
             };
+            let (lead, rest) = match engine {
+                Engine::Postgresql => (
+                    "Gets all privileges on ",
+                    " only and owns what it creates there. The password is stored encrypted for your Windows account.",
+                ),
+                Engine::Mongodb => (
+                    "Gets read and write on ",
+                    " only. The password is stored encrypted for your Windows account.",
+                ),
+                _ => (
+                    "Gets all privileges on ",
+                    " only, from 127.0.0.1 and localhost. The password is stored encrypted for your Windows account.",
+                ),
+            };
             dialogs::paragraph(
                 ui,
                 &[
-                    ("Gets all privileges on ", Part::Plain),
+                    (lead, Part::Plain),
                     (name.as_str(), Part::Code),
-                    (
-                        if is_postgres {
-                            " only and owns what it creates there. The password is stored encrypted for your Windows account."
-                        } else {
-                            " only, from 127.0.0.1 and localhost. The password is stored encrypted for your Windows account."
-                        },
-                        Part::Plain,
-                    ),
+                    (rest, Part::Plain),
                 ],
                 12.0,
                 theme.muted,
