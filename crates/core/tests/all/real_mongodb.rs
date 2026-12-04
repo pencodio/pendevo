@@ -7,7 +7,12 @@
 //! Database Tools fetched on first use. Step 17.5: the same through the engine's Commands,
 //! with MongoDB Shell downloaded by the first instance and the Database Tools by the first
 //! Backup, the authentication switch saved in Config, and a PHP project that starts with the
-//! instance.
+//! instance. Step 17.7: every supported series (9.0, 8.3, 8.0, 7.0) and the oldest end-of-life
+//! one (4.4) start with the Config fields reaching mongod and keep a document written just
+//! before a graceful stop; an override cannot move the port or the data folder; the backup
+//! round trip keeps an index; a PHP page talks to MongoDB through the `mongodb` extension on
+//! the newest PHP, PHP 8.0 and PHP 7.4; a MongoDB left running is re-attached by the next
+//! PenDevo.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
 //! tests). Run with `cargo test -p pendevo-core --test all real_mongodb:: -- --ignored --nocapture`.
@@ -310,11 +315,13 @@ fn shut_down_cleanly(paths: &Paths, instance: &Instance) -> bool {
 }
 
 /// Returns whether the lines the server's log got after `start` say it shut down on
-/// request, not killed.
+/// request, not killed: exit code 0 after "mongod shutdown complete" (5.0 and later) or
+/// "Now exiting" (4.4).
 fn shut_down_cleanly_since(paths: &Paths, instance: &Instance, start: usize) -> bool {
     let log = std::fs::read(mongod_log(paths, instance)).unwrap_or_default();
     let added = String::from_utf8_lossy(&log[start.min(log.len())..]).into_owned();
-    added.contains("mongod shutdown complete") && added.contains("\"exitCode\":0")
+    let finished = added.contains("mongod shutdown complete") || added.contains("Now exiting");
+    finished && added.contains("\"exitCode\":0")
 }
 
 /// Waits until a process has ended.
@@ -566,6 +573,17 @@ fn counts(paths: &Paths, instance: &Instance, database: &str) -> String {
     )
 }
 
+/// Returns the indexes of a database's `items` collection, as "_id_,name_unique:unique".
+fn indexes(paths: &Paths, instance: &Instance, database: &str) -> String {
+    shell(
+        paths,
+        instance,
+        &format!(
+            "print(db.getSiblingDB('{database}').items.getIndexes().map(function (index) {{ return index.name + (index.unique ? ':unique' : ''); }}).sort().join(','));"
+        ),
+    )
+}
+
 /// Imports a dump and returns the result.
 fn import(
     paths: &Paths,
@@ -626,9 +644,10 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
     shell(
         paths,
         &instance,
-        "db.getSiblingDB('shop').items.insertMany([{ name: 'café' }, { name: 'tea' }]); db.getSiblingDB('shop').getCollection('a.b').insertOne({ x: 1 });",
+        "db.getSiblingDB('shop').items.insertMany([{ name: 'café' }, { name: 'tea' }]); db.getSiblingDB('shop').getCollection('a.b').insertOne({ x: 1 }); db.getSiblingDB('shop').items.createIndex({ name: 1 }, { unique: true, name: 'name_unique' });",
     );
     assert_eq!(counts(paths, &instance, "shop"), "a.b:1,items:2");
+    assert_eq!(indexes(paths, &instance, "shop"), "_id_,name_unique:unique");
 
     // No Database Tools yet: Back up needs them, and the first one fetches the newest.
     for build in list_builds(&paths.bin(), ComponentKind::MongodbTools) {
@@ -690,6 +709,11 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
         Ok(size)
     );
     assert_eq!(counts(paths, &instance, "shop_copy"), "a.b:1,items:2");
+    assert_eq!(
+        indexes(paths, &instance, "shop_copy"),
+        "_id_,name_unique:unique",
+        "the index came along"
+    );
     // Without Drop all collections first, the same documents stop the import.
     let twice = import(paths, &instance, "shop_copy", &target, false).unwrap_err();
     assert!(twice.contains("mongorestore stopped the import"), "{twice}");
@@ -1214,4 +1238,601 @@ fn the_engine_runs_mongodb_through_commands() {
     pendevo_core::project::delete_files(&paths, &project_id).unwrap();
     let _ = std::fs::remove_dir_all(&project_folder);
     let _ = std::fs::remove_dir_all(&backups);
+}
+
+/// The series step 17.7 runs: every supported one and the oldest end-of-life one as a sample.
+const SERIES: [&str; 5] = ["9.0", "8.3", "8.0", "7.0", "4.4"];
+
+/// Config fields (2.8m) none of which is the default, so the test sees they reached mongod.
+fn tuned_config() -> InstanceConfig {
+    InstanceConfig {
+        cache_size_gb: "0.5".to_owned(),
+        max_incoming_connections: 500,
+        slow_op_threshold_ms: 250,
+        ..InstanceConfig::default()
+    }
+}
+
+/// Reads what the running server uses: its command line options as parsed from mongod.cfg,
+/// the WiredTiger cache and connection numbers of serverStatus, and the profiler's slowms.
+const SETTINGS_SCRIPT: &str = "const parsed = db.adminCommand({ getCmdLineOpts: 1 }).parsed; \
+     const status = db.adminCommand({ serverStatus: 1 }); \
+     const profile = db.getSiblingDB('test').runCommand({ profile: -1 }); \
+     print(JSON.stringify({ \
+       port: Number(parsed.net.port), \
+       bindIp: String(parsed.net.bindIp), \
+       dbPath: String(parsed.storage.dbPath), \
+       maxIncomingConnections: Number(parsed.net.maxIncomingConnections), \
+       cacheBytes: Number(status.wiredTiger.cache['maximum bytes configured']), \
+       connections: Number(status.connections.current) + Number(status.connections.available), \
+       slowms: Number(profile.slowms) \
+     }));";
+
+/// Returns what the running server reports for its settings (see [`SETTINGS_SCRIPT`]).
+fn reported_settings(paths: &Paths, instance: &Instance) -> serde_json::Value {
+    let text = shell(paths, instance, SETTINGS_SCRIPT);
+    serde_json::from_str(&text).unwrap_or_else(|error| panic!("{error}: {text}"))
+}
+
+/// How long each part of one series' run took.
+struct SeriesTimings {
+    version: String,
+    install: Duration,
+    first_start: Duration,
+    stop: Duration,
+    start_again: Duration,
+}
+
+/// Starts a new instance of one MongoDB build with [`tuned_config`], checks the fields
+/// reached mongod, writes a document, stops gracefully at once, starts again and reads it.
+///
+/// * `paths` - the app folders.
+/// * `name` - the instance name.
+/// * `version` - the installed version.
+/// * `port` - its port.
+///
+/// Returns the start, stop and second start times.
+fn check_series(
+    paths: &Paths,
+    name: &str,
+    version: &str,
+    port: u16,
+) -> (Duration, Duration, Duration) {
+    let mut instance = fresh_instance(paths, name, version, port, false);
+    instance.config = tuned_config();
+    let mut server = MongodbServer::new(paths, clock());
+    let started = Instant::now();
+    server.start(&mut instance).unwrap();
+    let first_start = started.elapsed();
+    assert_eq!(shell(paths, &instance, "print(db.version());"), version);
+
+    let settings = reported_settings(paths, &instance);
+    println!("MongoDB {version} reports {settings}");
+    assert_eq!(
+        settings["port"].as_u64(),
+        Some(u64::from(port)),
+        "{settings}"
+    );
+    assert_eq!(settings["bindIp"].as_str(), Some("127.0.0.1"), "{settings}");
+    assert_eq!(
+        settings["maxIncomingConnections"].as_u64(),
+        Some(500),
+        "{settings}"
+    );
+    assert_eq!(
+        settings["connections"].as_u64(),
+        Some(500),
+        "serverStatus counts 500 connections: {settings}"
+    );
+    assert_eq!(
+        settings["cacheBytes"].as_u64(),
+        Some(512 * 1024 * 1024),
+        "cacheSizeGB 0.5: {settings}"
+    );
+    assert_eq!(settings["slowms"].as_u64(), Some(250), "{settings}");
+
+    // A document written just before the stop is there after the next start.
+    shell(
+        paths,
+        &instance,
+        "db.getSiblingDB('keep').items.insertOne({ note: 'written just before the stop' });",
+    );
+    let pid = server.status().unwrap().pid.unwrap();
+    let log_start = std::fs::read(mongod_log(paths, &instance)).unwrap().len();
+    let stopping = Instant::now();
+    server.stop().unwrap();
+    wait_for_exit(pid);
+    let stop = stopping.elapsed();
+    assert!(
+        shut_down_cleanly_since(paths, &instance, log_start),
+        "MongoDB {version} was not stopped gracefully"
+    );
+    assert!(ports::is_free(instance.port));
+    let starting = Instant::now();
+    server.start(&mut instance).unwrap();
+    let start_again = starting.elapsed();
+    assert_eq!(
+        shell(
+            paths,
+            &instance,
+            "print(db.getSiblingDB('keep').items.countDocuments({ note: 'written just before the stop' }));"
+        ),
+        "1",
+        "MongoDB {version} lost the document"
+    );
+    let pid = server.status().unwrap().pid.unwrap();
+    let log_start = std::fs::read(mongod_log(paths, &instance)).unwrap().len();
+    server.stop().unwrap();
+    wait_for_exit(pid);
+    assert!(shut_down_cleanly_since(paths, &instance, log_start));
+    (first_start, stop, start_again)
+}
+
+/// Every supported series and 4.4 install, start with the Config fields in effect and keep a
+/// document across a graceful stop. A series that fails does not stop the others; the test
+/// fails at the end naming each, with the time every series took.
+#[test]
+#[ignore = "downloads MongoDB 9.0, 8.3, 8.0, 7.0 and 4.4 (about 800 MB each) unless installed"]
+fn every_series_starts_with_its_config_and_keeps_a_document_across_a_graceful_stop() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (paths, _) = mongodb_setup();
+    let catalog = Catalog::built_in().unwrap();
+    let mut timings = Vec::new();
+    let mut failures = Vec::new();
+    for (index, series) in SERIES.iter().enumerate() {
+        let prefix = format!("{series}.");
+        let server = release(&catalog, ComponentKind::Mongodb, &prefix);
+        assert!(
+            server.version.starts_with(&prefix),
+            "MongoDB {series} is not in the catalog"
+        );
+        assert_eq!(server.end_of_life, *series == "4.4", "{}", server.version);
+        let installing = Instant::now();
+        ensure_installed(&paths, &server);
+        let install = installing.elapsed();
+        let name = format!("mongodb-real-series-{}", series.replace('.', "-"));
+        let port = 27971 + u16::try_from(index).unwrap();
+        let version = server.version;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            check_series(&paths, &name, &version, port)
+        }));
+        match outcome {
+            Ok((first_start, stop, start_again)) => timings.push(SeriesTimings {
+                version,
+                install,
+                first_start,
+                stop,
+                start_again,
+            }),
+            Err(panic) => {
+                let message = panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                    .unwrap_or_default();
+                failures.push(format!("MongoDB {version}: {message}"));
+            }
+        }
+    }
+    println!("series      install   first start   stop      start again");
+    for timing in &timings {
+        println!(
+            "{:<10}  {:>7.1}s  {:>10.1}s  {:>6.1}s  {:>10.1}s",
+            timing.version,
+            timing.install.as_secs_f32(),
+            timing.first_start.as_secs_f32(),
+            timing.stop.as_secs_f32(),
+            timing.start_again.as_secs_f32()
+        );
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// An override file that tries to move the port, the listen address or the data folder
+/// changes nothing; its other options still reach mongod.
+#[test]
+#[ignore = "downloads MongoDB 8.0 and MongoDB Shell unless installed"]
+fn an_override_cannot_move_the_port_or_the_data_folder() {
+    use pendevo_core::services::mongodb::{mongod_cfg_path, mongod_override_path};
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (paths, version) = mongodb_setup();
+    let paths = &paths;
+    let mut instance = fresh_instance(paths, "mongodb-real-override", &version, 27976, false);
+    let elsewhere = root().join("mongodb-real-elsewhere");
+    let _ = std::fs::remove_dir_all(&elsewhere);
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let override_path = mongod_override_path(paths, &instance);
+    std::fs::create_dir_all(override_path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &override_path,
+        format!(
+            "net:\n  port: 27999\n  bindIp: 0.0.0.0\nstorage:\n  dbPath: '{}'\nsetParameter:\n  transactionLifetimeLimitSeconds: 120\n",
+            elsewhere.display().to_string().replace('\\', "/")
+        ),
+    )
+    .unwrap();
+
+    let mut server = MongodbServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+    let settings = reported_settings(paths, &instance);
+    assert_eq!(settings["port"].as_u64(), Some(27976), "{settings}");
+    assert_eq!(settings["bindIp"].as_str(), Some("127.0.0.1"), "{settings}");
+    assert_eq!(
+        Path::new(settings["dbPath"].as_str().unwrap()),
+        instance.data_folder(paths.data()),
+        "{settings}"
+    );
+    assert!(ports::is_free(Port(27999)), "mongod listens on 27999");
+    assert!(
+        std::fs::read_dir(&elsewhere).unwrap().next().is_none(),
+        "mongod wrote into the override's dbPath"
+    );
+    assert_eq!(
+        shell(
+            paths,
+            &instance,
+            "print(db.adminCommand({ getParameter: 1, transactionLifetimeLimitSeconds: 1 }).transactionLifetimeLimitSeconds);"
+        ),
+        "120",
+        "the override's own option did not reach mongod"
+    );
+    let cfg = std::fs::read_to_string(mongod_cfg_path(paths, &instance)).unwrap();
+    let left_out = cfg
+        .lines()
+        .find(|line| line.starts_with("# Left out of"))
+        .unwrap_or_else(|| panic!("mongod.cfg names no left-out keys:\n{cfg}"));
+    for key in ["net.port", "net.bindIp", "storage.dbPath"] {
+        assert!(left_out.contains(key), "{left_out}");
+    }
+
+    let pid = server.status().unwrap().pid.unwrap();
+    server.stop().unwrap();
+    wait_for_exit(pid);
+    assert!(shut_down_cleanly(paths, &instance));
+    let _ = std::fs::remove_dir_all(&elsewhere);
+}
+
+/// A MongoDB that a previous PenDevo session left running (with authentication on) is offered
+/// at the next launch, re-attached with the same PID, shows its databases, and is stopped
+/// gracefully by the new session.
+#[test]
+#[ignore = "downloads MongoDB 8.0 and MongoDB Shell unless installed"]
+fn a_mongodb_left_running_is_re_attached_after_a_pendevo_restart() {
+    use pendevo_core::api::{Command, ProcessState};
+    use pendevo_core::databases::instance::save_instances;
+    use pendevo_core::leftovers::{self, Owner, Record};
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (paths, version) = mongodb_setup();
+    let name = "mongodb-real-reattach".to_owned();
+    let mut instance = fresh_instance(&paths, &name, &version, 27978, true);
+
+    // The previous session, started outside any engine.
+    let mut old = MongodbServer::new(&paths, clock());
+    old.start(&mut instance).unwrap();
+    create_database(&paths, &instance, "shop").unwrap();
+    shell(
+        &paths,
+        &instance,
+        "db.getSiblingDB('shop').items.insertOne({ item: 'pen' });",
+    );
+    save_instances(paths.data(), std::slice::from_ref(&instance)).unwrap();
+    let pid = old.status().unwrap().pid.unwrap();
+    let identity = process_identity(pid).unwrap();
+    leftovers::save(
+        &paths.run(),
+        &[Record {
+            owner: Owner::Instance { name: name.clone() },
+            pid,
+            created: identity.created,
+            program: identity.program,
+        }],
+    )
+    .unwrap();
+    // Its job stays open until the test ends, as if PenDevo had been killed.
+    std::mem::forget(old);
+
+    let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+    let find = |snapshot: &pendevo_core::api::Snapshot| {
+        snapshot
+            .instances
+            .iter()
+            .find(|view| view.instance.name == name)
+            .cloned()
+    };
+    wait_for_engine(
+        &core,
+        "the leftover",
+        Duration::from_secs(10),
+        &|snapshot| snapshot.leftovers.len() == 1,
+    );
+    let reattaching = Instant::now();
+    core.send(Command::ReattachLeftovers);
+    wait_for_engine(
+        &core,
+        "the re-attach",
+        Duration::from_secs(30),
+        &|snapshot| {
+            find(snapshot).is_some_and(|view| {
+                view.state == ProcessState::Running
+                    && view.pid == Some(pid)
+                    && view
+                        .databases
+                        .iter()
+                        .any(|database| database.name == "shop")
+            })
+        },
+    );
+    println!(
+        "re-attached with its databases after {:?}",
+        reattaching.elapsed()
+    );
+    assert_eq!(
+        shell(
+            &paths,
+            &instance,
+            "print(db.getSiblingDB('shop').items.countDocuments({ item: 'pen' }));"
+        ),
+        "1"
+    );
+
+    let log_start = std::fs::read(mongod_log(&paths, &instance)).unwrap().len();
+    core.send(Command::StopInstance(name.clone()));
+    wait_for_engine(&core, "the stop", Duration::from_secs(60), &|snapshot| {
+        find(snapshot)
+            .is_some_and(|view| view.state == ProcessState::Stopped && view.busy.is_none())
+    });
+    wait_for_exit(pid);
+    assert!(
+        shut_down_cleanly_since(&paths, &instance, log_start),
+        "the re-attached MongoDB was not stopped gracefully"
+    );
+    assert!(ports::is_free(instance.port));
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    save_instances(paths.data(), &[]).unwrap();
+}
+
+/// The page of the PHP test: inserts a document through MongoDB\Driver\Manager with the URL
+/// PenDevo shows for the database, then reads it back.
+const PHP_PAGE: &str = r#"<?php
+$manager = new MongoDB\Driver\Manager('{url}');
+$bulk = new MongoDB\Driver\BulkWrite();
+$bulk->insert(['php' => PHP_VERSION, 'note' => 'written by PHP']);
+$manager->executeBulkWrite('phpdb.visits', $bulk);
+$found = $manager->executeQuery('phpdb.visits', new MongoDB\Driver\Query(['php' => PHP_VERSION]))->toArray();
+echo 'php=' . PHP_VERSION
+    . ' driver=' . phpversion('mongodb')
+    . ' found=' . count($found)
+    . ' note=' . $found[0]->note;
+"#;
+
+/// A plain PHP project with the `mongodb` extension turned on and [`PHP_PAGE`] as its page.
+///
+/// * `setup` - the installed components.
+/// * `name` - the project name.
+/// * `php_version` - the PHP build.
+/// * `web_server` - Apache or Nginx.
+/// * `ports` - the backend and FastCGI ports.
+/// * `url` - the MongoDB URL the page connects with.
+fn php_project(
+    setup: &crate::common::Setup,
+    name: &str,
+    php_version: &str,
+    web_server: pendevo_core::settings::WebServerKind,
+    ports: (u16, u16),
+    url: &str,
+) -> pendevo_core::project::Project {
+    use pendevo_core::project::{
+        Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
+        Template, WebServer,
+    };
+    use pendevo_core::settings::WebServerKind;
+
+    let folder = root().join("www").join(name);
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("index.php"), PHP_PAGE.replace("{url}", url)).unwrap();
+    let mut php = PhpOverrides::default();
+    php.extensions.insert("mongodb".to_owned(), true);
+    let web_server_version = match web_server {
+        WebServerKind::Apache => setup.apache.version.clone(),
+        WebServerKind::Nginx => setup.nginx.version.clone(),
+    };
+    Project {
+        start_with: Vec::new(),
+        pinned_builds: Default::default(),
+        schema: 1,
+        name: ProjectId::new(name).unwrap(),
+        folder,
+        web_root: String::new(),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template: Template::Blank,
+        runtime: Runtime::Php(PhpRuntime {
+            php: php_version.to_owned(),
+            web_server: WebServer {
+                kind: web_server,
+                version: web_server_version,
+            },
+            backend_port: Port(ports.0),
+            fastcgi_port: Port(ports.1),
+            workers: 1,
+            node: None,
+        }),
+        php,
+        node: NodeOptions::default(),
+        environment: std::collections::BTreeMap::new(),
+        commands: Commands::default(),
+        proxy_read_timeout_secs: 300,
+        behaviour: Behaviour::default(),
+        xdebug: false,
+        needs_reinstall: false,
+    }
+}
+
+/// A PHP page talks to MongoDB through the `mongodb` extension from PenDevo's pinned list:
+/// 2.5.10 on the newest PHP (Apache), 1.20.1 on PHP 8.0 and 7.4 (Nginx). Authentication is on
+/// and the page signs in as a project user with the URL PenDevo shows for the database.
+#[test]
+#[ignore = "downloads MongoDB 8.0, MongoDB Shell, PHP 7.4, 8.0 and the newest, Apache, Nginx and the mongodb extensions unless installed"]
+fn a_php_page_reads_and_writes_mongodb_through_the_mongodb_extension() {
+    use pendevo_core::catalog::install::component_dir;
+    use pendevo_core::catalog::pecl;
+    use pendevo_core::databases::mongodb::{encode_url_part, mongodb_url};
+    use pendevo_core::runtime::project::ProjectRunner;
+    use pendevo_core::settings::WebServerKind;
+
+    use crate::common::{start, wait_for_page};
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Mongodb, "8.0.")]);
+    let (paths, version) = mongodb_setup();
+    let paths = &paths;
+    let catalog = Catalog::built_in().unwrap();
+    let newest = catalog.releases(ComponentKind::Php)[0].clone();
+    let php_80 = release(&catalog, ComponentKind::Php, "8.0.");
+    let php_74 = release(&catalog, ComponentKind::Php, "7.4.");
+    assert!(
+        php_80.version.starts_with("8.0."),
+        "no PHP 8.0: {}",
+        php_80.version
+    );
+    assert!(
+        php_74.version.starts_with("7.4."),
+        "no PHP 7.4: {}",
+        php_74.version
+    );
+    let cases = [
+        (
+            newest,
+            WebServerKind::Apache,
+            "mongodb-php-newest",
+            (18311u16, 19311u16),
+            "2.5.10",
+        ),
+        (
+            php_80,
+            WebServerKind::Nginx,
+            "mongodb-php-80",
+            (18312, 19312),
+            "1.20.1",
+        ),
+        (
+            php_74,
+            WebServerKind::Nginx,
+            "mongodb-php-74",
+            (18313, 19313),
+            "1.20.1",
+        ),
+    ];
+
+    let mut instance = fresh_instance(paths, "mongodb-real-php", &version, 27979, true);
+    let mut server = MongodbServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+    create_database(paths, &instance, "phpdb").unwrap();
+    let password = "php-pass-123";
+    create_user(
+        paths,
+        &instance,
+        "php_user",
+        password,
+        &Access::Databases(vec!["phpdb".to_owned()]),
+    )
+    .unwrap();
+    let url = mongodb_url(
+        instance.port,
+        Some("phpdb"),
+        Some(("php_user", &encode_url_part(password))),
+    );
+
+    let downloader = Downloader::new();
+    let mut failures = Vec::new();
+    for (php, web_server, name, ports, driver) in cases {
+        ensure_installed(paths, &php);
+        let php_dir = component_dir(&paths.bin(), ComponentKind::Php, &php.version);
+        if !pecl::extension_dll(&php_dir, "mongodb").is_file() {
+            let build = pecl::build_for("mongodb", &php.version)
+                .unwrap_or_else(|| panic!("no mongodb build for PHP {}", php.version));
+            pecl::install(
+                &downloader,
+                &build,
+                &php_dir,
+                &paths.downloads(),
+                1,
+                &mut |_, _| {},
+                &AtomicBool::new(false),
+            )
+            .unwrap_or_else(|error| panic!("mongodb for PHP {}: {error}", php.version));
+        }
+        let project = php_project(&setup, name, &php.version, web_server, ports, &url);
+        let runner = ProjectRunner::prepare(paths, &setup.settings, &project, clock()).unwrap();
+        start(&runner);
+        let ini = std::fs::read_to_string(paths.etc().join("projects").join(name).join("php.ini"))
+            .unwrap_or_default();
+        assert!(
+            ini.contains("extension=mongodb"),
+            "{name}: php.ini does not load mongodb:\n{ini}"
+        );
+        let page = wait_for_page(
+            Port(ports.0),
+            &format!("{name}.localhost"),
+            "php=",
+            Duration::from_secs(30),
+        );
+        let body = page
+            .text
+            .lines()
+            .find(|line| line.contains("php="))
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        println!("{name} ({web_server:?}): {body}");
+        let expected = [
+            format!("php={}", php.version),
+            format!("driver={driver}"),
+            "found=1".to_owned(),
+            "note=written by PHP".to_owned(),
+        ];
+        for part in &expected {
+            if !page.text.contains(part.as_str()) {
+                failures.push(format!("{name}: no \"{part}\" in {body}"));
+            }
+        }
+        let stored = shell(
+            paths,
+            &instance,
+            &format!(
+                "print(db.getSiblingDB('phpdb').visits.countDocuments({{ php: '{}' }}));",
+                php.version
+            ),
+        );
+        if stored != "1" {
+            failures.push(format!(
+                "{name}: {stored} documents from PHP {} in phpdb",
+                php.version
+            ));
+        }
+        runner.stop();
+        let _ = std::fs::remove_dir_all(root().join("www").join(name));
+    }
+    let pid = server.status().unwrap().pid.unwrap();
+    server.stop().unwrap();
+    wait_for_exit(pid);
+    assert!(shut_down_cleanly(paths, &instance));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
