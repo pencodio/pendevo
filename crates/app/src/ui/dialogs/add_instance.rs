@@ -1,15 +1,17 @@
-// 2.2, 2.2m: Add database instance.
+// 2.2, 2.2m, 2.2s: Add database instance.
 
 //! Add database instance (spec: 2.2): engine, name, installed version, port and Start when
 //! PenDevo opens. MariaDB (design updates J.2), PostgreSQL (design updates N) and MongoDB
 //! (design updates AI.1) were added later; while MongoDB Shell is not installed, MongoDB
-//! shows a blue note that it comes with the first MongoDB instance.
+//! shows a blue note that it comes with the first MongoDB instance. Meilisearch (design
+//! updates AO.1) marks builds of a line past its end of life and has a blue note on moving
+//! to a newer line.
 
 use eframe::egui::{self, Margin, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::{
-    Engine, new_instance_port, suggest_name, validate_instance_name,
+    Engine, new_instance_port, series, suggest_name, validate_instance_name,
 };
 use pendevo_core::ports::Port;
 
@@ -222,14 +224,15 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         Segment::new("PostgreSQL"),
         Segment::new("MongoDB"),
         Segment::new("Redis"),
+        Segment::new("Meilisearch"),
     ];
     let mut selected = match form.engine {
         Engine::Mysql => 0,
         Engine::Mariadb => 1,
         Engine::Postgresql => 2,
         Engine::Mongodb => 3,
-        // Meilisearch has no segment yet; its Add instance screen (2.2s) comes with its UI.
-        Engine::Redis | Engine::Meilisearch => 4,
+        Engine::Redis => 4,
+        Engine::Meilisearch => 5,
     };
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
         form.engine = match selected {
@@ -237,6 +240,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             2 => Engine::Postgresql,
             3 => Engine::Mongodb,
             4 => Engine::Redis,
+            5 => Engine::Meilisearch,
             _ => Engine::Mysql,
         };
         form.version.clear();
@@ -264,7 +268,14 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             } else {
                 builds
                     .iter()
-                    .map(|build| form::BuildChoice::of_build(build))
+                    .map(|build| {
+                        let choice = form::BuildChoice::of_build(build);
+                        if is_end_of_life(snapshot, build) {
+                            choice.with_note("end of life")
+                        } else {
+                            choice
+                        }
+                    })
                     .collect()
             };
             let pins = build_pins(snapshot, form.engine);
@@ -307,7 +318,9 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     // MongoDB names the folder it really uses (design updates AI.1); the others keep the
     // shorter name of their approved screens.
     let folder = match form.engine {
-        Engine::Mongodb => format!("data\\databases\\{}", form.name.trim()),
+        Engine::Mongodb | Engine::Meilisearch => {
+            format!("data\\databases\\{}", form.name.trim())
+        }
         _ => format!("data\\{}", form.name.trim()),
     };
     let parts: Vec<(&str, Part)> = match form.engine {
@@ -358,7 +371,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ),
             (folder.as_str(), Part::Code),
             (
-                ". The master key is off: anyone on this computer can use it; turn it on in Config. Listens on 127.0.0.1 only. Install more versions in Components.",
+                " (a second or two). The master key is off: anyone on this computer can use it without a key; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],
@@ -376,6 +389,28 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         ui.add_space(14.0);
         mongosh_note(ui);
     }
+    if form.engine == Engine::Meilisearch && !form.version.is_empty() {
+        let line = series(&picked_version(snapshot, form.engine, &form.version));
+        let text = format!(
+            "A data folder opens only with the version line that made it ({line} here). To move to a newer line, add an instance with it, then Backup on this one and Restore from file… on the new one."
+        );
+        ui.add_space(14.0);
+        blue_note(ui, &[(text.as_str(), Part::Plain)]);
+    }
+}
+
+/// Returns whether a build's version line is past its end of life, as the catalog marks it
+/// (Meilisearch, design updates AO.1).
+///
+/// * `snapshot` - the catalog.
+/// * `build` - the installed build.
+fn is_end_of_life(snapshot: &Snapshot, build: &pendevo_core::api::InstalledComponent) -> bool {
+    let line = series(&build.version);
+    snapshot
+        .components
+        .releases(build.kind)
+        .iter()
+        .any(|release| release.end_of_life && series(&release.version) == line)
 }
 
 /// Returns whether a usable MongoDB Shell (`mongosh`) is installed.
@@ -392,6 +427,24 @@ fn mongosh_installed(snapshot: &Snapshot) -> bool {
 ///
 /// * `ui` - the dialog body.
 fn mongosh_note(ui: &mut Ui) {
+    blue_note(
+        ui,
+        &[
+            ("MongoDB Shell (", Part::Plain),
+            ("mongosh", Part::Code),
+            (
+                ", about 63 MB) is downloaded with the first MongoDB instance; PenDevo uses it to make databases and users and to stop MongoDB safely.",
+                Part::Plain,
+            ),
+        ],
+    );
+}
+
+/// Draws a blue note under the form (2.2m, 2.2s).
+///
+/// * `ui` - the dialog body.
+/// * `parts` - the text, with parts in mono.
+fn blue_note(ui: &mut Ui, parts: &[(&str, Part)]) {
     let theme = theme();
     egui::Frame::new()
         .fill(theme.primary_tint)
@@ -399,19 +452,6 @@ fn mongosh_note(ui: &mut Ui) {
         .inner_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            dialogs::paragraph(
-                ui,
-                &[
-                    ("MongoDB Shell (", Part::Plain),
-                    ("mongosh", Part::Code),
-                    (
-                        ", about 63 MB) is downloaded with the first MongoDB instance; PenDevo uses it to make databases and users and to stop MongoDB safely.",
-                        Part::Plain,
-                    ),
-                ],
-                12.0,
-                theme.primary_dark,
-                theme.primary_dark,
-            );
+            dialogs::paragraph(ui, parts, 12.0, theme.primary_dark, theme.primary_dark);
         });
 }

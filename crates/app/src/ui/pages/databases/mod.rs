@@ -1,10 +1,12 @@
-// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb: Databases.
 
 //! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
 //! selected instance on the right with its databases, users, backups (design updates AJ) and
-//! connection details.
+//! connection details; a Meilisearch instance shows its indexes, connection box and dumps
+//! instead (design updates AO).
 
 pub mod connection;
+pub mod search;
 mod tables;
 
 use eframe::egui::{
@@ -50,6 +52,11 @@ pub struct DatabasesState {
     /// Instances whose backup folder was asked for and has not reached the snapshot yet, so
     /// the page asks only once.
     pub backups_asked: Vec<String>,
+    /// A Meilisearch Restore waiting for its confirmation in the red box (design updates
+    /// AO.7).
+    pub restore: Option<search::RestoreAsk>,
+    /// The Meilisearch instance whose indexes were last asked for, so selecting it asks once.
+    pub indexes_asked: Option<String>,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
@@ -179,6 +186,7 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
                 ("POSTGRESQL", Engine::Postgresql),
                 ("MONGODB", Engine::Mongodb),
                 ("CACHE", Engine::Redis),
+                ("SEARCH", Engine::Meilisearch),
             ] {
                 let views: Vec<&InstanceView> = snapshot
                     .instances
@@ -281,6 +289,9 @@ fn state_line(view: &InstanceView) -> String {
     if view.status == InstanceStatus::Running && view.instance.engine.has_databases() {
         return format::plural(view.databases.len() as u64, "database");
     }
+    if view.status == InstanceStatus::Running && view.instance.engine == Engine::Meilisearch {
+        return search::index_count(view.indexes.len());
+    }
     view.status.word().to_lowercase()
 }
 
@@ -337,12 +348,22 @@ fn instance_detail(
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let name = view.instance.name.clone();
     let has_databases = view.instance.engine.has_databases();
+    let is_search = view.instance.engine == Engine::Meilisearch;
     // The backup folder is read when the page first shows the instance, not at start.
     if view.backups_read {
         state.databases.backups_asked.retain(|asked| asked != &name);
-    } else if has_databases && !state.databases.backups_asked.contains(&name) {
+    } else if (has_databases || is_search) && !state.databases.backups_asked.contains(&name) {
         state.databases.backups_asked.push(name.clone());
         core.send(Command::ReadBackups(name.clone()));
+    }
+    // Selecting a running Meilisearch instance reads its indexes again (Laravel Scout may have
+    // changed them).
+    let running_search = is_search && view.status == InstanceStatus::Running;
+    if running_search && state.databases.indexes_asked.as_deref() != Some(name.as_str()) {
+        core.send(Command::ReadIndexes(name.clone()));
+    }
+    if running_search || state.databases.indexes_asked.as_deref() != Some(name.as_str()) {
+        state.databases.indexes_asked = running_search.then(|| name.clone());
     }
     if state.databases.backups.instance.as_deref() != Some(name.as_str()) {
         state.databases.backups = BackupsCardState {
@@ -411,6 +432,9 @@ fn instance_detail(
                 );
                 let (word, fill, color) = state_tag(view);
                 pen::tag(ui, &word, fill, color);
+                if view.status == InstanceStatus::Restoring {
+                    pen::spinner(ui, 14.0, theme.warn_text);
+                }
             });
         },
     );
@@ -489,6 +513,14 @@ fn instance_detail(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if is_search {
+                        search::indexes_card(ui, view);
+                        ui.add_space(12.0);
+                        search::connection_box(ui, state, core, view);
+                        ui.add_space(12.0);
+                        search::backups_card(ui, state, snapshot, core, view);
+                        return;
+                    }
                     if has_databases {
                         tables::databases_card(ui, state, snapshot, core, view);
                         ui.add_space(12.0);

@@ -156,6 +156,7 @@ pub struct Form {
     pub postgresql: String,
     pub mongodb: String,
     pub redis: String,
+    pub meilisearch: String,
     /// "1025 / 8025".
     pub mailpit: String,
     pub memory_limit: String,
@@ -191,6 +192,7 @@ impl Form {
             postgresql: settings.ports.postgresql.0.to_string(),
             mongodb: settings.ports.mongodb.0.to_string(),
             redis: settings.ports.redis.0.to_string(),
+            meilisearch: settings.ports.meilisearch.0.to_string(),
             mailpit: format!(
                 "{} / {}",
                 settings.ports.mailpit_smtp.0, settings.ports.mailpit_ui.0
@@ -321,6 +323,7 @@ impl Form {
         settings.ports.postgresql = port("PostgreSQL", &self.postgresql)?;
         settings.ports.mongodb = port("MongoDB", &self.mongodb)?;
         settings.ports.redis = port("Redis", &self.redis)?;
+        settings.ports.meilisearch = port("Meilisearch", &self.meilisearch)?;
         let Some((smtp, inbox)) = self.mailpit.split_once('/') else {
             return Err(
                 "Mailpit needs two ports: SMTP / inbox, for example 1025 / 8025.".to_owned(),
@@ -371,6 +374,7 @@ impl Form {
                     || typed(&self.postgresql, &saved.postgresql)
                     || typed(&self.mongodb, &saved.mongodb)
                     || typed(&self.redis, &saved.redis)
+                    || typed(&self.meilisearch, &saved.meilisearch)
                     || typed(&self.mailpit, &saved.mailpit)
                     || typed(&self.download_proxy, &saved.download_proxy)
             }
@@ -1370,11 +1374,11 @@ fn port_ranges(ui: &mut Ui, form: &mut Form) {
         ],
     );
     ui.add_space(10.0);
-    let (postgresql, mongodb, redis, mailpit) = (
+    let (postgresql, mongodb, redis, meilisearch) = (
         &mut form.postgresql,
         &mut form.mongodb,
         &mut form.redis,
-        &mut form.mailpit,
+        &mut form.meilisearch,
     );
     field_row(
         ui,
@@ -1397,12 +1401,24 @@ fn port_ranges(ui: &mut Ui, form: &mut Form) {
                 Box::new(|ui: &mut Ui, width: f32| text_field(ui, "Redis", redis, width, false)),
             ),
             (
-                "Mailpit SMTP / inbox",
+                "Meilisearch",
                 Box::new(|ui: &mut Ui, width: f32| {
-                    text_field(ui, "Mailpit SMTP / inbox", mailpit, width, false)
+                    text_field(ui, "Meilisearch", meilisearch, width, false)
                 }),
             ),
         ],
+    );
+    ui.add_space(10.0);
+    let mailpit = &mut form.mailpit;
+    field_row(
+        ui,
+        4,
+        vec![(
+            "Mailpit SMTP / inbox",
+            Box::new(|ui: &mut Ui, width: f32| {
+                text_field(ui, "Mailpit SMTP / inbox", mailpit, width, false)
+            }),
+        )],
     );
 }
 

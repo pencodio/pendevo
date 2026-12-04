@@ -902,13 +902,21 @@ fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<Database
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let mut copy_url = false;
+                let mut copy_env = false;
                 let mut open = false;
+                let is_search = details.engine == Engine::Meilisearch;
                 pen::text_and_buttons(
                     ui,
                     |ui| {
                         open = ui
                             .add(PenButton::new("Open in Databases").size(ButtonSize::RowSmall))
                             .clicked();
+                        if is_search {
+                            copy_env = ui
+                                .add(PenButton::new("Copy .env").size(ButtonSize::RowSmall))
+                                .on_hover_text("Copies the lines for Laravel Scout")
+                                .clicked();
+                        }
                         copy_url = ui
                             .add(PenButton::new("Copy URL").size(ButtonSize::RowSmall))
                             .clicked();
@@ -934,10 +942,18 @@ fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<Database
                 if copy_url {
                     ui.ctx().copy_text(connection_url(view));
                 }
+                if copy_env {
+                    ui.ctx()
+                        .copy_text(connection::meilisearch_env_lines(&view.instance, true));
+                }
                 if open {
                     *link = Some(DatabasesLink::Instance(name.clone()));
                 }
             });
+        if details.engine == Engine::Meilisearch {
+            search_rows(ui, view);
+            return;
+        }
         let host = details.host.clone();
         detail_row(
             ui,
@@ -1033,6 +1049,33 @@ fn connection_block(ui: &mut Ui, view: &InstanceView, link: &mut Option<Database
             );
         }
     });
+}
+
+/// Draws the lines of a Meilisearch instance (design updates AO.10): its URL, and the masked
+/// master key while it is on.
+///
+/// * `ui` - the block.
+/// * `view` - the Meilisearch instance.
+fn search_rows(ui: &mut Ui, view: &InstanceView) {
+    let theme = theme();
+    let address = connection_url(view);
+    detail_row(
+        ui,
+        "URL",
+        |ui| value(ui, &address, true),
+        Some(&|| address.clone()),
+    );
+    if let Some(secret) = &view.connection.password {
+        detail_row(
+            ui,
+            "Master key",
+            |ui| {
+                value(ui, MASK, true);
+                pen::text(ui, "made by PenDevo", theme.body(12.0), theme.muted);
+            },
+            Some(&|| secret.reveal().unwrap_or_default()),
+        );
+    }
 }
 
 /// Returns the URL Copy URL puts on the clipboard, with the password in clear.

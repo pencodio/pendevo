@@ -966,6 +966,26 @@ fn screen_2_8m_instance_config_mongodb() {
 }
 
 #[test]
+fn screen_2_1s_databases_meilisearch() {
+    check("2.1s");
+}
+
+#[test]
+fn screen_2_1sb_databases_meilisearch_key() {
+    check("2.1sb");
+}
+
+#[test]
+fn screen_2_2s_add_instance_meilisearch() {
+    check("2.2s");
+}
+
+#[test]
+fn screen_2_8s_instance_config_meilisearch() {
+    check("2.8s");
+}
+
+#[test]
 fn screen_2_8c_instance_config_postgresql() {
     check("2.8c");
 }

@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    BackupInfo, BackupReason, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent,
-    InstanceStatus, InstanceView, Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer,
-    PhpExtension, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
-    ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
+    BackupInfo, BackupReason, Closing, DatabaseInfo, FolderInfo, Folders, Hint, IndexInfo,
+    InstalledComponent, InstanceStatus, InstanceView, Leftover, LogFile, Notice, NoticeAction,
+    NoticeLevel, PeclOffer, PhpExtension, ProcessKind, ProcessState, ProcessView, ProjectStatus,
+    ProjectView, ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
     SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::api::{FoundCommand, PathChoice, PathSlotView, PathWinner, TerminalPathView};
@@ -43,6 +43,7 @@ use crate::ui::dialogs::{
     instance_config, new_project, reset_password,
 };
 use crate::ui::pages::databases::BackupsCardState;
+use crate::ui::pages::databases::search::RestoreAsk;
 use crate::ui::pages::settings::{self, SettingsTab};
 
 /// Returns the snapshot a screen is drawn from.
@@ -767,6 +768,9 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if matches!(screen, "2.1m" | "2.1mb" | "2.8m") {
         add_mongodb(snapshot, screen, now);
     }
+    if matches!(screen, "2.1s" | "2.1sb" | "2.2s" | "2.8s") {
+        add_meilisearch(snapshot, screen, now);
+    }
     if screen == "2.2m" {
         // MongoDB 8.0 is installed, MongoDB Shell not yet: the first instance brings it.
         let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
@@ -1113,6 +1117,93 @@ fn add_mongodb(snapshot: &mut Snapshot, screen: &str, now: u64) {
     snapshot.instances.push(view);
 }
 
+/// Adds the Meilisearch screens' instances (2.1s, 2.1sb, 2.2s, 2.8s): Meilisearch 1.59 running
+/// with three indexes and three dumps, MongoDB 8.0 stopped, and no MySQL 8.0. In 2.1sb the
+/// master key is on; 2.2s has the newest build of the three newest lines installed, the two
+/// older lines past their end of life.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let minute = 60_000;
+    let hour = 60 * minute;
+    let day = 24 * hour;
+    snapshot
+        .instances
+        .retain(|view| view.instance.name != "mysql-8.0");
+    let versions: &[&str] = if screen == "2.2s" {
+        &["1.59.0", "1.58.3", "1.57.2"]
+    } else {
+        &["1.59.0"]
+    };
+    for version in versions {
+        let mut installed = simple_builds(&[(ComponentKind::Meilisearch, version)]);
+        snapshot.components.installed.append(&mut installed);
+        let mut entry = release(ComponentKind::Meilisearch, version, "x64", 353, false);
+        entry.end_of_life = *version != "1.59.0";
+        snapshot.components.catalog.push(entry);
+    }
+    if screen == "2.2s" {
+        // The design adds the first Meilisearch instance.
+        return;
+    }
+    let mongodb = instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018);
+    let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
+    snapshot.components.installed.append(&mut installed);
+    snapshot
+        .instances
+        .push(instance_view(mongodb, ProcessState::Stopped, None));
+    let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+    if screen == "2.1sb" {
+        search.config.master_key = true;
+        search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
+    }
+    let mut view = instance_view(search, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(42_000_000);
+    view.indexes = [("posts", 10_214), ("users", 2_140), ("products", 126)]
+        .into_iter()
+        .map(|(name, documents)| IndexInfo {
+            name: name.to_owned(),
+            documents,
+        })
+        .collect();
+    let folder = view.backups_folder.clone();
+    // The fixtures' clock reads Nov 30, 12:00.
+    let dumps = [
+        (
+            day + hour + 48 * minute,
+            BackupReason::Manual,
+            6_100_000,
+            "2026-11-29-1012-manual",
+        ),
+        (
+            day + 17 * hour + 20 * minute,
+            BackupReason::BeforeRestore,
+            6_000_000,
+            "2026-11-28-1840-before-restore",
+        ),
+        (
+            10 * day + 2 * hour + 55 * minute,
+            BackupReason::Manual,
+            5_800_000,
+            "2026-11-20-0905-manual",
+        ),
+    ];
+    view.backups = dumps
+        .into_iter()
+        .map(|(ago, reason, size_bytes, stamp)| BackupInfo {
+            database: "dump".to_owned(),
+            path: folder.join(format!("dump-{stamp}.dump")),
+            size_bytes,
+            made_ms: now - ago,
+            reason: Some(reason),
+        })
+        .collect();
+    view.connection = pendevo_core::api::ConnectionDetails::for_instance(&view.instance, &[]);
+    snapshot.instances.push(view);
+}
+
 /// Opens the Databases page and the dialog of a 2.x screen, with the passwords of the
 /// designs instead of random ones.
 ///
@@ -1200,6 +1291,48 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 ..add_instance::Form::default()
             });
             Some(Dialog::AddInstance)
+        }
+        "2.1s" | "2.1sb" => {
+            let search = "meilisearch-1.59";
+            state.databases.selected = Some(search.to_owned());
+            state.databases.indexes_asked = Some(search.to_owned());
+            if screen == "2.1s" {
+                state.databases.preview_env_tip = Some(search.to_owned());
+            } else {
+                state.databases.restore = Some(RestoreAsk {
+                    instance: search.to_owned(),
+                    dump: PathBuf::from(r"D:\PenDevo\data\backups\meilisearch-1.59")
+                        .join("dump-2026-11-29-1012-manual.dump"),
+                    what: "the dump of Nov 29, 10:12".to_owned(),
+                    from_file: false,
+                    backup_first: true,
+                });
+            }
+            None
+        }
+        "2.2s" => {
+            state.dialogs.add_instance = Some(add_instance::Form {
+                engine: Engine::Meilisearch,
+                ..add_instance::Form::default()
+            });
+            Some(Dialog::AddInstance)
+        }
+        "2.8s" => {
+            let search = "meilisearch-1.59";
+            state.databases.selected = Some(search.to_owned());
+            // The master key is being turned on, with a memory limit, and is not saved yet.
+            let fixture = snapshot(screen);
+            if let Some(view) = fixture
+                .instances
+                .iter()
+                .find(|view| view.instance.name == search)
+            {
+                let mut form = instance_config::Form::new(view);
+                form.master_key = true;
+                form.max_indexing_memory = "2 GiB".to_owned();
+                state.dialogs.instance_config = Some(form);
+            }
+            Some(Dialog::InstanceConfig(search.to_owned()))
         }
         "2.8m" => {
             state.databases.selected = Some("mongodb-8.0".to_owned());
@@ -2540,6 +2673,10 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 900.0]
     } else if screen == "2.1mb" {
         [1100.0, 700.0]
+    } else if screen == "2.1s" {
+        [1100.0, 820.0]
+    } else if screen == "2.1sb" {
+        [1100.0, 1000.0]
     } else if screen == "2.1bk" {
         // The whole instance page down to the connection box, with the Backups card.
         [1100.0, 1340.0]

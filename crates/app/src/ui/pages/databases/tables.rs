@@ -34,7 +34,7 @@ use crate::ui::widgets::cancel::{self, Cancelling};
 const ROW_HEIGHT: f32 = 45.0;
 
 /// Height of a card's title bar.
-const TITLE_HEIGHT: f32 = 52.0;
+pub(super) const TITLE_HEIGHT: f32 = 52.0;
 
 /// Height of a table's column header.
 const HEADER_HEIGHT: f32 = 30.0;
@@ -510,7 +510,7 @@ fn copy_buttons(ui: &mut Ui, state: &UiState, view: &InstanceView, database: &st
 }
 
 /// Width of a row's icon buttons (Drop, Backup, and the Backups card's folder and trash).
-const ICON_BUTTON_WIDTH: f32 = 32.0;
+pub(super) const ICON_BUTTON_WIDTH: f32 = 32.0;
 
 /// Draws the Backup button of a database whose backup runs (design updates AL): a blue ring
 /// turning around the button's centre, with an × in it while the backup can be cancelled.
@@ -599,7 +599,7 @@ fn backing_up_button(ui: &mut Ui, cancellable: bool, hint: &str, database: &str)
 const SCROLL_FRAMES: u8 = 30;
 
 /// How many backups the Backups card shows before Show all.
-const BACKUPS_SHOWN: usize = 10;
+pub(super) const BACKUPS_SHOWN: usize = 10;
 
 /// Left edge of the Backups card's Made column, from the card's left edge.
 const MADE_COLUMN: f32 = 150.0;
@@ -1518,7 +1518,7 @@ fn compass_state(snapshot: &Snapshot, view: &InstanceView) -> Compass {
 /// * `content` - draws the title bar and the rows.
 ///
 /// Returns the card's rectangle.
-fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) -> Rect {
+pub(super) fn card(ui: &mut Ui, content: impl FnOnce(&mut Ui)) -> Rect {
     pen::card(Margin::ZERO)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1558,7 +1558,7 @@ fn title_bar(ui: &mut Ui, title: &str, buttons: impl FnOnce(&mut Ui)) {
 ///
 /// * `ui` - the card.
 /// * `columns` - each column's title and left edge.
-fn column_header(ui: &mut Ui, columns: &[(&str, f32)]) {
+pub(super) fn column_header(ui: &mut Ui, columns: &[(&str, f32)]) {
     let theme = theme();
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::hover());
@@ -1579,7 +1579,7 @@ fn column_header(ui: &mut Ui, columns: &[(&str, f32)]) {
 /// Allocates a table row with a line above it and returns its rectangle.
 ///
 /// * `ui` - the card.
-fn row(ui: &mut Ui) -> Rect {
+pub(super) fn row(ui: &mut Ui) -> Rect {
     let theme = theme();
     let width = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
@@ -1594,7 +1594,7 @@ fn row(ui: &mut Ui) -> Rect {
 ///
 /// * `ui` - the card.
 /// * `text` - the note.
-fn note_row(ui: &mut Ui, text: &str) {
+pub(super) fn note_row(ui: &mut Ui, text: &str) {
     let theme = theme();
     let rect = row(ui);
     ui.painter().text(
@@ -1613,7 +1613,7 @@ fn note_row(ui: &mut Ui, text: &str) {
 /// * `buttons` - draws the buttons, right to left.
 ///
 /// Returns the left edge of the buttons.
-fn row_buttons(ui: &mut Ui, rect: Rect, buttons: impl FnOnce(&mut Ui)) -> f32 {
+pub(super) fn row_buttons(ui: &mut Ui, rect: Rect, buttons: impl FnOnce(&mut Ui)) -> f32 {
     let mut right = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))

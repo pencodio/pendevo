@@ -1,4 +1,4 @@
-// 2.1: the connection details behind Copy URL, Copy .env and the connection box.
+// 2.1, 2.1s: the connection details behind Copy URL, Copy .env and the connection box.
 
 //! Connection details of a database: which user connects, and the URL and \`.env\` lines a
 //! project puts in its config. PenDevo always connects over 127.0.0.1 (spec: "Databases").
@@ -167,6 +167,22 @@ pub fn env_lines(instance: &Instance, login: &Login, database: &str) -> String {
     )
 }
 
+/// Returns the Laravel Scout lines of a Meilisearch instance (design updates AO.5):
+/// `SCOUT_DRIVER`, `MEILISEARCH_HOST` and `MEILISEARCH_KEY`, the key empty while the master
+/// key is off. The key is read only when `reveal` is true, so drawing never decrypts it.
+///
+/// * `instance` - a Meilisearch instance.
+/// * `reveal` - decrypt the key (for copying); otherwise it is masked.
+pub fn meilisearch_env_lines(instance: &Instance, reveal: bool) -> String {
+    let key = match instance.default_password() {
+        Some(secret) if reveal => secret.reveal().unwrap_or_default(),
+        Some(_) => MASK.to_owned(),
+        None => String::new(),
+    };
+    let host = url(instance, &login_for(instance, None, false), None);
+    format!("SCOUT_DRIVER=meilisearch\nMEILISEARCH_HOST={host}\nMEILISEARCH_KEY={key}\n")
+}
+
 /// Percent-encodes everything but letters, digits and `-._~`, for a URL part.
 ///
 /// * `text` - the text.
@@ -282,6 +298,28 @@ mod tests {
         assert_eq!(
             url(&mongo, &user, Some("shop")),
             "mongodb://shop:a%40b@127.0.0.1:27018/shop?authSource=admin"
+        );
+    }
+
+    #[test]
+    fn meilisearch_env_lines_carry_the_key_only_while_it_is_on() {
+        let mut search = mysql();
+        search.engine = Engine::Meilisearch;
+        search.port = Port(7701);
+        assert_eq!(
+            meilisearch_env_lines(&search, true),
+            "SCOUT_DRIVER=meilisearch\nMEILISEARCH_HOST=http://127.0.0.1:7701\nMEILISEARCH_KEY=\n"
+        );
+        search.config.master_key_secret =
+            Some(pendevo_core::databases::secret::Secret::protect("key-0123456789abcdef").unwrap());
+        assert!(meilisearch_env_lines(&search, true).ends_with("MEILISEARCH_KEY=\n"));
+        search.config.master_key = true;
+        assert!(
+            meilisearch_env_lines(&search, true)
+                .ends_with("MEILISEARCH_KEY=key-0123456789abcdef\n")
+        );
+        assert!(
+            meilisearch_env_lines(&search, false).ends_with(&format!("MEILISEARCH_KEY={MASK}\n"))
         );
     }
 

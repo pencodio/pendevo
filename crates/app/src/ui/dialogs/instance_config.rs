@@ -1,8 +1,9 @@
-// 2.8, 2.8b, 2.8c, 2.8m: Instance config.
+// 2.8, 2.8b, 2.8c, 2.8m, 2.8s: Instance config.
 
 //! Instance config (milestone 11): the build the instance runs (another build of the same
 //! version line, while it is stopped), the few options of one database instance, each with a
-//! "changed" chip and Reset, the Redis password, MongoDB's Authentication switch, and the
+//! "changed" chip and Reset, the Redis password, MongoDB's Authentication switch,
+//! Meilisearch's Master key switch, and the
 //! button that opens the instance's override file for everything else. Saving restarts a running instance. Remove instance…
 //! at the bottom left opens Remove instance (2.9) over it.
 
@@ -58,6 +59,12 @@ pub struct Form {
     pub cache_size_gb: String,
     pub max_incoming_connections: String,
     pub slow_op_threshold_ms: String,
+    /// Meilisearch's master key switch.
+    pub master_key: bool,
+    /// The switch as saved when the dialog opened, for the warning while it is being turned on.
+    pub saved_master_key: bool,
+    pub max_indexing_memory: String,
+    pub max_indexing_threads: String,
 }
 
 impl Form {
@@ -97,6 +104,10 @@ impl Form {
             cache_size_gb: config.cache_size_gb.clone(),
             max_incoming_connections: config.max_incoming_connections.to_string(),
             slow_op_threshold_ms: config.slow_op_threshold_ms.to_string(),
+            master_key: config.master_key,
+            saved_master_key: config.master_key,
+            max_indexing_memory: config.max_indexing_memory.clone(),
+            max_indexing_threads: config.max_indexing_threads.clone(),
         }
     }
 
@@ -165,10 +176,11 @@ impl Form {
             cache_size_gb: self.cache_size_gb.trim().to_owned(),
             max_incoming_connections,
             slow_op_threshold_ms,
-            master_key: false,
+            master_key: self.master_key,
+            // The engine keeps the key it made; the dialog never sees it.
             master_key_secret: None,
-            max_indexing_memory: String::new(),
-            max_indexing_threads: String::new(),
+            max_indexing_memory: self.max_indexing_memory.trim().to_owned(),
+            max_indexing_threads: self.max_indexing_threads.trim().to_owned(),
         };
         config.validate(self.engine)?;
         Ok(config)
@@ -394,6 +406,14 @@ fn builds(snapshot: &Snapshot, view: &InstanceView, locked: bool) -> Builds {
             ),
             true,
         )
+    } else if locked && instance.engine == Engine::Meilisearch {
+        (
+            format!(
+                "Stop {} to change its build ({line_text} builds only).",
+                instance.name
+            ),
+            false,
+        )
     } else if locked {
         (
             format!("Stop {} to change its build.", instance.name),
@@ -497,8 +517,7 @@ fn body(
         Engine::Redis => redis_fields(ui, form),
         Engine::Postgresql => postgres_fields(ui, form),
         Engine::Mongodb => mongodb_fields(ui, form),
-        // Meilisearch's fields (screen 2.8s) come with its Config dialog.
-        Engine::Meilisearch => {}
+        Engine::Meilisearch => meilisearch_fields(ui, form),
     }
     ui.add_space(16.0);
     override_box(ui, override_name, form.engine)
@@ -675,7 +694,7 @@ fn authentication(ui: &mut Ui, form: &mut Form, default: bool) {
     let theme = theme();
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        if switch(ui, form.auth).clicked() {
+        if switch(ui, form.auth, "Authentication").clicked() {
             form.auth = !form.auth;
         }
         ui.vertical(|ui| {
@@ -715,11 +734,136 @@ fn authentication(ui: &mut Ui, form: &mut Form, default: bool) {
     });
 }
 
+/// Draws the Meilisearch fields (2.8s): the Master key switch, then max_indexing_memory and
+/// max_indexing_threads with the note under them.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form.
+fn meilisearch_fields(ui: &mut Ui, form: &mut Form) {
+    let theme = theme();
+    let defaults = InstanceConfig::default();
+    switch_row(
+        ui,
+        &mut form.master_key,
+        defaults.master_key,
+        SwitchText {
+            title: "Master key",
+            text: "When on, every request needs the key, the dashboard's too. PenDevo makes a random key; copy it from the instance page.",
+            warning: (!form.saved_master_key)
+                .then_some("Projects without the key stop working; Copy .env again after saving."),
+        },
+    );
+    ui.add_space(12.0);
+    let column = ((ui.available_width() - GAP) / 2.0).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+        meilisearch_cell(
+            ui,
+            "max_indexing_memory",
+            &mut form.max_indexing_memory,
+            "default: two thirds of the RAM",
+            column,
+            "two thirds of the RAM",
+        );
+        meilisearch_cell(
+            ui,
+            "max_indexing_threads",
+            &mut form.max_indexing_threads,
+            "default: half the cores",
+            column,
+            "half the cores",
+        );
+    });
+    ui.add_space(6.0);
+    pen::wrapped(
+        ui,
+        "The most memory and CPU threads Meilisearch uses while it indexes, such as 2 GiB or 512 MiB. Empty lets Meilisearch pick (about two thirds of the RAM, half the cores).",
+        theme.body(12.0),
+        theme.muted,
+    );
+}
+
+/// Draws one Meilisearch field in the mono font: empty is Meilisearch's own default.
+///
+/// * `ui` - the row.
+/// * `name` - the `config.toml` key.
+/// * `text` - the value as typed.
+/// * `default` - the text shown while the field is empty, such as "default: half the cores".
+/// * `width` - the column width.
+/// * `hint` - grey text while the field is empty.
+fn meilisearch_cell(
+    ui: &mut Ui,
+    name: &str,
+    text: &mut String,
+    default: &str,
+    width: f32,
+    hint: &str,
+) {
+    ui.vertical(|ui| {
+        ui.set_width(width);
+        if cell_header(ui, name, !text.trim().is_empty(), default, width) {
+            text.clear();
+        }
+        dialogs::input(ui, name, text, width, true, hint);
+    });
+}
+
+/// The words beside a switch.
+struct SwitchText {
+    title: &'static str,
+    text: &'static str,
+    /// The amber line while the switch is being turned on, if any.
+    warning: Option<&'static str>,
+}
+
+/// Draws a switch with its title, text, the "changed" chip and Reset, and an amber warning
+/// while it is on and was saved off.
+///
+/// * `ui` - the dialog body.
+/// * `on` - the switch.
+/// * `default` - the switch's default.
+/// * `words` - the title, the text and the warning.
+fn switch_row(ui: &mut Ui, on: &mut bool, default: bool, words: SwitchText) {
+    let theme = theme();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        if switch(ui, *on, words.title).clicked() {
+            *on = !*on;
+        }
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let width = ui.available_width();
+            ui.allocate_ui_with_layout(
+                Vec2::new(width, 20.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    pen::text(ui, words.title, theme.bold(13.0), theme.ink);
+                    if *on != default {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if pen::link(ui, "Reset", 12.0).clicked() {
+                                *on = default;
+                            }
+                            form::changed_chip(ui);
+                        });
+                    }
+                },
+            );
+            pen::wrapped(ui, words.text, theme.body(12.0), theme.muted);
+            if *on && let Some(warning) = words.warning {
+                ui.add_space(4.0);
+                pen::wrapped(ui, warning, theme.body(12.0), theme.warn_text);
+            }
+        });
+    });
+}
+
 /// Draws a 36 × 20 switch. Returns its response; a click means "toggle".
 ///
 /// * `ui` - where to draw.
 /// * `on` - whether it is on.
-fn switch(ui: &mut Ui, on: bool) -> egui::Response {
+/// * `name` - the switch's name for screen readers.
+fn switch(ui: &mut Ui, on: bool, name: &str) -> egui::Response {
     let theme = theme();
     let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), Sense::click());
     let painter = ui.painter();
@@ -733,7 +877,7 @@ fn switch(ui: &mut Ui, on: bool) -> egui::Response {
     painter.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, theme.surface);
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .accessible_name("Authentication")
+        .accessible_name(name)
 }
 
 /// Draws the Redis fields.
@@ -908,7 +1052,18 @@ fn override_box(ui: &mut Ui, override_name: &str, engine: Engine) -> bool {
     let mut clicked = false;
     pen::card(Margin::symmetric(12, 10)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let parts: Vec<(&str, Part)> = if engine == Engine::Mongodb {
+        let parts: Vec<(&str, Part)> = if engine == Engine::Meilisearch {
+            vec![
+                ("Every other option goes in ", Part::Plain),
+                (override_name, Part::Code),
+                (". PenDevo merges it into ", Part::Plain),
+                ("config.toml", Part::Code),
+                (
+                    " on every start and never changes it; the address, data and dump folders, environment, master key and logs stay PenDevo's.",
+                    Part::Plain,
+                ),
+            ]
+        } else if engine == Engine::Mongodb {
             vec![
                 ("Every other option goes in ", Part::Plain),
                 (override_name, Part::Code),
