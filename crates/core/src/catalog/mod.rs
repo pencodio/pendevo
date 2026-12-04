@@ -1,5 +1,5 @@
 //! The component catalog: which versions of PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL,
-//! MongoDB, Redis, Mailpit, Node.js, Bun, Composer, Git, the CA bundle and the helpers PenDevo
+//! MongoDB, Redis, Mailpit, Node.js, Bun, Composer, Git, Meilisearch, the CA bundle and the helpers PenDevo
 //! installs itself (Adminer, cloudflared, MongoDB Shell, MongoDB Database Tools) can be
 //! installed, where they come from and their SHA-256 (spec: "Components screen", "Downloads
 //! look like what they are").
@@ -55,6 +55,8 @@ pub enum ComponentKind {
     Cloudflared,
     /// Git for Windows (roadmap milestone 31): the full build, with Git Bash, for terminals.
     Git,
+    /// Meilisearch (roadmap milestone 18): one program, `meilisearch.exe`, for search instances.
+    Meilisearch,
     /// MongoDB Shell (`mongosh`): PenDevo installs the newest one with the first MongoDB
     /// instance and uses it for databases, users and the graceful stop.
     Mongosh,
@@ -65,7 +67,7 @@ pub enum ComponentKind {
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 18] = [
+    pub const ALL: [ComponentKind; 19] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
@@ -82,6 +84,7 @@ impl ComponentKind {
         ComponentKind::Adminer,
         ComponentKind::Cloudflared,
         ComponentKind::Git,
+        ComponentKind::Meilisearch,
         ComponentKind::Mongosh,
         ComponentKind::MongodbTools,
     ];
@@ -105,6 +108,7 @@ impl ComponentKind {
             ComponentKind::Adminer => "adminer",
             ComponentKind::Cloudflared => "cloudflared",
             ComponentKind::Git => "git",
+            ComponentKind::Meilisearch => "meilisearch",
             ComponentKind::Mongosh => "mongosh",
             ComponentKind::MongodbTools => "mongodb-tools",
         }
@@ -129,6 +133,7 @@ impl ComponentKind {
             ComponentKind::Adminer => "Adminer",
             ComponentKind::Cloudflared => "cloudflared",
             ComponentKind::Git => "Git",
+            ComponentKind::Meilisearch => "Meilisearch",
             ComponentKind::Mongosh => "MongoDB Shell",
             ComponentKind::MongodbTools => "MongoDB Database Tools",
         }
@@ -147,7 +152,8 @@ impl fmt::Display for ComponentKind {
 pub enum ArchiveKind {
     /// A zip file, unpacked into the version folder.
     Zip,
-    /// A single file (`composer.phar`, `cacert.pem`, `adminer.php`), copied into the version folder.
+    /// A single file (`composer.phar`, `cacert.pem`, `adminer.php`, `meilisearch.exe`), copied
+    /// into the version folder under [`Release::file_name`].
     File,
     /// A tar archive compressed with bzip2 (Git for Windows), unpacked into the version folder.
     /// Hard links in it become hard links, symbolic links are left out, and a single top-level
@@ -785,6 +791,23 @@ mod tests {
         assert_eq!(newest.skip, refresh::git_skip());
         assert!(!newest.end_of_life && !newest.archived);
         assert!(newest.urls[0].ends_with(&format!("/Git-{}-64-bit.tar.bz2", newest.version)));
+    }
+
+    #[test]
+    fn the_built_in_catalog_has_only_the_newest_meilisearch() {
+        let catalog = Catalog::built_in().unwrap();
+        let meilisearch = catalog.releases(ComponentKind::Meilisearch);
+        assert_eq!(meilisearch.len(), 1);
+        let newest = meilisearch[0];
+        assert_eq!(newest.archive, ArchiveKind::File);
+        assert_eq!(newest.file_name.as_deref(), Some("meilisearch.exe"));
+        assert!(newest.sha256.is_some());
+        assert!(!newest.end_of_life && !newest.archived);
+        assert!(newest.urls[0].ends_with(&format!(
+            "/v{}/meilisearch-windows-amd64.exe",
+            newest.version
+        )));
+        assert_eq!(validate(newest), Ok(()));
     }
 
     #[test]

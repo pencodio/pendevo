@@ -1075,6 +1075,7 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
         ComponentKind::Cloudflared => Some(("cloudflared.exe", &["--version"])),
         ComponentKind::Git => Some(("cmd\\git.exe", &["--version"])),
+        ComponentKind::Meilisearch => Some(("meilisearch.exe", &["--version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
         ComponentKind::Bun => Some(("bun.exe", &["--version"])),
         ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => None,
@@ -1105,6 +1106,7 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
         | ComponentKind::Mailpit
         | ComponentKind::Bun
         | ComponentKind::Cloudflared
+        | ComponentKind::Meilisearch
         | ComponentKind::Mongodb
         | ComponentKind::Mongosh => &[],
         ComponentKind::MongodbTools => &["bin\\mongorestore.exe"],
@@ -1745,5 +1747,28 @@ mod tests {
         release.urls = vec!["https://example.org/node-v24.11.1-win-x64.zip".to_owned()];
         release.version = "24.11.1".to_owned();
         assert_eq!(install_folder_name(&release), "node-v24.11.1-win-x64");
+    }
+
+    /// Meilisearch is one program: it lands as `meilisearch.exe` in `meilisearch-<version>`,
+    /// the folder the scan of `bin` recognises by its name.
+    #[test]
+    fn meilisearch_installs_as_one_program_in_a_version_folder() {
+        let catalog = crate::catalog::Catalog::built_in().unwrap();
+        let release = catalog.releases(ComponentKind::Meilisearch)[0].clone();
+        let folder_name = install_folder_name(&release);
+        assert_eq!(folder_name, format!("meilisearch-{}", release.version));
+        assert_eq!(release.file_name.as_deref(), Some("meilisearch.exe"));
+        assert_eq!(
+            crate::builds::main_file(ComponentKind::Meilisearch),
+            "meilisearch.exe"
+        );
+        assert_eq!(
+            check_command(ComponentKind::Meilisearch),
+            Some(("meilisearch.exe", &["--version"][..]))
+        );
+        let guess =
+            crate::builds::names::guess_from_folder_name(ComponentKind::Meilisearch, &folder_name)
+                .unwrap();
+        assert_eq!(guess.version, release.version);
     }
 }

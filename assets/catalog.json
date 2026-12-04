@@ -1153,6 +1153,20 @@
       "end_of_life": false
     },
     {
+      "kind": "meilisearch",
+      "version": "1.59.0",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-windows-amd64.exe"
+      ],
+      "sha256": "3cb7767a8bd6cfc83270fe7f01abdbc0159cac5e1ada6446aa2e9d51a3b54868",
+      "size": 353376768,
+      "archive": "file",
+      "file_name": "meilisearch.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "adminer",
       "version": "6.3.1",
       "build": "All drivers, all languages",

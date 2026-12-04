@@ -114,6 +114,7 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
         ComponentKind::Cloudflared => &["cloudflared.exe"],
+        ComponentKind::Meilisearch => &["meilisearch.exe"],
         // mongodump.exe has no version resource. The one of git.exe has four numbers
         // ("2.56.1.1"), which do not say the Git for Windows release the way the catalog does.
         ComponentKind::Git
@@ -221,7 +222,7 @@ fn version_command(
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Bun => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
         ComponentKind::Mailpit => Some((folder.join(main_file(kind)), arguments(&["version"]))),
-        ComponentKind::Cloudflared | ComponentKind::Git => {
+        ComponentKind::Cloudflared | ComponentKind::Git | ComponentKind::Meilisearch => {
             Some((folder.join(main_file(kind)), arguments(&["--version"])))
         }
         ComponentKind::Composer => {
@@ -618,6 +619,41 @@ mod tests {
             missing_build_dll(&copy, &imports[..3], Arch::X64, &windows_has),
             None
         );
+    }
+
+    #[test]
+    fn meilisearch_is_recognised_by_its_printed_version_or_its_folder_name() {
+        let meilisearch = folder("meilisearch-1.59.0");
+        std::fs::write(meilisearch.join("meilisearch.exe"), "fake").unwrap();
+        let prints = |program: &Path, arguments: &[String]| -> Option<RunOutput> {
+            assert!(program.ends_with("meilisearch.exe"));
+            assert_eq!(arguments, ["--version"]);
+            Some(RunOutput {
+                exit_code: Some(0),
+                text: "meilisearch 1.59.1\n".to_owned(),
+            })
+        };
+        let found = detect_with(
+            ComponentKind::Meilisearch,
+            &meilisearch,
+            None,
+            &prints,
+            &no_dll,
+        );
+        assert_eq!(found.version.as_deref(), Some("1.59.1"));
+        assert_eq!(found.version_source, Some(VersionSource::Run));
+        assert_eq!(found.health, Health::Ready);
+
+        let silent = |_: &Path, _: &[String]| -> Option<RunOutput> { None };
+        let found = detect_with(
+            ComponentKind::Meilisearch,
+            &meilisearch,
+            None,
+            &silent,
+            &no_dll,
+        );
+        assert_eq!(found.version.as_deref(), Some("1.59.0"));
+        assert_eq!(found.version_source, Some(VersionSource::Name));
     }
 
     #[test]

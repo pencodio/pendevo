@@ -338,11 +338,12 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         ComponentKind::Postgresql => parse_postgresql(text),
         ComponentKind::Mongodb => parse_mongodb(text),
         ComponentKind::MongodbTools => parse_mongodb_tools(text),
-        // mongosh prints the bare version: "2.14.3".
+        // mongosh prints the bare version: "2.14.3"; Meilisearch "meilisearch 1.59.0".
         ComponentKind::Node
         | ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Cloudflared
+        | ComponentKind::Meilisearch
         | ComponentKind::Mongosh => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
         ComponentKind::Git => parse_git(text),

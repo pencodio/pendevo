@@ -57,15 +57,16 @@ static MONGODB_TOOLS: LazyLock<Option<Regex>> =
 /// "MinGit-2.56.1-64-bit". The fourth number is the Git for Windows release of that Git.
 static GIT: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:Portable|Min)?Git-(\d+\.\d+\.\d+(?:\.\d+)?)-(64|32)-bit"));
-static TOOL: LazyLock<Option<Regex>> =
-    LazyLock::new(|| pattern(r"(?i)^(?:bun|mailpit|composer|adminer)-v?(\d+\.\d+\.\d+)"));
+static TOOL: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    pattern(r"(?i)^(?:bun|mailpit|composer|adminer|meilisearch)-v?(\d+\.\d+\.\d+)")
+});
 static CA_BUNDLE: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^cacert-(\d{4}-\d{2}-\d{2})"));
 /// A short name a person gives a copied folder: "php-8.4.14", "PHP 8.4.14", "node22.11.0",
 /// "apache-2.4.62". The first word must be the component's own name.
 static SHORT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(php|node|mysql|mariadb|mongodb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer|git)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
+        r"(?i)^(php|node|mysql|mariadb|mongodb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer|git|meilisearch)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
     )
 });
 /// A folder named after the bare version, as PenDevo installed before folder names were kept.
@@ -119,7 +120,8 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         | ComponentKind::Mailpit
         | ComponentKind::Composer
         | ComponentKind::Adminer
-        | ComponentKind::Cloudflared => TOOL.as_ref()?,
+        | ComponentKind::Cloudflared
+        | ComponentKind::Meilisearch => TOOL.as_ref()?,
         ComponentKind::CaBundle => CA_BUNDLE.as_ref()?,
     };
     let Some(captures) = regex.captures(name) else {
@@ -200,6 +202,7 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Adminer => word == "adminer",
         ComponentKind::Cloudflared => word == "cloudflared",
         ComponentKind::Git => word == "git",
+        ComponentKind::Meilisearch => word == "meilisearch",
         ComponentKind::CaBundle => false,
     };
     if !belongs {

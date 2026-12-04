@@ -106,6 +106,7 @@ fn source(kind: ComponentKind) -> &'static str {
         | ComponentKind::Adminer
         | ComponentKind::Cloudflared
         | ComponentKind::Git
+        | ComponentKind::Meilisearch
         | ComponentKind::Mongosh => "GitHub releases",
         ComponentKind::CaBundle => "curl.se",
     }
@@ -152,7 +153,8 @@ fn group_title(release: &Release) -> String {
         | ComponentKind::Mongodb
         | ComponentKind::Bun
         | ComponentKind::Composer
-        | ComponentKind::Git => format!("{name} {}", series(&release.version)),
+        | ComponentKind::Git
+        | ComponentKind::Meilisearch => format!("{name} {}", series(&release.version)),
         ComponentKind::Node | ComponentKind::Postgresql => {
             let major = release.version.split('.').next().unwrap_or_default();
             format!("{name} {major}")
@@ -171,8 +173,8 @@ struct Row<'a> {
 }
 
 /// Returns whether a release's series is past its end of life: from the PHP schedule, or from
-/// the catalog's mark for Node.js, MariaDB, Composer, PostgreSQL, MongoDB and Git, whose sources
-/// say when a line ends.
+/// the catalog's mark for Node.js, MariaDB, Composer, PostgreSQL, MongoDB, Git and Meilisearch,
+/// whose sources say when a line ends.
 ///
 /// * `release` - the release.
 fn is_end_of_life(release: &Release) -> bool {
@@ -183,7 +185,8 @@ fn is_end_of_life(release: &Release) -> bool {
         | ComponentKind::Composer
         | ComponentKind::Postgresql
         | ComponentKind::Mongodb
-        | ComponentKind::Git => release.end_of_life,
+        | ComponentKind::Git
+        | ComponentKind::Meilisearch => release.end_of_life,
         _ => false,
     }
 }

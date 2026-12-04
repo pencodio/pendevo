@@ -2,9 +2,10 @@
 //! Redis, Mailpit and Bun refresh from their official sources; Apache, Nginx and MySQL use a
 //! built-in list"). Composer (getcomposer.org), MariaDB (the downloads.mariadb.org REST API),
 //! MongoDB (downloads.mongodb.org), MongoDB Shell, MongoDB Database Tools, Adminer,
-//! cloudflared and Git for Windows are refreshed too. Node.js, Bun, MariaDB, MongoDB and Git
-//! offer the newest patch of some older lines as archived releases (design updates AB, AD and
-//! AN); Composer, MongoDB Shell and MongoDB Database Tools offer only their newest release.
+//! cloudflared, Git for Windows and Meilisearch are refreshed too. Node.js, Bun, MariaDB,
+//! MongoDB, Git and Meilisearch offer the newest patch of some older lines as archived releases
+//! (design updates AB, AD, AN and AO); Composer, MongoDB Shell and MongoDB Database Tools offer
+//! only their newest release.
 //!
 //! Runs only when the user presses Check for new versions. The parsers are plain functions,
 //! tested with saved samples; [`refresh`] does the network part.
@@ -124,9 +125,16 @@ const GIT_SKIP: [&str; 4] = [
     "ucrt64/libexec/git-core/rustc_driver-*.dll",
 ];
 
+/// How many Meilisearch minor lines are offered: the newest and two older ones marked end of
+/// life (roadmap milestone 18, decision 3).
+const MEILISEARCH_LINES: usize = 3;
+
+/// The Windows program attached to every Meilisearch release.
+const MEILISEARCH_ASSET: &str = "meilisearch-windows-amd64.exe";
+
 /// The components whose versions a refresh reads from official sources. The others come
 /// only from the built-in catalog and the user's extra file.
-pub const REFRESHED_KINDS: [ComponentKind; 13] = [
+pub const REFRESHED_KINDS: [ComponentKind; 14] = [
     ComponentKind::Php,
     ComponentKind::Node,
     ComponentKind::Mariadb,
@@ -140,6 +148,7 @@ pub const REFRESHED_KINDS: [ComponentKind; 13] = [
     ComponentKind::Mongosh,
     ComponentKind::MongodbTools,
     ComponentKind::Git,
+    ComponentKind::Meilisearch,
 ];
 
 /// What a refresh found.
@@ -215,6 +224,18 @@ pub fn refresh(downloader: &Downloader, now_unix: u64, cancel: &AtomicBool) -> R
         .map_err(|error| error.to_string())
         .and_then(|text| parse_git_releases(&text));
     add(&mut report, ComponentKind::Git, git);
+    if cancel.load(Ordering::SeqCst) {
+        return cancelled;
+    }
+
+    let meilisearch = downloader
+        .get_text_unless_cancelled(
+            "https://api.github.com/repos/meilisearch/meilisearch/releases?per_page=100",
+            cancel,
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|text| parse_meilisearch_releases(&text));
+    add(&mut report, ComponentKind::Meilisearch, meilisearch);
     if cancel.load(Ordering::SeqCst) {
         return cancelled;
     }
@@ -841,6 +862,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             | ComponentKind::Composer
             | ComponentKind::CaBundle
             | ComponentKind::Git
+            | ComponentKind::Meilisearch
             | ComponentKind::MongodbTools => {
                 return Err(format!("{kind} is not refreshed from this list"));
             }
@@ -1346,12 +1368,38 @@ pub fn git_version_of_tag(tag: &str) -> Option<String> {
 pub fn parse_git_releases(json: &str) -> Result<Vec<Release>, String> {
     let list: Vec<GithubRelease> =
         serde_json::from_str(json).map_err(|error| format!("Git release list: {error}"))?;
+    Ok(newest_release_per_line(
+        list,
+        GIT_LINES,
+        git_version_of_tag,
+        git_release,
+    ))
+}
+
+/// Picks from a GitHub release list the newest release of each of the newest minor lines, for
+/// components whose source maintains only its newest line (Git for Windows, Meilisearch).
+/// Drafts and pre-releases are left out, and so are releases without a usable download. The
+/// newest line is listed; the older ones are marked end of life and archived.
+///
+/// * `list` - the GitHub releases, in the API's order.
+/// * `lines` - how many minor lines to offer.
+/// * `version_of_tag` - reads the version from a release tag; `None` skips the release.
+/// * `release_of` - builds the catalog entry of a release and its version; `None` when it
+///   has no download with a published SHA-256.
+///
+/// Returns the releases, newest first.
+fn newest_release_per_line(
+    list: Vec<GithubRelease>,
+    lines: usize,
+    version_of_tag: fn(&str) -> Option<String>,
+    release_of: fn(&GithubRelease, &str) -> Option<Release>,
+) -> Vec<Release> {
     let mut releases: Vec<Release> = Vec::new();
     for item in list {
         if item.draft || item.prerelease {
             continue;
         }
-        let Some(version) = git_version_of_tag(&item.tag_name) else {
+        let Some(version) = version_of_tag(&item.tag_name) else {
             continue;
         };
         let Some(line) = major_minor(&version) else {
@@ -1366,23 +1414,23 @@ pub fn parse_git_releases(json: &str) -> Result<Vec<Release>, String> {
             if compare_versions(&version, &known.version) != std::cmp::Ordering::Greater {
                 continue;
             }
-            if let Some(release) = git_release(&item, &version) {
+            if let Some(release) = release_of(&item, &version) {
                 *known = release;
             }
             continue;
         }
-        if let Some(release) = git_release(&item, &version) {
+        if let Some(release) = release_of(&item, &version) {
             releases.push(release);
         }
     }
     releases.sort_by(|first, second| compare_versions(&second.version, &first.version));
-    releases.truncate(GIT_LINES);
+    releases.truncate(lines);
     for (index, release) in releases.iter_mut().enumerate() {
         let older_line = index > 0;
         release.end_of_life = older_line;
         release.archived = older_line;
     }
-    Ok(releases)
+    releases
 }
 
 /// Builds the catalog entry of one Git for Windows release from its 64-bit `.tar.bz2`.
@@ -1419,6 +1467,73 @@ fn git_release(item: &GithubRelease, version: &str) -> Option<Release> {
 /// Returns what PenDevo leaves out of a Git for Windows `.tar.bz2`, for [`Release::skip`].
 pub fn git_skip() -> Vec<String> {
     GIT_SKIP.iter().map(|path| (*path).to_owned()).collect()
+}
+
+/// Returns the version of a Meilisearch release tag: "v1.59.0" gives "1.59.0".
+///
+/// * `tag` - the release tag.
+///
+/// Returns `None` for a tag of another form, such as "v1.60.0-rc.1".
+pub fn meilisearch_version_of_tag(tag: &str) -> Option<String> {
+    let version = tag.strip_prefix('v')?;
+    if is_plain_version(version) {
+        Some(version.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Parses the GitHub release list of Meilisearch: the newest release of each of the three
+/// newest minor lines ("1.59") that has the Windows program with a published SHA-256. The
+/// newest line is listed; the two older ones are marked end of life and archived, because
+/// Meilisearch fixes only its newest release (roadmap milestone 18, decision 3).
+///
+/// * `json` - the API answer.
+///
+/// Returns the releases, newest first.
+pub fn parse_meilisearch_releases(json: &str) -> Result<Vec<Release>, String> {
+    let list: Vec<GithubRelease> =
+        serde_json::from_str(json).map_err(|error| format!("Meilisearch release list: {error}"))?;
+    Ok(newest_release_per_line(
+        list,
+        MEILISEARCH_LINES,
+        meilisearch_version_of_tag,
+        meilisearch_release,
+    ))
+}
+
+/// Builds the catalog entry of one Meilisearch release from its Windows program, which is
+/// installed as `meilisearch.exe` in `<data>\bin\meilisearch\meilisearch-<version>`.
+///
+/// * `item` - the GitHub release.
+/// * `version` - its version, from [`meilisearch_version_of_tag`].
+///
+/// Returns the release, or `None` when it has no such file with a SHA-256.
+fn meilisearch_release(item: &GithubRelease, version: &str) -> Option<Release> {
+    let asset = item
+        .assets
+        .iter()
+        .find(|asset| asset.name == MEILISEARCH_ASSET)?;
+    let sha256 = asset.digest.as_deref()?.strip_prefix("sha256:")?;
+    Some(Release {
+        kind: ComponentKind::Meilisearch,
+        version: version.to_owned(),
+        build: "windows amd64".to_owned(),
+        urls: vec![asset.browser_download_url.clone()],
+        sha256: Some(sha256.to_ascii_lowercase()),
+        sha256_source: None,
+        sha1: None,
+        archived: false,
+        arch: Default::default(),
+        size: asset.size,
+        archive: ArchiveKind::File,
+        root: None,
+        skip: Vec::new(),
+        file_name: Some("meilisearch.exe".to_owned()),
+        lts: false,
+        end_of_life: false,
+        note: None,
+    })
 }
 
 /// Returns what PenDevo leaves out of a MongoDB server zip, for [`Release::skip`].
@@ -2266,5 +2381,101 @@ mod tests {
             assert!(validate(release).is_ok(), "{}", release.version);
         }
         assert!(parse_git_releases("{}").is_err());
+    }
+
+    /// A trimmed copy of the meilisearch/meilisearch release list of 2026-12-04 (in the API's
+    /// order, so 1.55.1 comes after 1.56.1), with a release candidate, a draft, a release
+    /// without the Windows program and one whose program has no digest added.
+    const MEILISEARCH_SAMPLE: &str = r#"[
+      {"tag_name": "v1.60.0-rc.0", "prerelease": true, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 1, "browser_download_url": "https://github.com/x/meilisearch-windows-amd64.exe", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"}]},
+      {"tag_name": "v1.60.0", "prerelease": false, "draft": true, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 1, "browser_download_url": "https://github.com/x/meilisearch-windows-amd64.exe", "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"}]},
+      {"tag_name": "v1.59.0", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-linux-amd64", "size": 1, "browser_download_url": "https://github.com/x/meilisearch-linux-amd64", "digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"},
+        {"name": "meilisearch-windows-amd64.exe", "size": 353376768,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-windows-amd64.exe",
+         "digest": "sha256:3CB7767A8BD6CFC83270FE7F01ABDBC0159CAC5E1ADA6446AA2E9D51A3B54868"}]},
+      {"tag_name": "v1.58.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 1, "browser_download_url": "https://github.com/x/meilisearch-windows-amd64.exe"}]},
+      {"tag_name": "v1.58.0", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 353333248,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.58.0/meilisearch-windows-amd64.exe",
+         "digest": "sha256:9199197db4a260ca079296de89364a1e2e725703dcefc44340c36f62d3bcf8fe"}]},
+      {"tag_name": "v1.57.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-linux-amd64", "size": 1, "browser_download_url": "https://github.com/x/meilisearch-linux-amd64", "digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"}]},
+      {"tag_name": "v1.57.0", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 353078784,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.57.0/meilisearch-windows-amd64.exe",
+         "digest": "sha256:032cd009e73a16ff77bbbf1fc911a03d6f8672f57e02d8a43310c63732bf6888"}]},
+      {"tag_name": "v1.56.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 353019904,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.56.1/meilisearch-windows-amd64.exe",
+         "digest": "sha256:ac6d2506cafe862c93a6add533e125a19852339ec21303413120bde84aad3a48"}]},
+      {"tag_name": "v1.55.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 352871424,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.55.1/meilisearch-windows-amd64.exe",
+         "digest": "sha256:5e1d2937c4d959e57910526ae6fd5b5204f72b8b4578fc49f0cbda1ea7e7c567"}]},
+      {"tag_name": "v1.56.0", "prerelease": false, "draft": false, "assets": [
+        {"name": "meilisearch-windows-amd64.exe", "size": 353011200,
+         "browser_download_url": "https://github.com/meilisearch/meilisearch/releases/download/v1.56.0/meilisearch-windows-amd64.exe",
+         "digest": "sha256:916591c45ca5be5eeb6981f68d987032f90a557a182fc7bdfdb011b869b90578"}]},
+      {"tag_name": "prototype-beta-1", "prerelease": false, "draft": false, "assets": []}
+    ]"#;
+
+    #[test]
+    fn meilisearch_tags_become_plain_versions() {
+        assert_eq!(
+            meilisearch_version_of_tag("v1.59.0").as_deref(),
+            Some("1.59.0")
+        );
+        assert_eq!(meilisearch_version_of_tag("v1.60.0-rc.0"), None);
+        assert_eq!(meilisearch_version_of_tag("prototype-beta-1"), None);
+        assert_eq!(meilisearch_version_of_tag("1.59.0"), None);
+    }
+
+    #[test]
+    fn meilisearch_offers_the_newest_release_of_three_lines_and_marks_the_older_two() {
+        let releases = parse_meilisearch_releases(MEILISEARCH_SAMPLE).unwrap();
+        let versions: Vec<&str> = releases
+            .iter()
+            .map(|release| release.version.as_str())
+            .collect();
+        // 1.58.1 has no digest and 1.57.1 no Windows program, so 1.58.0 and 1.57.0 stand for
+        // their lines; 1.56 is a fourth line.
+        assert_eq!(versions, ["1.59.0", "1.58.0", "1.57.0"]);
+        let newest = &releases[0];
+        assert!(!newest.end_of_life && !newest.archived);
+        assert_eq!(
+            newest.sha256.as_deref(),
+            Some("3cb7767a8bd6cfc83270fe7f01abdbc0159cac5e1ada6446aa2e9d51a3b54868")
+        );
+        assert_eq!(newest.archive, ArchiveKind::File);
+        assert_eq!(newest.file_name.as_deref(), Some("meilisearch.exe"));
+        assert_eq!(newest.size, Some(353_376_768));
+        assert!(newest.urls[0].ends_with("/v1.59.0/meilisearch-windows-amd64.exe"));
+        for older in &releases[1..] {
+            assert!(older.end_of_life && older.archived, "{}", older.version);
+        }
+        for release in &releases {
+            assert_eq!(release.kind, ComponentKind::Meilisearch);
+            assert!(validate(release).is_ok(), "{}", release.version);
+        }
+        assert!(parse_meilisearch_releases("{}").is_err());
+    }
+
+    #[test]
+    fn a_fix_release_listed_after_a_newer_line_still_wins_its_line() {
+        // In the API's order 1.55.1 comes after 1.56.1 and before 1.56.0.
+        let list: Vec<GithubRelease> = serde_json::from_str(MEILISEARCH_SAMPLE).unwrap();
+        let releases =
+            newest_release_per_line(list, 5, meilisearch_version_of_tag, meilisearch_release);
+        let versions: Vec<&str> = releases
+            .iter()
+            .map(|release| release.version.as_str())
+            .collect();
+        assert_eq!(versions, ["1.59.0", "1.58.0", "1.57.0", "1.56.1", "1.55.1"]);
+        let end_of_life: Vec<bool> = releases.iter().map(|release| release.end_of_life).collect();
+        assert_eq!(end_of_life, [false, true, true, true, true]);
     }
 }

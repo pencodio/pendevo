@@ -48,6 +48,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::Adminer => "adminer.php",
         ComponentKind::Cloudflared => "cloudflared.exe",
         ComponentKind::Git => "cmd\\git.exe",
+        ComponentKind::Meilisearch => "meilisearch.exe",
         ComponentKind::Mongosh => "bin\\mongosh.exe",
         ComponentKind::MongodbTools => "bin\\mongodump.exe",
     }
