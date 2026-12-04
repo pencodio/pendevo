@@ -672,7 +672,7 @@ file (it reads `config.toml`: then `meilisearch.override.toml` merged like Mongo
 
 | Step | What | Status |
 |---|---|---|
-| 18.1 | Design: Meilisearch in Add instance, its instance page (indexes, connection box with key and Scout .env, Open dashboard, Backups card with Restore that replaces everything), dialog 2.8 with the key switch, the port range in Settings; owner approves | Planned |
+| 18.1 | Design: Meilisearch in Add instance, its instance page (indexes, connection box with key and Scout .env, Open dashboard, Backups card with Restore that replaces everything), dialog 2.8 with the key switch, the port range in Settings; owner approves | Done (c9d98eb): screens 2.1s, 2.1sb, 2.2s, 2.8s, changes to 2.2, 2.2m and 4.1d, section AO of `docs/design-updates.md`; waiting for the owner's approval |
 | 18.2 | Catalog and install: the exe from GitHub (digest), refresh with three lines, end of life marks; unit tests and a real install | Planned |
 | 18.3 | Core model and runtime: `Engine::Meilisearch`, config and key, start, readiness (`/health`), graceful stop, re-attach, dumps and restore; tests | Planned |
 | 18.4 | Engine, UI and Start with: commands, previews compared with the designs | Planned |
