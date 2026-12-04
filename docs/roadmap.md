@@ -21,7 +21,7 @@ How work is done here:
 | 15 | Turn PHP extensions on and off in the UI, and install common PECL extensions (redis, imagick, apcu) as DLLs. Agreed on 2026-12-02 | Done |
 | 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | Done |
 | 17 | MongoDB as a database engine | ✅ Done (2026-12-04) |
-| 18 | Meilisearch as a search engine | Planned (2026-12-04), next |
+| 18 | Meilisearch as a search engine | ✅ Done (2026-12-04) |
 | 19 | RabbitMQ | Dropped (owner, 2026-12-04): little used with PHP and Laravel, and it needs Erlang |
 | 20 | Caddy as a web server, and FrankenPHP | Dropped (owner, 2026-12-04): Caddy adds little next to Apache, Nginx and local HTTPS; the FrankenPHP Windows build is new |
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
@@ -634,7 +634,7 @@ instance plus Backup and Import.
   string for templates.
 
 ### Milestone 18: Meilisearch
-Plan agreed by the owner on 2026-12-04; designs approved the same day; building (next: 18.2). Done when: a
+Plan agreed by the owner on 2026-12-04; designs approved the same day; done on 2026-12-04. Done when: a
 Meilisearch instance installs, starts, serves the Laravel Scout `.env` lines, turns its master
 key on and off, opens its dashboard, backs up to a dump and restores it, links to projects
 (Start with), and a Laravel project with Scout indexes and searches through it.
@@ -681,7 +681,29 @@ file (it reads `config.toml`: then `meilisearch.override.toml` merged like Mongo
 | 18.2 | Catalog and install: the exe from GitHub (digest), refresh with three lines, end of life marks; unit tests and a real install | ✅ Done (494d6b1): `ComponentKind::Meilisearch`, 1.59.0 in the built-in catalog, Check for new versions offers the newest of the three newest lines (two end of life), installs as `bin\meilisearch\meilisearch-<version>\meilisearch.exe`; `real_meilisearch.rs` passes. The Components and Install component tabs are left to 18.4 (a 17th tab does not fit at the smallest window) |
 | 18.3 | Core model and runtime: `Engine::Meilisearch`, config and key, start, readiness (`/health`), graceful stop, re-attach, dumps and restore; tests | ✅ Done (17a0bf3): `Engine::Meilisearch` (port range from 7701, data in `data\databases\<instance>`), `config.toml` with `meilisearch.override.toml` merged, master key kept as a `Secret` and passed in `MEILI_MASTER_KEY`, always `--env development`, ready on `/health`, stop by ending the job (data kept, checked mid-indexing), re-attach, indexes from `/stats`, dumps as `dump-<date>-<reason>.dump`, Restore with Back up first and rollback; a newer patch of the same line starts with `--upgrade-db`. Engine commands for Backup and Restore are left to 18.4 |
 | 18.4 | Engine, UI and Start with: commands, previews compared with the designs | ✅ Done (3068285): Meilisearch commands, instance page, dialogs, port range, Components tab with scrolling tab lists |
-| 18.5 | Real tests (start and stop keeping data, key on and off, dump and restore, a Laravel Scout project searching) and docs; milestone summary | Planned |
+| 18.5 | Real tests (start and stop keeping data, key on and off, dump and restore, a Laravel Scout project searching) and docs; milestone summary | ✅ Done (b9593cc, 56f5699, 4dc16dd): 7 real tests pass; through the engine commands: Add instance, Stop and Start keeping data, the master key on, off and on again with the same key, Backup, Restore with Back up first, Restore from a file, a bad dump putting the data back, Restore on a stopped instance, Remove instance; 1.56.1 to 1.56.2 in Config upgrades the data (`--upgrade-db`) and 1.56.1 is then refused with a clear message; a Laravel project with laravel/scout 11.11 and meilisearch/meilisearch-php 1.17 on PHP 8.4 imports (`scout:import`) and searches through its page with the key on, a typo and a model saved later included. Preview variants 1.3js and 1.4ds; README, spec and manual test list Meilisearch |
+
+### Milestone 18 summary
+
+Closed 2026-12-04. Meilisearch is a search engine next to Redis: Components › Meilisearch
+installs the one-file Windows build from GitHub (SHA-256 from the release digest; the built-in
+catalog has 1.59.0, Check for new versions offers the newest of the three newest lines, the two
+older ones end of life). An instance gets its own port range from 7701, a data folder per
+instance, `config.toml` with `meilisearch.override.toml` merged, and runs in the development
+environment so the dashboard keeps working. The master key is off by default (127.0.0.1 only);
+the Config switch turns it on with a random key PenDevo makes and keeps while it is off. The
+instance page lists the indexes with their document counts, gives the URL, the key and the
+Laravel Scout `.env` lines, opens the dashboard, and has Backups as dumps of the whole instance
+with Restore (Back up first, from a file, rollback when the import fails). A newer build of the
+same line starts with `--upgrade-db`; a new line is a new instance plus Backup and Restore.
+Instances link to projects (Start with) with a Connection details block on the project page.
+Real tests: install, start and stop keeping data (also mid-indexing), re-attach, the key on and
+off, dumps and restores at runtime and through the engine commands, the same-line upgrade, and
+a Laravel Scout project searching with the key on.
+Left: a dump that is not a dump fails inside Meilisearch on Windows with "The process cannot
+access the file because it is being used by another process (os error 32)", which the toast
+passes on as is (the data is put back correctly); the Start with list in New project at the
+smallest window grows over the dialog title once six engine groups are listed (preview 1.4ds).
 
 ### Milestone 19: RabbitMQ
 Dropped by the owner on 2026-12-04.
