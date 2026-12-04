@@ -69,9 +69,10 @@ use windows_sys::Win32::System::Power::{
     DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS, PowerRegisterSuspendResumeNotification,
 };
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
-    RRF_NOEXPAND, RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ,
-    RegCloseKey, RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE,
+    KEY_SET_VALUE, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
+    RRF_RT_REG_DWORD, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_MULTI_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegDeleteValueW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows_sys::Win32::System::Shutdown::{ShutdownBlockReasonCreate, ShutdownBlockReasonDestroy};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
@@ -1799,6 +1800,161 @@ pub fn run_elevated(
         return Err(io::Error::last_os_error());
     }
     Ok(ElevatedOutcome::Exited(code))
+}
+
+/// The key below which installers list their programs for Apps and features.
+const UNINSTALL_KEY: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
+
+/// A program as its installer listed it for Apps and features (the `Uninstall` key of the
+/// current user, or of the machine in its 64-bit and 32-bit views).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UninstalledProgram {
+    /// `DisplayName`, such as "MongoDB Compass".
+    pub display_name: String,
+    /// `InstallLocation`, when the installer wrote one.
+    pub install_location: Option<String>,
+    /// `DisplayIcon`, often the program itself with an icon index (`"C:\…\app.exe",0`).
+    pub display_icon: Option<String>,
+}
+
+/// Lists the programs whose `DisplayName` starts with a text, from the `Uninstall` keys of
+/// the current user and of the machine (both registry views). Only reads the registry; keys
+/// that cannot be read are skipped.
+///
+/// * `name_prefix` - the start of the display name, compared without case.
+///
+/// Returns the programs found, current user first.
+pub fn uninstall_entries(name_prefix: &str) -> Vec<UninstalledProgram> {
+    let places = [
+        (HKEY_CURRENT_USER, 0),
+        (HKEY_LOCAL_MACHINE, KEY_WOW64_64KEY),
+        (HKEY_LOCAL_MACHINE, KEY_WOW64_32KEY),
+    ];
+    let prefix = name_prefix.to_lowercase();
+    let mut found = Vec::new();
+    for (root, view) in places {
+        for program in uninstall_entries_in(root, view) {
+            if program.display_name.to_lowercase().starts_with(&prefix) && !found.contains(&program)
+            {
+                found.push(program);
+            }
+        }
+    }
+    found
+}
+
+/// Reads every program below one `Uninstall` key.
+///
+/// * `root` - `HKEY_CURRENT_USER` or `HKEY_LOCAL_MACHINE`.
+/// * `view` - `KEY_WOW64_64KEY`, `KEY_WOW64_32KEY` or 0 for the default view.
+fn uninstall_entries_in(root: HKEY, view: u32) -> Vec<UninstalledProgram> {
+    let key_wide = to_wide_null(OsStr::new(UNINSTALL_KEY));
+    let mut key: HKEY = null_mut();
+    // SAFETY: the key name is NUL-terminated; `key` is a valid out pointer.
+    let status = unsafe {
+        RegOpenKeyExW(
+            root,
+            key_wide.as_ptr(),
+            0,
+            KEY_ENUMERATE_SUB_KEYS | KEY_QUERY_VALUE | view,
+            &raw mut key,
+        )
+    };
+    if status != 0 {
+        return Vec::new();
+    }
+    let mut programs = Vec::new();
+    let mut index = 0u32;
+    loop {
+        let mut name = vec![0u16; 256];
+        let mut length = u32::try_from(name.len()).unwrap_or(u32::MAX);
+        // SAFETY: `key` is open; `name` holds `length` UTF-16 units and Windows writes at most
+        // that many; the other pointers may be null.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                name.as_mut_ptr(),
+                &raw mut length,
+                null(),
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        index += 1;
+        // ERROR_NO_MORE_ITEMS (259) ends the list; a name too long (ERROR_MORE_DATA) is no
+        // installer key PenDevo looks for.
+        if status == 259 {
+            break;
+        }
+        if status != 0 {
+            if index > 100_000 {
+                break;
+            }
+            continue;
+        }
+        let used = (length as usize).min(name.len());
+        let subkey = String::from_utf16_lossy(&name[..used]);
+        let Some(display_name) = read_key_text(key, &subkey, "DisplayName") else {
+            continue;
+        };
+        programs.push(UninstalledProgram {
+            display_name,
+            install_location: read_key_text(key, &subkey, "InstallLocation")
+                .filter(|text| !text.trim().is_empty()),
+            display_icon: read_key_text(key, &subkey, "DisplayIcon")
+                .filter(|text| !text.trim().is_empty()),
+        });
+    }
+    // SAFETY: `key` was opened above and is closed once.
+    unsafe {
+        RegCloseKey(key);
+    }
+    programs
+}
+
+/// Reads a text value (`REG_SZ`, or `REG_EXPAND_SZ` expanded) of a subkey of an open key.
+///
+/// * `key` - the open key.
+/// * `subkey` - the subkey's name.
+/// * `name` - the value's name.
+///
+/// Returns the text, or `None` when it cannot be read.
+fn read_key_text(key: HKEY, subkey: &str, name: &str) -> Option<String> {
+    const ERROR_MORE_DATA: u32 = 234;
+    let subkey_wide = to_wide_null(OsStr::new(subkey));
+    let name_wide = to_wide_null(OsStr::new(name));
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
+        // SAFETY: `key` is open; the strings are NUL-terminated and live for the call; the
+        // buffer holds `size` bytes and Windows writes at most that many.
+        let status = unsafe {
+            RegGetValueW(
+                key,
+                subkey_wide.as_ptr(),
+                name_wide.as_ptr(),
+                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &raw mut size,
+            )
+        };
+        if status == ERROR_MORE_DATA && buffer.len() < 32_768 {
+            buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
+            continue;
+        }
+        if status != 0 {
+            return None;
+        }
+        let used = (size as usize / 2).min(buffer.len());
+        let length = buffer[..used]
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(used);
+        return Some(String::from_utf16_lossy(&buffer[..length]));
+    }
 }
 
 /// The registry key that describes the Windows version.

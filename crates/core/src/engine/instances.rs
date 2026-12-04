@@ -9,6 +9,7 @@ use crate::api::{
     PasswordChange, ProcessState,
 };
 use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
+use crate::catalog::ComponentKind;
 use crate::catalog::install::is_installed;
 use crate::databases::backup::list_backups;
 use crate::databases::config::{InstanceConfig, validate_redis_password};
@@ -22,6 +23,7 @@ use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceStatus};
 use crate::runtime::RunError;
+use crate::runtime::mongodb::{MongodbServer, installed_client};
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::postgres::PostgresServer;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
@@ -33,10 +35,11 @@ use crate::sync::lock;
 
 use super::projects::process_state;
 
-/// The server of a MySQL, MariaDB or PostgreSQL instance. Both stop gracefully.
+/// The server of a MySQL, MariaDB, PostgreSQL or MongoDB instance. Each stops gracefully.
 pub(super) enum SqlServer {
     Mysql(MysqlServer),
     Postgres(PostgresServer),
+    Mongodb(MongodbServer),
 }
 
 impl SqlServer {
@@ -45,11 +48,12 @@ impl SqlServer {
         match self {
             SqlServer::Mysql(server) => server.status(),
             SqlServer::Postgres(server) => server.status(),
+            SqlServer::Mongodb(server) => server.status(),
         }
     }
 
-    /// Starts the server; see [`MysqlServer::start_reporting`] and
-    /// [`PostgresServer::start_reporting`].
+    /// Starts the server; see [`MysqlServer::start_reporting`],
+    /// [`PostgresServer::start_reporting`] and [`MongodbServer::start_reporting`].
     ///
     /// * `instance` - the instance; `initialized` changes after the first start.
     /// * `data_folder_made` - called once a first start has made the data folder.
@@ -63,6 +67,7 @@ impl SqlServer {
         match self {
             SqlServer::Mysql(server) => server.start_reporting(instance, data_folder_made),
             SqlServer::Postgres(server) => server.start_reporting(instance, data_folder_made),
+            SqlServer::Mongodb(server) => server.start_reporting(instance, data_folder_made),
         }
     }
 
@@ -76,6 +81,7 @@ impl SqlServer {
         match self {
             SqlServer::Mysql(server) => server.adopt(instance, pid),
             SqlServer::Postgres(server) => server.adopt(instance, pid),
+            SqlServer::Mongodb(server) => server.adopt(instance, pid),
         }
     }
 
@@ -86,17 +92,15 @@ impl SqlServer {
         match self {
             SqlServer::Mysql(server) => server.stop(),
             SqlServer::Postgres(server) => server.stop(),
+            SqlServer::Mongodb(server) => server.stop(),
         }
     }
 }
 
-/// Why a MongoDB instance does not start yet: its runtime comes in roadmap step 17.4.
-const MONGODB_NOT_YET: &str = "This build of PenDevo cannot start MongoDB instances yet.";
-
 /// One instance and its server.
 pub(super) struct InstanceEntry {
     pub instance: Instance,
-    /// MySQL, MariaDB and PostgreSQL: the server, locked while a start or stop runs.
+    /// MySQL, MariaDB, PostgreSQL and MongoDB: the server, locked while a start or stop runs.
     mysql: Option<Arc<Mutex<SqlServer>>>,
     /// Redis: the service, built at the first start.
     redis: Option<Arc<Service>>,
@@ -136,8 +140,8 @@ impl InstanceEntry {
                 Some(SqlServer::Mysql(MysqlServer::new(paths, clock)))
             }
             Engine::Postgresql => Some(SqlServer::Postgres(PostgresServer::new(paths, clock))),
-            // MongoDB gets its own server with the runtime (roadmap 17.4).
-            Engine::Redis | Engine::Mongodb => None,
+            Engine::Mongodb => Some(SqlServer::Mongodb(MongodbServer::new(paths, clock))),
+            Engine::Redis => None,
         };
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
@@ -189,7 +193,7 @@ impl InstanceEntry {
         self.redis.clone()
     }
 
-    /// Returns the server of a MySQL, MariaDB or PostgreSQL instance.
+    /// Returns the server of a MySQL, MariaDB, PostgreSQL or MongoDB instance.
     pub fn sql_server(&self) -> Option<Arc<Mutex<SqlServer>>> {
         self.mysql.clone()
     }
@@ -263,8 +267,7 @@ impl Core {
             self.notify(NoticeLevel::Error, message);
             return;
         }
-        if self.instances[index].instance.engine == Engine::Mongodb {
-            let message = MONGODB_NOT_YET.to_owned();
+        if let Some(message) = self.missing_mongosh(&self.instances[index].instance) {
             self.instances[index].last_start_error = Some(message.clone());
             self.notify(NoticeLevel::Error, message);
             return;
@@ -329,6 +332,93 @@ impl Core {
                 updated: None,
             });
         });
+    }
+
+    /// Starts an instance because the user asked for it (Start, Add instance). A MongoDB
+    /// instance needs MongoDB Shell (`mongosh`): when it is not installed, its newest release
+    /// is downloaded first (the click is the user action) and the instance starts once it is
+    /// in place. Every other start ([`Core::start_instance`]) downloads nothing.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn start_instance_by_user(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let instance = &self.instances[index].instance;
+        let needs_shell = instance.engine == Engine::Mongodb
+            && self.missing_instance_build(instance).is_none()
+            && self.missing_mongosh(instance).is_some();
+        if needs_shell {
+            self.install_mongosh_for(name);
+            return;
+        }
+        self.start_instance(name);
+    }
+
+    /// Returns why a MongoDB instance cannot start because MongoDB Shell is not installed;
+    /// `None` for other engines and when it is there.
+    ///
+    /// * `instance` - the instance.
+    pub(super) fn missing_mongosh(&self, instance: &Instance) -> Option<String> {
+        if instance.engine != Engine::Mongodb
+            || installed_client(&self.paths, ComponentKind::Mongosh).is_some()
+        {
+            return None;
+        }
+        Some(format!(
+            "{} cannot start: MongoDB Shell (mongosh) is not installed, and PenDevo needs it to start and stop MongoDB. Click Start on {} to download it (about 63 MB).",
+            instance.name, instance.name
+        ))
+    }
+
+    /// Downloads the newest MongoDB Shell for a MongoDB instance and makes the instance wait
+    /// for it: it starts once the install is done (see `start_waiting_instances`).
+    ///
+    /// * `name` - the instance.
+    pub(super) fn install_mongosh_for(&mut self, name: &str) {
+        let release = self
+            .catalog
+            .releases(ComponentKind::Mongosh)
+            .into_iter()
+            .next()
+            .cloned();
+        let Some(release) = release else {
+            let message = format!(
+                "{name} cannot start: MongoDB Shell (mongosh) is not installed and not in the catalog. Check for new versions in Components, then start {name} again."
+            );
+            if let Some(index) = self.instance_index(name) {
+                self.instances[index].last_start_error = Some(message.clone());
+            }
+            self.notify(NoticeLevel::Error, message);
+            return;
+        };
+        if let Some(index) = self.instance_index(name) {
+            self.instances[index].last_start_error = None;
+        }
+        if !self
+            .waiting_for_install
+            .iter()
+            .any(|waiting| waiting == name)
+        {
+            self.waiting_for_install.push(name.to_owned());
+        }
+        let installing = self.tasks.iter().any(|entry| {
+            entry.task.state == crate::api::TaskState::Running
+                && matches!(
+                    &entry.task.kind,
+                    crate::api::TaskKind::Install {
+                        kind: ComponentKind::Mongosh,
+                        ..
+                    }
+                )
+        });
+        if !installing {
+            tracing::info!(
+                "{name} needs MongoDB Shell; downloading MongoDB Shell {}",
+                release.version
+            );
+            self.install_build(ComponentKind::Mongosh, &release.version, release.arch, None);
+        }
     }
 
     /// Returns why an instance cannot start because its build is not in `bin`, in words that
@@ -433,8 +523,8 @@ impl Core {
         Ok(true)
     }
 
-    /// Returns whether an instance is a MySQL, MariaDB or PostgreSQL instance, which stops
-    /// gracefully.
+    /// Returns whether an instance is a MySQL, MariaDB, PostgreSQL or MongoDB instance, which
+    /// stops gracefully.
     ///
     /// * `name` - the instance.
     pub(super) fn instance_is_sql(&self, name: &str) -> bool {
@@ -461,9 +551,6 @@ impl Core {
             return Err(format!("{name} runs already."));
         }
         let instance = entry.instance.clone();
-        if instance.engine == Engine::Mongodb {
-            return Err(MONGODB_NOT_YET.to_owned());
-        }
         if let Some(mysql) = entry.mysql.clone() {
             if !instance.initialized {
                 return Err(format!("{name} was never started by PenDevo."));
@@ -484,7 +571,8 @@ impl Core {
         Ok(())
     }
 
-    /// Stops an instance on a worker thread; MySQL and PostgreSQL shut down gracefully.
+    /// Stops an instance on a worker thread; MySQL, PostgreSQL and MongoDB shut down
+    /// gracefully.
     ///
     /// * `name` - the instance.
     pub(super) fn stop_instance(&mut self, name: &str) {
@@ -686,6 +774,9 @@ impl Core {
                 SqlServer::Postgres(_) => Err(RunError::Database {
                     message: "PostgreSQL has no root password to reset.".to_owned(),
                 }),
+                SqlServer::Mongodb(_) => Err(RunError::Database {
+                    message: "MongoDB has no root password to reset.".to_owned(),
+                }),
             };
             let worked = result.is_ok();
             let _ = events.send(Event::InstanceDone {
@@ -717,7 +808,7 @@ impl Core {
 
     /// Adds an instance, and starts it when asked to start on open.
     ///
-    /// * `engine` - MySQL or Redis.
+    /// * `engine` - the engine. The first MongoDB instance also downloads MongoDB Shell.
     /// * `name` - its name, also the folder name.
     /// * `version` - an installed version.
     /// * `port` - the port, or `None` for the next free one.
@@ -773,7 +864,7 @@ impl Core {
         self.save_instances();
         self.rescan_installed();
         if is_installed(&self.paths.bin(), engine.component(), version) {
-            self.start_instance(name);
+            self.start_instance_by_user(name);
         } else {
             // The first-run box sends Install and AddInstance together.
             self.waiting_for_install.push(name.to_owned());
@@ -879,6 +970,8 @@ impl Core {
             return;
         }
         let running = self.instances[index].is_up();
+        let old_auth = self.instances[index].instance.config.auth;
+        let new_auth = config.auth;
         self.instances[index].instance.config = config;
         self.save_instances();
         if build_changed {
@@ -891,6 +984,8 @@ impl Core {
             if running && let Some(old) = old {
                 self.restart_redis_with_new_config(index, old);
             }
+        } else if running && engine == Engine::Mongodb && old_auth != new_auth {
+            self.switch_mongodb_authentication(index, old_auth, new_auth);
         } else if running {
             self.restart_instance(name);
         }
@@ -900,6 +995,40 @@ impl Core {
             format!("Saved the config of {name}. It is used on the next start.")
         };
         self.notify(NoticeLevel::Success, text);
+    }
+
+    /// Turns authentication on or off on a running MongoDB instance (2.8m) and restarts it
+    /// with the saved config. Turning it on makes `pendevo_admin` while the server still runs
+    /// without authentication, so PenDevo can sign in after the restart.
+    ///
+    /// * `index` - the instance's place in the list; its saved config has the new switch.
+    /// * `old_auth` - whether authentication was on.
+    /// * `new_auth` - whether it is on now.
+    fn switch_mongodb_authentication(&mut self, index: usize, old_auth: bool, new_auth: bool) {
+        let Some(server) = self.instances[index].mysql.clone() else {
+            return;
+        };
+        let mut instance = self.instances[index].instance.clone();
+        // The server runs with the old switch; set_authentication changes it.
+        instance.config.auth = old_auth;
+        let entry = &mut self.instances[index];
+        entry.busy = Some("Restarting".to_owned());
+        entry.started_ms = Some(now_ms());
+        let events = self.events.clone();
+        let id = instance.name.clone();
+        std::thread::spawn(move || {
+            let result = match &mut *lock(&server) {
+                SqlServer::Mongodb(server) => server
+                    .set_authentication(&mut instance, new_auth)
+                    .map(|_| ()),
+                _ => Ok(()),
+            };
+            let _ = events.send(Event::InstanceDone {
+                name: id,
+                result: result.map_err(|error| error.to_string()),
+                updated: Some(Box::new(instance)),
+            });
+        });
     }
 
     /// Stops a running Redis with its old service, then starts a new one built from the
@@ -1155,6 +1284,84 @@ mod tests {
         )));
         let repaint: super::super::Repaint = Arc::new(|| {});
         (root, Core::load(paths, slot, repaint).0)
+    }
+
+    /// A MongoDB instance runs under the graceful server like the SQL engines. Without
+    /// MongoDB Shell, a start that is not a click downloads nothing and says why; Start
+    /// downloads it and the instance waits for it (a project waiting for the instance sees it
+    /// coming up); a failed download ends the wait with the reason.
+    #[test]
+    fn a_mongodb_start_gets_mongodb_shell_first_on_a_click_only() {
+        use crate::api::{TaskKind, TaskState};
+        use crate::builds::resolve::fake_build;
+
+        let (root, mut core) = test_core("mongosh");
+        core.downloader = crate::catalog::download::Downloader::with_proxy("http://bad proxy:80");
+        fake_build(
+            &core.paths.bin(),
+            ComponentKind::Mongodb,
+            "mongodb-1.0.0",
+            "1.0.0",
+        );
+        let entry = InstanceEntry::new(
+            instance("mongodb-1.0", Engine::Mongodb, 27018),
+            &core.paths,
+            core.clock(),
+        );
+        assert!(entry.sql_server().is_some(), "MongoDB stops gracefully");
+        core.instances.push(entry);
+        assert!(core.instance_is_sql("mongodb-1.0"));
+
+        core.start_instance("mongodb-1.0");
+        let index = core.instance_index("mongodb-1.0").unwrap();
+        let reason = core.instances[index].last_start_error.clone().unwrap();
+        assert!(
+            reason.contains("MongoDB Shell (mongosh) is not installed"),
+            "{reason}"
+        );
+        assert!(core.instances[index].busy().is_none());
+        assert!(core.tasks.is_empty(), "nothing was downloaded");
+
+        core.start_instance_by_user("mongodb-1.0");
+        let install = core
+            .tasks
+            .iter()
+            .find(|entry| {
+                matches!(
+                    &entry.task.kind,
+                    TaskKind::Install {
+                        kind: ComponentKind::Mongosh,
+                        ..
+                    }
+                )
+            })
+            .map(|entry| entry.task.id)
+            .expect("MongoDB Shell is downloaded");
+        assert!(core.waiting_for_install.contains(&"mongodb-1.0".to_owned()));
+        assert!(core.instances[index].last_start_error.is_none());
+        assert_eq!(
+            core.link_condition_for_test("mongodb-1.0"),
+            "coming up",
+            "a project waits for it"
+        );
+        // A second click starts no second download.
+        core.start_instance_by_user("mongodb-1.0");
+        assert_eq!(core.tasks.len(), 1);
+
+        core.on_task_finished(
+            install,
+            TaskState::Failed {
+                message: "no network".to_owned(),
+            },
+        );
+        assert!(core.waiting_for_install.is_empty());
+        let reason = core.instances[index].last_start_error.clone().unwrap();
+        assert!(
+            reason.contains("could not be installed: no network"),
+            "{reason}"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Adminer and HeidiSQL in the engine (spec: "Database tools").
+//! Adminer and HeidiSQL in the engine (spec: "Database tools"), and MongoDB Compass for
+//! MongoDB instances (design updates AI.6).
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -11,8 +12,9 @@ use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
 use crate::databases::instance::Engine;
 use crate::databases::tools::{
-    adminer_direct_url, adminer_has_postgresql, adminer_proxy_url, adminer_query, find_heidisql,
-    heidisql_arguments, login_of,
+    COMPASS_DOWNLOAD, adminer_direct_url, adminer_has_postgresql, adminer_proxy_url, adminer_query,
+    compass_arguments, compass_connection_string, find_compass, find_heidisql, heidisql_arguments,
+    login_of,
 };
 use crate::platform::windows::shell_open;
 use crate::ports::{Port, allocate, is_free};
@@ -462,6 +464,87 @@ impl Core {
                 NoticeLevel::Error,
                 format!("HeidiSQL did not open. {error}"),
             );
+        }
+    }
+
+    /// Starts MongoDB Compass connected to a running MongoDB instance: the connection string
+    /// is its one argument, as Compass documents it, and it is started like HeidiSQL, through
+    /// the Windows shell. With authentication on, the string holds the user's password.
+    ///
+    /// * `instance` - the MongoDB instance.
+    /// * `database` - the database chosen on the page, or `None`.
+    pub(super) fn open_compass(&mut self, instance: &str, database: Option<&str>) {
+        if self.refuses_start_while_closing("MongoDB Compass") {
+            return;
+        }
+        let Some(index) = self.instance_index(instance) else {
+            return;
+        };
+        let entry = &self.instances[index];
+        if entry.instance.engine != Engine::Mongodb {
+            return;
+        }
+        if !entry.is_running() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("Start {instance} first, then open it in Compass."),
+            );
+            return;
+        }
+        let program = match &self.compass {
+            Some(program) if program.is_file() => program.clone(),
+            _ => {
+                self.rescan_compass();
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("MongoDB Compass is not installed. Get it from {COMPASS_DOWNLOAD}"),
+                );
+                return;
+            }
+        };
+        let connection = match compass_connection_string(&entry.instance, database) {
+            Ok(connection) => connection,
+            Err(message) => {
+                self.notify(NoticeLevel::Error, message);
+                return;
+            }
+        };
+        let parameters = compass_arguments(&connection);
+        if let Err(error) = shell_open(program.as_os_str(), Some(OsStr::new(&parameters))) {
+            self.notify(
+                NoticeLevel::Error,
+                format!("MongoDB Compass did not open. {error}"),
+            );
+        }
+    }
+
+    /// Looks for MongoDB Compass on a worker (when PenDevo opens, on Rescan and when the
+    /// window gets focus, as it may have been installed or removed since). It reads the
+    /// registry, so it never runs on the command thread.
+    pub(super) fn rescan_compass(&mut self) {
+        if self.compass_scan_running {
+            return;
+        }
+        self.compass_scan_running = true;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let program = find_compass();
+            let _ = events.send(Event::CompassFound { program });
+        });
+    }
+
+    /// Keeps where MongoDB Compass was found.
+    ///
+    /// * `program` - `MongoDBCompass.exe`, or `None`.
+    pub(super) fn on_compass_found(&mut self, program: Option<PathBuf>) {
+        self.compass_scan_running = false;
+        if program != self.compass {
+            match &program {
+                Some(path) => tracing::info!("MongoDB Compass found: {}", path.display()),
+                None => tracing::info!("MongoDB Compass is not installed"),
+            }
+            self.compass = program;
+            self.dirty = true;
         }
     }
 

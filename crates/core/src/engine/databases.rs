@@ -1,7 +1,9 @@
 //! Databases, users and backups in the engine (spec: "Databases list", "Create database",
 //! "Users list", "Root password", "Backups"). The SQL runs on worker threads, as
 //! `pendevo_admin` through the instance's `mysql` client, or as `postgres` through `psql` on
-//! PostgreSQL; the command thread then saves what changed.
+//! PostgreSQL; the command thread then saves what changed. MongoDB (roadmap milestone 17)
+//! takes `mongosh` scripts in place of SQL, and backs up and imports with MongoDB Database
+//! Tools, which its first Backup or Import downloads.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -9,16 +11,26 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 
 use super::{Core, Event};
-use crate::api::{DROPPING_STEP, ImportSource, NoticeLevel, TaskKind, TaskState};
+use crate::api::{
+    DROPPING_STEP, GETTING_DATABASE_TOOLS_STEP, ImportSource, NoticeLevel, TaskKind, TaskState,
+};
+use crate::catalog::download::Downloader;
+use crate::catalog::install::{Step, install};
+use crate::catalog::{ComponentKind, Release};
 use crate::databases::admin::{self, Access};
-use crate::databases::backup::{GzipError, gzip_file, list_backups, new_backup_path};
+use crate::databases::backup::{
+    GzipError, MONGODB_BACKUP_SUFFIX, gzip_file, list_backups, new_backup_path,
+    new_backup_path_with,
+};
 use crate::databases::import::{SourceKind, unzip_single_sql};
 use crate::databases::instance::{DbUser, Engine, Instance};
+use crate::databases::mongodb::{self, NEW_PASSWORD_VARIABLE};
 use crate::databases::postgres;
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
 use crate::platform::windows::local_time_now;
 use crate::runtime::RunError;
+use crate::runtime::mongodb::{DumpKind, installed_client};
 use crate::runtime::mysql::{
     self, DatabaseSize, ImportInput, database_defaults, import_sql,
     known_collations as known_collations_of,
@@ -69,6 +81,27 @@ pub(super) struct AdminJob {
     /// Set for a job that changes a user, which keeps backups and imports of the instance
     /// waiting: its name for their messages ("the creation of user shop").
     user_job: Option<String>,
+    /// MongoDB: the new password a script reads from [`NEW_PASSWORD_VARIABLE`] (Create
+    /// user, Reset password); SQL carries it in its statements.
+    new_password: Option<JobPassword>,
+}
+
+/// A password handed to a `mongosh` script; it never shows in logs or debug output.
+#[derive(Clone)]
+pub(super) struct JobPassword(String);
+
+impl std::fmt::Debug for JobPassword {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("JobPassword(…)")
+    }
+}
+
+/// What a MongoDB Backup or Import needs to download MongoDB Database Tools when they are
+/// not installed yet: the newest release of the catalog and the HTTPS client.
+#[derive(Debug, Clone)]
+struct ToolsSource {
+    release: Option<Release>,
+    downloader: Downloader,
 }
 
 /// A user's deletion on PostgreSQL, run one database at a time. When a step fails, what the
@@ -159,10 +192,10 @@ impl Core {
     fn sql_instance(&self, index: usize) -> Result<Instance, (NoticeLevel, String)> {
         let entry = &self.instances[index];
         let name = &entry.instance.name;
-        if !entry.instance.engine.is_sql() {
+        if !entry.instance.engine.has_databases() {
             return Err((
                 NoticeLevel::Error,
-                format!("{name} is not a MySQL, MariaDB or PostgreSQL instance."),
+                format!("{name} is not a MySQL, MariaDB, PostgreSQL or MongoDB instance."),
             ));
         }
         if !entry.is_running() {
@@ -196,6 +229,7 @@ impl Core {
             changes,
             stepwise: None,
             user_job: None,
+            new_password: None,
         });
     }
 
@@ -218,7 +252,12 @@ impl Core {
         std::thread::spawn(move || {
             let mut failure = None;
             for (index, step) in job.steps.iter().enumerate() {
-                if let Err(error) = run_sql(&paths, &job.instance, &step.join("\n")) {
+                let password = job
+                    .new_password
+                    .as_ref()
+                    .map(|password| password.0.as_str());
+                let ran = run_statements(&paths, &job.instance, &step.join("\n"), password);
+                if let Err(error) = ran {
                     failure = Some((index, explain_admin_error(&error.to_string())));
                     break;
                 }
@@ -356,7 +395,7 @@ impl Core {
             return;
         };
         let entry = &self.instances[index];
-        if !entry.instance.engine.is_sql() || !entry.is_running() {
+        if !entry.instance.engine.has_databases() || !entry.is_running() {
             return;
         }
         let instance = entry.instance.clone();
@@ -427,10 +466,11 @@ impl Core {
         let mut statements = Vec::new();
         let mut changes = Vec::new();
         let mut success = format!("Created database {database} on {name}.");
-        let created = if instance.engine == Engine::Postgresql {
-            postgres::create_database(database)
-        } else {
-            admin::create_database(database, charset, collation)
+        let mut new_password = None;
+        let created = match instance.engine {
+            Engine::Postgresql => postgres::create_database(database),
+            Engine::Mongodb => mongodb::create_database_script(database),
+            _ => admin::create_database(database, charset, collation),
         };
         match created {
             Ok(statement) => statements.push(statement),
@@ -448,8 +488,17 @@ impl Core {
             };
             changes.push(UserChange::Add(new_user));
             success = format!("Created database {database} and user {user} on {name}.");
+            new_password = mongodb_password(&instance, &password);
         }
-        self.run_admin(instance, statements, success, changes);
+        self.run_admin_job(AdminJob {
+            instance,
+            steps: vec![statements],
+            success,
+            changes,
+            stepwise: None,
+            user_job: None,
+            new_password,
+        });
     }
 
     /// Returns whether the last read database list of an instance has this database.
@@ -486,10 +535,12 @@ impl Core {
             );
             return None;
         }
-        let statements_for_user = if instance.engine == Engine::Postgresql {
-            postgres::create_user(user, password, access)
-        } else {
-            admin::create_user(user, password, access)
+        let statements_for_user = match instance.engine {
+            Engine::Postgresql => postgres::create_user(user, password, access),
+            Engine::Mongodb => admin::validate_password(password)
+                .and_then(|()| mongodb::create_user_script(user, access))
+                .map(|script| vec![script]),
+            _ => admin::create_user(user, password, access),
         };
         let created = match statements_for_user {
             Ok(list) => list,
@@ -539,6 +590,7 @@ impl Core {
         else {
             return;
         };
+        let new_password = mongodb_password(&instance, password);
         self.run_admin_job(AdminJob {
             instance,
             steps: vec![statements],
@@ -546,6 +598,7 @@ impl Core {
             changes: vec![UserChange::Add(new_user)],
             stepwise: None,
             user_job: Some(format!("the creation of user {user}")),
+            new_password,
         });
     }
 
@@ -580,10 +633,13 @@ impl Core {
         if self.refuses_user_change(&instance, &format!("User {user}")) {
             return;
         }
-        let changed = if instance.engine == Engine::Postgresql {
-            postgres::change_access(user, &known.access, &access)
-        } else {
-            admin::change_access(user, &known.access, &access)
+        let changed = match instance.engine {
+            Engine::Postgresql => postgres::change_access(user, &known.access, &access),
+            Engine::Mongodb if known.access == access => Ok(Vec::new()),
+            Engine::Mongodb => {
+                mongodb::change_access_script(user, &access).map(|script| vec![script])
+            }
+            _ => admin::change_access(user, &known.access, &access),
         };
         let statements = match changed {
             Ok(list) => list,
@@ -606,6 +662,7 @@ impl Core {
             changes: vec![change],
             stepwise: None,
             user_job: Some(format!("the access change of user {user}")),
+            new_password: None,
         });
     }
 
@@ -621,10 +678,12 @@ impl Core {
         if self.known_user(&instance, user).is_none() {
             return;
         }
-        let reset = if instance.engine == Engine::Postgresql {
-            postgres::reset_password(user, password)
-        } else {
-            admin::reset_password(user, password)
+        let reset = match instance.engine {
+            Engine::Postgresql => postgres::reset_password(user, password),
+            Engine::Mongodb => admin::validate_password(password)
+                .and_then(|()| mongodb::reset_password_script(user))
+                .map(|script| vec![script]),
+            _ => admin::reset_password(user, password),
         };
         let statements = match reset {
             Ok(list) => list,
@@ -643,7 +702,16 @@ impl Core {
             user: user.to_owned(),
             password: secret,
         };
-        self.run_admin(instance, statements, success, vec![change]);
+        let new_password = mongodb_password(&instance, password);
+        self.run_admin_job(AdminJob {
+            instance,
+            steps: vec![statements],
+            success,
+            changes: vec![change],
+            stepwise: None,
+            user_job: None,
+            new_password,
+        });
     }
 
     /// Deletes a user: from both hosts on MySQL; on PostgreSQL what it owns in each database
@@ -680,6 +748,8 @@ impl Core {
                 databases,
             });
             steps
+        } else if instance.engine == Engine::Mongodb {
+            mongodb::delete_user_script(user).map(|script| vec![vec![script]])
         } else {
             admin::delete_user(user).map(|statement| vec![vec![statement]])
         };
@@ -697,6 +767,7 @@ impl Core {
             changes: vec![UserChange::Remove(user.to_owned())],
             stepwise,
             user_job: Some(format!("the deletion of user {user}")),
+            new_password: None,
         });
     }
 
@@ -714,6 +785,13 @@ impl Core {
                 format!(
                     "{name} has no root password: postgres signs in from this computer without one."
                 ),
+            );
+            return;
+        }
+        if instance.engine == Engine::Mongodb {
+            self.notify(
+                NoticeLevel::Error,
+                format!("{name} has no root password: PenDevo signs in as pendevo_admin."),
             );
             return;
         }
@@ -781,6 +859,7 @@ impl Core {
             return;
         };
         let is_postgres = instance.engine == Engine::Postgresql;
+        let is_mongodb = instance.engine == Engine::Mongodb;
         let statement = match drop_statement(instance.engine, database) {
             Ok(statement) => statement,
             Err(error) => {
@@ -804,16 +883,22 @@ impl Core {
             }
             let mut remaining = list.clone();
             remaining.retain(|known| known != database);
-            if let Ok(statements) =
-                admin::change_access(&user.name, &user.access, &Access::Databases(remaining))
-            {
+            let remaining = Access::Databases(remaining);
+            let changed = if is_mongodb {
+                // MongoDB keeps a role on a dropped database; a new database of that name
+                // would give it back.
+                mongodb::change_access_script(&user.name, &remaining).map(|script| vec![script])
+            } else {
+                admin::change_access(&user.name, &user.access, &remaining)
+            };
+            if let Ok(statements) = changed {
                 revokes.extend(statements);
             }
         }
         let plan = DropPlan {
             statement,
             revokes,
-            check_in_use: !is_postgres,
+            check_in_use: !is_postgres && !is_mongodb,
         };
         self.start_backup(instance, database, Some(plan));
     }
@@ -909,15 +994,19 @@ impl Core {
         let events = self.events.clone();
         let paths = self.paths.clone();
         let database = database.to_owned();
+        let tools = self.tools_source();
         std::thread::spawn(move || {
             let made = make_backup(
                 &paths,
                 &instance,
                 &database,
-                id,
-                &cancel,
-                &events,
-                "Compressing",
+                &BackupTask {
+                    id,
+                    cancel: &cancel,
+                    events: &events,
+                    compress_step: "Compressing",
+                    tools: &tools,
+                },
             );
             let mut run =
                 |sql: &str| run_sql(&paths, &instance, sql).map_err(|error| error.to_string());
@@ -933,6 +1022,21 @@ impl Core {
 }
 
 impl Core {
+    /// Returns where a MongoDB Backup or Import gets MongoDB Database Tools when they are
+    /// missing: the newest release of the catalog.
+    fn tools_source(&self) -> ToolsSource {
+        let release = self
+            .catalog
+            .releases(ComponentKind::MongodbTools)
+            .into_iter()
+            .next()
+            .cloned();
+        ToolsSource {
+            release,
+            downloader: self.downloader.clone(),
+        }
+    }
+
     /// Imports a dump or one of PenDevo's backups into a database, as a task (dialog 2.7).
     ///
     /// * `name` - the instance.
@@ -952,6 +1056,7 @@ impl Core {
             ImportSource::File(path) | ImportSource::Backup(path) => path,
         };
         let checked = self.check_import(name, database, &path, drop_tables);
+        let tools = self.tools_source();
         let file = path
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
@@ -970,7 +1075,7 @@ impl Core {
         // The task is made even for a refused import, so the dialog that sent the command
         // always finds it and shows why.
         let (id, cancel) = self.add_task(task_kind, first_step);
-        let (instance, kind) = match checked {
+        let (instance, format) = match checked {
             Ok(checked) => checked,
             Err(message) => {
                 self.finish_task_quietly(id, TaskState::Failed { message });
@@ -982,10 +1087,11 @@ impl Core {
             instance,
             database: database.to_owned(),
             path,
-            kind,
+            format,
             id,
             cancel,
             events: self.events.clone(),
+            tools,
         };
         std::thread::spawn(move || {
             let events = job.events.clone();
@@ -1023,7 +1129,7 @@ impl Core {
         database: &str,
         path: &std::path::Path,
         drop_tables: bool,
-    ) -> Result<(Instance, SourceKind), String> {
+    ) -> Result<(Instance, ImportFormat), String> {
         // A backup and an import of one database never run together: the import's own backup
         // would race the other one for its file.
         if let Some(task) = self.running_database_task(name, Some(database)) {
@@ -1043,20 +1149,31 @@ impl Core {
         if !self.has_database(name, database) {
             return Err(format!("{name} has no database named {database}."));
         }
-        let valid_name = if instance.engine == Engine::Postgresql {
-            postgres::validate_database_name(database)
-        } else {
-            admin::validate_database_name(database)
+        let valid_name = match instance.engine {
+            Engine::Postgresql => postgres::validate_database_name(database),
+            Engine::Mongodb => mongodb::validate_database_name(database),
+            _ => admin::validate_database_name(database),
         };
         if drop_tables && let Err(error) = valid_name {
             return Err(error.0);
         }
-        let Some(kind) = SourceKind::of(path) else {
-            return Err("Pick a .sql, .sql.gz or .zip file.".to_owned());
+        let format = if instance.engine == Engine::Mongodb {
+            let Some(kind) = DumpKind::of(path) else {
+                return Err(
+                    "Pick a .archive.gz, .archive or .zip file (a zipped mongodump folder)."
+                        .to_owned(),
+                );
+            };
+            ImportFormat::Mongodb(kind)
+        } else {
+            let Some(kind) = SourceKind::of(path) else {
+                return Err("Pick a .sql, .sql.gz or .zip file.".to_owned());
+            };
+            ImportFormat::Sql(kind)
         };
         // Whether the file exists is checked by the worker: on a sleeping disk the check can
         // take seconds, and the command thread must not wait for it.
-        Ok((instance, kind))
+        Ok((instance, format))
     }
 
     /// Keeps the collation changes an import reported so far.
@@ -1076,16 +1193,27 @@ impl Core {
     }
 }
 
+/// What an import reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImportFormat {
+    /// An SQL dump for MySQL, MariaDB or PostgreSQL.
+    Sql(SourceKind),
+    /// A `mongodump` archive or zipped folder for MongoDB.
+    Mongodb(DumpKind),
+}
+
 /// Everything an import worker needs.
 struct ImportJob {
     paths: Paths,
     instance: Instance,
     database: String,
     path: PathBuf,
-    kind: SourceKind,
+    format: ImportFormat,
     id: u64,
     cancel: Arc<AtomicBool>,
     events: Sender<Event>,
+    /// Where MongoDB Database Tools come from when they are missing.
+    tools: ToolsSource,
 }
 
 /// Why an import did not finish, with the backup made before it, if any.
@@ -1268,10 +1396,13 @@ impl ImportSteps for ImportJob {
             &self.paths,
             &self.instance,
             &self.database,
-            self.id,
-            &self.cancel,
-            &self.events,
-            "Compressing the backup",
+            &BackupTask {
+                id: self.id,
+                cancel: &self.cancel,
+                events: &self.events,
+                compress_step: "Compressing the backup",
+                tools: &self.tools,
+            },
         )?;
         let _ = self.events.send(Event::BackupMade {
             instance: self.instance.name.clone(),
@@ -1284,11 +1415,34 @@ impl ImportSteps for ImportJob {
 
     fn prepare(&mut self) -> Result<Prepared, StepFailure> {
         let mut known_collations = std::collections::HashSet::new();
+        let kind = match self.format {
+            ImportFormat::Sql(kind) => kind,
+            ImportFormat::Mongodb(_) => {
+                // mongorestore reads the file itself, a zipped folder too.
+                ensure_database_tools(
+                    &self.paths,
+                    &self.tools,
+                    self.id,
+                    &self.cancel,
+                    &self.events,
+                )?;
+                let total = std::fs::metadata(&self.path)
+                    .map(|metadata| metadata.len())
+                    .ok();
+                return Ok(Prepared {
+                    file: self.path.clone(),
+                    gzip: false,
+                    total,
+                    known_collations,
+                    _unpacked: None,
+                });
+            }
+        };
         if self.instance.engine != Engine::Postgresql {
             known_collations = known_collations_of(&self.paths, &self.instance)
                 .map_err(|error| StepFailure::Failed(error.to_string()))?;
         }
-        let (file, gzip, unpacked) = match self.kind {
+        let (file, gzip, unpacked) = match kind {
             SourceKind::Sql => (self.path.clone(), false, None),
             SourceKind::Gzip => (self.path.clone(), true, None),
             SourceKind::Zip => {
@@ -1332,6 +1486,11 @@ impl ImportSteps for ImportJob {
     }
 
     fn emptying_statements(&mut self) -> Result<Vec<String>, String> {
+        if self.instance.engine == Engine::Mongodb {
+            return mongodb::clear_database_script(&self.database)
+                .map(|script| vec![script])
+                .map_err(|error| error.0);
+        }
         if self.instance.engine == Engine::Postgresql {
             let users = self.users_of_database();
             let names: Vec<&str> = users.iter().map(String::as_str).collect();
@@ -1359,6 +1518,11 @@ impl ImportSteps for ImportJob {
     fn feed(&mut self, prepared: Prepared) -> Result<String, String> {
         let total = prepared.total;
         self.progress("Importing", 0, total);
+        if let ImportFormat::Mongodb(kind) = self.format {
+            return self
+                .import_mongodb(prepared.file, kind, total)
+                .map_err(|error| error.to_string());
+        }
         if self.instance.engine == Engine::Postgresql {
             return self
                 .import_postgres(prepared.file.clone(), prepared.gzip, total)
@@ -1414,6 +1578,46 @@ impl ImportJob {
         names
     }
 
+    /// Restores a `mongodump` archive or zipped folder into a MongoDB database with
+    /// `mongorestore`. The collections were dropped before, when asked.
+    ///
+    /// * `file` - the dump.
+    /// * `kind` - what kind of dump it is.
+    /// * `total` - its size, for progress.
+    ///
+    /// Returns the success message.
+    fn import_mongodb(
+        &self,
+        file: PathBuf,
+        kind: DumpKind,
+        total: Option<u64>,
+    ) -> Result<String, RunError> {
+        let progress_events = self.events.clone();
+        let id = self.id;
+        let input = crate::runtime::mongodb::ImportInput {
+            file,
+            kind,
+            drop_first: false,
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            on_progress: Box::new(move |done| {
+                let _ = progress_events.send(Event::TaskProgress {
+                    id,
+                    step: "Importing".to_owned(),
+                    done,
+                    total,
+                });
+            }),
+        };
+        crate::runtime::mongodb::import_dump(
+            &self.paths,
+            &self.instance,
+            &self.database,
+            input,
+            &self.cancel,
+        )?;
+        Ok(format!("Imported into {}.", self.database))
+    }
+
     /// Streams a dump into a PostgreSQL database. It runs as the first user with access to
     /// the database, so that user owns the tables it creates.
     ///
@@ -1465,30 +1669,63 @@ impl ImportJob {
     }
 }
 
-/// Runs SQL through the instance's own client: `mysql` or `psql`.
+/// Runs SQL through the instance's own client: `mysql` or `psql`; on MongoDB the text is a
+/// `mongosh` script.
 ///
 /// * `paths` - the app folders.
-/// * `instance` - a running SQL instance.
+/// * `instance` - a running instance with databases.
 /// * `sql` - the statements.
 ///
 /// Returns the client's output.
 fn run_sql(paths: &Paths, instance: &Instance, sql: &str) -> Result<String, RunError> {
-    if instance.engine == Engine::Postgresql {
-        crate::runtime::postgres::run_sql(paths, instance, sql)
-    } else {
-        mysql::run_sql(paths, instance, sql)
+    run_statements(paths, instance, sql, None)
+}
+
+/// Runs SQL, or a `mongosh` script on MongoDB, that may need a new password.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance with databases.
+/// * `text` - the statements or the script.
+/// * `new_password` - MongoDB: the password the script reads from
+///   [`NEW_PASSWORD_VARIABLE`]; the SQL engines carry it in their statements.
+///
+/// Returns the client's output.
+fn run_statements(
+    paths: &Paths,
+    instance: &Instance,
+    text: &str,
+    new_password: Option<&str>,
+) -> Result<String, RunError> {
+    match instance.engine {
+        Engine::Postgresql => crate::runtime::postgres::run_sql(paths, instance, text),
+        Engine::Mongodb => {
+            let mut secrets = Vec::new();
+            if let Some(password) = new_password {
+                secrets.push((NEW_PASSWORD_VARIABLE, password));
+            }
+            crate::runtime::mongodb::run_script(paths, instance, text, &secrets)
+        }
+        _ => mysql::run_sql(paths, instance, text),
     }
 }
 
-/// Lists the databases of a running SQL instance with their sizes.
+/// Returns the password a MongoDB job hands to its script; `None` for the SQL engines.
+///
+/// * `instance` - the instance.
+/// * `password` - the new password.
+fn mongodb_password(instance: &Instance, password: &str) -> Option<JobPassword> {
+    (instance.engine == Engine::Mongodb).then(|| JobPassword(password.to_owned()))
+}
+
+/// Lists the databases of a running instance with their sizes.
 ///
 /// * `paths` - the app folders.
-/// * `instance` - a running SQL instance.
+/// * `instance` - a running instance with databases.
 fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<DatabaseSize>, RunError> {
-    if instance.engine == Engine::Postgresql {
-        crate::runtime::postgres::list_databases(paths, instance)
-    } else {
-        mysql::list_databases(paths, instance)
+    match instance.engine {
+        Engine::Postgresql => crate::runtime::postgres::list_databases(paths, instance),
+        Engine::Mongodb => crate::runtime::mongodb::list_databases(paths, instance),
+        _ => mysql::list_databases(paths, instance),
     }
 }
 
@@ -1513,26 +1750,59 @@ fn dump_database(
     }
 }
 
-/// Dumps a database and compresses the dump into a new backup file, reporting progress.
+/// The task a backup reports to, and what it needs for MongoDB.
+struct BackupTask<'a> {
+    id: u64,
+    cancel: &'a Arc<AtomicBool>,
+    events: &'a Sender<Event>,
+    /// The step text while the dump is compressed (SQL engines).
+    compress_step: &'a str,
+    /// Where MongoDB Database Tools come from when they are missing.
+    tools: &'a ToolsSource,
+}
+
+/// Dumps a database and compresses the dump into a new backup file, reporting progress. A
+/// MongoDB database is written by `mongodump --archive --gzip` straight into its
+/// `.archive.gz`, after MongoDB Database Tools are downloaded when they are missing.
 ///
 /// * `paths` - the app folders.
-/// * `instance` - a running SQL instance.
+/// * `instance` - a running instance with databases.
 /// * `database` - the database.
-/// * `id` - the task.
-/// * `cancel` - the task's cancel flag.
-/// * `events` - where progress goes.
-/// * `compress_step` - the step text while the dump is compressed.
+/// * `task` - the task, its cancel flag and where progress goes.
 ///
 /// Returns the backup file.
 fn make_backup(
     paths: &Paths,
     instance: &Instance,
     database: &str,
-    id: u64,
-    cancel: &Arc<AtomicBool>,
-    events: &Sender<Event>,
-    compress_step: &str,
+    task: &BackupTask<'_>,
 ) -> Result<PathBuf, StepFailure> {
+    let BackupTask {
+        id,
+        cancel,
+        events,
+        compress_step,
+        tools,
+    } = *task;
+    if instance.engine == Engine::Mongodb {
+        ensure_database_tools(paths, tools, id, cancel, events)?;
+        let _ = events.send(Event::TaskProgress {
+            id,
+            step: "Dumping".to_owned(),
+            done: 0,
+            total: None,
+        });
+        let folder = paths.instance_backups(&instance.name);
+        let target =
+            new_backup_path_with(&folder, database, &local_time_now(), MONGODB_BACKUP_SUFFIX);
+        return match crate::runtime::mongodb::dump_database(
+            paths, instance, database, &target, cancel,
+        ) {
+            Ok(()) => Ok(target),
+            Err(_) if cancel.load(Ordering::SeqCst) => Err(StepFailure::Cancelled),
+            Err(error) => Err(StepFailure::Failed(error.to_string())),
+        };
+    }
     let dump = paths
         .run()
         .join(format!("{}-{database}-backup-{id}.sql", instance.name));
@@ -1561,6 +1831,71 @@ fn make_backup(
         Ok(()) => Ok(target),
         Err(GzipError::Cancelled) => Err(StepFailure::Cancelled),
         Err(error) => Err(StepFailure::Failed(error.to_string())),
+    }
+}
+
+/// Makes sure MongoDB Database Tools are installed before a MongoDB Backup or Import: the
+/// first one downloads the newest release (the click is the user action), reporting the
+/// download as the task's [`GETTING_DATABASE_TOOLS_STEP`], and carries on (design updates
+/// AI.5).
+///
+/// * `paths` - the app folders.
+/// * `tools` - the release and the HTTPS client.
+/// * `id` - the task.
+/// * `cancel` - the task's cancel flag; it stops the download too.
+/// * `events` - where progress goes.
+fn ensure_database_tools(
+    paths: &Paths,
+    tools: &ToolsSource,
+    id: u64,
+    cancel: &AtomicBool,
+    events: &Sender<Event>,
+) -> Result<(), StepFailure> {
+    if installed_client(paths, ComponentKind::MongodbTools).is_some() {
+        return Ok(());
+    }
+    let Some(release) = &tools.release else {
+        return Err(StepFailure::Failed(
+            "MongoDB Database Tools are not installed and not in the catalog. Check for new versions in Components, then try again.".to_owned(),
+        ));
+    };
+    tracing::info!(
+        "Downloading MongoDB Database Tools {} for a backup or import",
+        release.version
+    );
+    let _ = events.send(Event::TaskProgress {
+        id,
+        step: GETTING_DATABASE_TOOLS_STEP.to_owned(),
+        done: 0,
+        total: release.size,
+    });
+    let mut progress = |step: Step| {
+        if let Step::Downloading { done, total } = step {
+            let _ = events.send(Event::TaskProgress {
+                id,
+                step: GETTING_DATABASE_TOOLS_STEP.to_owned(),
+                done,
+                total,
+            });
+        }
+    };
+    let result = install(
+        &tools.downloader,
+        release,
+        &paths.bin(),
+        &paths.downloads(),
+        &mut progress,
+        cancel,
+    );
+    match result {
+        Ok(_) => {
+            let _ = events.send(Event::MongodbClientInstalled);
+            Ok(())
+        }
+        Err(_) if cancel.load(Ordering::SeqCst) => Err(StepFailure::Cancelled),
+        Err(error) => Err(StepFailure::Failed(format!(
+            "MongoDB Database Tools could not be installed: {error}"
+        ))),
     }
 }
 
@@ -1724,6 +2059,9 @@ const DROP_LOCK_WAIT_SECONDS: u32 = 30;
 fn drop_statement(engine: Engine, database: &str) -> Result<String, admin::InvalidInput> {
     if engine == Engine::Postgresql {
         return postgres::drop_database(database);
+    }
+    if engine == Engine::Mongodb {
+        return mongodb::drop_database_script(database);
     }
     let statement = admin::drop_database(database)?;
     Ok(format!(
@@ -2612,6 +2950,7 @@ mod tests {
             changes: Vec::new(),
             stepwise: None,
             user_job: Some("the deletion of user shop".to_owned()),
+            new_password: None,
         });
         let refused = core
             .check_import("pg-18", "shop", std::path::Path::new("shop.sql"), false)
@@ -2695,5 +3034,157 @@ mod tests {
         let root = Secret::protect("root-secret").unwrap();
         apply_change(&mut instance, UserChange::Root(Some(root.clone())));
         assert_eq!(instance.root_password, Some(root));
+    }
+    /// A MongoDB instance takes mongosh scripts in place of SQL: Create user, Reset password,
+    /// Edit access, Delete user and Create database each queue one script, a new password
+    /// travels beside the script (hidden in debug output), and Set root password is refused.
+    #[test]
+    fn mongodb_jobs_are_mongosh_scripts() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-mongodb-jobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut mongodb = instance();
+        mongodb.name = "mongodb-8.0".to_owned();
+        mongodb.engine = Engine::Mongodb;
+        mongodb.config.auth = true;
+        let mut entry = super::super::InstanceEntry::new(mongodb, &core.paths, core.clock());
+        entry.running_for_test = true;
+        entry.databases = vec![DatabaseSize {
+            name: "shop".to_owned(),
+            size_bytes: 8192,
+        }];
+        core.instances.push(entry);
+        // A job that runs keeps the next ones waiting, so they can be read.
+        core.admin_running.push(("mongodb-8.0".to_owned(), None));
+
+        core.create_user(
+            "mongodb-8.0",
+            "blog",
+            "a-long-password",
+            Access::Databases(vec!["blog".to_owned()]),
+        );
+        core.reset_password("mongodb-8.0", "shop", "new-password-1");
+        core.change_access("mongodb-8.0", "shop", Access::All);
+        core.delete_user("mongodb-8.0", "admin");
+        core.create_database("mongodb-8.0", "blog", "", "", None);
+        let jobs: Vec<&AdminJob> = core.admin_waiting.iter().collect();
+        assert_eq!(jobs.len(), 5, "{jobs:?}");
+        let script = |job: &AdminJob| job.steps.concat().join("\n");
+        assert!(
+            script(jobs[0]).contains("createUser"),
+            "{}",
+            script(jobs[0])
+        );
+        assert!(script(jobs[0]).contains(NEW_PASSWORD_VARIABLE));
+        assert!(!script(jobs[0]).contains("a-long-password"));
+        assert_eq!(
+            jobs[0]
+                .new_password
+                .as_ref()
+                .map(|password| password.0.as_str()),
+            Some("a-long-password")
+        );
+        assert!(!format!("{:?}", jobs[0]).contains("a-long-password"));
+        assert!(
+            script(jobs[1]).contains("updateUser"),
+            "{}",
+            script(jobs[1])
+        );
+        assert_eq!(
+            jobs[1]
+                .new_password
+                .as_ref()
+                .map(|password| password.0.as_str()),
+            Some("new-password-1")
+        );
+        assert!(
+            script(jobs[2]).contains("readWriteAnyDatabase"),
+            "{}",
+            script(jobs[2])
+        );
+        assert!(script(jobs[3]).contains("dropUser"), "{}", script(jobs[3]));
+        assert!(
+            script(jobs[4]).contains("createCollection"),
+            "{}",
+            script(jobs[4])
+        );
+        assert!(jobs[4].new_password.is_none());
+
+        core.set_root_password("mongodb-8.0", "secret");
+        assert_eq!(core.admin_waiting.len(), 5);
+        let refused = core
+            .notices
+            .iter()
+            .any(|notice| notice.text.contains("has no root password"));
+        assert!(refused);
+
+        // A MySQL job carries no separate password.
+        assert!(mongodb_password(&instance(), "x").is_none());
+        assert!(
+            drop_statement(Engine::Mongodb, "shop")
+                .unwrap()
+                .contains("dropDatabase")
+        );
+        assert!(drop_statement(Engine::Mongodb, "admin").is_err());
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A MongoDB import takes `.archive.gz`, `.archive` and a zipped `mongodump` folder,
+    /// and refuses an SQL dump.
+    #[test]
+    fn mongodb_imports_read_mongodump_files() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-mongodb-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut mongodb = instance();
+        mongodb.name = "mongodb-8.0".to_owned();
+        mongodb.engine = Engine::Mongodb;
+        let mut entry = super::super::InstanceEntry::new(mongodb, &core.paths, core.clock());
+        entry.running_for_test = true;
+        entry.databases = vec![DatabaseSize {
+            name: "shop".to_owned(),
+            size_bytes: 0,
+        }];
+        core.instances.push(entry);
+        let check = |core: &Core, file: &str| {
+            core.check_import("mongodb-8.0", "shop", std::path::Path::new(file), true)
+                .map(|(_, format)| format)
+        };
+        assert_eq!(
+            check(&core, "shop-2026-12-04-1000.archive.gz"),
+            Ok(ImportFormat::Mongodb(DumpKind::Archive { gzip: true }))
+        );
+        assert_eq!(
+            check(&core, "shop.archive"),
+            Ok(ImportFormat::Mongodb(DumpKind::Archive { gzip: false }))
+        );
+        assert_eq!(
+            check(&core, "dump.zip"),
+            Ok(ImportFormat::Mongodb(DumpKind::ZippedFolder))
+        );
+        let refused = check(&core, "shop.sql").unwrap_err();
+        assert!(refused.starts_with("Pick a .archive.gz"), "{refused}");
+        let source = core.tools_source();
+        assert!(
+            source
+                .release
+                .is_some_and(|release| release.kind == ComponentKind::MongodbTools),
+            "the built-in catalog lists MongoDB Database Tools"
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

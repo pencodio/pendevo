@@ -1,7 +1,9 @@
-//! Adminer and HeidiSQL, the database tools of the connection box (spec: "Database tools").
+//! Adminer and HeidiSQL, the database tools of the connection box (spec: "Database tools"),
+//! and MongoDB Compass for MongoDB instances (design updates AI.6).
 //!
 //! This file holds the parts without processes: the files Adminer runs with, the address it
-//! opens, and where HeidiSQL is installed. `runtime::shared::adminer_spec` builds the service.
+//! opens, where HeidiSQL and Compass are installed and what they are started with.
+//! `runtime::shared::adminer_spec` builds the service.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -16,6 +18,12 @@ use crate::services::slashed;
 pub const ADMINER_DOMAIN: &str = "adminer.localhost";
 /// Where the Install HeidiSQL button sends the user.
 pub const HEIDISQL_DOWNLOAD: &str = "https://www.heidisql.com/download.php";
+/// Where the Get Compass link sends the user: MongoDB's official download page.
+pub const COMPASS_DOWNLOAD: &str = "https://www.mongodb.com/try/download/compass";
+/// The program of MongoDB Compass, the same in every Windows installer.
+const COMPASS_PROGRAM: &str = "MongoDBCompass.exe";
+/// How MongoDB Compass names itself in Apps and features.
+const COMPASS_DISPLAY_NAME: &str = "MongoDB Compass";
 
 /// Generates the `php.ini` of Adminer's PHP built-in server.
 ///
@@ -198,6 +206,210 @@ fn is_file(path: &Path) -> bool {
     path.is_file()
 }
 
+/// Where MongoDB Compass may be installed: the places its installers use, and what they
+/// wrote for Apps and features.
+#[derive(Debug, Clone, Default)]
+pub struct CompassPlaces {
+    /// `%LOCALAPPDATA%`: the setup `.exe` (Squirrel) installs for the current user into
+    /// `%LOCALAPPDATA%\MongoDBCompass`, with `MongoDBCompass.exe` there starting the newest
+    /// `app-<version>` folder.
+    pub local_app_data: Option<PathBuf>,
+    /// The Program Files folders: the `.msi` installs into `Program Files\MongoDB Compass`
+    /// unless the user picks another folder.
+    pub program_folders: Vec<PathBuf>,
+    /// The `Uninstall` entries whose name starts with "MongoDB Compass", for a folder the
+    /// user picked.
+    pub registry: Vec<crate::platform::windows::UninstalledProgram>,
+}
+
+/// Finds MongoDB Compass (design updates AI.6) in its usual places and in what its installers
+/// wrote for Apps and features. Reads files and the registry only, so it runs on the engine
+/// thread, never on the UI thread.
+///
+/// Returns `MongoDBCompass.exe`, or `None` when Compass is not installed.
+pub fn find_compass() -> Option<PathBuf> {
+    let mut program_folders = Vec::new();
+    for name in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(value) = std::env::var_os(name) {
+            let folder = PathBuf::from(value);
+            if !program_folders.contains(&folder) {
+                program_folders.push(folder);
+            }
+        }
+    }
+    let places = CompassPlaces {
+        local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+        program_folders,
+        registry: compass_uninstall_entries(),
+    };
+    find_compass_in(&places, &is_file, &app_folders)
+}
+
+/// Reads the `Uninstall` entries of MongoDB Compass from the registry.
+fn compass_uninstall_entries() -> Vec<crate::platform::windows::UninstalledProgram> {
+    crate::platform::windows::uninstall_entries(COMPASS_DISPLAY_NAME)
+}
+
+/// Lists the `app-<version>` folders in a Compass folder (the Squirrel layout).
+///
+/// * `folder` - the install folder.
+fn app_folders(folder: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut list = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.starts_with("app-") && entry.path().is_dir() {
+            list.push(entry.path());
+        }
+    }
+    list
+}
+
+/// Looks for MongoDB Compass in the given places, in this order: the per-user install, the
+/// Program Files install, then the folders and programs named by the `Uninstall` entries. In
+/// each folder the program itself comes first, then the newest `app-<version>` folder.
+///
+/// * `places` - where to look.
+/// * `exists` - the file check; tests pass their own.
+/// * `list_app_folders` - lists the `app-<version>` folders of a folder; tests pass their own.
+///
+/// Returns the first `MongoDBCompass.exe` found.
+pub fn find_compass_in(
+    places: &CompassPlaces,
+    exists: &dyn Fn(&Path) -> bool,
+    list_app_folders: &dyn Fn(&Path) -> Vec<PathBuf>,
+) -> Option<PathBuf> {
+    let mut folders = Vec::new();
+    if let Some(local) = &places.local_app_data {
+        folders.push(local.join("MongoDBCompass"));
+        folders.push(local.join("Programs").join(COMPASS_DISPLAY_NAME));
+    }
+    for folder in &places.program_folders {
+        folders.push(folder.join(COMPASS_DISPLAY_NAME));
+        folders.push(folder.join("MongoDBCompass"));
+    }
+    let mut programs = Vec::new();
+    for entry in &places.registry {
+        if let Some(location) = &entry.install_location {
+            folders.push(PathBuf::from(location.trim().trim_matches('"')));
+        }
+        if let Some(icon) = &entry.display_icon
+            && let Some(program) = program_of_icon(icon)
+        {
+            programs.push(program);
+        }
+    }
+    for folder in folders {
+        let program = folder.join(COMPASS_PROGRAM);
+        if exists(&program) {
+            return Some(program);
+        }
+        let mut apps = list_app_folders(&folder);
+        apps.sort_by(|first, second| compare_app_folders(first, second));
+        if let Some(program) = apps
+            .iter()
+            .rev()
+            .map(|app| app.join(COMPASS_PROGRAM))
+            .find(|program| exists(program))
+        {
+            return Some(program);
+        }
+    }
+    programs.into_iter().find(|program| exists(program))
+}
+
+/// Orders two `app-<version>` folders by their version, numbers compared as numbers.
+fn compare_app_folders(first: &Path, second: &Path) -> std::cmp::Ordering {
+    version_numbers(first).cmp(&version_numbers(second))
+}
+
+/// Returns the numbers of an `app-1.46.10` folder name: `[1, 46, 10]`.
+fn version_numbers(folder: &Path) -> Vec<u64> {
+    let name = folder
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    name.trim_start_matches("app-")
+        .split(['.', '-'])
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+/// Returns the program a `DisplayIcon` value names, when it is `MongoDBCompass.exe`:
+/// `"C:\…\MongoDBCompass.exe",0` gives `C:\…\MongoDBCompass.exe`.
+///
+/// * `icon` - the value.
+fn program_of_icon(icon: &str) -> Option<PathBuf> {
+    let mut text = icon.trim();
+    if let Some((path, index)) = text.rsplit_once(',')
+        && index.trim().parse::<i64>().is_ok()
+    {
+        text = path.trim();
+    }
+    let path = PathBuf::from(text.trim_matches('"'));
+    let named_compass = path
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(COMPASS_PROGRAM));
+    named_compass.then_some(path)
+}
+
+/// Returns the command line MongoDB Compass is started with: the connection string as its
+/// one positional argument (Compass docs, "Start Compass from the Command Line":
+/// `<path/to/compass/executable> <connection string>`), quoted. Compass then connects at
+/// once.
+///
+/// * `connection_string` - the `mongodb://` URL; its parts are percent-encoded, so it holds
+///   no quote or space.
+pub fn compass_arguments(connection_string: &str) -> String {
+    format!("\"{connection_string}\"")
+}
+
+/// Returns the connection string Open in Compass uses (design updates AI.6): the URL of the
+/// connection box, with the user the box picks (the first PenDevo user that can use the
+/// database, else `pendevo_admin`) and the real password when authentication is on.
+///
+/// * `instance` - the MongoDB instance.
+/// * `database` - the database chosen on the page, or `None` for the instance.
+///
+/// Returns the URL, or why the password could not be read.
+pub fn compass_connection_string(
+    instance: &Instance,
+    database: Option<&str>,
+) -> Result<String, String> {
+    use crate::databases::mongodb::{encode_url_part, mongodb_url};
+    if !instance.config.auth {
+        return Ok(mongodb_url(instance.port, database, None));
+    }
+    let user = instance
+        .users
+        .iter()
+        .find(|user| match (database, &user.access) {
+            (_, Access::All) | (None, _) => true,
+            (Some(database), Access::Databases(names)) => names.iter().any(|name| name == database),
+        });
+    let (name, secret) = match user {
+        Some(user) => (user.name.clone(), Some(&user.password)),
+        None => (
+            crate::databases::admin::ADMIN_USER.to_owned(),
+            instance.admin_password.as_ref(),
+        ),
+    };
+    let password = match secret {
+        Some(secret) => secret
+            .reveal()
+            .map_err(|error| format!("Cannot read the password of {name}: {error}"))?,
+        None => String::new(),
+    };
+    let encoded = encode_url_part(&password);
+    Ok(mongodb_url(
+        instance.port,
+        database,
+        Some((name.as_str(), encoded.as_str())),
+    ))
+}
+
 /// Looks for `heidisql.exe` in the given folders.
 ///
 /// * `program_folders` - the Program Files folders.
@@ -287,5 +499,150 @@ mod tests {
         );
         let nowhere = |_: &Path| false;
         assert_eq!(find_heidisql_in(&program_files, path, &nowhere), None);
+    }
+    /// Compass is found where its installers put it: the per-user setup first, then Program
+    /// Files, then the folder or program its Apps and features entry names; in a Squirrel
+    /// folder without the starter program, the newest `app-<version>` folder.
+    #[test]
+    fn compass_is_found_in_its_install_folders() {
+        use crate::platform::windows::UninstalledProgram;
+
+        let places = CompassPlaces {
+            local_app_data: Some(PathBuf::from("C:\\Users\\me\\AppData\\Local")),
+            program_folders: vec![PathBuf::from("C:\\Program Files")],
+            registry: vec![
+                UninstalledProgram {
+                    display_name: "MongoDB Compass".to_owned(),
+                    install_location: Some("\"D:\\Tools\\Compass\"".to_owned()),
+                    display_icon: None,
+                },
+                UninstalledProgram {
+                    display_name: "MongoDB Compass (1.46.10)".to_owned(),
+                    install_location: None,
+                    display_icon: Some("\"E:\\Apps\\MongoDBCompass.exe\",0".to_owned()),
+                },
+            ],
+        };
+        let no_apps = |_: &Path| Vec::new();
+        let only = |wanted: &'static str| move |candidate: &Path| candidate == Path::new(wanted);
+
+        let per_user = "C:\\Users\\me\\AppData\\Local\\MongoDBCompass\\MongoDBCompass.exe";
+        assert_eq!(
+            find_compass_in(&places, &|_| true, &no_apps),
+            Some(PathBuf::from(per_user)),
+            "the per-user install comes first"
+        );
+        let msi = "C:\\Program Files\\MongoDB Compass\\MongoDBCompass.exe";
+        assert_eq!(
+            find_compass_in(&places, &only(msi), &no_apps),
+            Some(PathBuf::from(msi))
+        );
+        let picked = "D:\\Tools\\Compass\\MongoDBCompass.exe";
+        assert_eq!(
+            find_compass_in(&places, &only(picked), &no_apps),
+            Some(PathBuf::from(picked))
+        );
+        let icon = "E:\\Apps\\MongoDBCompass.exe";
+        assert_eq!(
+            find_compass_in(&places, &only(icon), &no_apps),
+            Some(PathBuf::from(icon))
+        );
+        assert_eq!(find_compass_in(&places, &|_| false, &no_apps), None);
+
+        // Squirrel: no starter program, two app folders; 1.10 is newer than 1.9.
+        let squirrel = PathBuf::from("C:\\Users\\me\\AppData\\Local\\MongoDBCompass");
+        let apps = |folder: &Path| {
+            if folder == squirrel.as_path() {
+                vec![squirrel.join("app-1.10.2"), squirrel.join("app-1.9.0")]
+            } else {
+                Vec::new()
+            }
+        };
+        let in_apps = |candidate: &Path| {
+            candidate
+                .parent()
+                .is_some_and(|parent| parent.starts_with(&squirrel) && parent != squirrel.as_path())
+        };
+        assert_eq!(
+            find_compass_in(&places, &in_apps, &apps),
+            Some(squirrel.join("app-1.10.2").join("MongoDBCompass.exe"))
+        );
+        assert_eq!(
+            find_compass_in(&CompassPlaces::default(), &|_| true, &no_apps),
+            None
+        );
+    }
+
+    #[test]
+    fn a_display_icon_names_compass_only_when_it_is_its_program() {
+        assert_eq!(
+            program_of_icon("\"C:\\Compass\\MongoDBCompass.exe\",0"),
+            Some(PathBuf::from("C:\\Compass\\MongoDBCompass.exe"))
+        );
+        assert_eq!(
+            program_of_icon("C:\\Compass\\mongodbcompass.EXE"),
+            Some(PathBuf::from("C:\\Compass\\mongodbcompass.EXE"))
+        );
+        assert_eq!(program_of_icon("C:\\Compass\\app.ico"), None);
+        assert_eq!(program_of_icon(""), None);
+    }
+
+    /// Open in Compass passes the connection box's URL as Compass's one argument: without a
+    /// user while authentication is off, else with the database's user (or `pendevo_admin`)
+    /// and the real password, encoded.
+    #[test]
+    fn compass_gets_the_connection_string_of_the_box() {
+        use crate::databases::instance::DbUser;
+        use crate::databases::secret::Secret;
+
+        let mut instance = Instance {
+            pinned_build: None,
+            name: "mongodb-8.0".to_owned(),
+            engine: Engine::Mongodb,
+            version: "8.0.38".to_owned(),
+            port: Port(27018),
+            start_on_open: false,
+            initialized: true,
+            admin_password: Some(Secret::protect("admin pass").unwrap()),
+            root_password: None,
+            users: vec![DbUser {
+                name: "shop".to_owned(),
+                password: Secret::protect("p@ss:word").unwrap(),
+                access: Access::Databases(vec!["shop".to_owned()]),
+            }],
+            config: Default::default(),
+        };
+        assert_eq!(
+            compass_connection_string(&instance, Some("shop")).unwrap(),
+            "mongodb://127.0.0.1:27018/shop"
+        );
+        instance.config.auth = true;
+        assert_eq!(
+            compass_connection_string(&instance, Some("shop")).unwrap(),
+            "mongodb://shop:p%40ss%3Aword@127.0.0.1:27018/shop?authSource=admin"
+        );
+        assert_eq!(
+            compass_connection_string(&instance, Some("blog")).unwrap(),
+            "mongodb://pendevo_admin:admin%20pass@127.0.0.1:27018/blog?authSource=admin"
+        );
+        assert_eq!(
+            compass_arguments("mongodb://127.0.0.1:27018/"),
+            "\"mongodb://127.0.0.1:27018/\""
+        );
+        assert!(COMPASS_DOWNLOAD.starts_with("https://www.mongodb.com/"));
+    }
+
+    /// The real look runs: it reads files and the registry and finds Compass only as
+    /// `MongoDBCompass.exe`.
+    #[test]
+    fn the_real_compass_look_runs() {
+        if let Some(program) = find_compass() {
+            assert!(
+                program.ends_with("MongoDBCompass.exe"),
+                "{}",
+                program.display()
+            );
+            assert!(program.is_file());
+        }
     }
 }

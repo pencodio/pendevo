@@ -163,7 +163,30 @@ impl Core {
         if entry.is_up() {
             return LinkCondition::ComingUp;
         }
+        // A MongoDB instance whose MongoDB Shell downloads starts once it is in place.
+        if self
+            .waiting_for_install
+            .iter()
+            .any(|waiting| waiting == name)
+        {
+            return LinkCondition::ComingUp;
+        }
         LinkCondition::Down(entry.last_start_error.clone())
+    }
+
+    /// Tests: where a linked instance stands, in words ("running", "coming up", "stopping",
+    /// "down", "missing").
+    ///
+    /// * `name` - the instance.
+    #[cfg(test)]
+    pub(super) fn link_condition_for_test(&self, name: &str) -> &'static str {
+        match self.link_condition(name) {
+            LinkCondition::Running => "running",
+            LinkCondition::ComingUp => "coming up",
+            LinkCondition::Stopping => "stopping",
+            LinkCondition::Down(_) => "down",
+            LinkCondition::Missing => "missing",
+        }
     }
 
     /// Starts the instances a project starts with that do not run yet, and makes the

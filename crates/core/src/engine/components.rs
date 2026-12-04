@@ -437,6 +437,9 @@ impl Core {
             && matches!(state, TaskState::Cancelled | TaskState::Failed { .. })
         {
             self.drop_instances_waiting_for(*kind, version);
+            if *kind == ComponentKind::Mongosh {
+                self.stop_waiting_for_mongosh(&state);
+            }
         }
         match state {
             TaskState::Done => {
@@ -498,21 +501,71 @@ impl Core {
         }
     }
 
+    /// Ends the wait of the MongoDB instances that waited for MongoDB Shell when its install
+    /// failed or was cancelled: they stay stopped, and a project that waits for one of them
+    /// reads why.
+    ///
+    /// * `state` - how the install ended.
+    fn stop_waiting_for_mongosh(&mut self, state: &TaskState) {
+        let still_installing = self.tasks.iter().any(|entry| {
+            entry.task.state == TaskState::Running
+                && matches!(
+                    &entry.task.kind,
+                    TaskKind::Install {
+                        kind: ComponentKind::Mongosh,
+                        ..
+                    }
+                )
+        });
+        if still_installing {
+            return;
+        }
+        let reason = match state {
+            TaskState::Failed { message } => {
+                format!("MongoDB Shell (mongosh) could not be installed: {message}")
+            }
+            _ => "the MongoDB Shell (mongosh) download was cancelled".to_owned(),
+        };
+        let mut names = Vec::new();
+        for entry in &mut self.instances {
+            let name = entry.instance.name.clone();
+            if entry.instance.engine == crate::databases::instance::Engine::Mongodb
+                && self.waiting_for_install.contains(&name)
+            {
+                entry.last_start_error = Some(format!("{name} did not start: {reason}."));
+                names.push(name);
+            }
+        }
+        self.waiting_for_install
+            .retain(|name| !names.contains(name));
+    }
+
     /// Starts instances that were added while their version was still downloading.
     fn start_waiting_instances(&mut self) {
         let bin = self.paths.bin();
         let mut ready = Vec::new();
+        let mut needs_shell = Vec::new();
         for entry in &self.instances {
             let instance = &entry.instance;
             let waiting = self.waiting_for_install.contains(&instance.name);
-            if waiting && is_installed(&bin, instance.engine.component(), &instance.version) {
+            if !waiting || !is_installed(&bin, instance.engine.component(), &instance.version) {
+                continue;
+            }
+            if self.missing_mongosh(instance).is_none() {
                 ready.push(instance.name.clone());
+            } else {
+                needs_shell.push(instance.name.clone());
             }
         }
         self.waiting_for_install
             .retain(|name| !ready.contains(name));
         for name in ready {
             self.start_instance(&name);
+        }
+        // A MongoDB instance added with its download gets MongoDB Shell next; it is still
+        // the user's Add instance.
+        for name in needs_shell {
+            self.install_mongosh_for(&name);
         }
     }
 

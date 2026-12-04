@@ -4,7 +4,10 @@
 //! Step 17.4: an instance starts, keeps its data across a graceful stop and is re-attached;
 //! authentication turns on and off with `pendevo_admin`; databases and users; a backup and
 //! its import from `.archive.gz`, `.archive` and a zipped `mongodump` folder, with the
-//! Database Tools fetched on first use.
+//! Database Tools fetched on first use. Step 17.5: the same through the engine's Commands,
+//! with MongoDB Shell downloaded by the first instance and the Database Tools by the first
+//! Backup, the authentication switch saved in Config, and a PHP project that starts with the
+//! instance.
 //!
 //! Components are downloaded once into `target\tmp\real-config` (shared with the other real
 //! tests). Run with `cargo test -p pendevo-core --test all real_mongodb:: -- --ignored --nocapture`.
@@ -42,7 +45,7 @@ use pendevo_core::runtime::mongodb::{
 };
 use pendevo_core::services::mongodb::mongod_log;
 
-use crate::common::{clock, ensure_installed, release, root, run_program};
+use crate::common::{clock, ensure_installed, release, root, run_program, setup};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -750,4 +753,465 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
     server.stop().unwrap();
     wait_for_exit(pid);
     assert!(shut_down_cleanly(paths, &instance));
+}
+
+/// The instance of the engine test.
+const ENGINE_INSTANCE: &str = "mongodb-engine";
+/// The project that starts with it.
+const ENGINE_PROJECT: &str = "mongodb-linked-php";
+
+/// Waits until the engine publishes a snapshot that passes a check.
+///
+/// * `core` - the engine.
+/// * `what` - what is awaited, for the panic message.
+/// * `timeout` - how long to wait.
+/// * `check` - what the snapshot must show.
+///
+/// Returns the first snapshot that passes.
+fn wait_for_engine(
+    core: &pendevo_core::api::CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: &dyn Fn(&pendevo_core::api::Snapshot) -> bool,
+) -> Arc<pendevo_core::api::Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        if started.elapsed() > timeout {
+            let notices: Vec<String> = snapshot
+                .notices
+                .iter()
+                .map(|notice| notice.text.clone())
+                .collect();
+            panic!("timed out waiting for {what}; notices: {notices:?}");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Returns the engine test's instance from a snapshot.
+fn engine_instance(
+    snapshot: &pendevo_core::api::Snapshot,
+) -> Option<&pendevo_core::api::InstanceView> {
+    snapshot
+        .instances
+        .iter()
+        .find(|view| view.instance.name == ENGINE_INSTANCE)
+}
+
+/// Tells whether the engine test's instance runs with nothing under way.
+fn engine_instance_runs(snapshot: &pendevo_core::api::Snapshot) -> bool {
+    engine_instance(snapshot).is_some_and(|view| {
+        view.state == pendevo_core::api::ProcessState::Running && view.busy.is_none()
+    })
+}
+
+/// Tells whether the engine test's instance is stopped with nothing under way.
+fn engine_instance_stopped(snapshot: &pendevo_core::api::Snapshot) -> bool {
+    engine_instance(snapshot).is_some_and(|view| {
+        view.state == pendevo_core::api::ProcessState::Stopped && view.busy.is_none()
+    })
+}
+
+/// Tells whether the engine test's instance lists a database.
+fn engine_has_database(snapshot: &pendevo_core::api::Snapshot, name: &str) -> bool {
+    engine_instance(snapshot)
+        .is_some_and(|view| view.databases.iter().any(|database| database.name == name))
+}
+
+/// The whole MongoDB path through the engine (step 17.5): Add instance downloads MongoDB
+/// Shell and starts the instance; databases and a user through Commands; the authentication
+/// switch saved in Config restarts it with `pendevo_admin`; the first Backup downloads MongoDB
+/// Database Tools, and Import restores the backup into another database; a PHP project that
+/// starts with the instance starts it first; Remove instance deletes the data folder, keeps the
+/// backups and unlinks the project.
+#[test]
+#[ignore = "downloads MongoDB 8.0, PHP and Apache unless cached, and MongoDB Shell and Database Tools every run"]
+fn the_engine_runs_mongodb_through_commands() {
+    use pendevo_core::api::{
+        Command, CreateProject, GETTING_DATABASE_TOOLS_STEP, ImportSource, PasswordChange,
+        ProcessKind, ProcessState, ProjectStatus, RuntimeRequest, TaskKind, TaskState,
+    };
+    use pendevo_core::databases::instance::save_instances;
+    use pendevo_core::project::{ProjectId, Template};
+    use pendevo_core::settings::{Settings, WebServerKind};
+    use pendevo_core::templates::ViteFlavour;
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let setup = setup(&[(ComponentKind::Mongodb, "8.0.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let server = release(&catalog, ComponentKind::Mongodb, "8.0.");
+    let paths = setup.paths.clone();
+    // The first instance downloads MongoDB Shell, the first Backup the Database Tools.
+    for kind in [ComponentKind::Mongosh, ComponentKind::MongodbTools] {
+        for build in list_builds(&paths.bin(), kind) {
+            std::fs::remove_dir_all(&build.folder).unwrap();
+        }
+    }
+    let project_id = ProjectId::new(ENGINE_PROJECT).unwrap();
+    let project_folder = root().join("www").join(ENGINE_PROJECT);
+    let data_folder = paths.data().join("databases").join(ENGINE_INSTANCE);
+    let backups = paths.instance_backups(ENGINE_INSTANCE);
+    let _ = std::fs::remove_dir_all(&data_folder);
+    let _ = std::fs::remove_dir_all(paths.instance_logs(ENGINE_INSTANCE));
+    let _ = std::fs::remove_dir_all(paths.instance_etc(ENGINE_INSTANCE));
+    let _ = std::fs::remove_dir_all(&backups);
+    let _ = std::fs::remove_dir_all(&project_folder);
+    let _ = pendevo_core::project::delete_files(&paths, &project_id);
+    save_instances(paths.data(), &[]).unwrap();
+    let mut settings = Settings::load(paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+
+    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+
+    // Add instance: MongoDB Shell is downloaded first, then the first start.
+    core.send(Command::AddInstance {
+        engine: Engine::Mongodb,
+        name: ENGINE_INSTANCE.to_owned(),
+        version: server.version,
+        port: Some(Port(27961)),
+        start_on_open: false,
+    });
+    let snapshot = wait_for_engine(
+        &core,
+        "the MongoDB Shell download",
+        Duration::from_secs(30),
+        &|snapshot| {
+            snapshot.tasks.iter().any(|task| {
+                matches!(
+                    task.kind,
+                    TaskKind::Install {
+                        kind: ComponentKind::Mongosh,
+                        ..
+                    }
+                )
+            })
+        },
+    );
+    assert!(engine_instance(&snapshot).unwrap().state == ProcessState::Stopped);
+    let started = Instant::now();
+    wait_for_engine(
+        &core,
+        "the first start",
+        Duration::from_secs(600),
+        &engine_instance_runs,
+    );
+    println!(
+        "MongoDB Shell downloaded and the instance running after {:?}",
+        started.elapsed()
+    );
+    assert!(installed_client(&paths, ComponentKind::Mongosh).is_some());
+
+    // A database, then authentication on through Config.
+    core.send(Command::CreateDatabase {
+        instance: ENGINE_INSTANCE.to_owned(),
+        name: "shop".to_owned(),
+        charset: String::new(),
+        collation: String::new(),
+        user: None,
+    });
+    let snapshot = wait_for_engine(
+        &core,
+        "the database",
+        Duration::from_secs(60),
+        &|snapshot| engine_has_database(snapshot, "shop"),
+    );
+    let view = engine_instance(&snapshot).unwrap();
+    let mut open = view.instance.clone();
+    connect(
+        &paths,
+        &open,
+        None,
+        "shop",
+        "db.items.insertOne({ item: 'pen' })",
+    )
+    .unwrap();
+    let mut config = view.instance.config.clone();
+    config.auth = true;
+    core.send(Command::SetInstanceConfig {
+        instance: ENGINE_INSTANCE.to_owned(),
+        config,
+        password: PasswordChange::Keep,
+        build: None,
+    });
+    let snapshot = wait_for_engine(
+        &core,
+        "the restart with authentication",
+        Duration::from_secs(120),
+        &|snapshot| {
+            engine_instance_runs(snapshot)
+                && engine_instance(snapshot).is_some_and(|view| {
+                    view.instance.config.auth && view.instance.admin_password.is_some()
+                })
+        },
+    );
+    let secured = engine_instance(&snapshot).unwrap().instance.clone();
+    open.config.auth = true;
+    assert!(
+        connect(&paths, &open, None, "shop", "db.items.countDocuments()").is_err(),
+        "a connection without a user still reads data"
+    );
+    let admin = secured.admin_password.clone().unwrap().reveal().unwrap();
+    let as_admin = Some(("pendevo_admin", admin.as_str()));
+
+    // A user for the database.
+    core.send(Command::CreateUser {
+        instance: ENGINE_INSTANCE.to_owned(),
+        name: "shop".to_owned(),
+        password: "shop-pass-123".to_owned(),
+        access: Access::Databases(vec!["shop".to_owned()]),
+    });
+    wait_for_engine(&core, "the user", Duration::from_secs(60), &|snapshot| {
+        engine_instance(snapshot)
+            .is_some_and(|view| view.instance.users.iter().any(|user| user.name == "shop"))
+    });
+    let counted = connect(
+        &paths,
+        &open,
+        Some(("shop", "shop-pass-123")),
+        "shop",
+        "db.items.countDocuments()",
+    )
+    .unwrap();
+    assert_eq!(counted, "1");
+
+    // The first Backup downloads MongoDB Database Tools, then backs up.
+    core.send(Command::BackupDatabase {
+        instance: ENGINE_INSTANCE.to_owned(),
+        name: "shop".to_owned(),
+    });
+    let started = Instant::now();
+    let mut saw_tools_step = false;
+    let backup = loop {
+        let snapshot = core.snapshot();
+        for task in &snapshot.tasks {
+            if matches!(&task.kind, TaskKind::Backup { database, .. } if database == "shop") {
+                if task.step == GETTING_DATABASE_TOOLS_STEP {
+                    saw_tools_step = true;
+                }
+                if let TaskState::Failed { message } = &task.state {
+                    panic!("the backup failed: {message}");
+                }
+            }
+        }
+        let view = engine_instance(&snapshot).unwrap();
+        if let Some(backup) = view.backups.first() {
+            break backup.path.clone();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(600),
+            "no backup after {:?}",
+            started.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    println!(
+        "Database Tools downloaded and shop backed up after {:?}: {}",
+        started.elapsed(),
+        backup.display()
+    );
+    assert!(
+        saw_tools_step,
+        "the backup never showed the Database Tools download"
+    );
+    assert!(backup.starts_with(&backups), "{}", backup.display());
+    assert!(
+        backup.to_string_lossy().ends_with(".archive.gz"),
+        "{}",
+        backup.display()
+    );
+    assert!(installed_client(&paths, ComponentKind::MongodbTools).is_some());
+
+    // Import the backup into another database.
+    core.send(Command::CreateDatabase {
+        instance: ENGINE_INSTANCE.to_owned(),
+        name: "shop_copy".to_owned(),
+        charset: String::new(),
+        collation: String::new(),
+        user: None,
+    });
+    wait_for_engine(
+        &core,
+        "the second database",
+        Duration::from_secs(60),
+        &|snapshot| engine_has_database(snapshot, "shop_copy"),
+    );
+    core.send(Command::ImportDatabase {
+        instance: ENGINE_INSTANCE.to_owned(),
+        database: "shop_copy".to_owned(),
+        source: ImportSource::Backup(backup.clone()),
+        backup_first: true,
+        drop_tables: true,
+    });
+    let snapshot = wait_for_engine(&core, "the import", Duration::from_secs(120), &|snapshot| {
+        snapshot.ended_imports.iter().any(|task| {
+            matches!(&task.kind, TaskKind::Import { database, .. } if database == "shop_copy")
+        })
+    });
+    let ended = snapshot
+        .ended_imports
+        .iter()
+        .find(|task| matches!(&task.kind, TaskKind::Import { database, .. } if database == "shop_copy"))
+        .unwrap();
+    assert_eq!(ended.state, TaskState::Done, "{:?}", ended.state);
+    let copied = connect(
+        &paths,
+        &open,
+        as_admin,
+        "shop_copy",
+        "db.items.countDocuments({ item: 'pen' })",
+    )
+    .unwrap();
+    assert_eq!(copied, "1");
+    let snapshot = wait_for_engine(&core, "the sizes", Duration::from_secs(30), &|snapshot| {
+        engine_instance(snapshot).is_some_and(|view| {
+            view.databases
+                .iter()
+                .any(|database| database.name == "shop" && database.size_bytes > 0)
+        })
+    });
+    let view = engine_instance(&snapshot).unwrap();
+    assert_eq!(view.connection.user.as_deref(), Some("pendevo_admin"));
+    assert!(
+        view.backups.len() >= 2,
+        "the import backed up first: {:?}",
+        view.backups
+    );
+    core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
+    wait_for_engine(
+        &core,
+        "the stop",
+        Duration::from_secs(60),
+        &engine_instance_stopped,
+    );
+    assert!(
+        shut_down_cleanly(&paths, &secured),
+        "mongod was not shut down gracefully"
+    );
+
+    // A PHP project that starts with the instance.
+    core.send(Command::CreateProject(CreateProject {
+        name: ENGINE_PROJECT.to_owned(),
+        folder: project_folder.clone(),
+        domain: format!("{ENGINE_PROJECT}.localhost"),
+        aliases: Vec::new(),
+        template: Template::Blank,
+        runtime: RuntimeRequest::Php {
+            php: setup.php.version.clone(),
+            web_server: WebServerKind::Apache,
+            web_server_version: setup.apache.version,
+            node: None,
+        },
+        commands: None,
+        vite: ViteFlavour::default(),
+        port: Some(Port(18297)),
+        open_terminal: false,
+        start_with: vec![ENGINE_INSTANCE.to_owned()],
+    }));
+    let snapshot =
+        wait_for_engine(
+            &core,
+            "the project",
+            Duration::from_secs(300),
+            &|snapshot| {
+                snapshot.projects.iter().any(|view| view.name() == ENGINE_PROJECT)
+            || snapshot.tasks.iter().any(|task| {
+                matches!(&task.kind, TaskKind::CreateProject { name } if name == ENGINE_PROJECT)
+                    && task.state != TaskState::Running
+            })
+            },
+        );
+    let created = snapshot
+        .projects
+        .iter()
+        .find(|view| view.name() == ENGINE_PROJECT)
+        .unwrap_or_else(|| panic!("the project was not created: {:?}", snapshot.tasks));
+    assert_eq!(created.project.start_with, [ENGINE_INSTANCE]);
+    core.send(Command::StartProject(project_id.clone()));
+    let started = Instant::now();
+    let mut saw_waiting = false;
+    loop {
+        let snapshot = core.snapshot();
+        let view = snapshot
+            .projects
+            .iter()
+            .find(|view| view.name() == ENGINE_PROJECT)
+            .unwrap();
+        if view.waiting_for.as_deref() == Some(ENGINE_INSTANCE) {
+            saw_waiting = true;
+        }
+        if let Some(error) = &view.error {
+            panic!("the project did not start: {error}");
+        }
+        let running = engine_instance(&snapshot).unwrap().state == ProcessState::Running;
+        let web_server = view
+            .processes
+            .iter()
+            .find(|process| process.kind == ProcessKind::WebServer)
+            .map(|process| process.state.clone())
+            .unwrap();
+        if web_server.is_up() {
+            assert!(running, "the web server is up while MongoDB is not");
+        }
+        if view.status == ProjectStatus::Running && web_server == ProcessState::Running {
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "the project did not run: {:?}",
+            view.status
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(
+        saw_waiting,
+        "the project never waited for {ENGINE_INSTANCE}"
+    );
+    println!("the project ran after {:?}", started.elapsed());
+    core.send(Command::StopProject(project_id.clone()));
+    wait_for_engine(
+        &core,
+        "the project stop",
+        Duration::from_secs(60),
+        &|snapshot| {
+            snapshot
+                .projects
+                .iter()
+                .any(|view| view.name() == ENGINE_PROJECT && view.status == ProjectStatus::Stopped)
+        },
+    );
+    assert!(
+        engine_instance_runs(&core.snapshot()),
+        "MongoDB stopped with the project"
+    );
+
+    // Remove instance: data folder gone, backups kept, the project unlinked.
+    core.send(Command::RemoveInstance {
+        instance: ENGINE_INSTANCE.to_owned(),
+    });
+    let snapshot = wait_for_engine(&core, "the removal", Duration::from_secs(90), &|snapshot| {
+        engine_instance(snapshot).is_none()
+    });
+    assert!(!data_folder.exists(), "the data folder stays");
+    assert!(backup.is_file(), "the backup was deleted");
+    let project = snapshot
+        .projects
+        .iter()
+        .find(|view| view.name() == ENGINE_PROJECT)
+        .unwrap();
+    assert!(project.project.start_with.is_empty());
+
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    pendevo_core::project::delete_files(&paths, &project_id).unwrap();
+    let _ = std::fs::remove_dir_all(&project_folder);
+    let _ = std::fs::remove_dir_all(&backups);
 }

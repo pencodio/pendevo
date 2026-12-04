@@ -201,6 +201,13 @@ enum Event {
     AdminerDone {
         result: Result<(), String>,
     },
+    /// A look for MongoDB Compass ended: its program, or `None` when it is not installed.
+    CompassFound {
+        program: Option<PathBuf>,
+    },
+    /// MongoDB Shell or MongoDB Database Tools were installed by a MongoDB task; the
+    /// Components list is read again.
+    MongodbClientInstalled,
     /// Open a web address once a worker is ready (Adminer after its proxy route).
     OpenUrl {
         url: String,
@@ -471,6 +478,10 @@ struct Core {
     adminer: AdminerEntry,
     /// Where HeidiSQL is installed, if it is.
     heidisql: Option<PathBuf>,
+    /// Where MongoDB Compass is installed, as the last look found it.
+    compass: Option<PathBuf>,
+    /// A look for MongoDB Compass runs on a worker now.
+    compass_scan_running: bool,
     /// The shell Settings → Terminal → Auto uses now, such as "pwsh 7".
     auto_terminal: String,
     catalog: Catalog,
@@ -664,6 +675,8 @@ impl Core {
             mailpit: MailpitEntry::new(),
             adminer: AdminerEntry::new(),
             heidisql,
+            compass: None,
+            compass_scan_running: false,
             auto_terminal,
             instances: Vec::new(),
             projects: Vec::new(),
@@ -762,6 +775,7 @@ impl Core {
     ///
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
+        self.rescan_compass();
         self.sync_dns();
         self.refresh_terminal_path();
         // Services left from the last session wait for Re-attach or Stop first.
@@ -831,7 +845,7 @@ impl Core {
                 self.restart_process(&project, &process);
             }
             Command::InstallMissingBuilds(name) => self.install_missing_builds(&name),
-            Command::StartInstance(name) => self.start_instance(&name),
+            Command::StartInstance(name) => self.start_instance_by_user(&name),
             Command::StopInstance(name) => self.stop_instance(&name),
             Command::RestartInstance(name) => self.restart_instance(&name),
             Command::AddInstance {
@@ -943,7 +957,10 @@ impl Core {
             Command::InstallProxy { version, arch } => self.install_proxy(&version, arch),
             Command::CancelTask(id) => self.cancel_task(id),
             Command::RemoveComponent { kind, folder } => self.remove_component(kind, &folder),
-            Command::RescanComponents => self.rescan_builds(true),
+            Command::RescanComponents => {
+                self.rescan_builds(true);
+                self.rescan_compass();
+            }
             Command::RemoveXdebug { series } => self.remove_xdebug(&series),
             Command::InstallPeclExtension { php, extension } => {
                 self.install_pecl_extension(&php, &extension);
@@ -967,6 +984,7 @@ impl Core {
                     entry.read_folder();
                 }
                 self.rescan_heidisql();
+                self.rescan_compass();
                 self.refresh_dns_rule();
                 self.refresh_terminal_path();
                 self.refresh_https();
@@ -989,6 +1007,9 @@ impl Core {
             }
             Command::OpenAdminer(instance) => self.open_adminer(&instance),
             Command::OpenHeidiSql(instance) => self.open_heidisql(&instance),
+            Command::OpenCompass { instance, database } => {
+                self.open_compass(&instance, database.as_deref());
+            }
             Command::StopAllForExit => self.stop_all_for_exit(),
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
@@ -1068,6 +1089,8 @@ impl Core {
             }
             Event::AdminerDone { result } => self.on_adminer_done(result),
             Event::OpenUrl { url } => self.open(crate::api::OpenTarget::Url(url)),
+            Event::CompassFound { program } => self.on_compass_found(program),
+            Event::MongodbClientInstalled => self.rescan_installed(),
             Event::TaskProgress {
                 id,
                 step,
@@ -1342,6 +1365,7 @@ impl Core {
             footer: self.notices.last().cloned(),
             auto_terminal: self.auto_terminal.clone(),
             heidisql: self.heidisql.clone(),
+            compass: self.compass.clone(),
             closing: self.closing_view(),
             clipboard: self.clipboard.clone(),
             leftovers: self.leftover_views(),

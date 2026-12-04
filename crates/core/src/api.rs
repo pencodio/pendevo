@@ -63,6 +63,10 @@ pub struct Snapshot {
     pub auto_terminal: String,
     /// Where HeidiSQL is installed; `None` shows "Install HeidiSQL" instead.
     pub heidisql: Option<PathBuf>,
+    /// Where MongoDB Compass is installed (`MongoDBCompass.exe`), looked for when PenDevo
+    /// opens, on Rescan and when the window gets focus; `None` shows the Get Compass line
+    /// instead of Open in Compass (design updates AI.6).
+    pub compass: Option<PathBuf>,
     /// Set while the app is closing and services are being stopped.
     pub closing: Option<Closing>,
     /// Text for the UI to put on the clipboard (Copy diagnostics). The UI copies each id once.
@@ -1294,6 +1298,11 @@ pub struct Task {
     pub state: TaskState,
 }
 
+/// The step of a MongoDB Backup or Import task while it downloads MongoDB Database Tools,
+/// which the first Backup or Import does before its own work (design updates AI.5); the
+/// task's bytes are the download's.
+pub const GETTING_DATABASE_TOOLS_STEP: &str = "Getting MongoDB Database Tools";
+
 /// The step of a Backup or Import task while it drops the database or its tables. The drop is
 /// the point of no return, so the task shows no Cancel during it.
 pub const DROPPING_STEP: &str = "Dropping… cannot be cancelled";
@@ -1669,6 +1678,13 @@ pub enum Command {
     RecoverRoot(String),
     OpenAdminer(String),
     OpenHeidiSql(String),
+    /// Open MongoDB Compass connected to a MongoDB instance (design updates AI.6); Get
+    /// Compass is `Open(OpenTarget::Url(COMPASS_DOWNLOAD))`.
+    OpenCompass {
+        instance: String,
+        /// The database chosen on the page, which goes into the connection string.
+        database: Option<String>,
+    },
 
     /// Supervise the services left from the last session again.
     ReattachLeftovers,
