@@ -10,6 +10,7 @@
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
 };
+use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     BackupInfo, Command, CoreHandle, GETTING_DATABASE_TOOLS_STEP, InstanceView, OpenTarget,
     ProcessState, Snapshot, Task, TaskKind, TaskState,
@@ -229,10 +230,11 @@ const BACKUPS_SHOWN: usize = 10;
 const MADE_COLUMN: f32 = 150.0;
 
 /// Left edge of the Backups card's Reason column, from the card's left edge.
-const REASON_COLUMN: f32 = 236.0;
+const REASON_COLUMN: f32 = 240.0;
 
-/// Left edge of the Backups card's Size column, from the card's left edge.
-const SIZE_COLUMN: f32 = 322.0;
+/// Left edge of the Backups card's Size column, from the card's left edge. A size such as
+/// "496 MB" still ends well before Restore on the narrowest card (a 1100 pt window).
+const SIZE_COLUMN: f32 = 334.0;
 
 /// Draws the Backups card (design updates AJ): every PenDevo backup of the instance, newest
 /// first, also those of databases that were dropped, with Restore, Show in folder and Delete.
@@ -507,21 +509,35 @@ fn backup_row(
             pen::text(ui, "Delete this backup file?", theme.body(12.0), theme.ink);
             return;
         }
-        let mut delete = ui.add(
-            PenButton::new("Delete")
-                .size(ButtonSize::Row)
-                .enabled(busy_task.is_none()),
-        );
-        if let Some(task) = &busy_task {
-            delete = delete.on_disabled_hover_text(format!("Wait for {task} to end"));
-        }
+        // Show in folder and Delete are icon buttons like the Components rows' folder button.
+        let mut delete = ui
+            .add(
+                PenButton::new("")
+                    .icon(icon::TRASH)
+                    .kind(ButtonKind::DangerOutline)
+                    .size(ButtonSize::RowSmall)
+                    .min_width(30.0)
+                    .enabled(busy_task.is_none()),
+            )
+            .accessible_name(format!("Delete {file}"));
+        delete = if let Some(task) = &busy_task {
+            delete.on_disabled_hover_text(format!("Wait for {task} to end"))
+        } else {
+            delete.on_hover_text("Delete this backup")
+        };
         if delete.clicked() {
             state.databases.backups.confirm_delete = Some(backup.path.clone());
         }
-        if ui
-            .add(PenButton::new("Show in folder").size(ButtonSize::Row))
-            .clicked()
-        {
+        let show = ui
+            .add(
+                PenButton::new("")
+                    .icon(icon::FOLDER)
+                    .size(ButtonSize::RowSmall)
+                    .min_width(30.0),
+            )
+            .accessible_name(format!("Show {file} in folder"))
+            .on_hover_text("Show in folder");
+        if show.clicked() {
             core.send(Command::Open(OpenTarget::ShowInFolder(backup.path.clone())));
         }
         let can_restore = running && exists && busy_task.is_none();

@@ -468,7 +468,8 @@ fn instance_detail(
         Pos2::new(rect.right(), rect.bottom() - FRAME_BOTTOM_MARGIN),
     );
     let radius = CornerRadius::same(FRAME_RADIUS);
-    ui.painter().rect_filled(frame_rect, radius, theme.surface);
+    // The page colour, so the white cards stand out inside the frame.
+    ui.painter().rect_filled(frame_rect, radius, theme.paper);
     let inside = frame_rect.shrink(1.0);
     let mut scroller = ui.new_child(
         UiBuilder::new()
