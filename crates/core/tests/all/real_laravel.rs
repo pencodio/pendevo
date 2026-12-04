@@ -5,8 +5,9 @@
 //! HTTPS page loads the Vite client and CSS from the dev server, and a change to
 //! resources/css/app.css reaches the open page in headless Edge without a reload, on
 //! `.localhost` and on a custom suffix (`.test`). Stopping Vite gives the stale
-//! `public/hot` warning through the engine, and Remove brings back the built CSS. PHP 8.1 gets
-//! the newest Laravel it runs, and that Laravel builds.
+//! `public/hot` warning through the engine, and Remove brings back the built CSS. On PHP 8.1
+//! the create fails at `composer create-project` (Composer blocks every Laravel 10 for its
+//! security advisories): the error names the create log, and no project is saved.
 //!
 //! Run with `cargo test -p pendevo-core --test all real_laravel:: -- --ignored --nocapture`.
 
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::common::{
     BrowserReport, Setup, clock, create, ensure_installed, http_get, new_project, open_in_edge,
-    release, root, setup, start, strings, wait_for_page,
+    release, root, setup, start, strings, try_create, wait_for_page,
 };
 use crate::real_https::{CaCleanup, HTTP_PORT, HTTPS_PORT, NODE_CLIENT, node_fetch};
 use crate::real_share::{project_view, wait_for_snapshot};
@@ -36,10 +37,11 @@ use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::project::{Project, Runtime, Template, WebServer};
+use pendevo_core::runtime::RunError;
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::settings::{Settings, WebServerKind};
-use pendevo_core::templates::{RuntimeChoice, ViteFlavour, build_script};
+use pendevo_core::templates::{CREATE_LOG, RuntimeChoice, TemplateError, ViteFlavour};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -652,8 +654,8 @@ fn laravel_over_https_with_vite_hot_reload() {
 }
 
 #[test]
-#[ignore = "downloads PHP 8.1, Node.js, Composer, Laravel and npm packages; run with --ignored"]
-fn php_8_1_gets_the_newest_laravel_it_runs_and_builds_it() {
+#[ignore = "downloads PHP 8.1, Node.js and Composer, runs composer create-project; run with --ignored"]
+fn laravel_on_php_8_1_fails_cleanly_at_composer() {
     let _guard = ONE_AT_A_TIME
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -663,44 +665,51 @@ fn php_8_1_gets_the_newest_laravel_it_runs_and_builds_it() {
     assert!(php.version.starts_with("8.1."), "no PHP 8.1 in the catalog");
     ensure_installed(&setup.paths, &php);
     let node = release(&catalog, ComponentKind::Node, "24.");
+    let name = "lv-php81";
+    // A project saved by an earlier run would hide whether this create saved one.
+    let _ = std::fs::remove_dir_all(setup.paths.data().join("projects").join(name));
     let new = new_project(
-        "lv-php81",
+        name,
         Template::Laravel,
         laravel_choice(&setup, &php.version, &node.version),
     );
     let created = Instant::now();
-    let project = create(&setup, &new, ViteFlavour::React, &mut Vec::new());
-    let framework = locked_version(&project.folder, "laravel/framework");
-    let composer: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(project.folder.join("composer.json")).unwrap(),
-    )
-    .unwrap();
+    let (project, result) = try_create(&setup, &new, ViteFlavour::React, &mut Vec::new());
+    let error = result.expect_err("Laravel was created on PHP 8.1");
+    let message = error.to_string();
     println!(
-        "created in {:.1}s: laravel/framework {framework}, composer.json php {}, build script {:?}",
-        created.elapsed().as_secs_f32(),
-        composer["require"]["php"],
-        build_script(&project.folder)
+        "failed after {:.1}s; the user sees: {message}",
+        created.elapsed().as_secs_f32()
     );
-    assert!(framework.starts_with("v10."), "{framework}");
-    assert_eq!(build_script(&project.folder), Some("build"));
+
+    // The error names the failed step and the create log, like other failed create steps.
+    let TemplateError::Run(RunError::InstallFailed { step, log, .. }) = &error else {
+        panic!("not a failed step: {error:?}");
+    };
+    assert_eq!(step, "composer create-project laravel/laravel");
+    assert!(message.contains(&log.display().to_string()), "{message}");
+    assert_eq!(log.file_name().unwrap(), CREATE_LOG);
+    let output = std::fs::read_to_string(log).unwrap();
+    println!("create.log:\n{output}");
     assert!(
-        project
-            .folder
-            .join("public")
-            .join("build")
-            .join("manifest.json")
-            .is_file(),
-        "no public/build/manifest.json"
+        output.contains("security advisories"),
+        "the log does not say Composer refused the packages:\n{output}"
     );
-    assert!(project.commands.processes.is_empty());
-    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
-    start(&runner);
-    let page = wait_for_page(
-        project.backend_port(),
-        "lv-php81.localhost",
-        "Laravel",
-        Duration::from_secs(60),
+
+    // Nothing is saved as a project, and the folder stays as the failed step left it.
+    let (projects, _) = pendevo_core::project::load_all(setup.paths.data());
+    assert!(
+        projects.iter().all(|saved| saved.name.as_str() != name),
+        "the failed create saved {name}"
     );
-    assert_eq!(page.status, 200, "{}", page.text);
-    runner.stop();
+    assert!(
+        project.folder.is_dir(),
+        "the failed create removed its folder"
+    );
+    let left: Vec<String> = std::fs::read_dir(&project.folder)
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    println!("left in {}: {}", project.folder.display(), left.join(", "));
 }

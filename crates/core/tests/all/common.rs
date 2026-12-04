@@ -34,7 +34,7 @@ use pendevo_core::project::{Project, Runtime};
 use pendevo_core::runtime::project::{ProjectRunner, StartStep};
 use pendevo_core::settings::{PortRanges, Settings};
 use pendevo_core::templates::{
-    CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
+    CreateStep, Creator, NewProject, RuntimeChoice, TemplateError, ViteFlavour, build_project,
 };
 
 pub fn root() -> PathBuf {
@@ -259,6 +259,27 @@ pub fn create(
     vite: ViteFlavour,
     reserved: &mut Vec<Port>,
 ) -> Project {
+    let (project, result) = try_create(setup, new, vite, reserved);
+    if let Err(error) = result {
+        panic!("creating {} failed: {error}", new.name);
+    }
+    project
+}
+
+/// Creates a project from a template, as New project does, for a create that may fail.
+///
+/// * `setup` - the installed components.
+/// * `new` - what New project asks for.
+/// * `vite` - the Vite flavour of a Vite project.
+/// * `reserved` - ports already taken by other test projects; the new ones are added.
+///
+/// Returns the project as built from `new` and how the create ended.
+pub fn try_create(
+    setup: &Setup,
+    new: &NewProject,
+    vite: ViteFlavour,
+    reserved: &mut Vec<Port>,
+) -> (Project, Result<(), TemplateError>) {
     let _ = std::fs::remove_dir_all(&new.folder);
     let project = build_project(new, &PortRanges::default(), reserved, &ports::is_free).unwrap();
     reserved.push(project.backend_port());
@@ -305,10 +326,7 @@ pub fn create(
         },
         &AtomicBool::new(false),
     );
-    if let Err(error) = result {
-        panic!("creating {} failed: {error}", new.name);
-    }
-    project
+    (project, result)
 }
 
 /// Returns what New project asks for, with the folder in the test data folder.
