@@ -4,7 +4,11 @@
 //! instance starts with the Config fields, keeps its data through a stop (also one that cuts
 //! off an indexing task) and is re-attached; the master key turns on and off with the
 //! dashboard working both ways; a dump is made and restored, with Back up first, on a stopped
-//! instance too, and a bad dump puts the data as it was back.
+//! instance too, and a bad dump puts the data as it was back. Step 18.5: the same through the
+//! engine's commands (Add instance, Stop and Start, the master key switch in Config, Backup,
+//! Restore with Back up first and from a file, a bad dump, Remove instance); a newer build of
+//! the same line chosen in Config upgrades the data (`--upgrade-db`); and a Laravel project with
+//! Laravel Scout imports and searches through an instance with the master key on.
 //!
 //! Meilisearch (about 353 MB) is downloaded once into `target\tmp\real-config`. Run with
 //! `cargo test -p pendevo-core --test all real_meilisearch:: -- --ignored --nocapture`.
@@ -17,31 +21,45 @@
     reason = "a test stops at the first failure"
 )]
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pendevo_core::api::BackupReason;
+use pendevo_core::api::{
+    BackupInfo, BackupReason, Command, CoreHandle, InstanceStatus, InstanceView, PasswordChange,
+    ProcessState, Snapshot, TaskKind, TaskState,
+};
 use pendevo_core::builds::detect::{Detector, Health, SystemDetector};
+use pendevo_core::builds::list_builds;
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::verify::sha256_file;
-use pendevo_core::catalog::{Catalog, ComponentKind};
+use pendevo_core::catalog::{Catalog, ComponentKind, Release};
 use pendevo_core::databases::backup::{
     MEILISEARCH_BACKUP_SUFFIX, MEILISEARCH_DUMP_NAME, list_backups, new_backup_path,
 };
 use pendevo_core::databases::config::InstanceConfig;
-use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::databases::instance::{Engine, Instance, save_instances};
 use pendevo_core::databases::secret::Secret;
 use pendevo_core::paths::Paths;
-use pendevo_core::platform::windows::{local_time_now, process_identity};
+use pendevo_core::platform::windows::{
+    CommandLine, Job, SpawnRequest, Window, local_time_now, process_identity, spawn,
+};
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
+use pendevo_core::project::{Template, WebServer};
 use pendevo_core::runtime::meilisearch::{MeilisearchServer, list_indexes, make_dump};
+use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::services::meilisearch::{
     meilisearch_config_path, meilisearch_dump_dir, meilisearch_log,
 };
+use pendevo_core::settings::{Settings, WebServerKind};
+use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
-use crate::common::{clock, ensure_installed, release, root, run_program};
+use crate::common::{
+    clock, create, ensure_installed, http_get, new_project, release, root, run_program, setup,
+    start,
+};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -617,4 +635,956 @@ fn a_dump_is_restored_and_a_bad_one_puts_the_data_back() {
     other.start(&mut empty).unwrap();
     assert_eq!(index_counts(&empty), ["movies=2"]);
     other.stop().unwrap();
+}
+
+/// The instance of the engine test.
+const ENGINE_INSTANCE: &str = "meilisearch-real-engine";
+
+/// The instance of the build change test.
+const UPGRADE_INSTANCE: &str = "meilisearch-real-upgrade";
+
+/// Waits until a snapshot of the engine passes a check.
+///
+/// * `core` - the running engine.
+/// * `what` - what is waited for, for the panic message.
+/// * `timeout` - how long it may take.
+/// * `check` - the check.
+///
+/// Returns the snapshot that passed.
+fn wait_for_engine(
+    core: &CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: &dyn Fn(&Snapshot) -> bool,
+) -> Arc<Snapshot> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return snapshot;
+        }
+        if started.elapsed() > timeout {
+            panic!(
+                "timed out waiting for {what}; notices: {:?}",
+                notice_texts(&snapshot)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Returns the texts of the toasts in a snapshot.
+fn notice_texts(snapshot: &Snapshot) -> Vec<String> {
+    snapshot
+        .notices
+        .iter()
+        .map(|notice| notice.text.clone())
+        .collect()
+}
+
+/// Returns an instance of a snapshot by name.
+fn view<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a InstanceView> {
+    snapshot
+        .instances
+        .iter()
+        .find(|view| view.instance.name == name)
+}
+
+/// Tells whether an instance runs with nothing under way.
+fn runs(snapshot: &Snapshot, name: &str) -> bool {
+    view(snapshot, name)
+        .is_some_and(|view| view.state == ProcessState::Running && view.busy.is_none())
+}
+
+/// Tells whether an instance is stopped with nothing under way.
+fn stopped(snapshot: &Snapshot, name: &str) -> bool {
+    view(snapshot, name)
+        .is_some_and(|view| view.state == ProcessState::Stopped && view.busy.is_none())
+}
+
+/// Asks the engine for an instance's indexes until it lists the expected ones.
+///
+/// * `core` - the running engine.
+/// * `name` - a running Meilisearch instance.
+/// * `expected` - "name=count" pairs, sorted by name.
+fn wait_for_indexes(core: &CoreHandle, name: &str, expected: &[&str]) {
+    let started = Instant::now();
+    loop {
+        core.send(Command::ReadIndexes(name.to_owned()));
+        std::thread::sleep(Duration::from_millis(300));
+        let snapshot = core.snapshot();
+        let listed: Vec<String> = view(&snapshot, name)
+            .map(|view| {
+                view.indexes
+                    .iter()
+                    .map(|index| format!("{}={}", index.name, index.documents))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if listed == expected {
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{name} lists {listed:?}, not {expected:?}"
+        );
+    }
+}
+
+/// Asks the engine for an instance's backups until it lists `count` of them.
+///
+/// Returns the backups, newest first.
+fn wait_for_backups(core: &CoreHandle, name: &str, count: usize) -> Vec<BackupInfo> {
+    let started = Instant::now();
+    loop {
+        core.send(Command::ReadBackups(name.to_owned()));
+        std::thread::sleep(Duration::from_millis(300));
+        let snapshot = core.snapshot();
+        let backups = view(&snapshot, name)
+            .map(|view| view.backups.clone())
+            .unwrap_or_default();
+        if backups.len() == count {
+            return backups;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(120),
+            "{name} has {} backups, not {count}; notices: {:?}",
+            backups.len(),
+            notice_texts(&snapshot)
+        );
+    }
+}
+
+/// Sends a Restore and waits for its toast, checking the instance shows "Restoring" on the
+/// way.
+///
+/// * `core` - the running engine.
+/// * `dump` - the `.dump` file.
+/// * `backup_first` - Back up first.
+///
+/// Returns the toast's text.
+fn restore(core: &CoreHandle, dump: &Path, backup_first: bool) -> String {
+    let before = core.snapshot().notices.len();
+    core.send(Command::RestoreInstance {
+        instance: ENGINE_INSTANCE.to_owned(),
+        dump: dump.to_path_buf(),
+        backup_first,
+    });
+    let started = Instant::now();
+    let mut saw_restoring = false;
+    loop {
+        let snapshot = core.snapshot();
+        if view(&snapshot, ENGINE_INSTANCE)
+            .is_some_and(|view| view.status == InstanceStatus::Restoring)
+        {
+            saw_restoring = true;
+        }
+        let ended = snapshot.notices.iter().skip(before).find(|notice| {
+            notice.text.contains("Restored ") || notice.text.contains("was not restored")
+        });
+        if let Some(notice) = ended
+            && view(&snapshot, ENGINE_INSTANCE).is_some_and(|view| view.busy.is_none())
+        {
+            assert!(saw_restoring, "the instance never showed Restoring");
+            println!(
+                "restore of {} ended after {:.1} s: {}",
+                dump.display(),
+                started.elapsed().as_secs_f32(),
+                notice.text
+            );
+            return notice.text.clone();
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(180),
+            "the restore did not end; notices: {:?}",
+            notice_texts(&snapshot)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Saves an instance's Config with the master key switch on or off, and waits until the
+/// running instance has restarted with it.
+///
+/// Returns the instance as the engine keeps it.
+fn set_master_key(core: &CoreHandle, on: bool) -> Instance {
+    let snapshot = core.snapshot();
+    let mut config = view(&snapshot, ENGINE_INSTANCE)
+        .unwrap()
+        .instance
+        .config
+        .clone();
+    config.master_key = on;
+    core.send(Command::SetInstanceConfig {
+        instance: ENGINE_INSTANCE.to_owned(),
+        config,
+        password: PasswordChange::Keep,
+        build: None,
+    });
+    let snapshot = wait_for_engine(
+        core,
+        "the restart with the master key switch",
+        Duration::from_secs(60),
+        &|snapshot| {
+            runs(snapshot, ENGINE_INSTANCE)
+                && view(snapshot, ENGINE_INSTANCE)
+                    .is_some_and(|view| view.instance.config.master_key == on)
+        },
+    );
+    let instance = view(&snapshot, ENGINE_INSTANCE).unwrap().instance.clone();
+    // The answer without a key tells the restart has happened.
+    let expected = if on { 401 } else { 200 };
+    let started = Instant::now();
+    loop {
+        let (status, _) = call(&instance, "GET", "/indexes", None, None);
+        if status == expected {
+            return instance;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "GET /indexes without a key gives {status}, not {expected}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Starts the engine on the test data folder with no instances and nothing started on open.
+fn start_engine(paths: &Paths) -> CoreHandle {
+    save_instances(paths.data(), &[]).unwrap();
+    let mut settings = Settings::load(paths.data()).unwrap();
+    settings.proxy.start_on_open = false;
+    settings.mailpit_start_on_open = false;
+    settings.restart_running_projects = false;
+    settings.save(paths.data()).unwrap();
+    pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap()
+}
+
+/// Removes an instance's folders left by an earlier run.
+fn clear_instance_folders(paths: &Paths, name: &str) {
+    let data = paths.data().join("databases").join(name);
+    for folder in [
+        with_name_suffix(&data, ".before-restore"),
+        with_name_suffix(&data, ".replaced"),
+        data,
+        paths.instance_logs(name),
+        paths.instance_etc(name),
+        paths.instance_backups(name),
+        paths.run().join("meilisearch-dumps").join(name),
+    ] {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// The whole Meilisearch path through the engine's commands (step 18.4): Add instance starts
+/// it; Stop and Start keep the data; the master key switch in Config restarts it with a key
+/// PenDevo makes, off again without one, and on again with the same key; Backup makes a dump;
+/// Restore with Back up first replaces the data and keeps a dump of it; Restore from a file
+/// outside the backup folder; a bad dump puts the data as it was back; Remove instance.
+#[test]
+#[ignore = "downloads Meilisearch (about 353 MB) unless installed"]
+fn the_engine_runs_meilisearch_through_commands() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (paths, version) = meilisearch_setup();
+    clear_instance_folders(&paths, ENGINE_INSTANCE);
+    let core = start_engine(&paths);
+
+    // Add instance: the first start makes the data folder.
+    core.send(Command::AddInstance {
+        engine: Engine::Meilisearch,
+        name: ENGINE_INSTANCE.to_owned(),
+        version,
+        port: Some(Port(7955)),
+        start_on_open: false,
+    });
+    let snapshot = wait_for_engine(
+        &core,
+        "the first start",
+        Duration::from_secs(60),
+        &|snapshot| runs(snapshot, ENGINE_INSTANCE),
+    );
+    let instance = view(&snapshot, ENGINE_INSTANCE).unwrap().instance.clone();
+    assert!(instance.initialized);
+    assert!(
+        !instance.config.master_key,
+        "the master key is off by default"
+    );
+    let task = add_documents(
+        &instance,
+        None,
+        "movies",
+        r#"[{"id":1,"title":"Alpha"},{"id":2,"title":"Beta"}]"#,
+    );
+    assert_eq!(
+        wait_for_task(&instance, None, task, &["enqueued", "processing"]),
+        "succeeded"
+    );
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+
+    // Stop and Start keep the data.
+    core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
+    let snapshot = wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, ENGINE_INSTANCE)
+    });
+    assert!(
+        view(&snapshot, ENGINE_INSTANCE).unwrap().indexes.is_empty(),
+        "a stopped instance lists no indexes"
+    );
+    assert!(ports::is_free(instance.port));
+    core.send(Command::StartInstance(ENGINE_INSTANCE.to_owned()));
+    wait_for_engine(&core, "the start", Duration::from_secs(60), &|snapshot| {
+        runs(snapshot, ENGINE_INSTANCE)
+    });
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+
+    // Master key on: PenDevo makes the key, and a request without it is refused.
+    let secured = set_master_key(&core, true);
+    let key = secured
+        .config
+        .master_key_secret
+        .clone()
+        .expect("PenDevo made a key")
+        .reveal()
+        .unwrap();
+    assert!(key.len() >= 16, "Meilisearch asks for 16 bytes or more");
+    let (status, text) = call(&secured, "GET", "/indexes", Some(&key), None);
+    assert_eq!(status, 200, "{text}");
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+
+    // Off: no key needed, and the key is kept.
+    let open = set_master_key(&core, false);
+    assert!(
+        open.config.master_key_secret.is_some(),
+        "the key is kept while off"
+    );
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+
+    // On again: the same key comes back, so projects' .env lines keep working.
+    let again = set_master_key(&core, true);
+    assert_eq!(
+        again
+            .config
+            .master_key_secret
+            .clone()
+            .unwrap()
+            .reveal()
+            .unwrap(),
+        key
+    );
+    let (status, text) = call(
+        &again,
+        "GET",
+        "/indexes/movies/documents/2",
+        Some(&key),
+        None,
+    );
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Beta"), "{text}");
+
+    // Backup makes a dump in the backup folder.
+    core.send(Command::BackupInstance(ENGINE_INSTANCE.to_owned()));
+    let backups = wait_for_backups(&core, ENGINE_INSTANCE, 1);
+    let manual = backups[0].path.clone();
+    assert_eq!(backups[0].reason, Some(BackupReason::Manual));
+    assert!(
+        manual.starts_with(paths.instance_backups(ENGINE_INSTANCE)),
+        "{}",
+        manual.display()
+    );
+    let snapshot = wait_for_engine(
+        &core,
+        "the backup task",
+        Duration::from_secs(30),
+        &|snapshot| {
+            !snapshot.tasks.iter().any(|task| {
+            matches!(&task.kind, TaskKind::Backup { instance, .. } if instance == ENGINE_INSTANCE)
+                && task.state == TaskState::Running
+        })
+        },
+    );
+    assert!(
+        notice_texts(&snapshot)
+            .iter()
+            .any(|text| text.starts_with(&format!("Backed up {ENGINE_INSTANCE} to dump-"))),
+        "{:?}",
+        notice_texts(&snapshot)
+    );
+
+    // Data added after the dump; Restore with Back up first replaces it and keeps a dump of it.
+    let task = add_documents(&again, Some(&key), "books", r#"[{"id":1,"title":"Dune"}]"#);
+    assert_eq!(
+        wait_for_task(&again, Some(&key), task, &["enqueued", "processing"]),
+        "succeeded"
+    );
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["books=1", "movies=2"]);
+    let text = restore(&core, &manual, true);
+    assert!(
+        text.starts_with(&format!("Restored {ENGINE_INSTANCE} from dump-")),
+        "{text}"
+    );
+    assert!(runs(&core.snapshot(), ENGINE_INSTANCE));
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+    let backups = wait_for_backups(&core, ENGINE_INSTANCE, 2);
+    let before = backups
+        .iter()
+        .find(|backup| backup.reason == Some(BackupReason::BeforeRestore))
+        .expect("Back up first made a dump")
+        .path
+        .clone();
+    // The master key still works after the restore.
+    let (status, text) = call(&again, "GET", "/indexes", Some(&key), None);
+    assert_eq!(status, 200, "{text}");
+
+    // Restore from file…: a dump picked outside the backup folder.
+    let picked_folder = root().join("meilisearch-picked");
+    let _ = std::fs::remove_dir_all(&picked_folder);
+    std::fs::create_dir_all(&picked_folder).unwrap();
+    let picked = picked_folder.join("from-another-computer.dump");
+    std::fs::copy(&before, &picked).unwrap();
+    let text = restore(&core, &picked, false);
+    assert_eq!(
+        text,
+        format!("Restored {ENGINE_INSTANCE} from from-another-computer.dump.")
+    );
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["books=1", "movies=2"]);
+    assert_eq!(
+        wait_for_backups(&core, ENGINE_INSTANCE, 2).len(),
+        2,
+        "no Back up first, no new dump"
+    );
+
+    // A bad dump: the import fails, the data as it was is back and the instance runs.
+    let bad = picked_folder.join("broken.dump");
+    std::fs::write(&bad, b"this is not a dump").unwrap();
+    let text = restore(&core, &bad, false);
+    assert!(
+        text.starts_with(&format!("{ENGINE_INSTANCE} was not restored.")),
+        "{text}"
+    );
+    assert!(text.contains("the data as it was before is back"), "{text}");
+    assert!(runs(&core.snapshot(), ENGINE_INSTANCE));
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["books=1", "movies=2"]);
+
+    // Restore on a stopped instance leaves it running with the dump's data.
+    core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
+    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, ENGINE_INSTANCE)
+    });
+    let text = restore(&core, &manual, false);
+    assert!(text.starts_with("Restored "), "{text}");
+    assert!(runs(&core.snapshot(), ENGINE_INSTANCE));
+    wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
+
+    // Remove instance: the data folder goes, the dumps stay.
+    core.send(Command::RemoveInstance {
+        instance: ENGINE_INSTANCE.to_owned(),
+    });
+    wait_for_engine(&core, "the removal", Duration::from_secs(60), &|snapshot| {
+        view(snapshot, ENGINE_INSTANCE).is_none()
+    });
+    assert!(
+        !paths
+            .data()
+            .join("databases")
+            .join(ENGINE_INSTANCE)
+            .exists()
+    );
+    assert!(
+        manual.is_file() && before.is_file(),
+        "the dumps were deleted"
+    );
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    let _ = std::fs::remove_dir_all(paths.instance_backups(ENGINE_INSTANCE));
+    let _ = std::fs::remove_dir_all(&picked_folder);
+}
+
+/// Returns the catalog entry of a Meilisearch release with its SHA-256 from GitHub's asset
+/// digest, for a build the built-in catalog does not list.
+///
+/// * `version` - the version, such as "1.56.1".
+/// * `sha256` - the digest GitHub shows for `meilisearch-windows-amd64.exe`.
+/// * `size` - its size in bytes.
+fn meilisearch_release(version: &str, sha256: &str, size: u64) -> Release {
+    let mut release = Catalog::built_in()
+        .unwrap()
+        .releases(ComponentKind::Meilisearch)[0]
+        .clone();
+    release.version = version.to_owned();
+    release.urls = vec![format!(
+        "https://github.com/meilisearch/meilisearch/releases/download/v{version}/meilisearch-windows-amd64.exe"
+    )];
+    release.sha256 = Some(sha256.to_owned());
+    release.size = Some(size);
+    release.end_of_life = false;
+    release
+}
+
+/// Returns the id of the installed Meilisearch build of a version.
+fn build_id(paths: &Paths, version: &str) -> String {
+    list_builds(&paths.bin(), ComponentKind::Meilisearch)
+        .into_iter()
+        .find(|build| build.manifest.version == version)
+        .unwrap_or_else(|| panic!("Meilisearch {version} is not installed"))
+        .manifest
+        .id
+}
+
+/// Saves a new build in a stopped instance's Config, as dialog 2.8s does.
+fn change_build(core: &CoreHandle, paths: &Paths, version: &str) {
+    let snapshot = core.snapshot();
+    let config = view(&snapshot, UPGRADE_INSTANCE)
+        .unwrap()
+        .instance
+        .config
+        .clone();
+    let before = snapshot.notices.len();
+    core.send(Command::SetInstanceConfig {
+        instance: UPGRADE_INSTANCE.to_owned(),
+        config,
+        password: PasswordChange::Keep,
+        build: Some(build_id(paths, version)),
+    });
+    let snapshot = wait_for_engine(
+        core,
+        "the saved build",
+        Duration::from_secs(30),
+        &|snapshot| snapshot.notices.len() > before,
+    );
+    let text = &snapshot.notices.last().unwrap().text;
+    assert!(text.starts_with("Saved the config"), "{text}");
+}
+
+/// A newer build of the same line (1.56.1 to 1.56.2), chosen in Config, opens the data with
+/// `--upgrade-db`: the data stays and its folder now belongs to the newer build. Going back
+/// to the older build is refused at the start with a message that says what to do.
+#[test]
+#[ignore = "downloads Meilisearch 1.56.1 and 1.56.2 (about 353 MB each) unless installed"]
+fn a_newer_build_of_the_same_line_upgrades_the_data() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let paths = Paths::at(&root());
+    paths.create_folders().unwrap();
+    let older = meilisearch_release(
+        "1.56.1",
+        "ac6d2506cafe862c93a6add533e125a19852339ec21303413120bde84aad3a48",
+        353_019_904,
+    );
+    let newer = meilisearch_release(
+        "1.56.2",
+        "9434f678eeebc2d65418d4aa7b09dc99a5ccd0851927fbc0627cb23d011c1da9",
+        353_019_392,
+    );
+    let started = Instant::now();
+    ensure_installed(&paths, &older);
+    ensure_installed(&paths, &newer);
+    println!(
+        "Meilisearch 1.56.1 and 1.56.2 ready in {} s",
+        started.elapsed().as_secs()
+    );
+    clear_instance_folders(&paths, UPGRADE_INSTANCE);
+    let core = start_engine(&paths);
+    core.send(Command::AddInstance {
+        engine: Engine::Meilisearch,
+        name: UPGRADE_INSTANCE.to_owned(),
+        version: older.version,
+        port: Some(Port(7957)),
+        start_on_open: false,
+    });
+    let snapshot = wait_for_engine(
+        &core,
+        "the first start",
+        Duration::from_secs(60),
+        &|snapshot| runs(snapshot, UPGRADE_INSTANCE),
+    );
+    let instance = view(&snapshot, UPGRADE_INSTANCE).unwrap().instance.clone();
+    let task = add_documents(
+        &instance,
+        None,
+        "movies",
+        r#"[{"id":1,"title":"Alpha"},{"id":2,"title":"Beta"}]"#,
+    );
+    assert_eq!(
+        wait_for_task(&instance, None, task, &["enqueued", "processing"]),
+        "succeeded"
+    );
+    let data = paths.data().join("databases").join(UPGRADE_INSTANCE);
+    let data_version = || {
+        std::fs::read_to_string(data.join("VERSION"))
+            .unwrap()
+            .trim()
+            .to_owned()
+    };
+    assert_eq!(data_version(), "1.56.1");
+    core.send(Command::StopInstance(UPGRADE_INSTANCE.to_owned()));
+    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, UPGRADE_INSTANCE)
+    });
+
+    // The newer build upgrades the data folder as it starts.
+    change_build(&core, &paths, "1.56.2");
+    core.send(Command::StartInstance(UPGRADE_INSTANCE.to_owned()));
+    let snapshot = wait_for_engine(
+        &core,
+        "the upgrade start",
+        Duration::from_secs(120),
+        &|snapshot| runs(snapshot, UPGRADE_INSTANCE),
+    );
+    let upgraded = view(&snapshot, UPGRADE_INSTANCE).unwrap().instance.clone();
+    let (status, text) = call(&upgraded, "GET", "/version", None, None);
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("\"pkgVersion\":\"1.56.2\""), "{text}");
+    assert_eq!(data_version(), "1.56.2");
+    wait_for_indexes(&core, UPGRADE_INSTANCE, &["movies=2"]);
+    let (status, text) = call(&upgraded, "GET", "/indexes/movies/documents/2", None, None);
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Beta"), "{text}");
+    core.send(Command::StopInstance(UPGRADE_INSTANCE.to_owned()));
+    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, UPGRADE_INSTANCE)
+    });
+
+    // Back to the older build: the start is refused and the data is left alone.
+    change_build(&core, &paths, "1.56.1");
+    let before = core.snapshot().notices.len();
+    core.send(Command::StartInstance(UPGRADE_INSTANCE.to_owned()));
+    let snapshot = wait_for_engine(
+        &core,
+        "the refused start",
+        Duration::from_secs(60),
+        &|snapshot| {
+            stopped(snapshot, UPGRADE_INSTANCE)
+                && snapshot
+                    .notices
+                    .iter()
+                    .skip(before)
+                    .any(|notice| notice.text.contains("cannot start"))
+        },
+    );
+    let refused = snapshot
+        .notices
+        .iter()
+        .skip(before)
+        .find(|notice| notice.text.contains("cannot start"))
+        .unwrap()
+        .text
+        .clone();
+    println!("refused: {refused}");
+    assert!(
+        refused.contains("written by Meilisearch 1.56.2"),
+        "{refused}"
+    );
+    assert_eq!(data_version(), "1.56.2");
+
+    core.send(Command::RemoveInstance {
+        instance: UPGRADE_INSTANCE.to_owned(),
+    });
+    wait_for_engine(&core, "the removal", Duration::from_secs(60), &|snapshot| {
+        view(snapshot, UPGRADE_INSTANCE).is_none()
+    });
+    drop(core);
+}
+
+/// The Laravel project of the Scout test.
+const SCOUT_PROJECT: &str = "meili-scout";
+
+/// The instance of the Scout test.
+const SCOUT_INSTANCE: &str = "meilisearch-real-scout";
+
+/// A searchable model for the Scout test.
+const BOOK_MODEL: &str = r#"<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+use Laravel\Scout\Searchable;
+
+class Book extends Model
+{
+    use Searchable;
+
+    protected $fillable = ['title', 'author'];
+}
+"#;
+
+/// The table of the searchable model.
+const BOOK_MIGRATION: &str = r#"<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('books', function (Blueprint $table) {
+            $table->id();
+            $table->string('title');
+            $table->string('author');
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('books');
+    }
+};
+"#;
+
+/// Adds three books without sending them to Meilisearch, so `scout:import` has to.
+const SEED_BOOKS: &str = r#"<?php
+
+require __DIR__.'/vendor/autoload.php';
+$app = require __DIR__.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+App\Models\Book::withoutSyncingToSearch(function () {
+    App\Models\Book::query()->delete();
+    App\Models\Book::create(['title' => 'Dune', 'author' => 'Frank Herbert']);
+    App\Models\Book::create(['title' => 'Frankenstein', 'author' => 'Mary Shelley']);
+    App\Models\Book::create(['title' => 'Emma', 'author' => 'Jane Austen']);
+});
+echo 'books: '.App\Models\Book::count();
+"#;
+
+/// Saves one more book the usual way: Scout sends it to Meilisearch as it is saved.
+const ADD_BOOK: &str = r#"<?php
+
+require __DIR__.'/vendor/autoload.php';
+$app = require __DIR__.'/bootstrap/app.php';
+$app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
+
+App\Models\Book::create(['title' => 'Persuasion', 'author' => 'Jane Austen']);
+echo 'books: '.App\Models\Book::count();
+"#;
+
+/// A page that searches the books with Scout and returns the titles as JSON.
+const SEARCH_ROUTE: &str = r#"
+
+Route::get('/books/search', function (Illuminate\Http\Request $request) {
+    return App\Models\Book::search($request->query('q', ''))->get()->pluck('title');
+});
+"#;
+
+/// Runs a PHP command in a project folder with the environment of the project's terminal
+/// (its PHP first on PATH, its php.ini through PHPRC), as a user does in the terminal PenDevo
+/// opens.
+///
+/// * `environment` - the project's terminal environment.
+/// * `php` - the project's `php.exe`.
+/// * `arguments` - the arguments after `php`.
+/// * `folder` - the project folder.
+/// * `timeout` - how long it may take.
+///
+/// Returns the output; a non-zero exit fails the test.
+fn php_in_project(
+    environment: &[(OsString, OsString)],
+    php: &Path,
+    arguments: &[&str],
+    folder: &Path,
+    timeout: Duration,
+) -> String {
+    let job = Job::new().unwrap();
+    let log = root().join(format!("{SCOUT_PROJECT}-php.log"));
+    let _ = std::fs::remove_file(&log);
+    let child = spawn(&SpawnRequest {
+        program: php.to_path_buf(),
+        command_line: CommandLine::Arguments(arguments.iter().map(OsString::from).collect()),
+        working_dir: folder.to_path_buf(),
+        environment: environment.to_vec(),
+        output_log: Some(log.clone()),
+        job: &job,
+        window: Window::Hidden,
+    })
+    .unwrap();
+    let started = Instant::now();
+    let code = child.wait(Some(timeout)).unwrap().unwrap_or(u32::MAX);
+    let output = std::fs::read_to_string(&log).unwrap_or_default();
+    println!(
+        "> php {} ({:.1} s, exit {code})\n{}",
+        arguments.join(" "),
+        started.elapsed().as_secs_f32(),
+        output.trim_end()
+    );
+    assert_eq!(code, 0, "php {} failed:\n{output}", arguments.join(" "));
+    output
+}
+
+/// Searches the books through the project's page until the titles match.
+///
+/// * `port` - the project's web server port.
+/// * `query` - the search words.
+/// * `expected` - the JSON body the page should give.
+fn wait_for_search(port: Port, query: &str, expected: &str) {
+    let host = format!("{SCOUT_PROJECT}.localhost");
+    let path = format!("/books/search?q={query}");
+    let started = Instant::now();
+    loop {
+        let response = http_get(port, &host, &path).expect("the project answers");
+        let body = response
+            .text
+            .split_once("\r\n\r\n")
+            .map(|(_, body)| body.trim().to_owned())
+            .unwrap_or_default();
+        if response.status == 200 && body.contains(expected) {
+            println!("{path}: {body}");
+            return;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{path} gave {}:\n{}",
+            response.status,
+            response.text
+        );
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// A Laravel project with Laravel Scout (`laravel/scout` and `meilisearch/meilisearch-php`)
+/// searches through a PenDevo Meilisearch instance with the master key on, using the PHP and
+/// Composer PenDevo installs: the `.env` lines are the ones Copy .env gives,
+/// `php artisan scout:import` fills the index, a page of the running project gets search
+/// results back (a typo too), and a model saved later is found as well.
+#[test]
+#[ignore = "downloads PHP, Node.js, Composer, Laravel with Scout and Meilisearch unless cached"]
+fn a_laravel_scout_project_searches_with_the_master_key_on() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Node, "24."), (ComponentKind::Composer, "")]);
+    let paths = &setup.paths;
+    let (_, version) = meilisearch_setup();
+    let catalog = Catalog::built_in().unwrap();
+    let node = release(&catalog, ComponentKind::Node, "24.");
+    let composer = release(&catalog, ComponentKind::Composer, "");
+
+    // The instance, with the master key on.
+    let key = "PenDevoScoutKey0123456789";
+    let mut instance = fresh_instance(paths, SCOUT_INSTANCE, &version, 7958);
+    instance.config.master_key = true;
+    instance.config.master_key_secret = Some(Secret::protect(key).unwrap());
+    let mut server = MeilisearchServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+    let (status, _) = call(&instance, "GET", "/indexes", None, None);
+    assert_eq!(status, 401, "the key is on");
+
+    // A new Laravel project, then Scout and the Meilisearch client with Composer.
+    let project = create(
+        &setup,
+        &new_project(
+            SCOUT_PROJECT,
+            Template::Laravel,
+            RuntimeChoice::Php {
+                php: setup.php.version.clone(),
+                web_server: WebServer {
+                    kind: WebServerKind::Apache,
+                    version: setup.apache.version.clone(),
+                },
+                node: Some(node.version),
+                workers: 2,
+            },
+        ),
+        ViteFlavour::default(),
+        &mut Vec::new(),
+    );
+    let folder = project.folder.clone();
+    let environment = ProjectRunner::terminal_environment(paths, &setup.settings, &project)
+        .unwrap()
+        .to_list();
+    let php = component_dir(&paths.bin(), ComponentKind::Php, &setup.php.version).join("php.exe");
+    let composer_phar = component_dir(&paths.bin(), ComponentKind::Composer, &composer.version)
+        .join("composer.phar");
+    let composer_phar = composer_phar.to_string_lossy().into_owned();
+    php_in_project(
+        &environment,
+        &php,
+        &[
+            &composer_phar,
+            "require",
+            "laravel/scout",
+            "meilisearch/meilisearch-php",
+            "--no-interaction",
+            "--no-progress",
+        ],
+        &folder,
+        Duration::from_secs(600),
+    );
+
+    // The .env lines of Copy .env, a searchable model and its table.
+    let mut env = std::fs::read_to_string(folder.join(".env")).unwrap();
+    env.push_str(&format!(
+        "\nSCOUT_DRIVER=meilisearch\nMEILISEARCH_HOST=http://127.0.0.1:{}\nMEILISEARCH_KEY={key}\n",
+        instance.port.0
+    ));
+    std::fs::write(folder.join(".env"), env).unwrap();
+    std::fs::write(
+        folder.join("app").join("Models").join("Book.php"),
+        BOOK_MODEL,
+    )
+    .unwrap();
+    std::fs::write(
+        folder
+            .join("database")
+            .join("migrations")
+            .join("2026_12_04_000000_create_books_table.php"),
+        BOOK_MIGRATION,
+    )
+    .unwrap();
+    let mut routes = std::fs::read_to_string(folder.join("routes").join("web.php")).unwrap();
+    routes.push_str(SEARCH_ROUTE);
+    std::fs::write(folder.join("routes").join("web.php"), routes).unwrap();
+    std::fs::write(folder.join("seed-books.php"), SEED_BOOKS).unwrap();
+    std::fs::write(folder.join("add-book.php"), ADD_BOOK).unwrap();
+    let timeout = Duration::from_secs(120);
+    php_in_project(
+        &environment,
+        &php,
+        &["artisan", "migrate", "--force"],
+        &folder,
+        timeout,
+    );
+    let seeded = php_in_project(&environment, &php, &["seed-books.php"], &folder, timeout);
+    assert!(seeded.contains("books: 3"), "{seeded}");
+    assert!(index_counts(&instance).is_empty(), "nothing was sent yet");
+
+    // scout:import sends the books to Meilisearch.
+    let imported = php_in_project(
+        &environment,
+        &php,
+        &["artisan", "scout:import", "App\\Models\\Book"],
+        &folder,
+        timeout,
+    );
+    assert!(
+        imported.contains("All [App\\Models\\Book] records have been imported"),
+        "{imported}"
+    );
+    let started = Instant::now();
+    while index_counts(&instance) != ["books=3"] {
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "{:?}",
+            index_counts(&instance)
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+
+    // The running project searches through its page.
+    let runner = ProjectRunner::prepare(paths, &setup.settings, &project, clock()).unwrap();
+    start(&runner);
+    let port = project.backend_port();
+    wait_for_search(port, "dune", r#"["Dune"]"#);
+    wait_for_search(port, "frankenstien", "Frankenstein");
+    wait_for_search(port, "austen", r#"["Emma"]"#);
+
+    // A book saved later is sent as it is saved.
+    let added = php_in_project(&environment, &php, &["add-book.php"], &folder, timeout);
+    assert!(added.contains("books: 4"), "{added}");
+    wait_for_search(port, "austen", "Persuasion");
+    runner.stop();
+    server.stop().unwrap();
 }
