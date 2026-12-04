@@ -78,7 +78,7 @@ impl Core {
     }
 
     /// Keeps the result of a `public/hot` check. A project that stopped meanwhile gets no
-    /// warning.
+    /// warning. A new warning also becomes a notice, so the footer names it.
     ///
     /// * `name` - the project.
     /// * `stale` - the file's address did not answer.
@@ -93,6 +93,13 @@ impl Core {
         if entry.hot.stale != stale {
             entry.hot.stale = stale;
             self.dirty = true;
+            if stale {
+                // The footer names the warning (design updates AG.5).
+                self.notify(
+                    NoticeLevel::Warning,
+                    format!("{name} has a stale public/hot"),
+                );
+            }
         }
     }
 
@@ -115,5 +122,48 @@ impl Core {
             }
             Err(message) => self.notify(NoticeLevel::Error, message),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::super::projects::ProjectEntry;
+    use super::*;
+
+    /// A stale `public/hot` becomes a warning notice once, so the footer names it.
+    #[test]
+    fn a_stale_hot_file_becomes_a_footer_notice_once() {
+        let root = std::env::temp_dir().join(format!("pendevo-hot-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let project = crate::project::tests::php_project("shop-api", 8081, 8181);
+        let name = project.name.clone();
+        let mut entry = ProjectEntry::new(project);
+        entry.set_busy_for_test(true);
+        core.projects.push(entry);
+
+        let notices = core.notices.len();
+        core.on_hot_checked(&name, true);
+        assert_eq!(core.notices.len(), notices + 1);
+        let notice = core.notices.last().unwrap();
+        assert_eq!(notice.level, NoticeLevel::Warning);
+        assert_eq!(notice.text, "shop-api has a stale public/hot");
+
+        // The same answer again adds nothing; a fresh file and a new stale one add one more.
+        core.on_hot_checked(&name, true);
+        assert_eq!(core.notices.len(), notices + 1);
+        core.on_hot_checked(&name, false);
+        assert_eq!(core.notices.len(), notices + 1);
+        core.on_hot_checked(&name, true);
+        assert_eq!(core.notices.len(), notices + 2);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

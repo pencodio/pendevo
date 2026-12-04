@@ -1680,8 +1680,18 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
             2
         )
     );
+    let php_node_name = form.php_node_pin().map(|pin| {
+        format!(
+            "Node.js {}",
+            format::short_version(
+                &snapshot.components.version_of(ComponentKind::Node, &pin),
+                1
+            )
+        )
+    });
     let blank_php_intro = format!(
-        "PenDevo creates an empty folder and opens a terminal with {php_name} and Composer on PATH. Run any setup tool there, for example "
+        "PenDevo creates an empty folder and opens a terminal with {} on PATH. Run any setup tool there, for example ",
+        blank_php_tools(&php_name, php_node_name.as_deref())
     );
     let blank_php_end = format!(
         " {} serves the folder as soon as the project starts; nothing is written into it.",
@@ -1780,6 +1790,18 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
             ui.set_width(ui.available_width());
             dialogs::paragraph(ui, &parts, 12.0, theme.ink2, theme.ink2);
         });
+}
+
+/// Returns what the terminal of a Blank PHP project has on PATH, for its note (1.4g): "PHP 8.4
+/// and Composer", or "PHP 8.4, Composer and Node.js 24" with a Node.js chosen.
+///
+/// * `php_name` - the PHP, such as "PHP 8.4".
+/// * `node_name` - the chosen Node.js, such as "Node.js 24"; `None` for None.
+fn blank_php_tools(php_name: &str, node_name: Option<&str>) -> String {
+    match node_name {
+        Some(node_name) => format!("{php_name}, Composer and {node_name}"),
+        None => format!("{php_name} and Composer"),
+    }
 }
 
 /// Opens the Windows folder picker and takes the picked folder. For Existing folder an
@@ -2145,6 +2167,15 @@ mod tests {
         form.fill(&snapshot);
         assert!(form.php_node.is_empty());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn blank_php_note_names_the_chosen_node() {
+        assert_eq!(blank_php_tools("PHP 8.4", None), "PHP 8.4 and Composer");
+        assert_eq!(
+            blank_php_tools("PHP 8.4", Some("Node.js 24")),
+            "PHP 8.4, Composer and Node.js 24"
+        );
     }
 
     #[test]
