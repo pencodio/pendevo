@@ -22,8 +22,8 @@ How work is done here:
 | 16 | Tray icon: the window can close to the tray, a right-click menu for projects and services, Windows notifications while the window is hidden; the app icon. Agreed on 2026-12-02 | Done |
 | 17 | MongoDB as a database engine | ✅ Done (2026-12-04) |
 | 18 | Meilisearch as a search engine | Scope only |
-| 19 | RabbitMQ | Scope only |
-| 20 | Caddy as a web server, and FrankenPHP | Scope only |
+| 19 | RabbitMQ | Dropped (owner, 2026-12-04): little used with PHP and Laravel, and it needs Erlang |
+| 20 | Caddy as a web server, and FrankenPHP | Dropped (owner, 2026-12-04): Caddy adds little next to Apache, Nginx and local HTTPS; the FrankenPHP Windows build is new |
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
 | 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
@@ -640,12 +640,14 @@ instance plus Backup and Import.
 - Typesense was left out by the owner on 2026-12-02 (no native Windows build).
 
 ### Milestone 19: RabbitMQ
+Dropped by the owner on 2026-12-04.
 - A queue instance with the management UI. Open: it needs an Erlang/OTP runtime (a second
   component), the Windows zip layout, a graceful stop with `rabbitmqctl`, and its ports (AMQP,
   management).
 - Memcached was left out by the owner on 2026-12-02 (no official Windows build).
 
 ### Milestone 20: Caddy and FrankenPHP
+Dropped by the owner on 2026-12-04.
 - Caddy as a third web server choice next to Apache and Nginx (a generated Caddyfile per
   project), and the base of FrankenPHP.
 - The Web proxy stays on Nginx (owner, 2026-12-02): it is tested with websockets, hot reload
