@@ -1,7 +1,7 @@
 # PenDevo
 
-A local dev environment for Windows: PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL, Redis, Mailpit,
-Node.js and Bun, each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
+A local dev environment for Windows: PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL, MongoDB, Redis,
+Mailpit, Node.js and Bun, each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
 
 - Spec: [docs/pendevo-mvp-spec.md](docs/pendevo-mvp-spec.md)
 - Progress: [docs/plan.md](docs/plan.md) (the MVP, closed) and [docs/roadmap.md](docs/roadmap.md) (after the MVP)
@@ -207,6 +207,34 @@ project's PHP build (PHP 7.4 to 8.5) from the PHP for Windows PECL builds, check
 SHA-256 that PenDevo carries for each file. Install only adds the extension to the build: tick
 it in each project that needs it. imagick brings ImageMagick with it into `<php>\imagick\`.
 **Remove** takes an extension out of the build again; stop the projects that use it first.
+
+**mongodb** (the MongoDB driver) installs the same way: 2.5.10 for PHP 8.1 to 8.6 from the
+driver's GitHub releases, 1.20.1 for PHP 7.4 and 8.0 from the PECL builds.
+
+## MongoDB
+
+Databases › **+ Add instance** › MongoDB adds an instance of an installed MongoDB build
+(install builds in Components › MongoDB; 9.0, 8.3, 8.0 and 7.0 are supported, older series are
+listed as end of life). Ports start at 27018, so a MongoDB already on 27017 is left alone.
+
+- **Authentication is off by default.** The instance listens on 127.0.0.1 only, so any program
+  on this computer connects without a user and nothing else can. Turn on **Authentication** in
+  the instance's Config to give projects their own users and passwords; PenDevo then adds its
+  own admin user, `pendevo_admin`. Projects that connect without a user stop working until
+  they get one.
+- The first MongoDB instance downloads **MongoDB Shell** (about 63 MB), which PenDevo uses to
+  make databases and users and to stop MongoDB safely. The first **Backup** or **Import**
+  downloads **MongoDB Database Tools** (about 46 MB).
+- Backups are `<db>-<date>.archive.gz` files in `data\backups\<instance>\`. Import takes
+  those, a plain `.archive` and a zipped `mongodump` folder, into any database name.
+- **MongoDB Compass** is not part of PenDevo: install it yourself from
+  [MongoDB's download page](https://www.mongodb.com/try/download/compass) (the **Get Compass**
+  link on the instance page). Once it is installed, **Open in Compass** opens it with the
+  instance's connection string (MongoDB 7.0 and later).
+- Your own `mongod` options go in `mongod.override.yaml` (Config › Open mongod.override.yaml);
+  the port, listen address, data folder and logs stay PenDevo's.
+- Laravel: Copy .env gives the lines for mongodb/laravel-mongodb (`DB_CONNECTION=mongodb`,
+  `DB_URI`, `DB_DATABASE`).
 
 ## Size and build time
 
