@@ -952,7 +952,11 @@ Scope agreed on 2026-12-03 (table above). Decisions (owner, 2026-12-04):
   13.11 ("Cannot use laravel/laravel's latest version v13.11.0 as it requires php ^8.3").
   Laravel 8 builds with Laravel Mix and has no `build` script, so the create runs
   `npm run build` only when package.json has a `build` script, else `npm run production` when
-  it has one, else no build. The template note says so. An older Laravel on a newer PHP is made in a terminal
+  it has one, else no build.
+- Old PHP is left as it is (owner, 2026-12-04): Composer 2.11 blocks every laravel/framework
+  10.x (security advisories), so a Laravel create on PHP 8.1 or older fails at
+  `composer create-project`; PenDevo does not filter PHP versions for Laravel (a table would
+  need updating with every Laravel release) and does not turn the advisory block off. The template note says so. An older Laravel on a newer PHP is made in a terminal
   and added with Existing folder.
 
 | Step | What | Status |
