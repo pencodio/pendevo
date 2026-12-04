@@ -943,8 +943,12 @@ Scope agreed on 2026-12-03 (table above). Decisions (owner, 2026-12-04):
   projects that already exist keep their "vite" On start command; Existing folder with
   `package.json` suggests the default Node.js of Settings › Defaults.
 - No Laravel version choice (option A): `composer create-project laravel/laravel` with no
-  version, so Composer installs the newest Laravel the picked PHP runs (to be checked in the
-  real test). The template note says so. An older Laravel on a newer PHP is made in a terminal
+  version, so Composer installs the newest Laravel the picked PHP runs. Checked on 2026-12-04
+  with Composer 2.11.3: PHP 7.4 got Laravel 8.6, PHP 8.0 got 9.5, PHP 8.2 got 12.12, PHP 8.3 got
+  13.11 ("Cannot use laravel/laravel's latest version v13.11.0 as it requires php ^8.3").
+  Laravel 8 builds with Laravel Mix and has no `build` script, so the create runs
+  `npm run build` only when package.json has a `build` script, else `npm run production` when
+  it has one, else no build. The template note says so. An older Laravel on a newer PHP is made in a terminal
   and added with Existing folder.
 
 | Step | What | Status |
