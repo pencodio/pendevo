@@ -26,6 +26,7 @@ use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::postgres::PostgresServer;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
 use crate::services::create_if_missing;
+use crate::services::mongodb::{mongod_log, mongod_override_path, mongod_override_text};
 use crate::services::mysql::{my_override_path, my_override_text};
 use crate::services::postgres::{postgres_log, postgres_override_path, postgres_override_text};
 use crate::sync::lock;
@@ -89,6 +90,9 @@ impl SqlServer {
     }
 }
 
+/// Why a MongoDB instance does not start yet: its runtime comes in roadmap step 17.4.
+const MONGODB_NOT_YET: &str = "This build of PenDevo cannot start MongoDB instances yet.";
+
 /// One instance and its server.
 pub(super) struct InstanceEntry {
     pub instance: Instance,
@@ -132,7 +136,8 @@ impl InstanceEntry {
                 Some(SqlServer::Mysql(MysqlServer::new(paths, clock)))
             }
             Engine::Postgresql => Some(SqlServer::Postgres(PostgresServer::new(paths, clock))),
-            Engine::Redis => None,
+            // MongoDB gets its own server with the runtime (roadmap 17.4).
+            Engine::Redis | Engine::Mongodb => None,
         };
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
@@ -254,6 +259,12 @@ impl Core {
             return;
         }
         if let Some(message) = self.missing_instance_build(&self.instances[index].instance) {
+            self.instances[index].last_start_error = Some(message.clone());
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
+        if self.instances[index].instance.engine == Engine::Mongodb {
+            let message = MONGODB_NOT_YET.to_owned();
             self.instances[index].last_start_error = Some(message.clone());
             self.notify(NoticeLevel::Error, message);
             return;
@@ -450,6 +461,9 @@ impl Core {
             return Err(format!("{name} runs already."));
         }
         let instance = entry.instance.clone();
+        if instance.engine == Engine::Mongodb {
+            return Err(MONGODB_NOT_YET.to_owned());
+        }
         if let Some(mysql) = entry.mysql.clone() {
             if !instance.initialized {
                 return Err(format!("{name} was never started by PenDevo."));
@@ -940,6 +954,7 @@ impl Core {
             Engine::Mysql | Engine::Mariadb => my_override_text(&instance),
             Engine::Redis => redis_override_text(&instance),
             Engine::Postgresql => postgres_override_text(&instance),
+            Engine::Mongodb => mongod_override_text(&instance),
         };
         if let Err(error) = create_if_missing(&path, &text) {
             self.notify(NoticeLevel::Error, error.to_string());
@@ -995,6 +1010,7 @@ impl Core {
             Engine::Mysql | Engine::Mariadb => error_log(&self.paths, &instance),
             Engine::Redis => redis_log(&self.paths, &instance),
             Engine::Postgresql => postgres_log(&self.paths, &instance),
+            Engine::Mongodb => mongod_log(&self.paths, &instance),
         };
         let label = log
             .file_name()
@@ -1053,8 +1069,8 @@ fn busy_state(busy: Option<&str>) -> Option<ProcessState> {
     }
 }
 
-/// Returns the override file of an instance: `my.override.ini`, `redis.override.conf` or
-/// `postgresql.override.conf`.
+/// Returns the override file of an instance: `my.override.ini`, `redis.override.conf`,
+/// `postgresql.override.conf` or `mongod.override.yaml`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
@@ -1063,6 +1079,7 @@ fn instance_override_path(paths: &Paths, instance: &Instance) -> std::path::Path
         Engine::Mysql | Engine::Mariadb => my_override_path(paths, instance),
         Engine::Redis => redis_override_path(paths, instance),
         Engine::Postgresql => postgres_override_path(paths, instance),
+        Engine::Mongodb => mongod_override_path(paths, instance),
     }
 }
 

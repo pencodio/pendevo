@@ -15,6 +15,7 @@ pem.workspace = true
 rcgen.workspace = true
 time.workspace = true
 regex.workspace = true
+saphyr.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 vte.workspace = true

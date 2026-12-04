@@ -1,6 +1,7 @@
 //! The config of one database instance (milestone 11): the few options set in the Instance
 //! config dialog (screen 2.8), stored with the instance in `instances.json`. Everything else
-//! goes in the instance's override file (`my.override.ini` or `redis.override.conf`).
+//! goes in the instance's override file (`my.override.ini`, `redis.override.conf`,
+//! `postgresql.override.conf` or `mongod.override.yaml`).
 
 use std::path::Path;
 
@@ -26,6 +27,11 @@ const MAX_SHARED_BUFFERS: u64 = 1024 * 1024 * 1024 * 1024;
 /// The range of PostgreSQL's `work_mem`: 64 kB to 2 GB (the limit on Windows).
 const MIN_WORK_MEM: u64 = 64 * 1024;
 const MAX_WORK_MEM: u64 = 2_097_151 * 1024;
+/// The range of MongoDB's `net.maxIncomingConnections` the dialog accepts.
+pub const MAX_INCOMING_CONNECTIONS_RANGE: std::ops::RangeInclusive<u32> = 1..=1_000_000;
+/// The range of MongoDB's `storage.wiredTiger.engineConfig.cacheSizeGB`: 0.25 to 10000 GB.
+const MIN_CACHE_SIZE_GB: f64 = 0.25;
+const MAX_CACHE_SIZE_GB: f64 = 10_000.0;
 /// The longest Redis password the dialog accepts.
 const MAX_PASSWORD_LENGTH: usize = 128;
 
@@ -65,9 +71,10 @@ impl Persistence {
     }
 }
 
-/// The options of one instance. MySQL and MariaDB use the first four, Redis the next four
-/// and PostgreSQL the last four; a field of another engine keeps its default. Every field has a default, so an
-/// `instances.json` from before milestone 11 still loads.
+/// The options of one instance. MySQL and MariaDB use the first four, Redis the next four,
+/// PostgreSQL the four after them and MongoDB the last four; a field of another engine keeps
+/// its default. Every field has a default, so an `instances.json` from before milestone 11
+/// (or from before MongoDB) still loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstanceConfig {
@@ -90,6 +97,17 @@ pub struct InstanceConfig {
     pub pg_max_connections: u32,
     /// Statements slower than this many milliseconds are logged; -1 logs none.
     pub log_min_duration_statement: i32,
+    /// MongoDB's authentication switch (`security.authorization`); off by default, so any
+    /// program on this computer connects without a user.
+    pub auth: bool,
+    /// MongoDB's WiredTiger cache in GB, typed like 1 or 0.5; empty lets MongoDB pick (about
+    /// half the RAM).
+    pub cache_size_gb: String,
+    /// MongoDB's `net.maxIncomingConnections`.
+    pub max_incoming_connections: u32,
+    /// MongoDB's `operationProfiling.slowOpThresholdMs`: operations slower than this many
+    /// milliseconds are logged.
+    pub slow_op_threshold_ms: u32,
 }
 
 impl Default for InstanceConfig {
@@ -107,6 +125,10 @@ impl Default for InstanceConfig {
             work_mem: "4MB".to_owned(),
             pg_max_connections: 100,
             log_min_duration_statement: -1,
+            auth: false,
+            cache_size_gb: "1".to_owned(),
+            max_incoming_connections: 65536,
+            slow_op_threshold_ms: 100,
         }
     }
 }
@@ -164,6 +186,23 @@ impl InstanceConfig {
                 }
                 Ok(())
             }
+            Engine::Mongodb => {
+                self.cache_size_gb_value()?;
+                if !MAX_INCOMING_CONNECTIONS_RANGE.contains(&self.max_incoming_connections) {
+                    return Err(format!(
+                        "maxIncomingConnections must be between {} and {}.",
+                        MAX_INCOMING_CONNECTIONS_RANGE.start(),
+                        MAX_INCOMING_CONNECTIONS_RANGE.end()
+                    ));
+                }
+                if i32::try_from(self.slow_op_threshold_ms).is_err() {
+                    return Err(format!(
+                        "slowOpThresholdMs must be at most {} milliseconds.",
+                        i32::MAX
+                    ));
+                }
+                Ok(())
+            }
             Engine::Redis => {
                 check_size("maxmemory", &self.maxmemory, 0, u64::MAX)?;
                 if !MAXMEMORY_POLICIES.contains(&self.maxmemory_policy.as_str()) {
@@ -176,6 +215,42 @@ impl InstanceConfig {
                 Ok(())
             }
         }
+    }
+
+    /// Reads MongoDB's `cacheSizeGB` field: a number such as 1 or 0.5, from 0.25 to 10000.
+    ///
+    /// Returns `None` when the field is empty (MongoDB picks the size), or a message for the
+    /// user when it is not a valid size.
+    pub fn cache_size_gb_value(&self) -> Result<Option<f64>, String> {
+        let text = self.cache_size_gb.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let mut dots = 0;
+        for character in text.chars() {
+            if character == '.' {
+                dots += 1;
+            } else if !character.is_ascii_digit() {
+                dots = 2;
+                break;
+            }
+        }
+        let parsed = if dots <= 1 && text != "." {
+            text.parse::<f64>().ok()
+        } else {
+            None
+        };
+        let Some(value) = parsed else {
+            return Err(format!(
+                "cacheSizeGB = {text:?} is not a number of GB. Use a number such as 1 or 0.5, or leave it empty."
+            ));
+        };
+        if !(MIN_CACHE_SIZE_GB..=MAX_CACHE_SIZE_GB).contains(&value) {
+            return Err(format!(
+                "cacheSizeGB must be between {MIN_CACHE_SIZE_GB} and {MAX_CACHE_SIZE_GB} GB."
+            ));
+        }
+        Ok(Some(value))
     }
 
     /// Returns the Redis memory limit in bytes, 0 for no limit.
@@ -431,12 +506,7 @@ mod tests {
     #[test]
     fn the_defaults_are_valid_for_every_engine() {
         let config = InstanceConfig::default();
-        for engine in [
-            Engine::Mysql,
-            Engine::Mariadb,
-            Engine::Redis,
-            Engine::Postgresql,
-        ] {
+        for engine in Engine::ALL {
             assert!(config.validate(engine).is_ok(), "{engine:?}");
         }
         assert_eq!(config.maxmemory_bytes(), 0);
@@ -524,6 +594,43 @@ mod tests {
         config.log_min_duration_statement = 250;
         config.pg_max_connections = 0;
         assert!(config.validate(Engine::Postgresql).is_err());
+    }
+
+    #[test]
+    fn mongodb_fields_are_checked() {
+        let mut config = InstanceConfig::default();
+        assert!(!config.auth, "authentication is off by default");
+        assert_eq!(config.cache_size_gb_value(), Ok(Some(1.0)));
+        assert!(config.validate(Engine::Mongodb).is_ok());
+        for good in ["0.5", " 2 ", "0.25", "10000", ""] {
+            config.cache_size_gb = good.to_owned();
+            assert!(config.validate(Engine::Mongodb).is_ok(), "{good:?}");
+        }
+        config.cache_size_gb = String::new();
+        assert_eq!(config.cache_size_gb_value(), Ok(None));
+        for bad in [
+            "0.1", "lots", "1e3", "1.2.3", ".", "-1", "inf", "20000", "1G",
+        ] {
+            config.cache_size_gb = bad.to_owned();
+            let error = config.validate(Engine::Mongodb).unwrap_err();
+            assert!(error.contains("cacheSizeGB"), "{bad:?}: {error}");
+        }
+        config.cache_size_gb = "1".to_owned();
+        config.max_incoming_connections = 0;
+        let error = config.validate(Engine::Mongodb).unwrap_err();
+        assert!(error.contains("maxIncomingConnections"), "{error}");
+        config.max_incoming_connections = 200;
+        config.slow_op_threshold_ms = u32::MAX;
+        let error = config.validate(Engine::Mongodb).unwrap_err();
+        assert!(error.contains("slowOpThresholdMs"), "{error}");
+        config.slow_op_threshold_ms = 0;
+        assert!(config.validate(Engine::Mongodb).is_ok());
+        let old = r#"{"name":"m","engine":"mongodb","version":"8.0.38","port":27018,
+            "config":{"auth":true}}"#;
+        let loaded: Instance = serde_json::from_str(old).unwrap();
+        assert!(loaded.config.auth);
+        assert_eq!(loaded.config.max_incoming_connections, 65536);
+        assert_eq!(loaded.config.slow_op_threshold_ms, 100);
     }
 
     #[test]

@@ -51,6 +51,11 @@ pub struct Form {
     pub work_mem: String,
     pub pg_max_connections: String,
     pub log_min_duration: String,
+    /// MongoDB's authentication switch.
+    pub auth: bool,
+    pub cache_size_gb: String,
+    pub max_incoming_connections: String,
+    pub slow_op_threshold_ms: String,
 }
 
 impl Form {
@@ -85,6 +90,10 @@ impl Form {
             work_mem: config.work_mem.clone(),
             pg_max_connections: config.pg_max_connections.to_string(),
             log_min_duration: config.log_min_duration_statement.to_string(),
+            auth: config.auth,
+            cache_size_gb: config.cache_size_gb.clone(),
+            max_incoming_connections: config.max_incoming_connections.to_string(),
+            slow_op_threshold_ms: config.slow_op_threshold_ms.to_string(),
         }
     }
 
@@ -94,6 +103,8 @@ impl Form {
         let mut max_connections = defaults.max_connections;
         let mut pg_max_connections = defaults.pg_max_connections;
         let mut log_min_duration_statement = defaults.log_min_duration_statement;
+        let mut max_incoming_connections = defaults.max_incoming_connections;
+        let mut slow_op_threshold_ms = defaults.slow_op_threshold_ms;
         match self.engine {
             Engine::Mysql | Engine::Mariadb => {
                 let Ok(number) = self.max_connections.trim().parse::<u32>() else {
@@ -114,6 +125,20 @@ impl Form {
                 };
                 log_min_duration_statement = milliseconds;
             }
+            Engine::Mongodb => {
+                let Ok(number) = self.max_incoming_connections.trim().parse::<u32>() else {
+                    return Err(
+                        "maxIncomingConnections is a whole number, such as 65536.".to_owned()
+                    );
+                };
+                max_incoming_connections = number;
+                let Ok(milliseconds) = self.slow_op_threshold_ms.trim().parse::<u32>() else {
+                    return Err(
+                        "slowOpThresholdMs is a number of milliseconds, such as 100.".to_owned(),
+                    );
+                };
+                slow_op_threshold_ms = milliseconds;
+            }
             Engine::Redis => {}
         }
         let config = InstanceConfig {
@@ -133,6 +158,10 @@ impl Form {
             work_mem: self.work_mem.trim().to_owned(),
             pg_max_connections,
             log_min_duration_statement,
+            auth: self.auth,
+            cache_size_gb: self.cache_size_gb.trim().to_owned(),
+            max_incoming_connections,
+            slow_op_threshold_ms,
         };
         config.validate(self.engine)?;
         Ok(config)
@@ -460,6 +489,8 @@ fn body(
         Engine::Mysql | Engine::Mariadb => sql_fields(ui, form),
         Engine::Redis => redis_fields(ui, form),
         Engine::Postgresql => postgres_fields(ui, form),
+        // The MongoDB fields (2.8m) are drawn with the rest of its screens (roadmap 17.6).
+        Engine::Mongodb => {}
     }
     ui.add_space(16.0);
     override_box(ui, override_name)

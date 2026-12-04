@@ -224,6 +224,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         Engine::Mysql => 0,
         Engine::Mariadb => 1,
         Engine::Postgresql => 2,
+        Engine::Mongodb => 3,
         Engine::Redis => 4,
     };
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
@@ -326,6 +327,17 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ("postgres", Part::Code),
             (
                 ", which needs no password from this PC. Listens on 127.0.0.1 only. Install more versions in Components.",
+                Part::Plain,
+            ),
+        ],
+        Engine::Mongodb => vec![
+            (
+                "The first start creates an empty data folder in ",
+                Part::Plain,
+            ),
+            (folder.as_str(), Part::Code),
+            (
+                ". Authentication is off: anyone on this computer can connect; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],

@@ -2,8 +2,8 @@
 //! `<data>\instances.json`.
 //!
 //! An instance has a name, an engine, an exact version, its own port and data folder. Its
-//! MySQL data folder belongs to one release series (8.4, 8.0): a patch upgrade keeps the
-//! data, a series change needs a new instance.
+//! MySQL and MongoDB data folder belongs to one release series (8.4, 8.0): a patch upgrade
+//! keeps the data, a series change needs a new instance.
 
 use std::path::{Path, PathBuf};
 
@@ -20,7 +20,8 @@ use crate::settings::{PortRanges, SettingsError, read_json, write_json};
 /// Name of the instance list in `<data>`.
 pub const INSTANCES_FILE: &str = "instances.json";
 
-/// A database engine. MongoDB comes later.
+/// A database engine. There are three families: the SQL servers (MySQL, MariaDB,
+/// PostgreSQL), the document database MongoDB, and the cache Redis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Engine {
@@ -28,25 +29,29 @@ pub enum Engine {
     Mariadb,
     Redis,
     Postgresql,
+    Mongodb,
 }
 
 impl Engine {
     /// Every engine, in the order lists group instances by engine (Start with, 1.4d). A new
     /// engine is added here and in the matches below; nothing else needs to know it.
-    pub const ALL: [Engine; 4] = [
+    pub const ALL: [Engine; 5] = [
         Engine::Mysql,
         Engine::Mariadb,
         Engine::Postgresql,
+        Engine::Mongodb,
         Engine::Redis,
     ];
 
     /// Returns the user a project connects as when it has none of its own: `root` on MySQL
-    /// and MariaDB, `postgres` on PostgreSQL, `None` for an engine without users (Redis).
+    /// and MariaDB, `postgres` on PostgreSQL, `None` for an engine without users (Redis) and
+    /// for MongoDB, whose user depends on the instance's authentication switch (see
+    /// [`Instance::default_user`]).
     pub fn default_user(self) -> Option<&'static str> {
         match self {
             Engine::Mysql | Engine::Mariadb => Some("root"),
             Engine::Postgresql => Some("postgres"),
-            Engine::Redis => None,
+            Engine::Redis | Engine::Mongodb => None,
         }
     }
 
@@ -57,6 +62,7 @@ impl Engine {
             Engine::Mariadb => ComponentKind::Mariadb,
             Engine::Redis => ComponentKind::Redis,
             Engine::Postgresql => ComponentKind::Postgresql,
+            Engine::Mongodb => ComponentKind::Mongodb,
         }
     }
 
@@ -65,6 +71,16 @@ impl Engine {
     pub fn is_sql(self) -> bool {
         match self {
             Engine::Mysql | Engine::Mariadb | Engine::Postgresql => true,
+            Engine::Redis | Engine::Mongodb => false,
+        }
+    }
+
+    /// Returns whether PenDevo shows databases, users, backups and import for the engine:
+    /// the SQL servers and MongoDB, not Redis. MongoDB does them with its own tools
+    /// (`mongosh`, `mongodump`), so code that runs SQL checks [`Engine::is_sql`] instead.
+    pub fn has_databases(self) -> bool {
+        match self {
+            Engine::Mysql | Engine::Mariadb | Engine::Postgresql | Engine::Mongodb => true,
             Engine::Redis => false,
         }
     }
@@ -74,7 +90,7 @@ impl Engine {
     pub fn is_mysql_family(self) -> bool {
         match self {
             Engine::Mysql | Engine::Mariadb => true,
-            Engine::Redis | Engine::Postgresql => false,
+            Engine::Redis | Engine::Postgresql | Engine::Mongodb => false,
         }
     }
 
@@ -85,6 +101,7 @@ impl Engine {
             Engine::Mariadb => "MariaDB",
             Engine::Redis => "Redis",
             Engine::Postgresql => "PostgreSQL",
+            Engine::Mongodb => "MongoDB",
         }
     }
 }
@@ -116,7 +133,8 @@ pub struct Instance {
     /// Set after the first start created the data folder and `pendevo_admin`.
     #[serde(default)]
     pub initialized: bool,
-    /// The password of `pendevo_admin` (MySQL only).
+    /// The password of `pendevo_admin` (MySQL and MariaDB; MongoDB once authentication was
+    /// turned on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin_password: Option<Secret>,
     /// Root's password when the user set one in PenDevo; `None` means empty.
@@ -130,13 +148,26 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// Returns the user a project connects as when it has none of its own: the engine's
+    /// (see [`Engine::default_user`]), and on MongoDB with authentication on PenDevo's own
+    /// admin user, the only one every MongoDB instance has.
+    pub fn default_user(&self) -> Option<&'static str> {
+        match self.engine {
+            Engine::Mongodb if self.config.auth => Some(crate::databases::admin::ADMIN_USER),
+            _ => self.engine.default_user(),
+        }
+    }
+
     /// Returns the password a project connects with when it has no user of its own: root's
-    /// on MySQL and MariaDB, the server password on Redis; `None` when there is none.
+    /// on MySQL and MariaDB, the server password on Redis, `pendevo_admin`'s on MongoDB with
+    /// authentication on; `None` when there is none.
     pub fn default_password(&self) -> Option<&Secret> {
         match self.engine {
             Engine::Mysql | Engine::Mariadb => self.root_password.as_ref(),
             Engine::Redis => self.config.password.as_ref(),
             Engine::Postgresql => None,
+            Engine::Mongodb if self.config.auth => self.admin_password.as_ref(),
+            Engine::Mongodb => None,
         }
     }
 
@@ -157,16 +188,16 @@ impl Instance {
         }
     }
 
-    /// Checks whether the instance may switch to another version of its engine. MySQL and
-    /// MariaDB keep their data only within one release series, PostgreSQL only within one
-    /// major version.
+    /// Checks whether the instance may switch to another version of its engine. MySQL,
+    /// MariaDB and MongoDB keep their data only within one release series, PostgreSQL only
+    /// within one major version.
     ///
     /// * `new_version` - the version to switch to.
     ///
     /// Returns a message for the user when the switch is not allowed.
     pub fn can_switch_to(&self, new_version: &str) -> Result<(), String> {
         match self.engine {
-            Engine::Mysql | Engine::Mariadb => {
+            Engine::Mysql | Engine::Mariadb | Engine::Mongodb => {
                 if self.initialized && series(&self.version) != series(new_version) {
                     return Err(format!(
                         "{} holds {} {} data. A different series ({}) cannot open it; add a new instance instead.",
@@ -195,14 +226,14 @@ impl Instance {
 }
 
 /// Returns the version line an instance's data belongs to; an instance may only change to
-/// another build of the same line: "8.4" for MySQL and MariaDB (one release series), "18" for
-/// PostgreSQL and "7" for Redis (one major version).
+/// another build of the same line: "8.4" for MySQL, MariaDB and MongoDB (one release series),
+/// "18" for PostgreSQL and "7" for Redis (one major version).
 ///
 /// * `engine` - the engine.
 /// * `version` - an exact version.
 pub fn version_line(engine: Engine, version: &str) -> String {
     match engine {
-        Engine::Mysql | Engine::Mariadb => series(version),
+        Engine::Mysql | Engine::Mariadb | Engine::Mongodb => series(version),
         Engine::Postgresql | Engine::Redis => major(version).to_owned(),
     }
 }
@@ -226,7 +257,8 @@ pub fn series(version: &str) -> String {
     }
 }
 
-/// Suggests a name for a new instance: "mysql-8.4", then "mysql-8.4-2" and so on.
+/// Suggests a name for a new instance: "mysql-8.4", then "mysql-8.4-2" and so on; MongoDB
+/// instances are named by series too ("mongodb-8.0").
 ///
 /// * `engine` - the engine.
 /// * `version` - the exact version.
@@ -237,6 +269,7 @@ pub fn suggest_name(engine: Engine, version: &str, taken: &[String]) -> String {
         Engine::Mariadb => format!("mariadb-{}", series(version)),
         Engine::Redis => format!("redis-{}", major(version)),
         Engine::Postgresql => format!("postgresql-{}", major(version)),
+        Engine::Mongodb => format!("mongodb-{}", series(version)),
     };
     if !taken.contains(&base) {
         return base;
@@ -266,7 +299,7 @@ pub fn validate_instance_name(name: &str) -> Result<(), String> {
 /// Picks the port of a new instance.
 ///
 /// * `engine` - MySQL starts at Settings' MySQL port, Redis at the Redis port, PostgreSQL
-///   at the PostgreSQL port.
+///   at the PostgreSQL port, MongoDB at the MongoDB port.
 /// * `ranges` - the port ranges.
 /// * `reserved` - every port saved anywhere.
 /// * `is_free` - the bind check.
@@ -280,6 +313,7 @@ pub fn new_instance_port(
         Engine::Mysql | Engine::Mariadb => ranges.mysql,
         Engine::Redis => ranges.redis,
         Engine::Postgresql => ranges.postgresql,
+        Engine::Mongodb => ranges.mongodb,
     };
     allocate(start, 1, reserved, is_free)
 }
@@ -393,6 +427,68 @@ mod tests {
     }
 
     #[test]
+    fn a_mongodb_instance_keeps_its_series() {
+        let mut instance = mysql("mongodb-8.0", "8.0.38", 27018);
+        instance.engine = Engine::Mongodb;
+        assert!(instance.can_switch_to("8.0.40").is_ok());
+        let error = instance.can_switch_to("7.0.25").unwrap_err();
+        assert!(error.contains("MongoDB 8.0 data"), "{error}");
+        assert_eq!(version_line(Engine::Mongodb, "8.0.38"), "8.0");
+        assert_eq!(suggest_name(Engine::Mongodb, "8.0.38", &[]), "mongodb-8.0");
+        assert_eq!(Engine::Mongodb.component(), ComponentKind::Mongodb);
+        assert_eq!(Engine::Mongodb.display_name(), "MongoDB");
+        assert!(!Engine::Mongodb.is_sql());
+        assert!(!Engine::Mongodb.is_mysql_family());
+        assert!(Engine::Mongodb.has_databases());
+        assert!(!Engine::Redis.has_databases());
+        assert!(Engine::Postgresql.has_databases());
+        assert_eq!(
+            instance.data_folder(Path::new("D:/data")),
+            Path::new("D:/data").join("databases").join("mongodb-8.0")
+        );
+    }
+
+    #[test]
+    fn a_mongodb_project_connects_as_pendevo_admin_only_with_authentication() {
+        let mut instance = mysql("mongodb-8.0", "8.0.38", 27018);
+        instance.engine = Engine::Mongodb;
+        instance.admin_password = Some(serde_json::from_str("\"00ff\"").unwrap());
+        assert_eq!(Engine::Mongodb.default_user(), None);
+        assert_eq!(instance.default_user(), None);
+        assert_eq!(instance.default_password(), None);
+        instance.config.auth = true;
+        assert_eq!(instance.default_user(), Some("pendevo_admin"));
+        assert!(instance.default_password().is_some());
+    }
+
+    #[test]
+    fn an_old_instances_file_still_loads_and_mongodb_round_trips() {
+        let old = r#"{"schema":1,"instances":[{"name":"redis-8","engine":"redis","version":"8.2.1","port":6380}]}"#;
+        let file: InstancesFile = serde_json::from_str(old).unwrap();
+        assert_eq!(file.instances[0].engine, Engine::Redis);
+        let mongo = r#"{"name":"mongodb-8.0","engine":"mongodb","version":"8.0.38","port":27018}"#;
+        let instance: Instance = serde_json::from_str(mongo).unwrap();
+        assert_eq!(instance.engine, Engine::Mongodb);
+        assert!(!instance.config.auth);
+        let saved = serde_json::to_string(&instance).unwrap();
+        assert!(saved.contains("\"engine\":\"mongodb\""), "{saved}");
+    }
+
+    #[test]
+    fn engines_are_listed_in_the_order_of_the_design() {
+        assert_eq!(
+            Engine::ALL,
+            [
+                Engine::Mysql,
+                Engine::Mariadb,
+                Engine::Postgresql,
+                Engine::Mongodb,
+                Engine::Redis
+            ]
+        );
+    }
+
+    #[test]
     fn instance_ports_skip_reserved_ones() {
         let ranges = PortRanges::default();
         let port = new_instance_port(Engine::Mysql, &ranges, &[Port(3307)], &|_| true).unwrap();
@@ -404,6 +500,10 @@ mod tests {
         assert_eq!(
             new_instance_port(Engine::Postgresql, &ranges, &[], &|_| true).unwrap(),
             Port(5433)
+        );
+        assert_eq!(
+            new_instance_port(Engine::Mongodb, &ranges, &[Port(27018)], &|_| true).unwrap(),
+            Port(27019)
         );
     }
 

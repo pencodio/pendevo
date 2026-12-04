@@ -3,8 +3,10 @@
 //! Connection details of a database: which user connects, and the URL and \`.env\` lines a
 //! project puts in its config. PenDevo always connects over 127.0.0.1 (spec: "Databases").
 
+use pendevo_core::databases::admin::ADMIN_USER;
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::databases::mongodb::{laravel_env_lines, mongodb_url};
 
 /// What a password looks like on screen until it is copied.
 const MASK: &str = "••••••";
@@ -29,8 +31,9 @@ pub fn covers(access: &Access, database: &str) -> bool {
 }
 
 /// Returns the user a project should connect as: the first PenDevo user that can use the
-/// database, else root (`postgres` on PostgreSQL). The password is read only when `reveal` is true, so drawing never
-/// decrypts anything.
+/// database, else root (`postgres` on PostgreSQL, `pendevo_admin` on MongoDB). MongoDB with
+/// authentication off has no user and no password. The password is read only when `reveal`
+/// is true, so drawing never decrypts anything.
 ///
 /// * `instance` - the instance.
 /// * `database` - the database, or `None` for any.
@@ -48,6 +51,12 @@ pub fn login_for(instance: &Instance, database: Option<&str>, reveal: bool) -> L
             password,
         };
     }
+    if instance.engine == Engine::Mongodb && !instance.config.auth {
+        return Login {
+            user: String::new(),
+            password: String::new(),
+        };
+    }
     let user = instance.users.iter().find(|user| match database {
         Some(database) => covers(&user.access, database),
         None => true,
@@ -55,6 +64,9 @@ pub fn login_for(instance: &Instance, database: Option<&str>, reveal: bool) -> L
     let (name, secret) = match user {
         Some(user) => (user.name.clone(), Some(&user.password)),
         None if instance.engine == Engine::Postgresql => ("postgres".to_owned(), None),
+        None if instance.engine == Engine::Mongodb => {
+            (ADMIN_USER.to_owned(), instance.admin_password.as_ref())
+        }
         None => ("root".to_owned(), instance.root_password.as_ref()),
     };
     let password = match secret {
@@ -80,7 +92,9 @@ fn password_part(password: &str) -> String {
 }
 
 /// Returns the connection URL, for example `mysql://shop:secret@127.0.0.1:3307/shop`,
-/// `postgresql://shop:secret@127.0.0.1:5433/shop` or `redis://:secret@127.0.0.1:6380`.
+/// `postgresql://shop:secret@127.0.0.1:5433/shop`, `redis://:secret@127.0.0.1:6380` or
+/// `mongodb://127.0.0.1:27018/shop` (with the user and `?authSource=admin` when MongoDB's
+/// authentication is on).
 ///
 /// * `instance` - the instance.
 /// * `login` - who connects.
@@ -97,6 +111,15 @@ pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String
                     password_part(&login.password)
                 )
             }
+        }
+        Engine::Mongodb => {
+            let password = password_part(&login.password);
+            let credentials = if login.user.is_empty() {
+                None
+            } else {
+                Some((login.user.as_str(), password.as_str()))
+            };
+            mongodb_url(instance.port, database, credentials)
         }
         // MariaDB speaks the MySQL protocol, and its drivers read mysql:// URLs too.
         Engine::Mysql | Engine::Mariadb | Engine::Postgresql => {
@@ -118,12 +141,16 @@ pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String
 
 /// Returns the `.env` lines of a database: `DB_HOST`, `DB_PORT`, `DB_USER`,
 /// `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`. PostgreSQL adds `DB_CONNECTION=pgsql` first,
-/// as Laravel needs it.
+/// as Laravel needs it. MongoDB gets the lines of mongodb/laravel-mongodb instead:
+/// `DB_CONNECTION=mongodb`, `DB_URI` and `DB_DATABASE`.
 ///
 /// * `instance` - the instance.
 /// * `login` - who connects.
 /// * `database` - the database.
 pub fn env_lines(instance: &Instance, login: &Login, database: &str) -> String {
+    if instance.engine == Engine::Mongodb {
+        return laravel_env_lines(&url(instance, login, Some(database)), database);
+    }
     let connection = if instance.engine == Engine::Postgresql {
         "DB_CONNECTION=pgsql\n"
     } else {
@@ -221,6 +248,40 @@ mod tests {
             "postgresql://postgres@127.0.0.1:5433/shop"
         );
         assert!(env_lines(&postgres, &login, "shop").starts_with("DB_CONNECTION=pgsql\nDB_HOST="));
+    }
+
+    #[test]
+    fn mongodb_urls_name_a_user_only_with_authentication() {
+        let mut mongo = mysql();
+        mongo.engine = Engine::Mongodb;
+        mongo.port = Port(27018);
+        let open = login_for(&mongo, Some("shop"), false);
+        assert_eq!(open.user, "");
+        assert_eq!(
+            url(&mongo, &open, Some("shop")),
+            "mongodb://127.0.0.1:27018/shop"
+        );
+        assert_eq!(
+            env_lines(&mongo, &open, "shop"),
+            "DB_CONNECTION=mongodb\nDB_URI=mongodb://127.0.0.1:27018/shop\nDB_DATABASE=shop\n"
+        );
+        mongo.config.auth = true;
+        mongo.admin_password =
+            Some(pendevo_core::databases::secret::Secret::protect("secret").unwrap());
+        let admin = login_for(&mongo, Some("shop"), false);
+        assert_eq!(admin.user, "pendevo_admin");
+        assert_eq!(
+            url(&mongo, &admin, Some("shop")),
+            format!("mongodb://pendevo_admin:{MASK}@127.0.0.1:27018/shop?authSource=admin")
+        );
+        let user = Login {
+            user: "shop".to_owned(),
+            password: "a@b".to_owned(),
+        };
+        assert_eq!(
+            url(&mongo, &user, Some("shop")),
+            "mongodb://shop:a%40b@127.0.0.1:27018/shop?authSource=admin"
+        );
     }
 
     #[test]

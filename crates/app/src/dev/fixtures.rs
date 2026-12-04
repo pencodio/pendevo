@@ -2862,6 +2862,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
     let override_name = match instance.engine {
         Engine::Redis => "redis.override.conf",
         Engine::Postgresql => "postgresql.override.conf",
+        Engine::Mongodb => "mongod.override.yaml",
         Engine::Mysql | Engine::Mariadb => "my.override.ini",
     };
     let override_file = std::path::PathBuf::from(format!(

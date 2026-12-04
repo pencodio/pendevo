@@ -790,24 +790,25 @@ pub struct ConnectionDetails {
     pub host: String,
     pub port: Port,
     /// The user a project connects as when it has none of its own: `root` on MySQL and
-    /// MariaDB, `postgres` on PostgreSQL; `None` for engines without users (Redis).
+    /// MariaDB, `postgres` on PostgreSQL, `pendevo_admin` on MongoDB with authentication on;
+    /// `None` for Redis and for MongoDB with authentication off.
     pub user: Option<String>,
     /// That user's password, still encrypted with DPAPI (the UI reveals it only for Copy);
     /// `None` when there is none.
     pub password: Option<crate::databases::secret::Secret>,
-    /// The databases of a SQL instance, as the Databases page reads them from the running
-    /// server; empty for Redis and while the instance is stopped.
+    /// The databases of a SQL or MongoDB instance, as the Databases page reads them from the
+    /// running server; empty for Redis and while the instance is stopped.
     pub databases: Vec<String>,
 }
 
 impl ConnectionDetails {
-    /// Returns how a project connects to an instance. Only the engine decides the user and
-    /// which password applies, so a new engine needs nothing here.
+    /// Returns how a project connects to an instance. The engine (and on MongoDB the
+    /// authentication switch) decides the user and which password applies.
     ///
     /// * `instance` - the instance.
     /// * `databases` - its databases as last read from the running server.
     pub fn for_instance(instance: &Instance, databases: &[DatabaseInfo]) -> ConnectionDetails {
-        let names = if instance.engine.is_sql() {
+        let names = if instance.engine.has_databases() {
             databases
                 .iter()
                 .map(|database| database.name.clone())
@@ -819,7 +820,7 @@ impl ConnectionDetails {
             engine: instance.engine,
             host: "127.0.0.1".to_owned(),
             port: instance.port,
-            user: instance.engine.default_user().map(str::to_owned),
+            user: instance.default_user().map(str::to_owned),
             password: instance.default_password().cloned(),
             databases: names,
         }
@@ -1891,6 +1892,28 @@ mod tests {
             used_by_proxy: false,
             used_by_adminer: false,
         }
+    }
+
+    #[test]
+    fn mongodb_connection_details_follow_the_authentication_switch() {
+        let text = r#"{"name":"mongodb-8.0","engine":"mongodb","version":"8.0.38","port":27018,
+            "admin_password":"00ff"}"#;
+        let mut instance: Instance = serde_json::from_str(text).unwrap();
+        let databases = vec![DatabaseInfo {
+            name: "shop".to_owned(),
+            size_bytes: 0,
+            last_backup_ms: None,
+        }];
+        let open = ConnectionDetails::for_instance(&instance, &databases);
+        assert_eq!(open.engine, Engine::Mongodb);
+        assert_eq!(open.port, Port(27018));
+        assert_eq!(open.user, None);
+        assert!(!open.has_password());
+        assert_eq!(open.databases, vec!["shop".to_owned()]);
+        instance.config.auth = true;
+        let closed = ConnectionDetails::for_instance(&instance, &databases);
+        assert_eq!(closed.user.as_deref(), Some("pendevo_admin"));
+        assert!(closed.has_password());
     }
 
     #[test]

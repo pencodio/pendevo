@@ -95,6 +95,10 @@ time = { version = "0.3.55", default-features = false, features = ["std"] }
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["std", "ring"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 
+# MongoDB (roadmap milestone 17): reads mongod.override.yaml and writes mongod.cfg. Pure Rust, the
+# maintained successor of yaml-rust2; the encoding feature (encoding_rs) is not needed for UTF-8.
+saphyr = { version = "0.4.1", default-features = false }
+
 # Release hardening (milestone 9): version info in pendevo.exe.
 winresource = "0.1.34"
 

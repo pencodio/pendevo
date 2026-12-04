@@ -225,6 +225,9 @@ pub struct PortRanges {
     pub redis: Port,
     /// The first port of new PostgreSQL instances.
     pub postgresql: Port,
+    /// The first port of new MongoDB instances; 27018, so a MongoDB already on its usual
+    /// 27017 is left alone.
+    pub mongodb: Port,
     pub mailpit_smtp: Port,
     pub mailpit_ui: Port,
 }
@@ -238,6 +241,7 @@ impl Default for PortRanges {
             mysql: Port(3307),
             redis: Port(6380),
             postgresql: Port(5433),
+            mongodb: Port(27018),
             mailpit_smtp: Port(1025),
             mailpit_ui: Port(8025),
         }
