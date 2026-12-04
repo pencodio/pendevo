@@ -43,12 +43,12 @@ use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-const HTTP_PORT: Port = Port(18000);
-const HTTPS_PORT: Port = Port(18443);
+pub(crate) const HTTP_PORT: Port = Port(18000);
+pub(crate) const HTTPS_PORT: Port = Port(18443);
 
 /// Removes the test CA and every certificate when the test ends, passed or not, so the other
 /// real tests that share the data folder run without HTTPS.
-struct CaCleanup(Paths);
+pub(crate) struct CaCleanup(pub(crate) Paths);
 
 impl Drop for CaCleanup {
     fn drop(&mut self) {
@@ -115,7 +115,7 @@ fn php_project(
 
 /// The Node script that fetches a page over HTTPS from 127.0.0.1 with a given name (SNI and
 /// Host), and prints whether the certificate was trusted, the status and the body.
-const NODE_CLIENT: &str = r#"
+pub(crate) const NODE_CLIENT: &str = r#"
 const https = require('https');
 const [name, port, path] = process.argv.slice(2);
 const request = https.get({ host: '127.0.0.1', port: Number(port), path, servername: name, headers: { Host: name + ':' + port } }, (response) => {
@@ -127,7 +127,23 @@ const request = https.get({ host: '127.0.0.1', port: Number(port), path, servern
 request.on('error', (error) => { console.log('error=' + error.code + ' ' + error.message); });
 "#;
 
-fn node_fetch(node: &Path, script: &Path, name: &str, path: &str, trust: Option<&Path>) -> String {
+/// Fetches a page over HTTPS from 127.0.0.1 with a given name, with the Node script
+/// [`NODE_CLIENT`].
+///
+/// * `node` - `node.exe`.
+/// * `script` - the saved [`NODE_CLIENT`] script.
+/// * `name` - the host name (SNI and Host).
+/// * `path` - the path to request.
+/// * `trust` - the CA file Node trusts, if any.
+///
+/// Returns the script's line: "authorized=… status=… body=…" or "error=…".
+pub(crate) fn node_fetch(
+    node: &Path,
+    script: &Path,
+    name: &str,
+    path: &str,
+    trust: Option<&Path>,
+) -> String {
     let ca;
     let mut extra: Vec<(&str, &str)> = Vec::new();
     if let Some(file) = trust {

@@ -205,7 +205,7 @@ fn a_quick_tunnel_passes_the_public_host() {
 /// * `check` - the check.
 ///
 /// Returns the snapshot that passed.
-fn wait_for_snapshot(
+pub(crate) fn wait_for_snapshot(
     core: &CoreHandle,
     what: &str,
     timeout: Duration,
@@ -232,7 +232,7 @@ fn wait_for_snapshot(
 ///
 /// * `snapshot` - the snapshot.
 /// * `name` - the project.
-fn project_view<'a>(
+pub(crate) fn project_view<'a>(
     snapshot: &'a Snapshot,
     name: &str,
 ) -> Option<&'a pendevo_core::api::ProjectView> {
