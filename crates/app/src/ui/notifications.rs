@@ -15,7 +15,7 @@ use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
 use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format::{ago, clock, now_ms};
-use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton};
+use crate::ui::pen::{self, ButtonKind, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 
 /// Width of one toast.
@@ -305,7 +305,9 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                             ui.spacing_mut().item_spacing.x = 8.0;
                             if let NoticeAction::StopLeftover(_) = action {
                                 // Stop takes the place of Restart: the click carries it out.
-                                let stop = PenButton::new("Stop").size(ButtonSize::Small);
+                                let stop = PenButton::new("Stop")
+                                    .size(ButtonSize::Small)
+                                    .kind(ButtonKind::DangerOutline);
                                 if ui.add(stop).clicked() {
                                     click = ToastClick::Restart;
                                 }

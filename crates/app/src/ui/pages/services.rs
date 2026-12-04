@@ -132,6 +132,15 @@ fn state_tag(service: &SharedService) -> (&'static str, egui::Color32, egui::Col
     }
 }
 
+/// Returns the Stop button of a shared service card (red outline, design-updates AH).
+///
+/// * `busy` - whether the service is starting or stopping (the button is greyed out).
+fn stop_button(busy: bool) -> PenButton {
+    PenButton::new("Stop")
+        .kind(ButtonKind::DangerOutline)
+        .enabled(!busy)
+}
+
 /// Returns whether a shared service is stopped (Start is shown instead of Stop).
 ///
 /// * `service` - the service.
@@ -190,7 +199,7 @@ fn proxy_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Core
             if ui.add(start).clicked() {
                 core.send(Command::StartProxy);
             }
-        } else if ui.add(PenButton::new("Stop").enabled(!busy)).clicked() {
+        } else if ui.add(stop_button(busy)).clicked() {
             core.send(Command::StopProxy);
         }
         if ui.add(PenButton::new("Log")).clicked() {
@@ -268,7 +277,7 @@ fn mailpit_card(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &Co
                 core.send(Command::StartMailpit);
             }
         } else {
-            if ui.add(PenButton::new("Stop").enabled(!busy)).clicked() {
+            if ui.add(stop_button(busy)).clicked() {
                 core.send(Command::StopMailpit);
             }
             if ui

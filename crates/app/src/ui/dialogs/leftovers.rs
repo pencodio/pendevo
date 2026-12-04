@@ -73,7 +73,10 @@ pub fn show(
             {
                 choice = Some(Command::ReattachLeftovers);
             }
-            if ui.add(PenButton::new("Stop")).clicked() {
+            if ui
+                .add(PenButton::new("Stop").kind(ButtonKind::DangerOutline))
+                .clicked()
+            {
                 choice = Some(Command::StopLeftovers);
             }
         },

@@ -430,7 +430,10 @@ fn row_actions(
         ProjectStatus::Running => {
             share_button(ui, state, project, core);
             terminal_button(ui, state, project, core);
-            if ui.add(row("Stop")).clicked() {
+            if ui
+                .add(row("Stop").kind(ButtonKind::DangerOutline))
+                .clicked()
+            {
                 core.send(Command::StopProject(id));
             }
             if ui.add(row("Open")).clicked() {
@@ -449,7 +452,10 @@ fn row_actions(
         }
         ProjectStatus::Starting | ProjectStatus::Stopping => {
             let stop_enabled = enabled && project.status == ProjectStatus::Starting;
-            if ui.add(row("Stop").enabled(stop_enabled)).clicked() {
+            let stop = row("Stop")
+                .kind(ButtonKind::DangerOutline)
+                .enabled(stop_enabled);
+            if ui.add(stop).clicked() {
                 core.send(Command::StopProject(id.clone()));
             }
             if ui.add(row("View log")).clicked() {
@@ -469,7 +475,10 @@ fn row_actions(
         }
         ProjectStatus::InTerminal => {
             terminal_button(ui, state, project, core);
-            if ui.add(row("Stop…")).clicked() {
+            if ui
+                .add(row("Stop…").kind(ButtonKind::DangerOutline))
+                .clicked()
+            {
                 state.dialog = Some(Dialog::StopExternal(id));
             }
             if ui.add(row("Open")).clicked() {

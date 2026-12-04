@@ -319,7 +319,11 @@ fn instance_detail(
                 }
             } else {
                 if ui
-                    .add(PenButton::new("Stop").enabled(running && !busy))
+                    .add(
+                        PenButton::new("Stop")
+                            .kind(ButtonKind::DangerOutline)
+                            .enabled(running && !busy),
+                    )
                     .clicked()
                 {
                     core.send(Command::StopInstance(name.clone()));

@@ -144,7 +144,10 @@ fn actions(
                 }
             }
             let can_stop = enabled && view.status != ProjectStatus::Stopping;
-            if ui.add(PenButton::new("Stop").enabled(can_stop)).clicked() {
+            let stop = PenButton::new("Stop")
+                .kind(ButtonKind::DangerOutline)
+                .enabled(can_stop);
+            if ui.add(stop).clicked() {
                 core.send(Command::StopProject(id));
             }
             if ui.add(PenButton::new("Open")).clicked() {
@@ -163,7 +166,11 @@ fn actions(
         }
         ProjectStatus::Stopped => {
             if ui
-                .add(PenButton::primary("Start").enabled(enabled))
+                .add(
+                    PenButton::new("Start")
+                        .kind(ButtonKind::PrimaryOutline)
+                        .enabled(enabled),
+                )
                 .clicked()
             {
                 core.send(Command::StartProject(id));
@@ -176,7 +183,10 @@ fn actions(
             }
         }
         ProjectStatus::InTerminal => {
-            if ui.add(PenButton::new("Stop…")).clicked() {
+            if ui
+                .add(PenButton::new("Stop…").kind(ButtonKind::DangerOutline))
+                .clicked()
+            {
                 state.dialog = Some(Dialog::StopExternal(id));
             }
             if ui.add(PenButton::new("Open")).clicked() {

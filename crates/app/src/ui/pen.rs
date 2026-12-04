@@ -18,11 +18,13 @@ pub enum ButtonKind {
     Primary,
     /// White with a grey border.
     Secondary,
-    /// White with a blue border and blue text (Start in a stopped row).
+    /// White with a blue border and blue text: every Start button for a project, database
+    /// instance or service (design-updates AH).
     PrimaryOutline,
     /// Filled red with white text (only in a confirmation dialog).
     Danger,
-    /// White with a light red border and red text (Drop in a table).
+    /// White with a light red border and red text (Drop in a table, and every Stop button
+    /// for a project, database instance or service: design-updates AH).
     DangerOutline,
 }
 
