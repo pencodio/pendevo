@@ -491,7 +491,7 @@ ORDER BY s.SCHEMA_NAME;
 }
 
 /// Reads the rows of the database list: a name and a size, separated by a tab.
-fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
+pub(crate) fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
     let mut list = Vec::new();
     for line in output.lines() {
         let mut columns = line.split('\t');

@@ -42,8 +42,10 @@ impl Drop for TempFile {
 /// unpacked `.zip` imports (`*-import-<id>.sql`), the SQL files and client output of
 /// `run_sql` (`*-sql-<pid>-<n>.sql` and `.out`, which can hold passwords) and the dump
 /// output (`*-dump-<pid>-<n>.out`), the MySQL init files with pendevo_admin's password
-/// (`<instance>-init.sql`); in each `<data>\backups\<instance>`, the unfinished
-/// `*.sql.gz.part` files. Nothing else is touched.
+/// (`<instance>-init.sql`), the MongoDB scripts and their output (`*-script-<pid>-<n>.js` and
+/// `.out`), the Database Tools configs with a password (`*-tools-<pid>-<n>.yaml`) and the
+/// unpacked zips of MongoDB imports (`*-import-<pid>-<n>` folders); in each `<data>\backups\<instance>`, the unfinished
+/// `*.sql.gz.part` and `*.archive.gz.part` files. Nothing else is touched.
 ///
 /// Call it while the engine loads: no task runs yet, and the single-instance lock keeps any
 /// other PenDevo away from the same data folder.
@@ -70,6 +72,7 @@ pub fn clean_task_leftovers(paths: &Paths) -> usize {
         }
     }
     deleted += delete_matching(&paths.run(), is_run_leftover);
+    deleted += delete_import_folders(&paths.run());
     if let Ok(entries) = std::fs::read_dir(paths.backups()) {
         for entry in entries.flatten() {
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -95,6 +98,30 @@ fn delete_matching(folder: &Path, test: fn(&str) -> bool) -> usize {
         let is_file = entry.file_type().is_ok_and(|kind| kind.is_file());
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_file && test(&name) && std::fs::remove_file(entry.path()).is_ok() {
+            deleted += 1;
+        }
+    }
+    deleted
+}
+
+/// Deletes the folders a MongoDB import unpacks a zipped `mongodump` folder into
+/// (`<instance>-import-<pid>-<n>`).
+///
+/// * `run` - `<data>\run`.
+///
+/// Returns the number of folders deleted.
+fn delete_import_folders(run: &Path) -> usize {
+    let Ok(entries) = std::fs::read_dir(run) else {
+        return 0;
+    };
+    let mut deleted = 0;
+    for entry in entries.flatten() {
+        let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_folder
+            && ends_with_numbers(&name, "-import-", 2)
+            && std::fs::remove_dir_all(entry.path()).is_ok()
+        {
             deleted += 1;
         }
     }
@@ -139,7 +166,17 @@ fn is_run_leftover(name: &str) -> bool {
             || ends_with_numbers(stem, "-sql-", 2);
     }
     if let Some(stem) = name.strip_suffix(".out") {
-        return ends_with_numbers(stem, "-sql-", 2) || ends_with_numbers(stem, "-dump-", 2);
+        return ends_with_numbers(stem, "-sql-", 2)
+            || ends_with_numbers(stem, "-script-", 2)
+            || ends_with_numbers(stem, "-dump-", 2);
+    }
+    // MongoDB: the mongosh scripts and the Database Tools config with pendevo_admin's
+    // password.
+    if let Some(stem) = name.strip_suffix(".js") {
+        return ends_with_numbers(stem, "-script-", 2);
+    }
+    if let Some(stem) = name.strip_suffix(".yaml") {
+        return ends_with_numbers(stem, "-tools-", 2);
     }
     false
 }
@@ -174,7 +211,8 @@ fn is_old_check_log(name: &str) -> bool {
 ///
 /// * `name` - the file name.
 fn is_unfinished_backup(name: &str) -> bool {
-    name.len() > ".sql.gz.part".len() && name.ends_with(".sql.gz.part")
+    let has_stem = |suffix: &str| name.len() > suffix.len() && name.ends_with(suffix);
+    has_stem(".sql.gz.part") || has_stem(".archive.gz.part")
 }
 
 /// Returns whether a name ends with a marker followed by a number of `-`-separated numbers,
@@ -248,6 +286,10 @@ mod tests {
             run.join("pg-18-dump-4120-8.out"),
             run.join("mysql-8.4-init.sql"),
             backups.join("shop-2026-12-03-0905.sql.gz.part"),
+            run.join("mongodb-8.0-script-4120-9.js"),
+            run.join("mongodb-8.0-script-4120-9.out"),
+            run.join("mongodb-8.0-tools-4120-10.yaml"),
+            backups.join("shop-2026-12-03-0905.archive.gz.part"),
         ];
         let kept = [
             downloads.join("notes.txt"),
@@ -258,6 +300,8 @@ mod tests {
             run.join("running.json"),
             run.join("notes-backup-x.sql"),
             backups.join("shop-2026-12-03-0905.sql.gz"),
+            backups.join("shop-2026-12-03-0905.archive.gz"),
+            run.join("mongod.yaml"),
         ];
         for path in leftovers.iter().chain(kept.iter()) {
             std::fs::write(path, "x").unwrap();
@@ -269,7 +313,15 @@ mod tests {
         std::fs::create_dir_all(staging.join("ext")).unwrap();
         std::fs::write(staging.join("ext").join("php_imagick.dll"), "x").unwrap();
         std::fs::create_dir_all(build.join("ext")).unwrap();
-        assert_eq!(clean_task_leftovers(&paths), leftovers.len() + 1);
+        // A MongoDB import of a zipped folder left what it unpacked; mongosh's own settings
+        // folder stays.
+        let unpacked = run.join("mongodb-8.0-import-4120-11");
+        std::fs::create_dir_all(unpacked.join("dump").join("shop")).unwrap();
+        std::fs::write(unpacked.join("dump").join("shop").join("items.bson"), "x").unwrap();
+        std::fs::create_dir_all(run.join("mongosh").join("Local")).unwrap();
+        assert_eq!(clean_task_leftovers(&paths), leftovers.len() + 2);
+        assert!(!unpacked.exists());
+        assert!(run.join("mongosh").join("Local").is_dir());
         assert!(!staging.exists());
         assert!(build.join("ext").is_dir());
         for path in &leftovers {

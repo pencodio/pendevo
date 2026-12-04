@@ -1,5 +1,6 @@
 //! Database backups (spec: "Backups"): `.sql.gz` files in
-//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>.sql.gz`.
+//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>.sql.gz`, and `.archive.gz` files
+//! (`mongodump --archive --gzip`) for MongoDB.
 //!
 //! The dump itself is made by the instance's `mysqldump` (see `runtime::mysql`); this module
 //! names the files, compresses the dump and lists the backups of an instance.
@@ -13,10 +14,25 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 
 use crate::api::BackupInfo;
+use crate::databases::instance::Engine;
 use crate::platform::windows::LocalTime;
 
 /// The file name ending of every backup.
 pub const BACKUP_SUFFIX: &str = ".sql.gz";
+
+/// The file name ending of every MongoDB backup.
+pub const MONGODB_BACKUP_SUFFIX: &str = ".archive.gz";
+
+/// Returns the file name ending of an engine's backups: `.archive.gz` for MongoDB,
+/// `.sql.gz` for the others.
+///
+/// * `engine` - the engine.
+pub fn backup_suffix(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Mongodb => MONGODB_BACKUP_SUFFIX,
+        Engine::Mysql | Engine::Mariadb | Engine::Postgresql | Engine::Redis => BACKUP_SUFFIX,
+    }
+}
 
 /// How much of the dump is read and compressed at a time.
 const CHUNK: usize = 1024 * 1024;
@@ -26,8 +42,18 @@ const CHUNK: usize = 1024 * 1024;
 /// * `database` - the database name.
 /// * `time` - when the backup was made, local time.
 pub fn backup_name(database: &str, time: &LocalTime) -> String {
+    backup_name_with(database, time, BACKUP_SUFFIX)
+}
+
+/// Returns the file name of a backup made at `time` with the given ending:
+/// `<db>-<yyyy-mm-dd-hhmm><suffix>`.
+///
+/// * `database` - the database name.
+/// * `time` - when the backup was made, local time.
+/// * `suffix` - the ending, from [`backup_suffix`].
+pub fn backup_name_with(database: &str, time: &LocalTime, suffix: &str) -> String {
     format!(
-        "{database}-{:04}-{:02}-{:02}-{:02}{:02}{BACKUP_SUFFIX}",
+        "{database}-{:04}-{:02}-{:02}-{:02}{:02}{suffix}",
         time.year, time.month, time.day, time.hour, time.minute
     )
 }
@@ -40,12 +66,27 @@ pub fn backup_name(database: &str, time: &LocalTime) -> String {
 /// * `database` - the database name.
 /// * `time` - when the backup is made, local time.
 pub fn new_backup_path(folder: &Path, database: &str, time: &LocalTime) -> PathBuf {
-    let name = backup_name(database, time);
+    new_backup_path_with(folder, database, time, BACKUP_SUFFIX)
+}
+
+/// Returns a path for a new backup with the given ending, as [`new_backup_path`] does.
+///
+/// * `folder` - `<data>\backups\<instance>`.
+/// * `database` - the database name.
+/// * `time` - when the backup is made, local time.
+/// * `suffix` - the ending, from [`backup_suffix`].
+pub fn new_backup_path_with(
+    folder: &Path,
+    database: &str,
+    time: &LocalTime,
+    suffix: &str,
+) -> PathBuf {
+    let name = backup_name_with(database, time, suffix);
     let mut path = folder.join(&name);
-    let stem = name.trim_end_matches(BACKUP_SUFFIX).to_owned();
+    let stem = name.trim_end_matches(suffix).to_owned();
     let mut number = 2;
     while path.exists() || partial_path(&path).exists() {
-        path = folder.join(format!("{stem}-{number}{BACKUP_SUFFIX}"));
+        path = folder.join(format!("{stem}-{number}{suffix}"));
         number += 1;
     }
     path
@@ -54,9 +95,12 @@ pub fn new_backup_path(folder: &Path, database: &str, time: &LocalTime) -> PathB
 /// Returns the database a backup file belongs to, or `None` when the name is not one of
 /// PenDevo's backup names.
 ///
-/// * `file_name` - the file name, such as `shop-2026-12-01-0930.sql.gz`.
+/// * `file_name` - the file name, such as `shop-2026-12-01-0930.sql.gz` or
+///   `shop-2026-12-01-0930.archive.gz`.
 pub fn database_of(file_name: &str) -> Option<String> {
-    let stem = file_name.strip_suffix(BACKUP_SUFFIX)?;
+    let stem = file_name
+        .strip_suffix(BACKUP_SUFFIX)
+        .or_else(|| file_name.strip_suffix(MONGODB_BACKUP_SUFFIX))?;
     for (position, character) in stem.char_indices() {
         if character != '-' || position == 0 {
             continue;
@@ -137,7 +181,7 @@ pub fn list_backups(folder: &Path) -> Vec<BackupInfo> {
 /// Returns the `.part` file a backup is written to before it is complete.
 ///
 /// * `target` - the backup file.
-fn partial_path(target: &Path) -> PathBuf {
+pub fn partial_path(target: &Path) -> PathBuf {
     let mut partial_name = target.as_os_str().to_owned();
     partial_name.push(".part");
     PathBuf::from(partial_name)
@@ -265,6 +309,31 @@ mod tests {
         assert_eq!(database_of("shop-2026-12-01.sql.gz"), None);
         assert_eq!(database_of("shop-2026-12-01-0905.sql"), None);
         assert_eq!(database_of("-2026-12-01-0905.sql.gz"), None);
+    }
+
+    #[test]
+    fn mongodb_backups_are_archives_read_back_like_the_others() {
+        assert_eq!(backup_suffix(Engine::Mongodb), ".archive.gz");
+        assert_eq!(backup_suffix(Engine::Postgresql), ".sql.gz");
+        assert_eq!(
+            backup_name_with("shop", &time(), MONGODB_BACKUP_SUFFIX),
+            "shop-2026-12-01-0905.archive.gz"
+        );
+        assert_eq!(
+            database_of("shop-2026-12-01-0905-3.archive.gz").as_deref(),
+            Some("shop")
+        );
+        assert_eq!(database_of("shop-2026-12-01-0905.archive"), None);
+        let folder = temp_folder("archive");
+        let first = new_backup_path_with(&folder, "shop", &time(), MONGODB_BACKUP_SUFFIX);
+        std::fs::write(&first, b"x").unwrap();
+        let second = new_backup_path_with(&folder, "shop", &time(), MONGODB_BACKUP_SUFFIX);
+        assert_eq!(
+            second.file_name().unwrap(),
+            "shop-2026-12-01-0905-2.archive.gz"
+        );
+        assert_eq!(list_backups(&folder).len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

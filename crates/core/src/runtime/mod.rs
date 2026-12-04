@@ -4,6 +4,7 @@
 pub mod cloudflare;
 pub mod env;
 pub mod external;
+pub mod mongodb;
 pub mod mysql;
 pub mod oneshot;
 pub mod postgres;
