@@ -662,6 +662,11 @@ Decisions (owner, 2026-12-04):
 4. **Dashboard**: an Open dashboard button opens Meilisearch's built-in mini dashboard at its
    address in the browser; nothing else to install.
 
+Owner, 2026-12-04, after 18.3: a newer build of the same line (such as 1.59.0 to 1.59.1) starts
+with `--upgrade-db`, one way (the older build then refuses the data, with a clear message);
+moving to a new line stays Backup and Restore. The Components tab list scrolls in a frame like
+the tab content's (design-updates AO.11).
+
 Technical choices (Claude, to confirm while building): `Engine::Meilisearch` as a new kind
 next to Redis (no databases or users; indexes are listed read-only with their document counts if
 cheap); its own port range in Settings (7701 up, so a Meilisearch on 7700 is left alone);
