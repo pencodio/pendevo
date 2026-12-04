@@ -5,7 +5,8 @@
 //! of that database; Restore on the Backups card picks the backup), back up first and drop
 //! all tables, and the progress of the running import. MongoDB takes mongodump archives and drops collections
 //! instead of tables; its first import gets MongoDB Database Tools first (design updates
-//! AI.5).
+//! AI.5). With the drop option ticked, Import first asks in the dialog itself (design updates
+//! AM).
 
 use std::path::PathBuf;
 
@@ -20,7 +21,7 @@ use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::format;
 use crate::ui::pages::project::form;
-use crate::ui::pen::{self, PenButton};
+use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
 /// Width of the dialog.
@@ -38,6 +39,12 @@ pub struct Form {
     pub path: String,
     pub backup_first: bool,
     pub drop_tables: bool,
+    /// Import was clicked with the drop option ticked: the red box and the footer with
+    /// Drop tables and import show until the user confirms, goes back or changes an option.
+    pub confirm_drop: bool,
+    /// The red box has just appeared: the body scrolls to it once, in case it is below the
+    /// fold of a small window.
+    pub scroll_to_warning: bool,
     /// Import was clicked: the import the dialog follows.
     pub following: Option<Following>,
 }
@@ -74,6 +81,8 @@ impl Form {
             path: String::new(),
             backup_first: true,
             drop_tables: true,
+            confirm_drop: false,
+            scroll_to_warning: false,
             following: None,
         }
     }
@@ -89,6 +98,19 @@ impl Form {
         form.from_backup = true;
         form.backup = Some(backup.to_path_buf());
         form
+    }
+
+    /// Returns what the user can change in the form, so a change while the drop is being
+    /// confirmed is noticed.
+    fn choices(&self) -> (String, bool, Option<PathBuf>, String, bool, bool) {
+        (
+            self.database.clone(),
+            self.from_backup,
+            self.backup.clone(),
+            self.path.clone(),
+            self.backup_first,
+            self.drop_tables,
+        )
     }
 
     /// Returns the backup the form imports: the one Restore picked while it is still a backup
@@ -340,7 +362,10 @@ pub fn show(
     // While the tables are dropped there is nothing to cancel: the drop is the point of no
     // return. The step shows "Dropping… cannot be cancelled" and Cancel is hidden.
     let can_cancel = running_task.is_none_or(Task::can_cancel);
+    let is_mongodb = view.instance.engine == Engine::Mongodb;
     let mut import = false;
+    let mut confirm = false;
+    let mut go_back = false;
     let mut cancel = false;
     let closed = dialogs::frame(
         ctx,
@@ -350,13 +375,45 @@ pub fn show(
         WIDTH,
         &mut form,
         |ui, form| {
+            let before = form.choices();
             ui.add_enabled_ui(!running, |ui| body(ui, form, snapshot, view));
+            // Changing an option while the drop is being confirmed goes back to Import.
+            if form.confirm_drop && form.choices() != before {
+                form.confirm_drop = false;
+            }
+            if form.confirm_drop && !running {
+                ui.add_space(14.0);
+                let warning = drop_warning(ui, form, is_mongodb);
+                if form.scroll_to_warning {
+                    form.scroll_to_warning = false;
+                    warning.scroll_to_me(None);
+                }
+            }
             if let Some(task) = shown_task {
                 ui.add_space(14.0);
                 progress(ui, task);
             }
         },
-        |ui, _| {
+        |ui, form| {
+            if form.confirm_drop && !running {
+                let label = if is_mongodb {
+                    "Drop collections and import"
+                } else {
+                    "Drop tables and import"
+                };
+                let button = PenButton::new(label)
+                    .kind(ButtonKind::Danger)
+                    .enabled(request.is_ok());
+                if ui.add(button).clicked() {
+                    confirm = true;
+                }
+                if ui.add(PenButton::new("Go back")).clicked() {
+                    go_back = true;
+                }
+                let problem = request.as_ref().err().filter(|problem| !problem.is_empty());
+                db_form::problem(ui, problem.map(String::as_str));
+                return;
+            }
             if finished {
                 if ui.add(PenButton::primary("Close")).clicked() {
                     cancel = true;
@@ -388,6 +445,19 @@ pub fn show(
             }
         },
     );
+    if go_back {
+        form.confirm_drop = false;
+    }
+    // With the drop option ticked, Import asks first; the red button starts the import.
+    if import && form.drop_tables {
+        form.confirm_drop = true;
+        form.scroll_to_warning = true;
+        import = false;
+    }
+    if confirm {
+        form.confirm_drop = false;
+        import = true;
+    }
     if import && let Ok(command) = request {
         form.following = Some(Following {
             instance: form.instance.clone(),
@@ -620,6 +690,48 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
             (" before importing", Part::Plain),
         ],
     );
+}
+
+/// Draws the red box that asks before an import that drops every table (collection) first.
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form: the database and whether a backup is made first.
+/// * `is_mongodb` - MongoDB drops collections instead of tables.
+///
+/// Returns the box, so the body can scroll to it.
+fn drop_warning(ui: &mut Ui, form: &Form, is_mongodb: bool) -> egui::Response {
+    let theme = theme();
+    let lead = if is_mongodb {
+        "Every collection in "
+    } else {
+        "Every table in "
+    };
+    let backup_line = if form.backup_first {
+        (
+            "A backup is made first, so you can restore it.",
+            Part::Plain,
+        )
+    } else {
+        ("No backup will be made. This cannot be undone.", Part::Bold)
+    };
+    pen::error_box(Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            dialogs::paragraph(
+                ui,
+                &[
+                    (lead, Part::Plain),
+                    (form.database.as_str(), Part::Code),
+                    (" will be deleted before the import.", Part::Plain),
+                ],
+                13.0,
+                theme.error_text,
+                theme.error_text,
+            );
+            ui.add_space(4.0);
+            dialogs::paragraph(ui, &[backup_line], 13.0, theme.error_text, theme.error_text);
+        })
+        .response
 }
 
 /// Draws a checkbox whose label has code parts.

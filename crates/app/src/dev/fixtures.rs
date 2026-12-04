@@ -1247,6 +1247,19 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 Some("shop".to_owned()),
             ))
         }
+        "2.7c" | "2.7d" => {
+            // Import clicked with Drop all tables ticked: the dialog asks first (design
+            // updates AM); 2.7c backs up first, 2.7d does not.
+            let mut form = import_database::Form::new(instance, Some("shop"));
+            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
+            form.backup_first = screen == "2.7c";
+            form.confirm_drop = true;
+            state.dialogs.import_database = Some(form);
+            Some(Dialog::ImportDatabase(
+                instance.to_owned(),
+                Some("shop".to_owned()),
+            ))
+        }
         "2.7" => {
             let mut form = import_database::Form::new(instance, Some("shop"));
             form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();

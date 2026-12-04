@@ -307,8 +307,7 @@ fn import_follows_only_the_import_it_started() {
 
     // The followed import was cancelled: Import can be clicked again.
     harness.get_by_label_contains("Step of import 7");
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     assert_eq!(imports_sent(&receiver), 1);
 
     // The core has not taken it yet: the old cancelled import is not shown as this one, and
@@ -318,8 +317,7 @@ fn import_follows_only_the_import_it_started() {
             .query_by_label_contains("Step of import 7")
             .is_none()
     );
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     assert_eq!(imports_sent(&receiver), 0, "Import was sent twice");
 
     // The core refuses it: the dialog shows why, and Import works again.
@@ -334,8 +332,7 @@ fn import_follows_only_the_import_it_started() {
     ]);
     harness.run_steps(2);
     harness.get_by_label_contains("Start mysql-8.4 first");
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     assert_eq!(imports_sent(&receiver), 1);
 }
 
@@ -434,8 +431,7 @@ fn import_waits_for_a_backup_of_the_same_database() {
         .build_eframe(move |_creation_context| app);
     harness.run_steps(2);
     harness.get_by_label_contains("shop is being backed up.");
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     let sent = receiver
         .try_iter()
         .any(|command| matches!(command, Command::ImportDatabase { .. }));
@@ -590,7 +586,6 @@ fn new_project_is_usable_again_when_its_task_left_the_snapshot() {
 /// Import works again instead of staying disabled.
 #[test]
 fn import_is_usable_again_when_its_task_left_the_snapshot() {
-    use egui_kittest::kittest::Queryable;
     use pendevo_core::api::{Command, TaskKind};
 
     let running = fixtures::snapshot("2.7");
@@ -610,8 +605,7 @@ fn import_is_usable_again_when_its_task_left_the_snapshot() {
     harness.run_steps(2);
     *shared.write().unwrap() = Arc::new(gone);
     harness.run_steps(2);
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     let sent = receiver
         .try_iter()
         .any(|command| matches!(command, Command::ImportDatabase { .. }));
@@ -991,6 +985,16 @@ fn screen_2_7b_import_database_restore() {
     check("2.7b");
 }
 
+#[test]
+fn screen_2_7c_import_database_confirm_drop() {
+    check("2.7c");
+}
+
+#[test]
+fn screen_2_7d_import_database_confirm_drop_no_backup() {
+    check("2.7d");
+}
+
 /// Builds a harness for a screen from a given snapshot and returns it with the commands the
 /// screen sends.
 ///
@@ -1013,6 +1017,68 @@ fn harness_with_commands(
         .with_context_setup(set_up_test_context)
         .build_eframe(move |_creation_context| app);
     (harness, receiver)
+}
+
+/// Clicks Import in Import into a database and, when the drop option makes it ask first
+/// (design updates AM), Drop tables and import.
+///
+/// * `harness` - the app with the dialog open.
+fn click_import(harness: &mut Harness<'static, PenDevoApp>) {
+    use egui_kittest::kittest::Queryable;
+
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    if let Some(confirm) = harness.query_by_label("Drop tables and import") {
+        confirm.click();
+        harness.run_steps(2);
+    }
+}
+
+/// Import with Drop all tables ticked asks first (design updates AM): Go back and changing an
+/// option return to Import without sending anything; Drop tables and import starts it.
+#[test]
+fn import_that_drops_the_tables_asks_first() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    fn imports(receiver: &std::sync::mpsc::Receiver<Command>) -> Vec<Command> {
+        receiver
+            .try_iter()
+            .filter(|command| matches!(command, Command::ImportDatabase { .. }))
+            .collect()
+    }
+
+    let (mut harness, receiver) = harness_with_commands("2.7c", fixtures::snapshot("2.7c"));
+    harness.run_steps(2);
+    harness.get_by_label("Drop tables and import");
+    harness.get_by_label("Go back").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Drop tables and import").is_none());
+    assert!(imports(&receiver).is_empty(), "Go back started the import");
+
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    assert!(imports(&receiver).is_empty(), "Import did not ask first");
+    harness.get_by_label("Back up first").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Drop tables and import").is_none());
+
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    harness.get_by_label("Drop tables and import").click();
+    harness.run_steps(2);
+    let sent = imports(&receiver);
+    assert!(
+        matches!(
+            sent.as_slice(),
+            [Command::ImportDatabase {
+                backup_first: false,
+                drop_tables: true,
+                ..
+            }]
+        ),
+        "the import was not sent once: {sent:?}"
+    );
 }
 
 /// The Backup button of a database whose backup runs asks in its row before it cancels: Keep
@@ -1118,8 +1184,7 @@ fn delete_asks_first_and_restore_opens_import_with_the_backup() {
     let restore = harness.get_all_by_label("Restore").next().unwrap();
     restore.click();
     harness.run_steps(2);
-    harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    click_import(&mut harness);
     let imported = receiver.try_iter().any(|command| {
         matches!(command, Command::ImportDatabase { instance, database, source: ImportSource::Backup(path), .. }
             if instance == "mysql-8.4" && database == "shop"
