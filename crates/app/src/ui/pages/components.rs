@@ -31,7 +31,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 15] = [
+const TABS: [ComponentKind; 16] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -40,6 +40,7 @@ const TABS: [ComponentKind; 15] = [
     ComponentKind::Redis,
     ComponentKind::Postgresql,
     ComponentKind::Mongodb,
+    ComponentKind::Meilisearch,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,
@@ -53,6 +54,8 @@ const TABS: [ComponentKind; 15] = [
 const TAB_WIDTH: f32 = 150.0;
 /// Height of one tab.
 const TAB_HEIGHT: f32 = 32.0;
+/// Space between the tab list's frame line and its tabs.
+const TAB_FRAME_PADDING: i8 = 3;
 /// Width of the Folder (folder name over version and build), Size and actions columns; Used
 /// by takes the rest.
 const FOLDER_WIDTH: f32 = 220.0;
@@ -551,29 +554,49 @@ fn tabs(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot) {
         let (rows, attention) = counts[index];
         entries.push((Some(*kind), kind.display_name(), rows, attention));
     }
-    let mut top = rect.top();
-    for (kind, label, count, attention) in entries {
-        let tab_rect = Rect::from_min_size(
-            Pos2::new(rect.left(), top),
-            Vec2::new(rect.width(), TAB_HEIGHT),
-        );
-        let id = egui::Id::unique(("components-tab", label));
-        let response = ui.interact(tab_rect, id, Sense::click());
-        if response.clicked() {
-            state.components.tab = kind;
-        }
-        paint_tab(
-            ui,
-            tab_rect,
-            label,
-            count,
-            attention,
-            state.components.tab == kind,
-            response.hovered(),
-        );
-        response.on_hover_cursor(egui::CursorIcon::PointingHand);
-        top += TAB_HEIGHT + 2.0;
-    }
+    // The tabs scroll inside a frame like the table's when they do not fit (design updates
+    // AO.11).
+    let theme = theme();
+    let radius = CornerRadius::same(8);
+    ui.painter().rect_filled(rect, radius, theme.surface);
+    let inside = rect.shrink(1.0);
+    let mut list = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inside)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    list.set_clip_rect(inside.intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt("components-tabs")
+        .auto_shrink([false, false])
+        .show(&mut list, |ui| {
+            egui::Frame::NONE
+                .inner_margin(Margin::same(TAB_FRAME_PADDING))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+                    let width = ui.available_width();
+                    for (kind, label, count, attention) in entries {
+                        let (tab_rect, response) =
+                            ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
+                        let response = response.accessible_name(label);
+                        if response.clicked() {
+                            state.components.tab = kind;
+                        }
+                        paint_tab(
+                            ui,
+                            tab_rect,
+                            label,
+                            count,
+                            attention,
+                            state.components.tab == kind,
+                            response.hovered(),
+                        );
+                        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    }
+                });
+        });
+    ui.painter()
+        .rect_stroke(rect, radius, theme.line_stroke(), StrokeKind::Inside);
 }
 
 /// Paints one tab.

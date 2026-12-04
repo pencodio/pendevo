@@ -28,11 +28,13 @@ use crate::ui::widgets::cancel::{self, Cancelling};
 const WIDTH: f32 = 780.0;
 const LIST_WIDTH: f32 = 140.0;
 
-/// Height of a release row, a section title, a component tab and the list's top line. The 15
-/// tabs, 27 points each with 2 between them (433), fit the body at the smallest window (434).
+/// Height of a release row, a section title, a component tab and the list's top line. The
+/// tabs scroll inside their frame when they do not fit the body.
 const ROW_HEIGHT: f32 = 32.0;
 const SECTION_HEIGHT: f32 = 25.0;
 const TAB_HEIGHT: f32 = 27.0;
+/// Space between the tab list's frame line and its tabs.
+const TAB_FRAME_PADDING: i8 = 3;
 const HEAD_HEIGHT: f32 = 30.0;
 
 /// The shortest the release list gets when its rows do not fit: below that, the dialog's body
@@ -41,7 +43,7 @@ const LIST_MIN_HEIGHT: f32 = 230.0;
 
 /// The components offered, in the order of the tabs. MongoDB Shell and MongoDB Database Tools
 /// are not offered: PenDevo installs their newest release itself when MongoDB needs them.
-const KINDS: [ComponentKind; 15] = [
+const KINDS: [ComponentKind; 16] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -50,6 +52,7 @@ const KINDS: [ComponentKind; 15] = [
     ComponentKind::Redis,
     ComponentKind::Postgresql,
     ComponentKind::Mongodb,
+    ComponentKind::Meilisearch,
     ComponentKind::Node,
     ComponentKind::Bun,
     ComponentKind::Mailpit,
@@ -348,10 +351,7 @@ pub fn show(
         |ui, form| {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 16.0;
-                ui.vertical(|ui| {
-                    ui.set_width(LIST_WIDTH);
-                    tab_list(ui, form);
-                });
+                tab_list(ui, form, body_height);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     let width = ui.available_width();
@@ -478,17 +478,47 @@ fn goes_to(ui: &mut Ui, release: &Release) {
     );
 }
 
-/// Draws the component tabs on the left.
+/// Draws the component tabs on the left, scrolling inside a frame like the release list's
+/// when they do not fit (design updates AO.11).
 ///
-/// * `ui` - the list column.
+/// * `ui` - the dialog body.
 /// * `form` - the form; a click changes its component.
-fn tab_list(ui: &mut Ui, form: &mut Form) {
+/// * `height` - the height of the frame: the body's.
+fn tab_list(ui: &mut Ui, form: &mut Form, height: f32) {
+    let theme = theme();
+    let (frame_rect, _) = ui.allocate_exact_size(Vec2::new(LIST_WIDTH, height), Sense::hover());
+    let radius = CornerRadius::same(8);
+    ui.painter().rect_filled(frame_rect, radius, theme.surface);
+    let inside = frame_rect.shrink(1.0);
+    let mut list = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inside)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    list.set_clip_rect(inside.intersect(ui.clip_rect()));
+    ScrollArea::vertical()
+        .id_salt("install-component-tabs")
+        .auto_shrink([false, false])
+        .show(&mut list, |ui| {
+            egui::Frame::NONE
+                .inner_margin(Margin::same(TAB_FRAME_PADDING))
+                .show(ui, |ui| tabs(ui, form));
+        });
+    ui.painter()
+        .rect_stroke(frame_rect, radius, theme.line_stroke(), StrokeKind::Inside);
+}
+
+/// Draws the component tabs inside the tab list's frame.
+///
+/// * `ui` - the inside of the frame.
+/// * `form` - the form; a click changes its component.
+fn tabs(ui: &mut Ui, form: &mut Form) {
     let theme = theme();
     ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+    let width = ui.available_width();
     for kind in KINDS {
         let selected = kind == form.kind;
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(LIST_WIDTH, TAB_HEIGHT), Sense::click());
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
         let response = response.accessible_name(kind.display_name());
         if selected {
             ui.painter()
