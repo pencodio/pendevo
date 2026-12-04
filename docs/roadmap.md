@@ -26,7 +26,7 @@ How work is done here:
 | 20 | Caddy as a web server, and FrankenPHP | Dropped (owner, 2026-12-04): Caddy adds little next to Apache, Nginx and local HTTPS; the FrankenPHP Windows build is new |
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
 | 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
-| 23 | User guide on GitHub, done last: adding components and PHP extensions by hand | Scope only |
+| 23 | User guide on GitHub, done last: how to use PenDevo, with a section on adding components and PHP extensions by hand. Widened by the owner on 2026-12-04 | Scope only |
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | ✅ Done |
 | 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature) | Scope only |
@@ -822,20 +822,25 @@ ones until removed by hand.
   console program that hides its window when it opens the app); how the CLI talks to a running
   app (the single-instance pipe) or works alone when no app runs; adding PenDevo to PATH.
 
-### Milestone 23: User guide on adding things by hand (last)
-- Asked by the owner on 2026-12-02: a guide in the GitHub documentation (README or a `docs/`
-  page linked from it) for adding what PenDevo does not install itself, written once the
-  other milestones are done so it describes the final app.
-- Components: copying a build into `bin\<kind>\<folder>` (PHP, Apache, Nginx, Node.js, MySQL,
-  MariaDB, PostgreSQL, Redis and the rest), the folder names PenDevo recognises, Rescan, the
-  "Needs attention" cases and how to fix them, and older PHP or Node.js builds that are not in
-  the catalog.
-- PHP extensions: picking the right PECL build (the PHP series, NTS, x64, the compiler) from
-  `downloads.php.net/~windows/pecl/releases/`, `php_<name>.dll` into `ext\`, Rescan, then the
-  tick in the project's PHP tab; imagick's ImageMagick files into `<php>\imagick\` (libraries,
-  coders, `config`, no `.pdb`); an example with imagick for a PHP version PenDevo's pinned
-  list does not cover yet; that files added by hand are not checked against a SHA-256.
-- Removing what was added by hand, and what PenDevo will not touch.
+### Milestone 23: User guide (last)
+- Asked by the owner on 2026-12-02; widened on 2026-12-04 to a full user guide: how to use
+  PenDevo (install and first start, projects and their templates, databases and the other
+  instances, Start with, services, components, Terminal PATH, local HTTPS, sharing over
+  cloudflared, the tray, Settings, backups and restores, the CLI and the MCP server), with the
+  adding-by-hand part below as one of its sections. In the GitHub documentation (a `docs/`
+  guide linked from the README), with screenshots, written once the other milestones are done
+  so it describes the final app.
+- Adding by hand (a section of the guide):
+  - Components: copying a build into `bin\<kind>\<folder>` (PHP, Apache, Nginx, Node.js, MySQL,
+    MariaDB, PostgreSQL, Redis and the rest), the folder names PenDevo recognises, Rescan, the
+    "Needs attention" cases and how to fix them, and older PHP or Node.js builds that are not in
+    the catalog.
+  - PHP extensions: picking the right PECL build (the PHP series, NTS, x64, the compiler) from
+    `downloads.php.net/~windows/pecl/releases/`, `php_<name>.dll` into `ext\`, Rescan, then the
+    tick in the project's PHP tab; imagick's ImageMagick files into `<php>\imagick\` (libraries,
+    coders, `config`, no `.pdb`); an example with imagick for a PHP version PenDevo's pinned
+    list does not cover yet; that files added by hand are not checked against a SHA-256.
+  - Removing what was added by hand, and what PenDevo will not touch.
 
 ### Milestone 24: Settings in tabs
 - Asked by the owner on 2026-12-03: turn the Settings sections into tabs instead of one long
