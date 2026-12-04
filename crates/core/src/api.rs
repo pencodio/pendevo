@@ -794,6 +794,16 @@ pub struct InstanceView {
     pub linked_by: Vec<ProjectId>,
     /// How a project connects to the instance, for the project page (1.3j).
     pub connection: ConnectionDetails,
+    /// Meilisearch: the indexes with their document counts, read from the running server
+    /// (design updates AO.4); empty for the other engines and while the instance is stopped.
+    pub indexes: Vec<IndexInfo>,
+}
+
+/// One index of a Meilisearch instance (design updates AO.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexInfo {
+    pub name: String,
+    pub documents: u64,
 }
 
 /// How a project connects to a database instance (1.3j). PenDevo shows these to copy and never
@@ -854,6 +864,9 @@ pub enum InstanceStatus {
     Initializing,
     Starting,
     Restarting,
+    /// A Meilisearch instance restarts with a dump that replaces all its data (design updates
+    /// AO.7).
+    Restoring,
     Running,
     Stopping,
     Stopped,
@@ -864,12 +877,13 @@ impl InstanceStatus {
     /// Works out the status from what a worker does and the server's state.
     ///
     /// * `busy` - what a worker does now ("Initializing", "Starting", "Restarting",
-    ///   "Stopping"), or `None`.
+    ///   "Restoring", "Stopping"), or `None`.
     /// * `state` - the server's state.
     pub fn from_parts(busy: Option<&str>, state: &ProcessState) -> InstanceStatus {
         match busy {
             Some("Initializing") => return InstanceStatus::Initializing,
             Some("Restarting") => return InstanceStatus::Restarting,
+            Some("Restoring") => return InstanceStatus::Restoring,
             Some("Stopping") => return InstanceStatus::Stopping,
             Some(_) => return InstanceStatus::Starting,
             None => {}
@@ -891,6 +905,7 @@ impl InstanceStatus {
             InstanceStatus::Initializing => "Initializing",
             InstanceStatus::Starting => "Starting",
             InstanceStatus::Restarting => "Restarting",
+            InstanceStatus::Restoring => "Restoring",
             InstanceStatus::Running => "Running",
             InstanceStatus::Stopping => "Stopping",
             InstanceStatus::Stopped => "Stopped",
@@ -905,16 +920,20 @@ impl InstanceStatus {
             InstanceStatus::Initializing
                 | InstanceStatus::Starting
                 | InstanceStatus::Restarting
+                | InstanceStatus::Restoring
                 | InstanceStatus::Stopping
         )
     }
 
     /// Returns whether the instance is still on its way up: creating its data folder,
-    /// starting or restarting.
+    /// starting, restarting or restoring.
     pub fn is_coming_up(self) -> bool {
         matches!(
             self,
-            InstanceStatus::Initializing | InstanceStatus::Starting | InstanceStatus::Restarting
+            InstanceStatus::Initializing
+                | InstanceStatus::Starting
+                | InstanceStatus::Restarting
+                | InstanceStatus::Restoring
         )
     }
 }
@@ -956,33 +975,39 @@ pub enum BackupReason {
     BeforeDrop,
     /// Import with Back up first.
     BeforeImport,
+    /// Meilisearch Restore with Back up first: a dump of the data as it was (design updates
+    /// AO.7).
+    BeforeRestore,
 }
 
 impl BackupReason {
     /// Every reason, in the order they are read from file names.
-    pub const ALL: [BackupReason; 3] = [
+    pub const ALL: [BackupReason; 4] = [
         BackupReason::Manual,
         BackupReason::BeforeDrop,
         BackupReason::BeforeImport,
+        BackupReason::BeforeRestore,
     ];
 
-    /// Returns the reason's part of a backup's file name: `manual`, `before-drop` or
-    /// `before-import`.
+    /// Returns the reason's part of a backup's file name: `manual`, `before-drop`,
+    /// `before-import` or `before-restore`.
     pub fn tag(self) -> &'static str {
         match self {
             BackupReason::Manual => "manual",
             BackupReason::BeforeDrop => "before-drop",
             BackupReason::BeforeImport => "before-import",
+            BackupReason::BeforeRestore => "before-restore",
         }
     }
 
-    /// Returns the reason as the Backups card shows it: "manual", "before drop" or "before
-    /// import".
+    /// Returns the reason as the Backups card shows it: "manual", "before drop", "before
+    /// import" or "before restore".
     pub fn label(self) -> &'static str {
         match self {
             BackupReason::Manual => "manual",
             BackupReason::BeforeDrop => "before drop",
             BackupReason::BeforeImport => "before import",
+            BackupReason::BeforeRestore => "before restore",
         }
     }
 }

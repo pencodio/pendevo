@@ -4,6 +4,7 @@
 //! generated files.
 
 pub mod apache;
+pub mod meilisearch;
 pub mod mongodb;
 pub mod mysql;
 pub mod nginx;

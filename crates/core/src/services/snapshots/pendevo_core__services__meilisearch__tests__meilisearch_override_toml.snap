@@ -1,0 +1,20 @@
+---
+source: crates/core/src/services/meilisearch.rs
+expression: first
+---
+# Your own options for instance meilisearch-1.59 (Meilisearch), in the TOML of config.toml.
+# PenDevo merges this file into config.toml on every start of the instance, after the
+# options set in Databases › Config, so a value here wins over those. PenDevo created
+# this file once and never changes it. Restart the instance after an edit.
+#
+# PenDevo keeps these for itself; setting them here changes nothing:
+#   db_path, http_addr, env, dump_dir, master_key (the Master key switch in Config),
+#   config_file_path, import_dump and import_snapshot with their ignore_* options,
+#   upgrade_db, log_level, experimental_logs_mode and the ssl_* options.
+# An option Meilisearch does not know stops it from starting; the reason is in
+# meilisearch.log of this instance.
+
+# Examples: remove the # at the start of a line to use it.
+# http_payload_size_limit = "200 MB"
+# experimental_search_queue_size = 2000
+# no_analytics = false

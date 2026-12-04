@@ -1,11 +1,12 @@
 //! Database instances in the engine (spec: "Database instances"): start, stop and restart
-//! MySQL and Redis on worker threads, add instances, and the views the Databases screens draw.
+//! MySQL, PostgreSQL, MongoDB, Meilisearch and Redis on worker threads, add instances, and the
+//! views the Databases screens draw.
 
 use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
 use crate::api::{
-    BackupInfo, DatabaseInfo, InstanceStatus, InstanceView, NoticeLevel, OpenTarget,
+    BackupInfo, DatabaseInfo, IndexInfo, InstanceStatus, InstanceView, NoticeLevel, OpenTarget,
     PasswordChange, ProcessState,
 };
 use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
@@ -15,18 +16,22 @@ use crate::databases::config::{InstanceConfig, validate_redis_password};
 use crate::databases::instance::{
     Engine, Instance, new_instance_port, save_instances, validate_instance_name, version_line,
 };
-use crate::databases::secret::Secret;
+use crate::databases::secret::{Secret, generate_password};
 use crate::paths::Paths;
 use crate::ports::{Port, is_free};
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceStatus};
 use crate::runtime::RunError;
+use crate::runtime::meilisearch::{MeilisearchServer, list_indexes};
 use crate::runtime::mongodb::{MongodbServer, installed_client};
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::postgres::PostgresServer;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
 use crate::services::create_if_missing;
+use crate::services::meilisearch::{
+    meilisearch_log, meilisearch_override_path, meilisearch_override_text,
+};
 use crate::services::mongodb::{mongod_log, mongod_override_path, mongod_override_text};
 use crate::services::mysql::{my_override_path, my_override_text};
 use crate::services::postgres::{postgres_log, postgres_override_path, postgres_override_text};
@@ -34,11 +39,14 @@ use crate::sync::lock;
 
 use super::projects::process_state;
 
-/// The server of a MySQL, MariaDB, PostgreSQL or MongoDB instance. Each stops gracefully.
+/// The server of a MySQL, MariaDB, PostgreSQL, MongoDB or Meilisearch instance. Each is
+/// started and stopped on a worker that holds its lock; the first four stop gracefully,
+/// Meilisearch keeps its data through a kill.
 pub(super) enum SqlServer {
     Mysql(MysqlServer),
     Postgres(PostgresServer),
     Mongodb(MongodbServer),
+    Meilisearch(MeilisearchServer),
 }
 
 impl SqlServer {
@@ -48,6 +56,7 @@ impl SqlServer {
             SqlServer::Mysql(server) => server.status(),
             SqlServer::Postgres(server) => server.status(),
             SqlServer::Mongodb(server) => server.status(),
+            SqlServer::Meilisearch(server) => server.status(),
         }
     }
 
@@ -67,6 +76,7 @@ impl SqlServer {
             SqlServer::Mysql(server) => server.start_reporting(instance, data_folder_made),
             SqlServer::Postgres(server) => server.start_reporting(instance, data_folder_made),
             SqlServer::Mongodb(server) => server.start_reporting(instance, data_folder_made),
+            SqlServer::Meilisearch(server) => server.start_reporting(instance, data_folder_made),
         }
     }
 
@@ -81,6 +91,7 @@ impl SqlServer {
             SqlServer::Mysql(server) => server.adopt(instance, pid),
             SqlServer::Postgres(server) => server.adopt(instance, pid),
             SqlServer::Mongodb(server) => server.adopt(instance, pid),
+            SqlServer::Meilisearch(server) => server.adopt(instance, pid),
         }
     }
 
@@ -92,6 +103,7 @@ impl SqlServer {
             SqlServer::Mysql(server) => server.stop(),
             SqlServer::Postgres(server) => server.stop(),
             SqlServer::Mongodb(server) => server.stop(),
+            SqlServer::Meilisearch(server) => server.stop(),
         }
     }
 }
@@ -99,7 +111,8 @@ impl SqlServer {
 /// One instance and its server.
 pub(super) struct InstanceEntry {
     pub instance: Instance,
-    /// MySQL, MariaDB, PostgreSQL and MongoDB: the server, locked while a start or stop runs.
+    /// MySQL, MariaDB, PostgreSQL, MongoDB and Meilisearch: the server, locked while a start
+    /// or stop runs.
     mysql: Option<Arc<Mutex<SqlServer>>>,
     /// Redis: the service, built at the first start.
     redis: Option<Arc<Service>>,
@@ -110,6 +123,8 @@ pub(super) struct InstanceEntry {
     disk_bytes: Option<u64>,
     /// The databases, read from the running server after each change.
     pub databases: Vec<DatabaseSize>,
+    /// Meilisearch: the indexes and their document counts, read from the running server.
+    pub indexes: Vec<IndexInfo>,
     /// Databases whose create job runs or waits.
     pub creating: Vec<String>,
     /// Databases whose drop runs, with the id of the backup task that drops them.
@@ -152,6 +167,9 @@ impl InstanceEntry {
             }
             Engine::Postgresql => Some(SqlServer::Postgres(PostgresServer::new(paths, clock))),
             Engine::Mongodb => Some(SqlServer::Mongodb(MongodbServer::new(paths, clock))),
+            Engine::Meilisearch => {
+                Some(SqlServer::Meilisearch(MeilisearchServer::new(paths, clock)))
+            }
             Engine::Redis => None,
         };
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
@@ -165,6 +183,7 @@ impl InstanceEntry {
             started_ms: None,
             disk_bytes,
             databases: Vec::new(),
+            indexes: Vec::new(),
             creating: Vec::new(),
             dropping: Vec::new(),
             backups: Vec::new(),
@@ -208,7 +227,7 @@ impl InstanceEntry {
         self.redis.clone()
     }
 
-    /// Returns the server of a MySQL, MariaDB, PostgreSQL or MongoDB instance.
+    /// Returns the server of a MySQL, MariaDB, PostgreSQL, MongoDB or Meilisearch instance.
     pub fn sql_server(&self) -> Option<Arc<Mutex<SqlServer>>> {
         self.mysql.clone()
     }
@@ -582,6 +601,7 @@ impl Core {
         entry.started_ms = Some(now_ms());
         if self.instances[index].is_running() {
             self.read_databases(name);
+            self.read_indexes(name);
         }
         Ok(())
     }
@@ -748,8 +768,10 @@ impl Core {
         }
         if self.instances[index].is_running() {
             self.read_databases(name);
+            self.read_indexes(name);
         } else {
             self.instances[index].databases.clear();
+            self.instances[index].indexes.clear();
         }
     }
 
@@ -791,6 +813,9 @@ impl Core {
                 }),
                 SqlServer::Mongodb(_) => Err(RunError::Database {
                     message: "MongoDB has no root password to reset.".to_owned(),
+                }),
+                SqlServer::Meilisearch(_) => Err(RunError::Database {
+                    message: "Meilisearch has no root password to reset.".to_owned(),
                 }),
             };
             let worked = result.is_ok();
@@ -933,6 +958,22 @@ impl Core {
         }
         let mut config = config;
         config.password = self.instances[index].instance.config.password.clone();
+        // The key is PenDevo's: made once, kept while the switch is off (design updates AO.8).
+        config.master_key_secret = self.instances[index]
+            .instance
+            .config
+            .master_key_secret
+            .clone();
+        if engine == Engine::Meilisearch && config.master_key && config.master_key_secret.is_none()
+        {
+            match new_master_key() {
+                Ok(secret) => config.master_key_secret = Some(secret),
+                Err(message) => {
+                    self.notify(NoticeLevel::Error, message);
+                    return;
+                }
+            }
+        }
         if engine == Engine::Redis {
             match password {
                 PasswordChange::Keep => {}
@@ -1099,6 +1140,7 @@ impl Core {
             Engine::Redis => redis_override_text(&instance),
             Engine::Postgresql => postgres_override_text(&instance),
             Engine::Mongodb => mongod_override_text(&instance),
+            Engine::Meilisearch => meilisearch_override_text(&instance),
         };
         if let Err(error) = create_if_missing(&path, &text) {
             self.notify(NoticeLevel::Error, error.to_string());
@@ -1155,6 +1197,7 @@ impl Core {
             Engine::Redis => redis_log(&self.paths, &instance),
             Engine::Postgresql => postgres_log(&self.paths, &instance),
             Engine::Mongodb => mongod_log(&self.paths, &instance),
+            Engine::Meilisearch => meilisearch_log(&self.paths, &instance),
         };
         let label = log
             .file_name()
@@ -1187,6 +1230,7 @@ impl Core {
         let override_file = instance_override_path(&self.paths, &instance);
         let linked_by = self.projects_linking(&instance.name);
         let connection = crate::api::ConnectionDetails::for_instance(&instance, &databases);
+        let indexes = entry.indexes.clone();
         InstanceView {
             instance,
             state,
@@ -1205,8 +1249,57 @@ impl Core {
             override_file,
             linked_by,
             connection,
+            indexes,
         }
     }
+
+    /// Reads a Meilisearch instance's indexes on a worker thread, when it is running.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn read_indexes(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &self.instances[index];
+        if entry.instance.engine != Engine::Meilisearch || !entry.is_running() {
+            return;
+        }
+        let instance = entry.instance.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = list_indexes(&instance).map_err(|error| error.to_string());
+            let _ = events.send(Event::IndexesRead {
+                instance: instance.name.clone(),
+                result,
+            });
+        });
+    }
+
+    /// Keeps a freshly read index list. A failed read keeps the old list.
+    ///
+    /// * `name` - the instance.
+    /// * `result` - the indexes, or why they could not be read.
+    pub(super) fn on_indexes_read(&mut self, name: &str, result: Result<Vec<IndexInfo>, String>) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        match result {
+            Ok(list) => self.instances[index].indexes = list,
+            Err(error) => tracing::warn!("Cannot read the indexes of {name}: {error}"),
+        }
+    }
+}
+
+/// Makes a new Meilisearch master key: 20 random letters and digits (Meilisearch asks for at
+/// least 16 bytes), stored encrypted.
+///
+/// Returns the stored key, or a message for the user.
+fn new_master_key() -> Result<Secret, String> {
+    let plain = generate_password().map_err(|error| {
+        format!("Cannot make a master key: the random source failed ({error}).")
+    })?;
+    Secret::protect(&plain)
+        .map_err(|error| format!("Cannot encrypt the master key with Windows DPAPI: {error}"))
 }
 
 /// Returns the state an instance shows while a worker starts, restarts or stops it; the
@@ -1226,7 +1319,7 @@ fn busy_state(busy: Option<&str>) -> Option<ProcessState> {
 }
 
 /// Returns the override file of an instance: `my.override.ini`, `redis.override.conf`,
-/// `postgresql.override.conf` or `mongod.override.yaml`.
+/// `postgresql.override.conf`, `mongod.override.yaml` or `meilisearch.override.toml`.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
@@ -1236,6 +1329,7 @@ fn instance_override_path(paths: &Paths, instance: &Instance) -> std::path::Path
         Engine::Redis => redis_override_path(paths, instance),
         Engine::Postgresql => postgres_override_path(paths, instance),
         Engine::Mongodb => mongod_override_path(paths, instance),
+        Engine::Meilisearch => meilisearch_override_path(paths, instance),
     }
 }
 
@@ -1629,6 +1723,76 @@ mod tests {
         assert!(
             core.missing_instance_build(&core.instances[0].instance)
                 .is_none()
+        );
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Turning the master key on makes a key once; it is kept while the switch is off, so
+    /// turning it on again brings the same key back (design updates AO.8). Projects get it
+    /// only while it is on.
+    #[test]
+    fn a_meilisearch_master_key_is_made_once_and_kept_while_off() {
+        let (root, mut core) = test_core("meilisearch-key");
+        let entry = InstanceEntry::new(
+            instance("meilisearch-1.59", Engine::Meilisearch, 7701),
+            &core.paths,
+            core.clock(),
+        );
+        assert!(entry.sql_server().is_some(), "runs under the locked server");
+        core.instances.push(entry);
+        let index = core.instance_index("meilisearch-1.59").unwrap();
+        let view = core.instance_view(index);
+        assert!(view.override_file.ends_with("meilisearch.override.toml"));
+        assert!(view.indexes.is_empty());
+        assert!(view.connection.password.is_none());
+
+        let on = InstanceConfig {
+            master_key: true,
+            max_indexing_threads: "2".to_owned(),
+            ..InstanceConfig::default()
+        };
+        core.set_instance_config("meilisearch-1.59", on.clone(), PasswordChange::Keep, None);
+        let saved = load_instances(core.paths.data()).unwrap();
+        let first = saved[2].config.master_key_secret.clone().unwrap();
+        let key = first.reveal().unwrap();
+        assert!(key.len() >= 16, "Meilisearch asks for 16 bytes or more");
+        assert!(saved[2].config.master_key);
+        assert_eq!(saved[2].config.max_indexing_threads, "2");
+        assert!(core.instance_view(index).connection.password.is_some());
+
+        let off = InstanceConfig {
+            master_key: false,
+            ..on.clone()
+        };
+        core.set_instance_config("meilisearch-1.59", off, PasswordChange::Keep, None);
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert!(!saved[2].config.master_key);
+        assert_eq!(saved[2].config.master_key_secret.as_ref(), Some(&first));
+        assert!(core.instance_view(index).connection.password.is_none());
+
+        core.set_instance_config("meilisearch-1.59", on, PasswordChange::Keep, None);
+        let saved = load_instances(core.paths.data()).unwrap();
+        assert_eq!(
+            saved[2]
+                .config
+                .master_key_secret
+                .as_ref()
+                .unwrap()
+                .reveal()
+                .unwrap(),
+            key,
+            "the same key comes back"
+        );
+
+        let bad = InstanceConfig {
+            max_indexing_memory: "lots".to_owned(),
+            ..InstanceConfig::default()
+        };
+        core.set_instance_config("meilisearch-1.59", bad, PasswordChange::Keep, None);
+        assert_eq!(
+            core.instances[index].instance.config.max_indexing_memory,
+            ""
         );
         drop(core);
         let _ = std::fs::remove_dir_all(&root);

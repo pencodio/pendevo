@@ -112,6 +112,7 @@ pub fn url(instance: &Instance, login: &Login, database: Option<&str>) -> String
                 )
             }
         }
+        Engine::Meilisearch => format!("http://127.0.0.1:{port}"),
         Engine::Mongodb => {
             let password = password_part(&login.password);
             let credentials = if login.user.is_empty() {

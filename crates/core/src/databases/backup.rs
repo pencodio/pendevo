@@ -1,6 +1,7 @@
 //! Database backups (spec: "Backups"): `.sql.gz` files in
-//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>-<reason>.sql.gz`, and `.archive.gz` files
-//! (`mongodump --archive --gzip`) for MongoDB.
+//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>-<reason>.sql.gz`, `.archive.gz` files
+//! (`mongodump --archive --gzip`) for MongoDB, and for Meilisearch dumps of the whole
+//! instance, `dump-<yyyy-mm-dd-hhmm>-<reason>.dump`.
 //!
 //! The dump itself is made by the instance's `mysqldump` (see `runtime::mysql`); this module
 //! names the files, compresses the dump and lists the backups of an instance.
@@ -23,13 +24,21 @@ pub const BACKUP_SUFFIX: &str = ".sql.gz";
 /// The file name ending of every MongoDB backup.
 pub const MONGODB_BACKUP_SUFFIX: &str = ".archive.gz";
 
+/// The file name ending of every Meilisearch backup (a Meilisearch dump).
+pub const MEILISEARCH_BACKUP_SUFFIX: &str = ".dump";
+
+/// The name a Meilisearch backup has in place of a database: the dump holds the whole
+/// instance.
+pub const MEILISEARCH_DUMP_NAME: &str = "dump";
+
 /// Returns the file name ending of an engine's backups: `.archive.gz` for MongoDB,
-/// `.sql.gz` for the others.
+/// `.dump` for Meilisearch, `.sql.gz` for the others.
 ///
 /// * `engine` - the engine.
 pub fn backup_suffix(engine: Engine) -> &'static str {
     match engine {
         Engine::Mongodb => MONGODB_BACKUP_SUFFIX,
+        Engine::Meilisearch => MEILISEARCH_BACKUP_SUFFIX,
         Engine::Mysql | Engine::Mariadb | Engine::Postgresql | Engine::Redis => BACKUP_SUFFIX,
     }
 }
@@ -102,7 +111,8 @@ pub fn database_of(file_name: &str) -> Option<String> {
 pub fn parse_backup_name(file_name: &str) -> Option<(String, Option<BackupReason>)> {
     let stem = file_name
         .strip_suffix(BACKUP_SUFFIX)
-        .or_else(|| file_name.strip_suffix(MONGODB_BACKUP_SUFFIX))?;
+        .or_else(|| file_name.strip_suffix(MONGODB_BACKUP_SUFFIX))
+        .or_else(|| file_name.strip_suffix(MEILISEARCH_BACKUP_SUFFIX))?;
     for (position, character) in stem.char_indices() {
         if character != '-' || position == 0 {
             continue;
@@ -420,6 +430,38 @@ mod tests {
             "shop-2026-12-01-0905-manual-2.archive.gz"
         );
         assert_eq!(list_backups(&folder).len(), 1);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A Meilisearch dump is named `dump-<date>-<reason>.dump` and read back with its reason;
+    /// the file Meilisearch itself names (`<yyyymmdd>-<hhmmssfff>.dump`) is not a backup.
+    #[test]
+    fn meilisearch_dumps_are_named_and_read_back_like_the_others() {
+        assert_eq!(backup_suffix(Engine::Meilisearch), ".dump");
+        assert_eq!(
+            backup_name(
+                MEILISEARCH_DUMP_NAME,
+                &time(),
+                BackupReason::BeforeRestore,
+                MEILISEARCH_BACKUP_SUFFIX
+            ),
+            "dump-2026-12-01-0905-before-restore.dump"
+        );
+        assert_eq!(
+            parse_backup_name("dump-2026-12-01-0905-manual-2.dump"),
+            Some(("dump".to_owned(), Some(BackupReason::Manual)))
+        );
+        assert_eq!(
+            parse_backup_name("dump-2026-12-01-0905-before-restore.dump"),
+            Some(("dump".to_owned(), Some(BackupReason::BeforeRestore)))
+        );
+        assert_eq!(parse_backup_name("20261204-152135605.dump"), None);
+        let folder = temp_folder("dump");
+        std::fs::write(folder.join("20261204-152135605.dump"), b"x").unwrap();
+        std::fs::write(folder.join("dump-2026-12-01-0905-manual.dump"), b"xy").unwrap();
+        let backups = list_backups(&folder);
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].reason, Some(BackupReason::Manual));
         let _ = std::fs::remove_dir_all(&folder);
     }
 

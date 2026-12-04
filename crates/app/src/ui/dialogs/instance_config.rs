@@ -142,7 +142,7 @@ impl Form {
                 };
                 slow_op_threshold_ms = milliseconds;
             }
-            Engine::Redis => {}
+            Engine::Redis | Engine::Meilisearch => {}
         }
         let config = InstanceConfig {
             innodb_buffer_pool_size: self.buffer_pool.trim().to_owned(),
@@ -165,6 +165,10 @@ impl Form {
             cache_size_gb: self.cache_size_gb.trim().to_owned(),
             max_incoming_connections,
             slow_op_threshold_ms,
+            master_key: false,
+            master_key_secret: None,
+            max_indexing_memory: String::new(),
+            max_indexing_threads: String::new(),
         };
         config.validate(self.engine)?;
         Ok(config)
@@ -493,6 +497,8 @@ fn body(
         Engine::Redis => redis_fields(ui, form),
         Engine::Postgresql => postgres_fields(ui, form),
         Engine::Mongodb => mongodb_fields(ui, form),
+        // Meilisearch's fields (screen 2.8s) come with its Config dialog.
+        Engine::Meilisearch => {}
     }
     ui.add_space(16.0);
     override_box(ui, override_name, form.engine)

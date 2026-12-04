@@ -138,6 +138,11 @@ enum Event {
         instance: String,
         result: Result<Vec<crate::runtime::mysql::DatabaseSize>, String>,
     },
+    /// A worker read a Meilisearch instance's indexes.
+    IndexesRead {
+        instance: String,
+        result: Result<Vec<crate::api::IndexInfo>, String>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -1065,6 +1070,7 @@ impl Core {
             Event::DatabasesRead { instance, result } => {
                 self.on_databases_read(&instance, result);
             }
+            Event::IndexesRead { instance, result } => self.on_indexes_read(&instance, result),
             Event::Notice { level, text } => self.notify(level, text),
             Event::NoticeWithAction {
                 level,

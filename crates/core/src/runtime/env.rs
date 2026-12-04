@@ -65,6 +65,14 @@ impl Environment {
         self.variables.remove(&name.to_uppercase());
     }
 
+    /// Removes every variable whose name starts with `prefix`, in any case.
+    ///
+    /// * `prefix` - the start of the names, such as `MEILI_`.
+    pub fn remove_starting_with(&mut self, prefix: &str) {
+        let prefix = prefix.to_uppercase();
+        self.variables.retain(|name, _| !name.starts_with(&prefix));
+    }
+
     /// Puts folders at the front of `PATH`, in the given order.
     ///
     /// * `folders` - the folders, the first one searched first.
@@ -122,6 +130,20 @@ mod tests {
         let list = environment.to_list();
         assert_eq!(list.len(), 2);
         assert!(list.iter().any(|(name, _)| name == "Path"));
+    }
+
+    #[test]
+    fn variables_go_by_the_start_of_their_name() {
+        let mut environment = Environment::default();
+        environment.set("MEILI_MASTER_KEY", "x");
+        environment.set("meili_env", "production");
+        environment.set("MEILISEARCH_HOST", "kept");
+        environment.remove_starting_with("Meili_");
+        assert_eq!(environment.to_list().len(), 1);
+        assert_eq!(
+            environment.get("MEILISEARCH_HOST"),
+            Some(OsStr::new("kept"))
+        );
     }
 
     #[test]

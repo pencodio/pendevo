@@ -71,6 +71,8 @@ regex = { version = "1.11.1", default-features = false, features = [
 
 # Projects, databases and config generation (milestone 4).
 getrandom = "0.4.3"
+# Meilisearch's config.toml and the instance's override file merged into it (milestone 18).
+toml = { version = "1.2.3", features = ["preserve_order"] }
 insta = "1.49.0"
 
 # Real services and logs (milestone 5).

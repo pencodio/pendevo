@@ -79,7 +79,11 @@ fn programs(engine: Engine) -> Programs {
         },
         // Redis, PostgreSQL and MongoDB never reach this file; they are listed only to keep
         // the match complete.
-        Engine::Mysql | Engine::Redis | Engine::Postgresql | Engine::Mongodb => Programs {
+        Engine::Mysql
+        | Engine::Redis
+        | Engine::Postgresql
+        | Engine::Mongodb
+        | Engine::Meilisearch => Programs {
             server: "mysqld.exe",
             client: "mysql.exe",
             dump: "mysqldump.exe",
@@ -317,7 +321,11 @@ impl MysqlServer {
                     arguments(&[format!("--datadir={}", slashed(&data_folder))]),
                 )
             }
-            Engine::Mysql | Engine::Redis | Engine::Postgresql | Engine::Mongodb => {
+            Engine::Mysql
+            | Engine::Redis
+            | Engine::Postgresql
+            | Engine::Mongodb
+            | Engine::Meilisearch => {
                 write_heading(&log, "mysqld --initialize-insecure");
                 (
                     "mysqld.exe",
@@ -476,7 +484,11 @@ pub fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<Database
     // MariaDB has no such cache and no such variable.
     let expiry = match instance.engine {
         Engine::Mysql => "SET SESSION information_schema_stats_expiry = 0;\n",
-        Engine::Mariadb | Engine::Redis | Engine::Postgresql | Engine::Mongodb => "",
+        Engine::Mariadb
+        | Engine::Redis
+        | Engine::Postgresql
+        | Engine::Mongodb
+        | Engine::Meilisearch => "",
     };
     let list = "SELECT s.SCHEMA_NAME, COALESCE(SUM(t.DATA_LENGTH + t.INDEX_LENGTH), 0)
 FROM information_schema.SCHEMATA s

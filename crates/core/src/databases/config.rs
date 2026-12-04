@@ -1,7 +1,7 @@
 //! The config of one database instance (milestone 11): the few options set in the Instance
 //! config dialog (screen 2.8), stored with the instance in `instances.json`. Everything else
 //! goes in the instance's override file (`my.override.ini`, `redis.override.conf`,
-//! `postgresql.override.conf` or `mongod.override.yaml`).
+//! `postgresql.override.conf`, `mongod.override.yaml` or `meilisearch.override.toml`).
 
 use std::path::Path;
 
@@ -32,6 +32,10 @@ pub const MAX_INCOMING_CONNECTIONS_RANGE: std::ops::RangeInclusive<u32> = 1..=1_
 /// The range of MongoDB's `storage.wiredTiger.engineConfig.cacheSizeGB`: 0.25 to 10000 GB.
 const MIN_CACHE_SIZE_GB: f64 = 0.25;
 const MAX_CACHE_SIZE_GB: f64 = 10_000.0;
+/// The smallest `max_indexing_memory` the dialog accepts: 1 MiB.
+const MIN_INDEXING_MEMORY: u64 = 1024 * 1024;
+/// The range of Meilisearch's `max_indexing_threads` the dialog accepts.
+pub const MAX_INDEXING_THREADS_RANGE: std::ops::RangeInclusive<u32> = 1..=1024;
 /// The longest Redis password the dialog accepts.
 const MAX_PASSWORD_LENGTH: usize = 128;
 
@@ -72,9 +76,10 @@ impl Persistence {
 }
 
 /// The options of one instance. MySQL and MariaDB use the first four, Redis the next four,
-/// PostgreSQL the four after them and MongoDB the last four; a field of another engine keeps
-/// its default. Every field has a default, so an `instances.json` from before milestone 11
-/// (or from before MongoDB) still loads.
+/// PostgreSQL the four after them, MongoDB the next four and Meilisearch the last four; a
+/// field of another engine keeps its default. Every field has a default, so an
+/// `instances.json` from before milestone 11 (or from before MongoDB or Meilisearch) still
+/// loads.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct InstanceConfig {
@@ -108,6 +113,18 @@ pub struct InstanceConfig {
     /// MongoDB's `operationProfiling.slowOpThresholdMs`: operations slower than this many
     /// milliseconds are logged.
     pub slow_op_threshold_ms: u32,
+    /// Meilisearch's master key switch; off by default, so any program on this computer uses
+    /// the instance without a key.
+    pub master_key: bool,
+    /// The Meilisearch master key, made the first time the switch is turned on and kept while
+    /// it is off, so turning it on again brings the same key back.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub master_key_secret: Option<Secret>,
+    /// Meilisearch's `max_indexing_memory`, typed like 2 GiB or 512 MiB; empty lets
+    /// Meilisearch pick (about two thirds of the RAM).
+    pub max_indexing_memory: String,
+    /// Meilisearch's `max_indexing_threads`; empty lets Meilisearch pick (half the cores).
+    pub max_indexing_threads: String,
 }
 
 impl Default for InstanceConfig {
@@ -129,6 +146,10 @@ impl Default for InstanceConfig {
             cache_size_gb: "1".to_owned(),
             max_incoming_connections: 65536,
             slow_op_threshold_ms: 100,
+            master_key: false,
+            master_key_secret: None,
+            max_indexing_memory: String::new(),
+            max_indexing_threads: String::new(),
         }
     }
 }
@@ -203,6 +224,11 @@ impl InstanceConfig {
                 }
                 Ok(())
             }
+            Engine::Meilisearch => {
+                self.max_indexing_memory_bytes()?;
+                self.max_indexing_threads_value()?;
+                Ok(())
+            }
             Engine::Redis => {
                 check_size("maxmemory", &self.maxmemory, 0, u64::MAX)?;
                 if !MAXMEMORY_POLICIES.contains(&self.maxmemory_policy.as_str()) {
@@ -253,10 +279,98 @@ impl InstanceConfig {
         Ok(Some(value))
     }
 
+    /// Reads Meilisearch's `max_indexing_memory` field: a size such as 2 GiB, 512 MiB or
+    /// 2000 MB (see [`parse_meilisearch_size`]).
+    ///
+    /// Returns the size in bytes, `None` when the field is empty (Meilisearch picks), or a
+    /// message for the user when it is not a size.
+    pub fn max_indexing_memory_bytes(&self) -> Result<Option<u64>, String> {
+        let text = self.max_indexing_memory.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let Some(bytes) = parse_meilisearch_size(text) else {
+            return Err(format!(
+                "max_indexing_memory = {text:?} is not a size. Use a number with a unit, such as 2 GiB or 512 MiB, or leave it empty."
+            ));
+        };
+        if bytes < MIN_INDEXING_MEMORY {
+            return Err("max_indexing_memory must be at least 1 MiB.".to_owned());
+        }
+        Ok(Some(bytes))
+    }
+
+    /// Reads Meilisearch's `max_indexing_threads` field.
+    ///
+    /// Returns the number of threads, `None` when the field is empty (Meilisearch picks), or
+    /// a message for the user when it is not a number in range.
+    pub fn max_indexing_threads_value(&self) -> Result<Option<u32>, String> {
+        let text = self.max_indexing_threads.trim();
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let parsed = if text.chars().all(|character| character.is_ascii_digit()) {
+            text.parse::<u32>().ok()
+        } else {
+            None
+        };
+        match parsed {
+            Some(threads) if MAX_INDEXING_THREADS_RANGE.contains(&threads) => Ok(Some(threads)),
+            _ => Err(format!(
+                "max_indexing_threads must be a number from {} to {}, or empty.",
+                MAX_INDEXING_THREADS_RANGE.start(),
+                MAX_INDEXING_THREADS_RANGE.end()
+            )),
+        }
+    }
+
     /// Returns the Redis memory limit in bytes, 0 for no limit.
     pub fn maxmemory_bytes(&self) -> u64 {
         parse_size(&self.maxmemory).unwrap_or(0)
     }
+}
+
+/// Reads a Meilisearch size the way the `max_indexing_memory` field takes it: a number
+/// (with a fraction if wanted), an optional space and a unit, in any case. KiB, MiB, GiB and
+/// TiB count in 1024s, KB, MB, GB and TB in 1000s (as Meilisearch reads them); K, M, G and T
+/// alone count in 1024s like PenDevo's other size fields; B or no unit is bytes.
+///
+/// * `text` - what the user typed.
+///
+/// Returns the size in bytes, or `None` when the text is not a size.
+pub fn parse_meilisearch_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let number_end = text
+        .find(|character: char| !character.is_ascii_digit() && character != '.')
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(number_end);
+    if number.is_empty() || number.starts_with('.') || number.matches('.').count() > 1 {
+        return None;
+    }
+    let value: f64 = number.parse().ok()?;
+    let multiplier: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "kb" => 1e3,
+        "mb" => 1e6,
+        "gb" => 1e9,
+        "tb" => 1e12,
+        "k" | "kib" => 1024.0,
+        "m" | "mib" => 1024.0 * 1024.0,
+        "g" | "gib" => 1024.0 * 1024.0 * 1024.0,
+        "t" | "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    let bytes = (value * multiplier).round();
+    // u64::MAX as f64 rounds up to 2^64, so the check is on that bound.
+    if !bytes.is_finite() || bytes >= 18_446_744_073_709_551_616.0 {
+        return None;
+    }
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is a whole number from 0 up to below 2^64"
+    )]
+    Some(bytes as u64)
 }
 
 /// Checks a size field such as 128M.
@@ -631,6 +745,51 @@ mod tests {
         assert!(loaded.config.auth);
         assert_eq!(loaded.config.max_incoming_connections, 65536);
         assert_eq!(loaded.config.slow_op_threshold_ms, 100);
+    }
+
+    #[test]
+    fn meilisearch_fields_are_checked() {
+        let mut config = InstanceConfig::default();
+        assert!(!config.master_key, "the master key is off by default");
+        assert!(config.validate(Engine::Meilisearch).is_ok());
+        assert_eq!(config.max_indexing_memory_bytes(), Ok(None));
+        assert_eq!(config.max_indexing_threads_value(), Ok(None));
+        config.max_indexing_memory = "2 GiB".to_owned();
+        assert_eq!(config.max_indexing_memory_bytes(), Ok(Some(2 << 30)));
+        config.max_indexing_threads = " 4 ".to_owned();
+        assert_eq!(config.max_indexing_threads_value(), Ok(Some(4)));
+        assert!(config.validate(Engine::Meilisearch).is_ok());
+        for bad in ["lots", "2 GB of RAM", "1.2.3 GB", ".5G", "-1G", "512"] {
+            config.max_indexing_memory = bad.to_owned();
+            let error = config.validate(Engine::Meilisearch).unwrap_err();
+            assert!(error.contains("max_indexing_memory"), "{bad:?}: {error}");
+        }
+        config.max_indexing_memory = String::new();
+        for bad in ["0", "two", "1.5", "-2", "5000"] {
+            config.max_indexing_threads = bad.to_owned();
+            let error = config.validate(Engine::Meilisearch).unwrap_err();
+            assert!(error.contains("max_indexing_threads"), "{bad:?}: {error}");
+        }
+        let old = r#"{"name":"s","engine":"meilisearch","version":"1.59.0","port":7701,
+            "config":{"master_key":true}}"#;
+        let loaded: Instance = serde_json::from_str(old).unwrap();
+        assert!(loaded.config.master_key);
+        assert!(loaded.config.master_key_secret.is_none());
+        assert_eq!(loaded.config.max_indexing_threads, "");
+    }
+
+    #[test]
+    fn meilisearch_sizes_read_both_kinds_of_unit() {
+        assert_eq!(parse_meilisearch_size("512 MiB"), Some(512 * 1024 * 1024));
+        assert_eq!(parse_meilisearch_size("512mib"), Some(512 * 1024 * 1024));
+        assert_eq!(parse_meilisearch_size("2G"), Some(2 * 1024 * 1024 * 1024));
+        assert_eq!(parse_meilisearch_size("2 GB"), Some(2_000_000_000));
+        assert_eq!(parse_meilisearch_size("1.5 GiB"), Some(1536 * 1024 * 1024));
+        assert_eq!(parse_meilisearch_size("1048576"), Some(1_048_576));
+        assert_eq!(parse_meilisearch_size("100 B"), Some(100));
+        assert_eq!(parse_meilisearch_size("GiB"), None);
+        assert_eq!(parse_meilisearch_size("2 PiB"), None);
+        assert_eq!(parse_meilisearch_size("99999999999 TiB"), None);
     }
 
     #[test]

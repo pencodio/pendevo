@@ -228,7 +228,8 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         Engine::Mariadb => 1,
         Engine::Postgresql => 2,
         Engine::Mongodb => 3,
-        Engine::Redis => 4,
+        // Meilisearch has no segment yet; its Add instance screen (2.2s) comes with its UI.
+        Engine::Redis | Engine::Meilisearch => 4,
     };
     if pen::segmented(ui, &mut selected, &segments, FIELD_HEIGHT, 13.0) {
         form.engine = match selected {
@@ -347,6 +348,17 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             (folder.as_str(), Part::Code),
             (
                 " (a few seconds). Authentication is off: anyone on this computer can connect without a password; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
+                Part::Plain,
+            ),
+        ],
+        Engine::Meilisearch => vec![
+            (
+                "The first start creates an empty data folder in ",
+                Part::Plain,
+            ),
+            (folder.as_str(), Part::Code),
+            (
+                ". The master key is off: anyone on this computer can use it; turn it on in Config. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],

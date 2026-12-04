@@ -524,6 +524,7 @@ fn state_tag(view: &InstanceView) -> (String, egui::Color32, egui::Color32) {
         InstanceStatus::Initializing
         | InstanceStatus::Starting
         | InstanceStatus::Restarting
+        | InstanceStatus::Restoring
         | InstanceStatus::Stopping => (word, theme.warn_box, theme.warn_text),
     }
 }

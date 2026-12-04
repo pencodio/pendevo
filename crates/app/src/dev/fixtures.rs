@@ -3219,6 +3219,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         Engine::Redis => "redis.override.conf",
         Engine::Postgresql => "postgresql.override.conf",
         Engine::Mongodb => "mongod.override.yaml",
+        Engine::Meilisearch => "meilisearch.override.toml",
         Engine::Mysql | Engine::Mariadb => "my.override.ini",
     };
     let override_file = std::path::PathBuf::from(format!(
@@ -3247,6 +3248,7 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         backups_folder,
         started_ms,
         override_file,
+        indexes: Vec::new(),
     }
 }
 
