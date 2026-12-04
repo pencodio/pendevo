@@ -626,6 +626,14 @@ impl Core {
                 "{file} cannot be deleted while {task} runs. Wait for it to end, then try again."
             ));
         }
+        let restoring = self
+            .instance_index(name)
+            .is_some_and(|index| self.instances[index].busy() == Some("Restoring"));
+        if restoring {
+            return Err(format!(
+                "{file} cannot be deleted while {name} is restored. Wait for it to end, then try again."
+            ));
+        }
         Ok(())
     }
 

@@ -14,6 +14,7 @@ mod folder_watch;
 mod https;
 mod instances;
 mod links;
+mod meilisearch;
 mod open;
 mod pecl;
 mod project_edits;
@@ -138,6 +139,8 @@ enum Event {
         instance: String,
         result: Result<Vec<crate::runtime::mysql::DatabaseSize>, String>,
     },
+    /// A Meilisearch Restore ended.
+    RestoreDone(meilisearch::RestoreOutcome),
     /// A worker read a Meilisearch instance's indexes.
     IndexesRead {
         instance: String,
@@ -899,6 +902,13 @@ impl Core {
             Command::BackupDatabase { instance, name } => self.backup_database(&instance, &name),
             Command::ReadBackups(instance) => self.read_backups(&instance),
             Command::DeleteBackup { instance, path } => self.delete_backup(&instance, &path),
+            Command::BackupInstance(instance) => self.backup_instance(&instance),
+            Command::RestoreInstance {
+                instance,
+                dump,
+                backup_first,
+            } => self.restore_instance(&instance, &dump, backup_first),
+            Command::ReadIndexes(instance) => self.read_indexes(&instance),
             Command::CreateUser {
                 instance,
                 name,
@@ -1009,6 +1019,7 @@ impl Core {
                 self.rescan_shell();
                 self.scan_terminals();
                 self.sync_folder_watch();
+                self.read_all_indexes();
             }
             Command::PowerSuspend => {
                 tracing::info!("the PC is going to sleep");
@@ -1071,6 +1082,7 @@ impl Core {
                 self.on_databases_read(&instance, result);
             }
             Event::IndexesRead { instance, result } => self.on_indexes_read(&instance, result),
+            Event::RestoreDone(outcome) => self.on_restore_done(outcome),
             Event::Notice { level, text } => self.notify(level, text),
             Event::NoticeWithAction {
                 level,

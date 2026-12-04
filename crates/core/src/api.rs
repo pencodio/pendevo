@@ -1389,11 +1389,15 @@ pub const GETTING_DATABASE_TOOLS_STEP: &str = "Getting MongoDB Database Tools";
 /// the point of no return, so the task shows no Cancel during it.
 pub const DROPPING_STEP: &str = "Dropping… cannot be cancelled";
 
+/// The step of a Meilisearch Backup task: Meilisearch makes the dump, and a dump cannot be
+/// cancelled (design updates AO.6).
+pub const DUMPING_STEP: &str = "Dumping… cannot be cancelled";
+
 impl Task {
     /// Returns whether Cancel can be offered: the task runs and is not at a step that cannot
     /// be stopped, such as [`DROPPING_STEP`].
     pub fn can_cancel(&self) -> bool {
-        self.state == TaskState::Running && self.step != DROPPING_STEP
+        self.state == TaskState::Running && self.step != DROPPING_STEP && self.step != DUMPING_STEP
     }
 
     /// Returns the progress from 0 to 1, when the total is known.
@@ -1770,6 +1774,18 @@ pub enum Command {
     RecoverRoot(String),
     OpenAdminer(String),
     OpenHeidiSql(String),
+    /// Backup on a Meilisearch instance: a dump of the whole instance (design updates AO.6).
+    BackupInstance(String),
+    /// Restore on a Meilisearch instance: replace all its data with a dump, after a dump of
+    /// the data as it is now when `backup_first` is set (design updates AO.7).
+    RestoreInstance {
+        instance: String,
+        /// The `.dump` file: one of its backups or a file picked with Restore from file….
+        dump: PathBuf,
+        backup_first: bool,
+    },
+    /// Read a running Meilisearch instance's indexes again, for its page.
+    ReadIndexes(String),
     /// Open MongoDB Compass connected to a MongoDB instance (design updates AI.6); Get
     /// Compass is `Open(OpenTarget::Url(COMPASS_DOWNLOAD))`.
     OpenCompass {

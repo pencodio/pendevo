@@ -31,6 +31,10 @@ pub const MEILISEARCH_BACKUP_SUFFIX: &str = ".dump";
 /// instance.
 pub const MEILISEARCH_DUMP_NAME: &str = "dump";
 
+/// What a Meilisearch Backup task names in place of a database ("Backing up all indexes on
+/// meilisearch-1.59"): a dump holds the whole instance.
+pub const MEILISEARCH_DUMP_SUBJECT: &str = "all indexes";
+
 /// Returns the file name ending of an engine's backups: `.archive.gz` for MongoDB,
 /// `.dump` for Meilisearch, `.sql.gz` for the others.
 ///

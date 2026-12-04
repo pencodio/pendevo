@@ -244,6 +244,16 @@ impl InstanceEntry {
         self.busy = Some(what.to_owned());
     }
 
+    /// Marks the instance as no longer busy with a worker.
+    pub fn end_busy(&mut self) {
+        self.busy = None;
+    }
+
+    /// Records now as the time the server (re)started, for its uptime.
+    pub fn mark_started(&mut self) {
+        self.started_ms = Some(now_ms());
+    }
+
     /// Returns whether the server is running and no start or stop is under way, so it can
     /// take SQL.
     pub fn is_running(&self) -> bool {
