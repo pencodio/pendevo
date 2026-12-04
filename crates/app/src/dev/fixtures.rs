@@ -241,11 +241,11 @@ pub fn snapshot(screen: &str) -> Snapshot {
         }
         _ if screen.starts_with("1.3") => {
             project_page(&mut snapshot, screen, now);
-            if screen == "1.3j" {
+            if screen == "1.3j" || screen == "1.3js" {
                 linked_instances(&mut snapshot, screen, now);
             }
         }
-        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4e" | "1.4f" | "1.4g" | "1.5" | "1.6" => {
+        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4ds" | "1.4e" | "1.4f" | "1.4g" | "1.5" | "1.6" => {
             dialogs(&mut snapshot);
             if screen.starts_with("1.4") {
                 linked_instances(&mut snapshot, screen, now);
@@ -603,7 +603,8 @@ fn dialogs(snapshot: &mut Snapshot) {
 
 /// The instances of the milestone 30 screens (design updates AE): Redis 8.10 as
 /// `redis-8.10` on :6380, and in 1.4d MariaDB 11.8 (stopped) and PostgreSQL 18 (running) too;
-/// 1.4e has none.
+/// 1.4e has none. The variants 1.4ds and 1.3js (no design file; design updates AO.10) add
+/// Meilisearch 1.59 (running, its master key on in 1.3js).
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -615,8 +616,20 @@ fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
             view.instance.port = Port(6380);
         }
     }
+    if screen == "1.4ds" || screen == "1.3js" {
+        let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+        if screen == "1.3js" {
+            search.config.master_key = true;
+            search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
+        }
+        snapshot.instances.push(instance_view(
+            search,
+            ProcessState::Running,
+            Some(now - 3_600_000),
+        ));
+    }
     match screen {
-        "1.4d" => {
+        "1.4d" | "1.4ds" => {
             snapshot.instances.insert(
                 2,
                 instance_view(
@@ -635,7 +648,7 @@ fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
             );
         }
         "1.4e" => snapshot.instances.clear(),
-        "1.3j" => {
+        "1.3j" | "1.3js" => {
             for view in &mut snapshot.instances {
                 match view.instance.name.as_str() {
                     "mysql-8.4" => {
@@ -656,7 +669,12 @@ fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
             }
             for view in &mut snapshot.projects {
                 if view.name() == "joomla-demo" {
-                    view.project.start_with = vec!["mysql-8.4".to_owned(), "redis-8.10".to_owned()];
+                    let second = if screen == "1.3js" {
+                        "meilisearch-1.59"
+                    } else {
+                        "redis-8.10"
+                    };
+                    view.project.start_with = vec!["mysql-8.4".to_owned(), second.to_owned()];
                 }
             }
         }
@@ -2690,6 +2708,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "1.3j" {
         // The Runtime tab down to the second Connection details block.
         [1100.0, 1080.0]
+    } else if screen == "1.3js" {
+        // Its Start with chips take two lines, so the Meilisearch block needs more room.
+        [1100.0, 1140.0]
     } else if screen == "1.1m" {
         [1100.0, 720.0]
     } else if screen == "suffix" {
@@ -2800,12 +2821,16 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.dialog = Some(Dialog::NewProject);
             state.dialogs.new_project = Some(form);
         }
-        "1.4c" | "1.4d" | "1.4e" => {
+        "1.4c" | "1.4d" | "1.4ds" | "1.4e" => {
             let mut form = new_project::Form::new(Template::Joomla);
             form.name = "joomla-demo-2".to_owned();
             form.name_edited = true;
             if screen == "1.4d" {
                 form.start_with = vec!["mysql-8.4".to_owned(), "redis-8.10".to_owned()];
+                form.start_with_edited = true;
+            }
+            if screen == "1.4ds" {
+                form.start_with = vec!["mysql-8.4".to_owned(), "meilisearch-1.59".to_owned()];
                 form.start_with_edited = true;
             }
             form.start_with_open = screen != "1.4c";
@@ -2963,7 +2988,7 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3e" => ("shop-api", ProjectTab::Logs),
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
         "1.3i" => ("legacy-site", ProjectTab::Runtime),
-        "1.3j" => ("joomla-demo", ProjectTab::Runtime),
+        "1.3j" | "1.3js" => ("joomla-demo", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));

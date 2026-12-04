@@ -804,6 +804,18 @@ fn screen_1_3j_project_runtime_start_with() {
     check("1.3j");
 }
 
+/// 1.3j with a linked Meilisearch instance whose master key is on (design updates AO.10).
+#[test]
+fn screen_1_3js_project_runtime_start_with_meilisearch() {
+    check("1.3js");
+}
+
+/// 1.4d with a Meilisearch group in the open list (design updates AO.10).
+#[test]
+fn screen_1_4ds_new_project_start_with_meilisearch() {
+    check("1.4ds");
+}
+
 #[test]
 fn screen_1_1m_projects_start_with() {
     check("1.1m");
