@@ -1148,3 +1148,32 @@ never writes the user's `~/.gitconfig` or credentials.
 | Step | What | Status |
 |---|---|---|
 | 31.1 | Catalog, install, Components tab, Terminal PATH slot, project terminal; unit tests, a real install and a real Terminal PATH check; docs | ✅ Done (e603c23): bzip2 0.6.1 (pure Rust) and tar 0.4.46; 207.5 MB download, 382 MB installed without the unused LLVM/rustc DLLs (the HTML docs stay so `git help` works, owner 2026-12-04); only <git>\cmd on PATH, Git Bash stays off PATH (Claude); previews 3.2g and 5.1g |
+
+## Milestone 32: A denser Databases list and small fixes
+Asked by the owner on 2026-12-04, after milestone 18. Done when: about 10 instances fit the
+Databases list without scrolling at the usual window size, an engine is one click away, and
+the fixes below are in.
+
+Decisions (owner, 2026-12-04):
+1. **One line per instance** (about 30 px): status dot (green running, grey stopped, red
+   crashed), name, port at the right in grey; the full address and the database or index count
+   in the tooltip and on the instance page.
+2. **Group headers that fold**: "MYSQL · 3" with "2 running" at the right; a click folds or
+   opens the group, and PenDevo remembers which groups are folded.
+3. **An engine filter** at the top of the list (All 10, MySQL 3, Redis 2, …), only engines that
+   have instances, shown from about 6 instances up.
+4. **A clear message for a broken dump**: PenDevo checks a `.dump` file before a Meilisearch
+   restore and says it is not a Meilisearch dump, instead of Meilisearch's "file is being used
+   by another process".
+5. **The Start with list scrolls**: in New project its open list gets a height limit, so at
+   the smallest window it no longer covers the dialog title (preview 1.4ds).
+6. **Mailpit build choice**: the Mailpit card in Services gets a Build list, "Newest installed"
+   by default (today PenDevo always runs the newest installed Mailpit).
+
+Open: whether Redis and Meilisearch move from Databases to Services (asked 2026-12-04).
+
+| Step | What | Status |
+|---|---|---|
+| 32.1 | Design: the denser list with folding groups and the engine filter (2.1 and its variants), the Mailpit Build list (3.1), the Start with height limit (1.4ds); owner approves | Planned |
+| 32.2 | Build the Databases list (rows, folding groups remembered, filter) with previews compared | Planned |
+| 32.3 | Dump file check before a Meilisearch restore, the Start with height limit, the Mailpit build choice; tests and previews | Planned |
