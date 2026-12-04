@@ -1175,5 +1175,5 @@ Redis and Meilisearch stay in Databases, and the page keeps its name (owner, 202
 | Step | What | Status |
 |---|---|---|
 | 32.1 | Design: the denser list with folding groups and the engine filter (2.1 and its variants), the Mailpit Build list (3.1), the Start with height limit (1.4ds); owner approves | Done (ed1616f): 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s, 2.1sb, new 2.1g and 2.1gf, 3.1, new 3.1b, 3.4, new 1.4ds; design updates AP; approved by the owner on 2026-12-04, with the database or index count added to the instance page header line |
-| 32.2 | Build the Databases list (rows, folding groups remembered, filter) with previews compared | Planned |
+| 32.2 | Build the Databases list (rows, folding groups remembered, filter) with previews compared | ✅ Done (3d5044d): one 28 px line per instance with its tooltip, folding group headers with running and crashed counts, folded groups saved in the settings, the engine filter from 6 instances (wrapping, not saved), the database or index count in the instance page header; previews 2.1, 2.1g, 2.1gf and the variants compared with the renders |
 | 32.3 | Dump file check before a Meilisearch restore, the Start with height limit, the Mailpit build choice; tests and previews | Planned |
