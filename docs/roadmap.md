@@ -673,7 +673,7 @@ file (it reads `config.toml`: then `meilisearch.override.toml` merged like Mongo
 | Step | What | Status |
 |---|---|---|
 | 18.1 | Design: Meilisearch in Add instance, its instance page (indexes, connection box with key and Scout .env, Open dashboard, Backups card with Restore that replaces everything), dialog 2.8 with the key switch, the port range in Settings; owner approves | Done (c9d98eb): screens 2.1s, 2.1sb, 2.2s, 2.8s, changes to 2.2, 2.2m and 4.1d, section AO of `docs/design-updates.md`; approved by the owner on 2026-12-04 |
-| 18.2 | Catalog and install: the exe from GitHub (digest), refresh with three lines, end of life marks; unit tests and a real install | Planned |
+| 18.2 | Catalog and install: the exe from GitHub (digest), refresh with three lines, end of life marks; unit tests and a real install | ✅ Done (494d6b1): `ComponentKind::Meilisearch`, 1.59.0 in the built-in catalog, Check for new versions offers the newest of the three newest lines (two end of life), installs as `bin\meilisearch\meilisearch-<version>\meilisearch.exe`; `real_meilisearch.rs` passes. The Components and Install component tabs are left to 18.4 (a 17th tab does not fit at the smallest window) |
 | 18.3 | Core model and runtime: `Engine::Meilisearch`, config and key, start, readiness (`/health`), graceful stop, re-attach, dumps and restore; tests | Planned |
 | 18.4 | Engine, UI and Start with: commands, previews compared with the designs | Planned |
 | 18.5 | Real tests (start and stop keeping data, key on and off, dump and restore, a Laravel Scout project searching) and docs; milestone summary | Planned |
