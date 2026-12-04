@@ -554,9 +554,61 @@ hidden. Left for later: starting with Windows (milestone note 6).
 
 ### Milestone 17: MongoDB
 Order (owner, 2026-12-04): milestone 17 now; milestone 27 (self-update) comes before 23.
-Decisions so far (owner, 2026-12-04): auth off by default (127.0.0.1 only) with a switch to turn
-it on; the PECL `mongodb` extension joins the pinned PECL list; a light open-source GUI is
-looked for; backups to be explained before deciding.
+Plan written on 2026-12-04. Done when: a MongoDB instance of every offered series installs,
+starts, makes databases and users, backs up and imports with one click each, stops gracefully
+without losing data, turns auth on and off, links to projects (Start with), opens in Compass when
+Compass is installed, and a PHP project reads and writes it through the `mongodb` extension.
+
+Checked on 2026-12-04:
+- `downloads.mongodb.org/current.json` lists every server series (9.0, 8.3, 8.2, 8.0, 7.0, and
+  6.0, 5.0, 4.4) with a SHA-256 per Windows zip; a zip is about 800 MB (8.0.38).
+- mongosh: `downloads.mongodb.com/compass/mongosh.json` (SHA-256; about 63 MB). Database Tools:
+  `downloads.mongodb.org/tools/db/release.json` (SHA-256; about 46 MB).
+- The `mongodb` PHP extension: GitHub releases of mongodb/mongo-php-driver carry Windows zips for
+  PHP 8.1 to 8.6 (NTS and TS) with a SHA-256 digest per asset; PHP 7.4 and 8.0 need an older
+  release from the PHP for Windows PECL folder.
+- GUI: mongo-express (Node, MIT) and Adminer's alpha MongoDB driver were looked at; the owner
+  chose Compass instead.
+
+Decisions (owner, 2026-12-04):
+1. **Auth off by default**, listening on 127.0.0.1 only, with a switch in the instance config to
+   turn it on.
+2. **GUI: Compass, not bundled.** The instance page suggests installing MongoDB Compass (a link to
+   its official download page); when Compass is installed, an Open in Compass button opens it
+   with the instance's connection string.
+3. **Backups in this milestone, one click**: Back up and Import work like the SQL engines; the
+   user never has to think about Database Tools: the first Back up or Import downloads them
+   (a click is the user action) and carries on.
+4. **The `mongodb` PHP extension** joins the pinned PECL list of milestone 15.
+
+Technical choices (Claude, to confirm while building):
+- Catalog: every series of current.json, newest patch each, refreshed by Check for new versions
+  like MariaDB; end-of-life series marked and listed below the supported ones (section AD). Debug
+  symbols are left out when the zip is unpacked if they make up the bulk. One data folder per
+  series (featureCompatibilityVersion), like MySQL.
+- mongosh installs with the first MongoDB instance (PenDevo needs it for databases, users and the
+  graceful stop: `db.adminCommand({shutdown: 1})`).
+- `mongod.exe` under the supervisor with a generated `mongod.cfg` (YAML); a
+  `mongod.override.yaml` per instance is merged in, except the keys PenDevo owns (port, bindIp,
+  dbPath, log path). Config fields in dialog 2.8: auth, WiredTiger cache size, max connections,
+  slow operation threshold.
+- With auth on, PenDevo keeps an admin user of its own (like `pendevo_admin`) for its work.
+- Backups: `mongodump --archive --gzip` to `<db>-<date>.archive.gz`; Import reads
+  `.archive.gz`, `.archive` and a `mongodump` folder zipped.
+- Connection details: `mongodb://127.0.0.1:<port>/<db>` (with user and password when auth is
+  on) and Laravel `.env` lines for mongodb/laravel-mongodb (`DB_CONNECTION=mongodb`, `DB_URI`).
+- A MongoDB port range in Settings (from 27018, so a MongoDB already on 27017 is left alone).
+
+| Step | What | Status |
+|---|---|---|
+| 17.1 | Design: MongoDB in Add instance (2.2), the instance page (databases, users, Backups, connection details, the Compass box in both states), dialog 2.8 for MongoDB with the auth switch, the port range in Settings; owner approves | Planned |
+| 17.2 | Catalog and install: MongoDB server, mongosh, Database Tools, the PECL `mongodb` list; unit tests and a real install | Planned |
+| 17.3 | Core model: `Engine::Mongodb`, config fields and override merge, connection strings, port range; tests | Planned |
+| 17.4 | Runtime: first start, readiness, graceful stop, re-attach, auth on and off, databases and users through mongosh, backups and import with Database Tools fetched on first use; tests | Planned |
+| 17.5 | Engine and Compass: commands, Start with links, Compass detection and Open in Compass; tests | Planned |
+| 17.6 | UI for 17.1's screens; previews and snapshots | Planned |
+| 17.7 | Real tests: every series starts and stops keeping data; databases, users, auth; backup and import round trip; a PHP project with the `mongodb` extension | Planned |
+| 17.8 | Docs and the milestone summary | Planned |
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
   SHA-256), its own port and data folder, graceful stop (`shutdown` through `mongosh` or
   `db.adminCommand`), the instance config and override file of milestone 11 (`mongod.cfg`).
