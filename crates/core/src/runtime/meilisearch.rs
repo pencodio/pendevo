@@ -789,6 +789,57 @@ fn parse_indexes(stats: &serde_json::Value) -> Vec<IndexInfo> {
     indexes
 }
 
+/// How much of a dump, uncompressed, is read to find its `metadata.json`; a file that gets
+/// this far as a tar archive without an error is taken as a dump.
+const DUMP_CHECK_LIMIT: u64 = 64 * 1024 * 1024;
+
+/// Returns whether a file is a Meilisearch dump: a gzip-compressed tar archive with
+/// `metadata.json` at its top, as Meilisearch writes them. Only the start of the file is
+/// read (at most [`DUMP_CHECK_LIMIT`] uncompressed), so a restore can refuse another file
+/// before it stops or changes anything (design updates AP.7).
+///
+/// * `path` - the `.dump` file.
+pub fn is_meilisearch_dump(path: &Path) -> bool {
+    use std::io::Read;
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let reader = flate2::read::GzDecoder::new(file).take(DUMP_CHECK_LIMIT);
+    let mut archive = tar::Archive::new(reader);
+    let Ok(entries) = archive.entries() else {
+        return false;
+    };
+    let mut any_entry = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            break;
+        };
+        any_entry = true;
+        let Ok(name) = entry.path() else {
+            continue;
+        };
+        if name == Path::new("metadata.json") || name == Path::new("./metadata.json") {
+            return true;
+        }
+    }
+    // The archive ended (or broke off) without metadata.json: a dump only when the check
+    // stopped at its limit inside a valid archive.
+    any_entry && archive.into_inner().limit() == 0
+}
+
+/// Returns the message for a file that is not a Meilisearch dump (design updates AP.7).
+///
+/// * `path` - the file.
+pub fn not_a_dump_message(path: &Path) -> String {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| path.display().to_string());
+    format!(
+        "{name} is not a Meilisearch dump. Nothing was restored; pick a .dump file made by Backup or by Meilisearch."
+    )
+}
+
 /// Makes a dump of every index of a running instance and puts it at `target` (a backup
 /// file, `dump-<date>-<reason>.dump`). The dump is moved in as `.part` first and renamed
 /// when complete, so a backup file is never half written. A dump cannot be cancelled.
@@ -883,8 +934,74 @@ fn wait_for_task(api: &Api, task: u64, timeout: Duration) -> Result<serde_json::
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// Writes a small gzip-compressed tar archive with a dump's `metadata.json`.
+    ///
+    /// * `path` - where to write it.
+    pub(crate) fn write_tar_gz(path: &Path) {
+        let file = std::fs::File::create(path).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let body = br#"{"dumpVersion":"V6"}"#;
+        let mut header = tar::Header::new_gnu();
+        header.set_size(body.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "metadata.json", &body[..])
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    /// Only a gzip-compressed tar archive with metadata.json passes as a dump; a text file,
+    /// gzipped text, another archive, an empty or a missing file do not, and the message
+    /// names the file (design updates AP.7).
+    #[test]
+    fn only_a_gzipped_tar_archive_is_a_dump() {
+        let folder = temp_folder("dump-check");
+        let dump = folder.join("good.dump");
+        write_tar_gz(&dump);
+        assert!(is_meilisearch_dump(&dump));
+
+        let text = folder.join("text.dump");
+        std::fs::write(&text, b"this is not a dump").unwrap();
+        assert!(!is_meilisearch_dump(&text));
+
+        let gzipped = folder.join("gzipped.dump");
+        let file = std::fs::File::create(&gzipped).unwrap();
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, &[b'x'; 2048]).unwrap();
+        encoder.finish().unwrap();
+        assert!(!is_meilisearch_dump(&gzipped));
+
+        // A tar archive without metadata.json is not a dump either.
+        let other = folder.join("other.dump");
+        let file = std::fs::File::create(&other).unwrap();
+        let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(4);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "notes.txt", &b"note"[..])
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+        assert!(!is_meilisearch_dump(&other));
+
+        let empty = folder.join("empty.dump");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_meilisearch_dump(&empty));
+        assert!(!is_meilisearch_dump(&folder.join("missing.dump")));
+
+        assert_eq!(
+            not_a_dump_message(&text),
+            "text.dump is not a Meilisearch dump. Nothing was restored; pick a .dump file made by Backup or by Meilisearch."
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 
     fn temp_folder(name: &str) -> PathBuf {
         let folder =

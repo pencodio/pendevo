@@ -48,7 +48,9 @@ use pendevo_core::platform::windows::{
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::project::{Template, WebServer};
-use pendevo_core::runtime::meilisearch::{MeilisearchServer, list_indexes, make_dump};
+use pendevo_core::runtime::meilisearch::{
+    MeilisearchServer, is_meilisearch_dump, list_indexes, make_dump, not_a_dump_message,
+};
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::services::meilisearch::{
     meilisearch_config_path, meilisearch_dump_dir, meilisearch_log,
@@ -540,6 +542,8 @@ fn a_dump_is_restored_and_a_bad_one_puts_the_data_back() {
     let manual = backup_path(paths, &instance, BackupReason::Manual);
     make_dump(paths, &instance, &manual).unwrap();
     assert!(manual.is_file());
+    // The check before a Restore takes a real dump (design updates AP.7).
+    assert!(is_meilisearch_dump(&manual));
     let name = manual.file_name().unwrap().to_string_lossy().into_owned();
     assert!(
         name.starts_with("dump-") && name.ends_with("-manual.dump"),
@@ -594,6 +598,7 @@ fn a_dump_is_restored_and_a_bad_one_puts_the_data_back() {
         .instance_backups(&instance.name)
         .join("dump-2026-01-01-0000-manual.dump");
     std::fs::write(&bad, b"this is not a dump").unwrap();
+    assert!(!is_meilisearch_dump(&bad));
     let error = server
         .restore(&mut instance, &bad, None)
         .unwrap_err()
@@ -753,6 +758,25 @@ fn wait_for_backups(core: &CoreHandle, name: &str, count: usize) -> Vec<BackupIn
             notice_texts(&snapshot)
         );
     }
+}
+
+/// Writes a gzip-compressed tar archive with a `metadata.json` that Meilisearch cannot read,
+/// so the check before a Restore lets it through and the import fails.
+///
+/// * `path` - where to write it.
+fn write_broken_dump(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    let encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+    let mut builder = tar::Builder::new(encoder);
+    let body = b"not meilisearch data";
+    let mut header = tar::Header::new_gnu();
+    header.set_size(body.len() as u64);
+    header.set_mode(0o644);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "metadata.json", &body[..])
+        .unwrap();
+    builder.into_inner().unwrap().finish().unwrap();
 }
 
 /// Sends a Restore and waits for its toast, checking the instance shows "Restoring" on the
@@ -1054,9 +1078,36 @@ fn the_engine_runs_meilisearch_through_commands() {
         "no Back up first, no new dump"
     );
 
-    // A bad dump: the import fails, the data as it was is back and the instance runs.
+    // A file that is not a dump is refused before anything changes (design updates AP.7).
+    let text_file = picked_folder.join("notes.dump");
+    std::fs::write(&text_file, b"this is not a dump").unwrap();
+    let notices_before = core.snapshot().notices.len();
+    core.send(Command::RestoreInstance {
+        instance: ENGINE_INSTANCE.to_owned(),
+        dump: text_file.clone(),
+        backup_first: true,
+    });
+    let refused = not_a_dump_message(&text_file);
+    wait_for_engine(&core, "the refusal", Duration::from_secs(10), &|snapshot| {
+        snapshot
+            .notices
+            .iter()
+            .skip(notices_before)
+            .any(|notice| notice.text == refused)
+    });
+    let snapshot = core.snapshot();
+    assert!(runs(&snapshot, ENGINE_INSTANCE));
+    assert!(view(&snapshot, ENGINE_INSTANCE).is_some_and(|view| view.busy.is_none()));
+    assert_eq!(
+        wait_for_backups(&core, ENGINE_INSTANCE, 2).len(),
+        2,
+        "no dump before a refused restore"
+    );
+
+    // A broken dump (an archive with a metadata.json Meilisearch cannot read): the import fails, the
+    // data as it was is back and the instance runs.
     let bad = picked_folder.join("broken.dump");
-    std::fs::write(&bad, b"this is not a dump").unwrap();
+    write_broken_dump(&bad);
     let text = restore(&core, &bad, false);
     assert!(
         text.starts_with(&format!("{ENGINE_INSTANCE} was not restored.")),

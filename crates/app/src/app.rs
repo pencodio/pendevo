@@ -187,6 +187,8 @@ pub struct UiState {
     pub loading_quiet_until: Option<Instant>,
     /// The running installs whose Cancel was clicked: their Cancel reads "Cancelling…".
     pub cancelling: crate::ui::widgets::cancel::Cancelling,
+    /// Mailpit's Build list on the Services page is open (design updates AP.5).
+    pub mailpit_build_open: bool,
 }
 
 impl Default for UiState {
@@ -214,6 +216,7 @@ impl Default for UiState {
             proxy_quit_warning: false,
             loading_quiet_until: None,
             cancelling: Default::default(),
+            mailpit_build_open: false,
         }
     }
 }

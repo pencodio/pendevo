@@ -1784,6 +1784,10 @@ pub enum Command {
         dump: PathBuf,
         backup_first: bool,
     },
+    /// Say that a file picked for a Meilisearch Restore is not a dump: the page checked it
+    /// with `runtime::meilisearch::is_meilisearch_dump` and asks nothing (design updates
+    /// AP.7).
+    RefuseDump(PathBuf),
     /// Read a running Meilisearch instance's indexes again, for its page.
     ReadIndexes(String),
     /// Open MongoDB Compass connected to a MongoDB instance (design updates AI.6); Get

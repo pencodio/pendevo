@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use super::{Core, Event, now_ms, service_result};
 use crate::api::{NoticeLevel, ProcessState, SharedService};
-use crate::builds::{newest_build, resolve, version_of_pin};
-use crate::catalog::install::{component_dir, installed_versions};
+use crate::builds::{Build, newest_build, resolve, version_of_pin};
+use crate::catalog::install::component_dir;
 use crate::catalog::{ComponentKind, compare_versions};
 use crate::process::supervisor::Service;
 use crate::runtime::project::ProjectRunner;
@@ -249,12 +249,22 @@ impl Core {
         newest_build(&bin, ComponentKind::Nginx).map(|build| build.manifest.id)
     }
 
-    /// Returns the Mailpit version to run: the newest installed one.
+    /// Returns the Mailpit build to run: the build picked in Services when it is still
+    /// installed, otherwise the newest installed one (design updates AP.5).
+    pub(super) fn mailpit_build(&self) -> Option<Build> {
+        let bin = self.paths.bin();
+        if let Some(chosen) = &self.settings.mailpit_build
+            && let Some(build) = resolve(&bin, ComponentKind::Mailpit, chosen)
+            && build.main_file_exists()
+        {
+            return Some(build);
+        }
+        newest_build(&bin, ComponentKind::Mailpit)
+    }
+
+    /// Returns the version of the Mailpit build to run.
     pub(super) fn mailpit_version(&self) -> Option<String> {
-        newest(installed_versions(
-            &self.paths.bin(),
-            ComponentKind::Mailpit,
-        ))
+        self.mailpit_build().map(|build| build.manifest.version)
     }
 
     /// Returns the proxy server for a start or a re-attach, built anew when the Nginx
@@ -442,10 +452,11 @@ impl Core {
         }
     }
 
-    /// Returns Mailpit's service for a start or a re-attach, built anew when the installed
-    /// version changed. `None` (with a toast) when Mailpit is missing.
+    /// Returns Mailpit's service for a start or a re-attach, built anew when the build to run
+    /// changed (a new install, or another build picked in Services). `None` (with a toast)
+    /// when Mailpit is missing.
     pub(super) fn prepared_mailpit(&mut self) -> Option<Arc<Service>> {
-        let Some(version) = self.mailpit_version() else {
+        let Some(version) = self.mailpit_build().map(|build| build.manifest.id) else {
             self.notify(
                 NoticeLevel::Error,
                 "Mailpit is not installed. Install it in Components.".to_owned(),
@@ -523,6 +534,23 @@ impl Core {
             self.start_mailpit();
             return;
         };
+        // Another build was picked (or installed) since the last start: stop this one and
+        // start that one (design updates AP.5).
+        let wanted = self.mailpit_build().map(|build| build.manifest.id);
+        if wanted.is_some() && self.mailpit.built_for != wanted {
+            let Some(next) = self.prepared_mailpit() else {
+                return;
+            };
+            self.mailpit.busy = true;
+            self.mailpit.started_ms = Some(now_ms());
+            let events = self.events.clone();
+            std::thread::spawn(move || {
+                let _ = service.stop();
+                let result = service_result(next.start());
+                let _ = events.send(Event::MailpitDone { result });
+            });
+            return;
+        }
         self.mailpit.busy = true;
         self.mailpit.started_ms = Some(now_ms());
         let events = self.events.clone();
@@ -866,6 +894,40 @@ mod tests {
         assert_eq!(parse_message_total(ok), Some(12));
         let error = "HTTP/1.1 404 Not Found\r\n\r\n{\"total\":1}";
         assert_eq!(parse_message_total(error), None);
+    }
+
+    /// Mailpit runs the newest installed build until another one is picked in Services; a
+    /// picked build that is no longer in `bin` falls back to the newest one, and the service
+    /// is built anew for the next start (design updates AP.5).
+    #[test]
+    fn mailpit_runs_the_picked_build_or_the_newest() {
+        use crate::api::Snapshot;
+        use crate::builds::resolve::fake_build;
+        use std::sync::RwLock;
+
+        let root =
+            std::env::temp_dir().join(format!("pendevo-mailpit-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let bin = core.paths.bin();
+        let newest = fake_build(&bin, ComponentKind::Mailpit, "mailpit-1.27.10", "1.27.10");
+        let older = fake_build(&bin, ComponentKind::Mailpit, "mailpit-1.26.2", "1.26.2");
+        assert_eq!(core.mailpit_version().as_deref(), Some("1.27.10"));
+        core.prepared_mailpit().unwrap();
+        assert_eq!(core.mailpit.built_for, Some(newest.manifest.id));
+
+        core.settings.mailpit_build = Some(older.manifest.id.clone());
+        assert_eq!(core.mailpit_version().as_deref(), Some("1.26.2"));
+        core.prepared_mailpit().unwrap();
+        assert_eq!(core.mailpit.built_for, Some(older.manifest.id.clone()));
+
+        std::fs::remove_dir_all(&older.folder).unwrap();
+        assert_eq!(core.mailpit_version().as_deref(), Some("1.27.10"));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Ends an Nginx install and returns whether the proxy began to start.

@@ -908,6 +908,7 @@ impl Core {
                 dump,
                 backup_first,
             } => self.restore_instance(&instance, &dump, backup_first),
+            Command::RefuseDump(dump) => self.refuse_dump(&dump),
             Command::ReadIndexes(instance) => self.read_indexes(&instance),
             Command::CreateUser {
                 instance,

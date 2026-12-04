@@ -16,6 +16,7 @@ use pendevo_core::api::{
     Snapshot, TaskKind, TaskState,
 };
 use pendevo_core::databases::backup::MEILISEARCH_DUMP_SUBJECT;
+use pendevo_core::runtime::meilisearch::is_meilisearch_dump;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::{self, Part};
@@ -465,13 +466,18 @@ pub fn backups_card(
                 .file_name()
                 .map(|file| file.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            ask = Some(RestoreAsk {
-                instance: name.clone(),
-                dump: path,
-                what: format!("the dump {file}"),
-                from_file: true,
-                backup_first: true,
-            });
+            // Another file is refused before the red box (design updates AP.7).
+            if is_meilisearch_dump(&path) {
+                ask = Some(RestoreAsk {
+                    instance: name.clone(),
+                    dump: path,
+                    what: format!("the dump {file}"),
+                    from_file: true,
+                    backup_first: true,
+                });
+            } else {
+                core.send(Command::RefuseDump(path));
+            }
         }
         if right.add(PenButton::new("Open folder")).clicked() {
             core.send(Command::Open(OpenTarget::Folder(
@@ -678,13 +684,17 @@ fn dump_row(
             restore.on_disabled_hover_text("Wait for the backup or restore to end")
         };
         if restore.clicked() {
-            *ask = Some(RestoreAsk {
-                instance: name.clone(),
-                dump: backup.path.clone(),
-                what: format!("the dump of {made}"),
-                from_file: false,
-                backup_first: true,
-            });
+            if is_meilisearch_dump(&backup.path) {
+                *ask = Some(RestoreAsk {
+                    instance: name.clone(),
+                    dump: backup.path.clone(),
+                    what: format!("the dump of {made}"),
+                    from_file: false,
+                    backup_first: true,
+                });
+            } else {
+                core.send(Command::RefuseDump(backup.path.clone()));
+            }
         }
     });
 }

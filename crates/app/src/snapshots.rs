@@ -987,6 +987,28 @@ fn screen_2_1sb_databases_meilisearch_key() {
     check("2.1sb");
 }
 
+/// The open Start with list stays within 280 px and 8 px under the dialog's title bar
+/// (design updates AP.6).
+#[test]
+fn the_start_with_list_keeps_to_its_height_limit() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, _receiver) = harness_with_commands("1.4ds", fixtures::snapshot("1.4ds"));
+    harness.run_steps(4);
+    // The list's border and padding are above its first group title (25 px) and line.
+    let first = harness.get_by_label("mysql-8.4").rect();
+    let top = first.top() - 25.0 - 4.0 - 1.0;
+    // The list opens above the field, so its Databases link is the highest one.
+    let bottom = harness
+        .query_all_by_label("Databases")
+        .map(|link| link.rect().bottom())
+        .fold(f32::INFINITY, f32::min);
+    // The title bar ends 18 px under the ✕ button, at the divider.
+    let title_bar = harness.get_by_label("Close").rect().bottom() + 18.0;
+    assert!(bottom - top <= 280.5, "{top} to {bottom}");
+    assert!(top >= title_bar + 7.5, "{top} under {title_bar}");
+}
+
 #[test]
 fn screen_2_1g_databases_many() {
     check("2.1g");
@@ -1294,6 +1316,75 @@ fn the_backup_toast_shows_the_file_in_its_folder() {
 #[test]
 fn screen_3_1_services() {
     check("3.1");
+}
+
+#[test]
+fn screen_3_1b_services_mailpit_build() {
+    check("3.1b");
+}
+
+/// Picking a build in Mailpit's Build list saves it in the settings and sends nothing that
+/// restarts Mailpit; Newest installed saves no build (design updates AP.5).
+#[test]
+fn a_mailpit_build_is_saved_without_a_restart() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let snapshot = fixtures::snapshot("3.1b");
+    let older = snapshot
+        .components
+        .installed
+        .iter()
+        .find(|build| build.folder_name == "mailpit-1.26.2")
+        .and_then(|build| build.id.clone());
+    assert!(older.is_some());
+    let (mut harness, receiver) = harness_with_commands("3.1b", snapshot);
+    harness.run_steps(2);
+    harness.get_by_label("mailpit-1.26.2").click();
+    harness.run_steps(2);
+    let sent: Vec<Command> = receiver.try_iter().collect();
+    let saved: Vec<Option<String>> = sent
+        .iter()
+        .filter_map(|command| match command {
+            Command::SaveSettings(settings) => Some(settings.mailpit_build.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, vec![older]);
+    assert!(
+        !sent.iter().any(|command| matches!(
+            command,
+            Command::RestartMailpit | Command::StartMailpit | Command::StopMailpit
+        )),
+        "{sent:?}"
+    );
+    assert!(
+        harness.query_by_label("Newest installed").is_none(),
+        "the list closed"
+    );
+}
+
+/// Restore on a listed file that is not a Meilisearch dump asks nothing: the page sends the
+/// refusal, and no red box opens (design updates AP.7).
+#[test]
+fn a_file_that_is_not_a_dump_is_refused_before_the_red_box() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("2.1s", fixtures::snapshot("2.1s"));
+    harness.run_steps(2);
+    harness
+        .get_by_label("Restore dump-2026-11-29-1012-manual.dump")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Replace all data").is_none());
+    assert!(
+        receiver.try_iter().any(|command| matches!(
+            &command,
+            Command::RefuseDump(path) if path.ends_with("dump-2026-11-29-1012-manual.dump")
+        )),
+        "the refusal was not sent"
+    );
 }
 
 #[test]

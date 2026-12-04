@@ -236,12 +236,12 @@ pub fn cygwin_path(path: &std::path::Path) -> String {
 /// Returns the service that runs Mailpit, with its mail kept in `<data>\mailpit\mailpit.db`.
 ///
 /// * `paths` - the app folders.
-/// * `version` - the installed Mailpit version.
+/// * `pin` - the Mailpit build to run: its build id, or an installed version.
 /// * `smtp` - the SMTP port PHP's `mail()` sends to.
 /// * `web` - the port of its web page.
 pub fn mailpit_spec(
     paths: &Paths,
-    version: &str,
+    pin: &str,
     smtp: Port,
     web: Port,
 ) -> Result<ServiceSpec, RunError> {
@@ -254,7 +254,14 @@ pub fn mailpit_spec(
             source,
         })?;
     }
-    let folder: PathBuf = component_dir(&paths.bin(), ComponentKind::Mailpit, version);
+    let (folder, version) =
+        match crate::builds::resolve::resolve(&paths.bin(), ComponentKind::Mailpit, pin) {
+            Some(build) => (build.folder, build.manifest.version),
+            None => (
+                component_dir(&paths.bin(), ComponentKind::Mailpit, pin),
+                pin.to_owned(),
+            ),
+        };
     Ok(ServiceSpec {
         name: format!("Mailpit {version}"),
         program: folder.join("mailpit.exe"),

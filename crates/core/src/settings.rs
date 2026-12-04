@@ -58,6 +58,10 @@ pub struct Settings {
     pub editor: String,
     /// Start Mailpit when PenDevo opens (Services → Mailpit → Start on open).
     pub mailpit_start_on_open: bool,
+    /// The Mailpit build to run (a build id; Services → Mailpit → Build). `None` means the
+    /// newest installed one, as does a build that is no longer in `bin` (design updates
+    /// AP.5).
+    pub mailpit_build: Option<String>,
     /// Status tab, filters and sort of the Projects screen, restored on the next launch.
     pub projects_view: ProjectsView,
     /// What closing the window does (Settings › General).
@@ -83,6 +87,7 @@ impl Default for Settings {
             max_log_size_mb: 20,
             editor: String::new(),
             mailpit_start_on_open: true,
+            mailpit_build: None,
             projects_view: ProjectsView::default(),
             close_action: CloseAction::default(),
             terminal_path: BTreeMap::new(),
@@ -320,7 +325,8 @@ impl Settings {
         Ok(settings)
     }
 
-    /// Rewrites the builds the settings name: the new project defaults and the proxy's Nginx,
+    /// Rewrites the builds the settings name: the new project defaults, the proxy's Nginx and
+    /// Mailpit,
     /// for example from an old version ("8.4.15") to the id of the build it resolves to.
     ///
     /// * `new_pin` - given a component and its current pin, returns the new pin, or `None`
@@ -340,6 +346,7 @@ impl Settings {
             (ComponentKind::Node, &mut defaults.node),
             (ComponentKind::Bun, &mut defaults.bun),
             (ComponentKind::Nginx, &mut self.proxy.nginx),
+            (ComponentKind::Mailpit, &mut self.mailpit_build),
         ];
         for (kind, pin) in pins {
             let Some(current) = pin.as_mut() else {

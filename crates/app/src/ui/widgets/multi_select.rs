@@ -1,4 +1,4 @@
-// 1.3j, 1.4c, 1.4d, 1.4e: the multi-select dropdown of database instances (Start with).
+// 1.3j, 1.4c, 1.4d, 1.4ds, 1.4e: the multi-select dropdown of database instances (Start with).
 
 //! A dropdown that picks several database instances (design updates AE). Closed, it shows
 //! each picked instance as a chip with its status dot, name, port and a ✕ that removes it,
@@ -6,7 +6,9 @@
 //! by engine, in the order of [`Engine::ALL`], each with a checkbox, status dot, name, port
 //! and state; the list stays open while boxes are ticked and closes on a click outside or
 //! Escape. It is an egui popup on the foreground layer, so a dialog's scroll area never clips
-//! it, and it opens upward when there is no room below the field. Its last line links to
+//! it, and it opens upward when there is no room below the field. It is at most 280 px high
+//! and keeps 8 px below the dialog's title; its groups scroll inside it (design updates AP.6).
+//! Its last line links to
 //! Databases; with no instance at all it says how to add one.
 
 use eframe::egui::{
@@ -30,6 +32,26 @@ const CHIP_GAP: f32 = 4.0;
 
 /// Height of one instance line in the open list.
 const ITEM_HEIGHT: f32 = 30.0;
+
+/// Height of an engine heading in the open list.
+const GROUP_TITLE_HEIGHT: f32 = 25.0;
+
+/// The open list is at most this high (design updates AP.6).
+const LIST_MAX_HEIGHT: f32 = 280.0;
+
+/// Space kept free between the open list and the top of the dialog's scrolling body (below
+/// its title bar), or the bottom of the window.
+const LIST_MARGIN: f32 = 8.0;
+
+/// Space between the field and the open list.
+const LIST_GAP: f32 = 4.0;
+
+/// Height of the open list's last line with the divider above it ("Instances are added and
+/// configured in Databases.").
+const FOOTER_HEIGHT: f32 = 43.0;
+
+/// The open list's border and its padding above and below the lines.
+const LIST_CHROME: f32 = 2.0 + 4.0 + 4.0;
 
 /// One instance the dropdown offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -201,6 +223,8 @@ pub fn show(
         outcome.changed = true;
     }
     if *open {
+        // The list never covers what is above the scrolling body, such as a dialog's title.
+        let ceiling = ui.clip_rect().top() + LIST_MARGIN;
         list(
             &response,
             name,
@@ -208,6 +232,7 @@ pub fn show(
             selected,
             open,
             width,
+            ceiling,
             &mut outcome,
         );
         // A ✕ clicked while the list is open counts as a click outside it; keep it open.
@@ -299,7 +324,41 @@ fn paint_chip(
     response.clicked()
 }
 
-/// Draws the open list under the field, or above it when there is no room below.
+/// Where the open list goes and how high its groups may be.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Placement {
+    /// The list opens below the field (`false`: above it).
+    below: bool,
+    /// The most height the groups may take before they scroll.
+    groups_height: f32,
+}
+
+/// Decides where the open list goes: below the field when the list fits there, otherwise
+/// above it; either way at most [`LIST_MAX_HEIGHT`] high and never past `ceiling` or the
+/// window's bottom (design updates AP.6).
+///
+/// * `field` - the field.
+/// * `groups_height` - the height of every group and instance line.
+/// * `ceiling` - the highest the list may reach.
+/// * `floor` - the lowest the list may reach.
+fn placement(field: Rect, groups_height: f32, ceiling: f32, floor: f32) -> Placement {
+    let whole = (groups_height + FOOTER_HEIGHT + LIST_CHROME).min(LIST_MAX_HEIGHT);
+    let room_below = floor - (field.bottom() + LIST_GAP);
+    let room_above = field.top() - LIST_GAP - ceiling;
+    let (below, room) = if whole <= room_below {
+        (true, room_below)
+    } else {
+        (false, room_above)
+    };
+    let height = LIST_MAX_HEIGHT.min(room);
+    Placement {
+        below,
+        groups_height: (height - FOOTER_HEIGHT - LIST_CHROME).max(ITEM_HEIGHT),
+    }
+}
+
+/// Draws the open list under the field, or above it when there is no room below; its groups
+/// scroll when the list reaches its height limit.
 ///
 /// * `field` - the field's response, the popup's anchor.
 /// * `name` - the dropdown's name.
@@ -307,7 +366,12 @@ fn paint_chip(
 /// * `selected` - the picked names; a tick adds or removes one.
 /// * `open` - set to false when the list closes.
 /// * `width` - the list's width.
+/// * `ceiling` - the highest the list may reach.
 /// * `outcome` - what changed.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate part of the dropdown"
+)]
 fn list(
     field: &Response,
     name: &str,
@@ -315,6 +379,7 @@ fn list(
     selected: &mut Vec<String>,
     open: &mut bool,
     width: f32,
+    ceiling: f32,
     outcome: &mut Outcome,
 ) {
     let theme = theme();
@@ -325,13 +390,37 @@ fn list(
     };
     // The frame's border and padding are outside the content.
     let content = width - 2.0 - f32::from(padding.left) - f32::from(padding.right);
+    let groups: Vec<(Engine, Vec<&Choice>)> = Engine::ALL
+        .into_iter()
+        .map(|engine| {
+            let group = choices
+                .iter()
+                .filter(|choice| choice.engine == engine)
+                .collect::<Vec<&Choice>>();
+            (engine, group)
+        })
+        .filter(|(_, group)| !group.is_empty())
+        .collect();
+    let groups_height = groups
+        .iter()
+        .map(|(_, group)| GROUP_TITLE_HEIGHT + group.len() as f32 * ITEM_HEIGHT)
+        .sum::<f32>();
+    let floor = field.ctx.content_rect().bottom() - LIST_MARGIN;
+    let place = placement(field.rect, groups_height, ceiling, floor);
+    let (align, alternatives): (RectAlign, &[RectAlign]) = if choices.is_empty() {
+        (RectAlign::BOTTOM_START, &[RectAlign::TOP_START])
+    } else if place.below {
+        (RectAlign::BOTTOM_START, &[])
+    } else {
+        (RectAlign::TOP_START, &[])
+    };
     Popup::from_response(field)
         .id(egui::Id::unique(("multi-select", name)))
         .open_bool(open)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .align(RectAlign::BOTTOM_START)
-        .align_alternatives(&[RectAlign::TOP_START])
-        .gap(4.0)
+        .align(align)
+        .align_alternatives(alternatives)
+        .gap(LIST_GAP)
         .width(width)
         .accessible_name(format!("{name}: database instances"))
         .frame(pen::popup_frame(padding))
@@ -342,27 +431,39 @@ fn list(
                 empty_state(ui, content, outcome);
                 return;
             }
-            for engine in Engine::ALL {
-                let group: Vec<&Choice> = choices
-                    .iter()
-                    .filter(|choice| choice.engine == engine)
-                    .collect();
-                if group.is_empty() {
-                    continue;
-                }
-                group_title(ui, engine.display_name(), content);
-                for choice in group {
-                    let mut ticked = selected.contains(&choice.name);
-                    if item(ui, choice, &mut ticked, content) {
-                        if ticked {
-                            selected.push(choice.name.clone());
-                        } else {
-                            selected.retain(|picked| *picked != choice.name);
+            // A list at its height limit always shows its thin scrollbar, so it reads as
+            // scrolling.
+            let visibility = if groups_height > place.groups_height {
+                let scroll = &mut ui.spacing_mut().scroll;
+                scroll.dormant_handle_opacity = 0.6;
+                scroll.floating_width = 4.0;
+                egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+            } else {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            };
+            egui::ScrollArea::vertical()
+                .id_salt(("multi-select-groups", name))
+                .scroll_bar_visibility(visibility)
+                .max_height(place.groups_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.set_width(content);
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    for (engine, group) in &groups {
+                        group_title(ui, engine.display_name(), content);
+                        for choice in group {
+                            let mut ticked = selected.contains(&choice.name);
+                            if item(ui, choice, &mut ticked, content) {
+                                if ticked {
+                                    selected.push(choice.name.clone());
+                                } else {
+                                    selected.retain(|picked| *picked != choice.name);
+                                }
+                                outcome.changed = true;
+                            }
                         }
-                        outcome.changed = true;
                     }
-                }
-            }
+                });
             ui.add_space(6.0);
             let (line, _) = ui.allocate_exact_size(Vec2::new(content, 1.0), Sense::hover());
             ui.painter()
@@ -548,6 +649,37 @@ mod tests {
             port: Port(3307),
             status: InstanceStatus::Stopped,
         }
+    }
+
+    /// The list opens below when it fits there; otherwise above, at most 280 px high and
+    /// never closer than 8 px to the dialog's title (design updates AP.6).
+    #[test]
+    fn the_open_list_keeps_to_its_height_limit() {
+        let field = Rect::from_min_size(Pos2::new(450.0, 472.0), Vec2::new(460.0, 32.0));
+        // Four instances in three groups fit below a field near the top.
+        let high = Rect::from_min_size(Pos2::new(450.0, 100.0), Vec2::new(460.0, 32.0));
+        let small = 3.0 * GROUP_TITLE_HEIGHT + 4.0 * ITEM_HEIGHT;
+        let place = placement(high, small, 97.0, 632.0);
+        assert!(place.below);
+        assert!(place.groups_height >= small, "{place:?}");
+
+        // Six groups above a low field: the list stops at 280 px and its groups scroll.
+        let many = 6.0 * GROUP_TITLE_HEIGHT + 7.0 * ITEM_HEIGHT;
+        let place = placement(field, many, 97.0, 632.0);
+        assert!(!place.below);
+        assert_eq!(
+            place.groups_height + FOOTER_HEIGHT + LIST_CHROME,
+            LIST_MAX_HEIGHT
+        );
+
+        // A small window: the list stops 8 px under the title bar.
+        let low_room = Rect::from_min_size(Pos2::new(450.0, 300.0), Vec2::new(460.0, 32.0));
+        let place = placement(low_room, many, 97.0, 420.0);
+        assert!(!place.below);
+        assert_eq!(
+            place.groups_height + FOOTER_HEIGHT + LIST_CHROME,
+            300.0 - LIST_GAP - 97.0
+        );
     }
 
     #[test]

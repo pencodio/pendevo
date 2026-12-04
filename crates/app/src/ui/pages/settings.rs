@@ -220,6 +220,7 @@ impl Form {
         settings.terminal_path = snapshot.settings.terminal_path.clone();
         settings.projects_view = snapshot.settings.projects_view.clone();
         settings.databases_folded = snapshot.settings.databases_folded.clone();
+        settings.mailpit_build = snapshot.settings.mailpit_build.clone();
         let results = [
             (
                 SettingsTab::General,

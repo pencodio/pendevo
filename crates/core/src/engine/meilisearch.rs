@@ -12,7 +12,7 @@ use crate::databases::backup::{
 };
 use crate::databases::instance::{Engine, Instance};
 use crate::platform::windows::local_time_now;
-use crate::runtime::meilisearch::make_dump;
+use crate::runtime::meilisearch::{is_meilisearch_dump, make_dump, not_a_dump_message};
 use crate::sync::lock;
 
 /// What a worker reports once a Restore has ended.
@@ -148,6 +148,11 @@ impl Core {
             );
             return;
         }
+        // Another file stops here, before the instance is stopped or a dump is made.
+        if !is_meilisearch_dump(dump) {
+            self.notify(NoticeLevel::Error, not_a_dump_message(dump));
+            return;
+        }
         let Some(server) = self.instances[index].sql_server() else {
             return;
         };
@@ -181,6 +186,14 @@ impl Core {
                 updated: Box::new(instance),
             }));
         });
+    }
+
+    /// Says that a file picked for a Restore is not a Meilisearch dump; the page checked it
+    /// and asks nothing (design updates AP.7). The toast and the Log get the same line.
+    ///
+    /// * `dump` - the file.
+    pub(super) fn refuse_dump(&mut self, dump: &Path) {
+        self.notify(NoticeLevel::Error, not_a_dump_message(dump));
     }
 
     /// Applies the end of a Restore: the instance is no longer busy, the toast says how it
@@ -343,8 +356,20 @@ mod tests {
             .data_folder(core.paths.data());
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("VERSION"), "1.59.0").unwrap();
+        // A file that is not a dump stops before anything changes (design updates AP.7).
+        let text = root.join("notes.dump");
+        std::fs::write(&text, b"not a dump").unwrap();
+        core.restore_instance("meilisearch-1.59", &text, true);
+        assert_eq!(
+            last_notice(&core),
+            "notes.dump is not a Meilisearch dump. Nothing was restored; pick a .dump file made by Backup or by Meilisearch."
+        );
+        assert_eq!(core.instance_view(index).status, InstanceStatus::Stopped);
+        assert!(core.instances[index].busy().is_none());
+        assert!(core.tasks.is_empty(), "no dump before the restore");
+
         let dump = root.join("old.dump");
-        std::fs::write(&dump, b"not a dump").unwrap();
+        crate::runtime::meilisearch::tests::write_tar_gz(&dump);
         core.restore_instance("meilisearch-1.59", &dump, false);
         assert_eq!(core.instance_view(index).status, InstanceStatus::Restoring);
         core.backup_instance("meilisearch-1.59");

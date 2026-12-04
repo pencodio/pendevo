@@ -254,7 +254,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1m" => projects_start_with(&mut snapshot, now),
         "1.7" => components(&mut snapshot, now),
         _ if screen.starts_with("2.") => databases(&mut snapshot, screen, now),
-        "3.1" | "3.4" => services(&mut snapshot, now),
+        "3.1" | "3.1b" | "3.4" => services(&mut snapshot, now),
         "3.2" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" | "3.3d" => {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
@@ -1534,7 +1534,8 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
 }
 
 /// The Services screens: process ids for the running projects, the proxy's
-/// routes and reload time, Mailpit's message count, and the proxy's two log files.
+/// routes and reload time, Mailpit's message count and its two builds, and the proxy's two
+/// log files.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `now` - the fixtures' clock.
@@ -1568,6 +1569,12 @@ fn services(snapshot: &mut Snapshot, now: u64) {
     snapshot.proxy.started_ms = Some(now - (4 * 60 + 19) * 60_000);
     snapshot.mailpit.count = Some(12);
     snapshot.mailpit.start_on_open = true;
+    // Two Mailpit builds for the Build list (design updates AP.5).
+    let mut mailpit = simple_builds(&[
+        (ComponentKind::Mailpit, "1.27.10"),
+        (ComponentKind::Mailpit, "1.26.2"),
+    ]);
+    snapshot.components.installed.append(&mut mailpit);
     let logs = snapshot.folders.paths().proxy_logs();
     let start = now - 2 * 60_000;
     let mut access = log_file(
@@ -2960,6 +2967,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
         _ if screen.starts_with("2.") => set_up_databases(screen, state),
         "3.1" => state.navigate(Page::Services),
+        "3.1b" => {
+            state.navigate(Page::Services);
+            state.mailpit_build_open = true;
+        }
         "3.2" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Php);
