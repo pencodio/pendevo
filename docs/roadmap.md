@@ -1179,13 +1179,15 @@ Redis and Meilisearch stay in Databases, and the page keeps its name (owner, 202
 | 32.2 | Build the Databases list (rows, folding groups remembered, filter) with previews compared | ✅ Done (3d5044d): one 28 px line per instance with its tooltip, folding group headers with running and crashed counts, folded groups saved in the settings, the engine filter from 6 instances (wrapping, not saved), the database or index count in the instance page header; previews 2.1, 2.1g, 2.1gf and the variants compared with the renders |
 | 32.3 | Dump file check before a Meilisearch restore, the Start with height limit, the Mailpit build choice; tests and previews | ✅ Done (2ca6e95): a file that is not a gzipped tar archive with `metadata.json` is refused before anything stops or changes, with the AP wording; the Start with list keeps to 280 px and scrolls (1.4ds); Services › Mailpit › Build with Newest installed by default, saved in the settings, used at the next start or Restart, falling back to the newest build when the picked one is gone; real tests updated and passing; previews 1.4d, 1.4ds, 3.1, 3.1b compared with the renders |
 | 32.4 | Design (owner, 2026-12-04: group headers and their instances read as one list): group headers on a light band in the table-header colour of the right-hand cards, a little bolder; instance rows indented about 12 px; about 10 px between groups; rows 26 px and a tighter filter area so 10 instances in 6 groups still fit at 1100×640 (2.1g, 2.1gf and every 2.1x showing the list); owner approves | Done (c58456e): 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s, 2.1sb, 2.1g, 2.1gf; approved by the owner on 2026-12-04, with a hovered row one step lighter than the header band |
-| 32.5 | Build 32.4 with previews compared | Planned |
+| 32.5 | Build 32.4 with previews compared | ✅ Done (df01d68): group headers on a `subtle` band with `ink2` text, instance lines 26 px and 12 px in, 10 px between groups, filter chips 2 px apart between lines with 6 px below and the title 10 px above them; a hovered line in `sidebar`, one step lighter than the band (AP.8); the list column drawn white as in the design, so that hover shows; previews 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s, 2.1sb, 2.1g, 2.1gf compared with the renders |
 
 ### Milestone 32 summary
 
-Closed 2026-12-05. The Databases list shows each instance on one 28 px line (status dot, name,
-port, a tooltip with the address and state) under folding group headers per engine with the
-count, how many run and how many crashed; folded groups are kept in the settings. From six
+Closed 2026-12-05. The Databases list shows each instance on one 26 px line (status dot, name,
+port, a tooltip with the address and state), indented 12 px under folding group headers per
+engine on a light band, with the count, how many run and how many crashed; groups are 10 px
+apart, a hovered line is one step lighter than the band, and the list column is white as in
+the design; folded groups are kept in the settings. From six
 instances an engine filter of wrapping chips narrows the list (not saved). The instance page
 header gives the database count (the index count for Meilisearch) while it runs. Restore on
 Meilisearch first checks that the file is a dump (a gzipped tar archive with
