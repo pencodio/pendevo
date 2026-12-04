@@ -27,9 +27,11 @@ pub struct ProjectsState {
     /// Rows the user opened (`true`) or closed (`false`), and rows that opened by themselves
     /// (see [`opens_by_itself`]), which then stay open until the user closes them.
     pub open_rows: HashMap<ProjectId, bool>,
-    /// A loading snapshot was seen: PenDevo is opening, so its first full snapshot decides
-    /// which rows stay closed (see [`ProjectsState::note_snapshot`]).
-    pub loading_seen: bool,
+    /// PenDevo is opening, so its first full snapshot decides which rows stay closed (see
+    /// [`ProjectsState::note_snapshot`]). Set when the app's window is created (see
+    /// [`ProjectsState::note_opening`]) or when a loading snapshot is seen; the design previews
+    /// and tests that start from a full snapshot leave it off, so their rows open as before.
+    pub opening: bool,
     /// The first full snapshot after loading has been looked at.
     pub opened: bool,
     /// Projects that did not start with PenDevo but would open by themselves when it opened,
@@ -74,6 +76,13 @@ impl ProjectsState {
         core.send(Command::SaveSettings(Box::new(settings)));
     }
 
+    /// Notes that PenDevo is opening: the first snapshot the window reads decides which rows
+    /// stay closed, even when the engine already published its full snapshot before that frame
+    /// (a fast start shows no loading snapshot at all).
+    pub fn note_opening(&mut self) {
+        self.opening = true;
+    }
+
     /// Looks at each snapshot to find the moment PenDevo has opened. When the first full
     /// snapshot follows the loading ones, only the rows of projects that start with PenDevo
     /// (Starting, or Crashed because that start failed) may open by themselves; every other
@@ -82,10 +91,10 @@ impl ProjectsState {
     /// * `snapshot` - the core's latest snapshot.
     pub fn note_snapshot(&mut self, snapshot: &Snapshot) {
         if snapshot.loading.is_some() {
-            self.loading_seen = true;
+            self.opening = true;
             return;
         }
-        if !self.loading_seen || self.opened {
+        if !self.opening || self.opened {
             return;
         }
         self.opened = true;
@@ -263,6 +272,84 @@ mod tests {
             state.is_open(&current.projects[0]),
             "a start after opening opens the row"
         );
+    }
+
+    /// Opens PenDevo after a fast start: the first snapshot the window reads is already full.
+    ///
+    /// * `first` - the first full snapshot.
+    ///
+    /// Returns the state after it.
+    fn open_fast_with(first: &Snapshot) -> ProjectsState {
+        let mut state = ProjectsState::default();
+        state.note_opening();
+        state.note_snapshot(first);
+        state
+    }
+
+    #[test]
+    fn after_a_fast_start_a_project_not_started_with_pendevo_stays_closed() {
+        let mut first = snapshot(&[
+            ProjectStatus::NotSetUp,
+            ProjectStatus::InTerminal,
+            ProjectStatus::Running,
+        ]);
+        first.projects[2].warning = Some(ProjectWarning::WrongPort {
+            listening: Port(5173),
+            expected: Port(3005),
+        });
+        let mut state = open_fast_with(&first);
+        for project in &first.projects {
+            assert!(!state.is_open(project), "{} opened", project.name());
+        }
+        state.note_snapshot(&first);
+        for project in &first.projects {
+            assert!(!state.is_open(project), "{} opened later", project.name());
+        }
+    }
+
+    #[test]
+    fn after_a_fast_start_a_project_that_starts_with_pendevo_opens() {
+        let mut current = snapshot(&[
+            ProjectStatus::Starting,
+            ProjectStatus::Crashed,
+            ProjectStatus::NotSetUp,
+        ]);
+        let mut state = open_fast_with(&current);
+        assert!(state.is_open(&current.projects[0]), "a start opens its row");
+        assert!(
+            state.is_open(&current.projects[1]),
+            "a failed start opens its row"
+        );
+        assert!(!state.is_open(&current.projects[2]));
+        current.projects[0].status = ProjectStatus::Running;
+        state.note_snapshot(&current);
+        assert!(
+            state.is_open(&current.projects[0]),
+            "it stays open once it runs"
+        );
+    }
+
+    #[test]
+    fn after_a_fast_start_a_later_change_opens_the_row() {
+        let mut current = snapshot(&[ProjectStatus::NotSetUp, ProjectStatus::Running]);
+        let mut state = open_fast_with(&current);
+        assert!(!state.is_open(&current.projects[0]));
+        assert!(!state.is_open(&current.projects[1]));
+        current.projects[0].status = ProjectStatus::Starting;
+        current.projects[1].status = ProjectStatus::Crashed;
+        state.note_snapshot(&current);
+        assert!(state.is_open(&current.projects[0]), "a later start opens");
+        assert!(state.is_open(&current.projects[1]), "a later crash opens");
+    }
+
+    #[test]
+    fn a_loading_snapshot_after_a_fast_start_changes_nothing() {
+        let current = snapshot(&[ProjectStatus::NotSetUp]);
+        let mut state = ProjectsState::default();
+        state.note_opening();
+        state.note_snapshot(&loading());
+        state.note_snapshot(&current);
+        assert!(!state.is_open(&current.projects[0]));
     }
 
     #[test]

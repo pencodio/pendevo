@@ -377,6 +377,16 @@ impl PenDevoApp {
         self
     }
 
+    /// Marks this app as PenDevo opening: the first snapshot its window reads decides which
+    /// rows stay closed (design updates AC), even when the engine was faster than the first
+    /// frame and no loading snapshot is ever seen. The design previews leave it out.
+    ///
+    /// Returns the app.
+    pub fn with_rows_closed_at_open(mut self) -> PenDevoApp {
+        self.state.projects.note_opening();
+        self
+    }
+
     /// Returns whether the Loading state shows its status line and bar now. While they still
     /// wait, a repaint is asked for the moment they are due.
     ///

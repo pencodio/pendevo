@@ -188,6 +188,7 @@ fn main() -> eframe::Result {
             let app = app::PenDevoApp::new(&creation_context.egui_ctx, core)
                 .with_start_log(start_log)
                 .with_quiet_loading()
+                .with_rows_closed_at_open()
                 .with_closed_anyway(app_closed_anyway);
             #[cfg(windows)]
             let app = match tray {
