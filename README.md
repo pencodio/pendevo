@@ -1,7 +1,8 @@
 # PenDevo
 
 A local dev environment for Windows: PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL, MongoDB, Redis,
-Mailpit, Node.js and Bun, each project on its own versions and ports. Rust core, egui UI, one `pendevo.exe`.
+Meilisearch, Mailpit, Node.js and Bun, each project on its own versions and ports. Rust core, egui
+UI, one `pendevo.exe`.
 
 - Spec: [docs/pendevo-mvp-spec.md](docs/pendevo-mvp-spec.md)
 - Progress: [docs/plan.md](docs/plan.md) (the MVP, closed) and [docs/roadmap.md](docs/roadmap.md) (after the MVP)
@@ -235,6 +236,34 @@ listed as end of life). Ports start at 27018, so a MongoDB already on 27017 is l
   the port, listen address, data folder and logs stay PenDevo's.
 - Laravel: Copy .env gives the lines for mongodb/laravel-mongodb (`DB_CONNECTION=mongodb`,
   `DB_URI`, `DB_DATABASE`).
+
+## Meilisearch
+
+Databases › **+ Add instance** › Meilisearch adds a search instance of an installed Meilisearch
+build (install builds in Components › Meilisearch; the newest release of the three newest lines
+is offered, the two older lines marked end of life). Ports start at 7701, so a Meilisearch
+already on 7700 is left alone.
+
+- **The master key is off by default.** The instance listens on 127.0.0.1 only, so any program
+  on this computer can read and change every index and nothing else can. Turn on **Master key**
+  in the instance's Config: PenDevo makes a random key, and every request then needs it. Turning
+  it off keeps the key, so turning it on again brings the same key back.
+- Laravel Scout: install `laravel/scout` and `meilisearch/meilisearch-php` with Composer, then
+  **Copy .env** on the instance page (or in the project's Connection details) gives
+  `SCOUT_DRIVER=meilisearch`, `MEILISEARCH_HOST` and `MEILISEARCH_KEY`. `php artisan
+  scout:import` fills the indexes; the instance page lists them with their document counts.
+- **Open dashboard** opens Meilisearch's own search preview in the browser (it asks for the key
+  once when the key is on).
+- **Backup** makes a dump of the whole instance in `data\backups\<instance>\`. **Restore**
+  replaces all the instance's data with a dump (one of its backups, or **Restore from file…**),
+  after a dump of the data as it is now when **Back up first** is ticked. If the dump cannot be
+  imported, the data as it was is put back.
+- A data folder opens only with its own version line (1.59 data needs a 1.59 build). A newer
+  build of the same line, picked in Config, upgrades the data as it starts, and the older build
+  can no longer open it. To move to a new line, add an instance with it, then Backup on the old
+  one and Restore from file… on the new one.
+- Your own options go in `meilisearch.override.toml` (Config › Open meilisearch.override.toml);
+  the address, data and dump folders, environment, master key and logs stay PenDevo's.
 
 ## Git
 
