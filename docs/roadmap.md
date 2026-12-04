@@ -926,3 +926,22 @@ Runtime tab shows connection details to copy (SQL and Redis). Instances can be r
 Config dialog: the data folder goes, backups stay, links are removed. New project grows with the
 window. A real test (real_links, c6054c9) covers the start order, stop and removal. Left: MongoDB
 is not a PenDevo component yet; connection details are never written into project files.
+
+## Milestone 29: PHP projects with Node.js
+Scope agreed on 2026-12-03 (table above). Decisions (owner, 2026-12-04):
+- The terminal icon on a running row sits left of the Share icon, the same icon button.
+- Composer 1.x is dropped from the catalog: Packagist.org shut down Composer 1 metadata on
+  2025-09-01, so `require`, `update` and `create-project` no longer work with it. Install
+  component offers only the newest Composer 2.x; a 1.x build already in `bin\composer` stays
+  usable (Rescan) and can still be picked in Terminal PATH. Creating a Laravel project needs
+  Composer 2.
+- Planned without asking (owner may object): the `public/hot` warning shows only when the
+  address in that file does not answer (a Vite started in a terminal gives no warning); Laravel
+  projects that already exist keep their "vite" On start command; Existing folder with
+  `package.json` suggests the default Node.js of Settings › Defaults.
+- Open: a Laravel version choice (A: always the newest, Composer picks the newest Laravel the
+  chosen PHP runs; or a version dropdown with a built-in table of PHP and Node needs).
+
+| Step | What | Status |
+|---|---|---|
+| 29.1 | Catalog: drop Composer 1.x (refresh and built-in catalog), docs (design updates AD.2) | Planned |
