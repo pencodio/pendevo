@@ -630,6 +630,9 @@ pub struct TerminalProcess {
 pub enum ProjectWarning {
     /// A process from a PenDevo terminal listens on another port than the project's.
     WrongPort { listening: Port, expected: Port },
+    /// A running PHP project has a `public/hot` file whose Vite dev server does not answer,
+    /// so its page loads CSS and JS from nowhere (design updates AG.5).
+    StaleViteHot,
     /// Any other warning.
     Text(String),
 }
@@ -1550,6 +1553,9 @@ pub enum Command {
     /// Save the suggested start command (Use this).
     UseSuggestion(ProjectId),
     OpenTerminal(ProjectId),
+    /// Delete the project's `public/hot` file, left from a Vite dev server that stopped
+    /// (Remove public/hot). Only that file inside the project folder is deleted.
+    RemoveViteHot(ProjectId),
     /// Copying happens in the UI; this only asks the core for the activate scripts.
     WriteActivateScripts(ProjectId),
     /// Stop a process that was started from a terminal (after the user confirmed).

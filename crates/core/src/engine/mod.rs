@@ -27,6 +27,7 @@ mod support;
 mod terminal_path;
 mod terminals;
 mod tools;
+mod vite_hot;
 mod xdebug;
 
 use std::collections::HashMap;
@@ -157,6 +158,12 @@ enum Event {
         result: Result<(), String>,
         /// A reload after a project change: only a failure is shown.
         quiet: bool,
+    },
+    /// A project's `public/hot` address was checked.
+    HotChecked {
+        name: ProjectId,
+        /// The address did not answer (or the file holds none).
+        stale: bool,
     },
     /// Mailpit's message count was read.
     MailpitCount {
@@ -496,6 +503,8 @@ struct Core {
     last_full: Instant,
     /// When dev servers started from a terminal were last looked for.
     last_terminal_scan: Instant,
+    /// When the `public/hot` files of running PHP projects were last looked at.
+    last_hot_scan: Instant,
     /// Watches project folders for package.json.
     folder_watch: folder_watch::FolderWatch,
     /// The latest text for the clipboard, and the id the next one gets.
@@ -688,6 +697,7 @@ impl Core {
             last_signature: String::new(),
             last_full: Instant::now(),
             last_terminal_scan: Instant::now(),
+            last_hot_scan: Instant::now(),
             folder_watch,
             clipboard: None,
             clipboard_id: 0,
@@ -783,6 +793,10 @@ impl Core {
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
                 self.last_terminal_scan = Instant::now();
+            }
+            if self.last_hot_scan.elapsed() >= vite_hot::HOT_SCAN {
+                self.scan_hot_files();
+                self.last_hot_scan = Instant::now();
             }
             self.publish_if_changed();
         }
@@ -901,6 +915,7 @@ impl Core {
             Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),
             Command::UseSuggestion(name) => self.use_suggestion(&name),
             Command::OpenTerminal(name) => self.open_project_terminal(&name),
+            Command::RemoveViteHot(name) => self.remove_vite_hot(&name),
             Command::WriteActivateScripts(name) => self.write_activate(&name),
             Command::BringWindowToFront { project, process } => {
                 self.bring_window_to_front(&project, &process);
@@ -1024,6 +1039,7 @@ impl Core {
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::MailpitCount { count } => self.on_mailpit_count(count),
+            Event::HotChecked { name, stale } => self.on_hot_checked(&name, stale),
             Event::XdebugDownloaded { id, result } => self.on_xdebug_downloaded(id, result),
             Event::PeclInstalled { id, result } => self.on_pecl_installed(id, result),
             Event::ProjectCreated {

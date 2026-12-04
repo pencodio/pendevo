@@ -39,9 +39,6 @@ const CLEAN_UP_ATTEMPTS: u32 = 25;
 /// The pause between those tries.
 const CLEAN_UP_PAUSE: Duration = Duration::from_millis(200);
 
-/// The `index.php` an empty Blank PHP folder gets.
-pub const BLANK_INDEX: &str = "<?php phpinfo();\n";
-
 /// A template could not create its project. Each message says what to do next.
 #[derive(Debug, thiserror::Error)]
 pub enum TemplateError {
@@ -58,6 +55,8 @@ pub enum TemplateError {
         "Laravel needs a Node.js version for Vite. Pick one, or install Node.js in Components."
     )]
     NodeNeeded,
+    #[error("Laravel needs Composer 2. Install it in Components.")]
+    ComposerTwoNeeded,
     #[error("Cannot read the latest {cms} release: {message}. Try again later.")]
     Release { cms: &'static str, message: String },
     #[error(
@@ -268,19 +267,26 @@ pub fn default_commands(
         command: command.to_owned(),
         auto_restart: false,
     };
+    // A PHP project with a Node.js also runs `npm install` when package.json has
+    // dependencies (the runner skips it otherwise).
+    let php_install = match runtime {
+        Runtime::Php(php) if php.node.is_some() => vec![InstallStep::Composer, InstallStep::Node],
+        _ => vec![InstallStep::Composer],
+    };
     let mut commands = Commands::default();
     let mut web_root = String::new();
     match template {
         Template::Blank | Template::Joomla | Template::WordPress => {
             if engine.is_none() {
-                commands.install = vec![InstallStep::Composer];
+                commands.install = php_install;
             } else {
                 commands.install = vec![js_install];
             }
         }
         Template::Laravel => {
+            // No Vite process: the create builds the assets once into public/build; the
+            // user runs `npm run dev` in a terminal for hot reload.
             commands.install = vec![InstallStep::Composer, InstallStep::Node];
-            commands.processes = vec![process("vite", "npm run dev")];
             web_root = "public".to_owned();
         }
         Template::NextJs => {
@@ -314,7 +320,7 @@ pub fn default_commands(
             let detected = detect(folder);
             web_root = detected.web_root.clone();
             match engine {
-                None => commands.install = vec![InstallStep::Composer],
+                None => commands.install = php_install,
                 Some(_) => {
                     commands.install = vec![js_install];
                     if let Some(suggestion) = suggest_command(&detected, bun) {
@@ -489,8 +495,8 @@ pub struct Creator<'a> {
 
 impl Creator<'_> {
     /// Creates a project's files and saves the project. The folder is checked first: Existing
-    /// folder needs it to exist; Blank PHP accepts any folder (an empty one gets
-    /// [`BLANK_INDEX`]); every other template needs a missing or empty folder. When a step
+    /// folder needs it to exist; every other template, Blank PHP too, needs a missing or empty
+    /// folder. Laravel also needs an installed Composer 2. When a step
     /// fails, nothing is saved and the files already written stay. When it is cancelled,
     /// what PenDevo made for the project in this create is deleted: its settings, generated
     /// config, logs and runtime files, and the code folder when this create made it. A folder
@@ -559,25 +565,15 @@ impl Creator<'_> {
         start: &mut FolderAtStart,
     ) -> Result<(), TemplateError> {
         let folder = &project.folder;
-        let is_php = matches!(project.runtime, Runtime::Php(_));
+        if project.template == Template::Laravel && !has_composer_2(&self.paths.bin()) {
+            return Err(TemplateError::ComposerTwoNeeded);
+        }
         match project.template {
             Template::Existing => {
                 if !folder.is_dir() {
                     return Err(TemplateError::FolderMissing {
                         path: folder.clone(),
                     });
-                }
-            }
-            Template::Blank if is_php => {
-                start.was_empty = folder.is_dir() && is_empty(folder)?;
-                create_folder(folder, start)?;
-                if is_empty(folder)? {
-                    let index = folder.join("index.php");
-                    std::fs::write(&index, BLANK_INDEX).map_err(|source| TemplateError::Io {
-                        action: "write",
-                        path: index.clone(),
-                        source,
-                    })?;
                 }
             }
             _ => {
@@ -653,7 +649,8 @@ impl Creator<'_> {
                     &line,
                     progress,
                     cancel,
-                )
+                )?;
+                self.build_laravel_assets(&runner, &project.folder, progress, cancel)
             }
             Template::NextJs | Template::Nuxt | Template::Vite => {
                 let Runtime::Js(js) = &project.runtime else {
@@ -672,6 +669,35 @@ impl Creator<'_> {
             // Blank with Node.js or Bun: the empty folder is the whole project.
             Template::Blank | Template::Existing => Ok(()),
         }
+    }
+
+    /// Installs a new Laravel project's npm packages and builds its CSS and JS once, so the
+    /// page loads them from `public/build` with no Vite process (see [`build_script`]).
+    ///
+    /// * `runner` - the project's runner, whose environment has its Node.js.
+    /// * `folder` - the project folder.
+    /// * `progress` - told about each step.
+    /// * `cancel` - set to `true` to stop.
+    fn build_laravel_assets(
+        &self,
+        runner: &ProjectRunner,
+        folder: &Path,
+        progress: &mut dyn FnMut(CreateStep),
+        cancel: &AtomicBool,
+    ) -> Result<(), TemplateError> {
+        if !folder.join("package.json").is_file() {
+            return Ok(());
+        }
+        let install = crate::runtime::project::install_command(folder, false, false);
+        self.run(runner, &install, &install, progress, cancel)?;
+        if install.starts_with("npm ") {
+            crate::runtime::project::write_npm_marker(folder);
+        }
+        if let Some(script) = build_script(folder) {
+            let line = format!("npm run {script}");
+            self.run(runner, &line, &line, progress, cancel)?;
+        }
+        Ok(())
     }
 
     /// Prepares the runner whose environment the scaffolder runs in.
@@ -865,6 +891,41 @@ fn is_empty(folder: &Path) -> Result<bool, TemplateError> {
     Ok(entries.next().is_none())
 }
 
+/// Returns whether an installed Composer 2 (or newer) build exists. Packagist no longer
+/// serves Composer 1, so `composer create-project` needs Composer 2.
+///
+/// * `bin` - `<data>\bin`.
+pub fn has_composer_2(bin: &Path) -> bool {
+    crate::builds::resolve::list_builds(bin, crate::catalog::ComponentKind::Composer)
+        .iter()
+        .any(|build| {
+            build.main_file_exists()
+                && crate::catalog::compare_versions(&build.manifest.version, "2").is_ge()
+        })
+}
+
+/// Returns the npm script a new Laravel project builds its assets with: `build` (Vite), else
+/// `production` (Laravel Mix, Laravel 8), else none. A package.json that cannot be read has
+/// no script.
+///
+/// * `folder` - the project folder.
+pub fn build_script(folder: &Path) -> Option<&'static str> {
+    let text = std::fs::read_to_string(folder.join("package.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let scripts = parsed.get("scripts")?.as_object()?;
+    ["build", "production"]
+        .into_iter()
+        .find(|name| scripts.contains_key(*name))
+}
+
+/// Returns whether an Existing folder project on PHP should start with a Node.js chosen (the
+/// default Node.js of Settings › Defaults) instead of None: the folder has a package.json.
+///
+/// * `folder` - the project folder.
+pub fn php_folder_wants_node(folder: &Path) -> bool {
+    folder.join("package.json").is_file()
+}
+
 /// Returns the runtime a folder suggests for Existing folder: PHP, Node.js or Bun.
 ///
 /// * `folder` - the project folder.
@@ -950,7 +1011,7 @@ mod tests {
             laravel.commands.install,
             vec![InstallStep::Composer, InstallStep::Node]
         );
-        assert_eq!(laravel.commands.processes[0].command, "npm run dev");
+        assert!(laravel.commands.processes.is_empty());
         let Runtime::Php(php) = &laravel.runtime else {
             panic!("PHP expected")
         };
@@ -976,6 +1037,105 @@ mod tests {
 
         let blank_node = build(&new_project("landing", Template::Blank, node_choice())).unwrap();
         assert!(blank_node.commands.processes.is_empty());
+    }
+
+    #[test]
+    fn php_projects_with_a_node_install_npm_packages_too() {
+        for template in [
+            Template::Blank,
+            Template::Joomla,
+            Template::WordPress,
+            Template::Existing,
+        ] {
+            let with_node =
+                build(&new_project("site", template, php_choice(Some("24.11.1")))).unwrap();
+            assert_eq!(
+                with_node.commands.install,
+                vec![InstallStep::Composer, InstallStep::Node],
+                "{template:?}"
+            );
+            assert!(with_node.commands.processes.is_empty(), "{template:?}");
+            let Runtime::Php(php) = &with_node.runtime else {
+                panic!("PHP expected")
+            };
+            assert_eq!(php.node.as_deref(), Some("24.11.1"));
+            let without = build(&new_project("site", template, php_choice(None))).unwrap();
+            assert_eq!(without.commands.install, vec![InstallStep::Composer]);
+        }
+    }
+
+    #[test]
+    fn laravel_builds_with_the_script_its_package_json_has() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-build-script-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(build_script(&folder), None);
+        let write = |text: &str| std::fs::write(folder.join("package.json"), text).unwrap();
+        write(r#"{"scripts": {"dev": "vite", "build": "vite build"}}"#);
+        assert_eq!(build_script(&folder), Some("build"));
+        write(r#"{"scripts": {"dev": "npm run development", "production": "mix --production"}}"#);
+        assert_eq!(build_script(&folder), Some("production"));
+        write(r#"{"scripts": {"production": "mix --production", "build": "vite build"}}"#);
+        assert_eq!(build_script(&folder), Some("build"));
+        write(r#"{"scripts": {"dev": "vite"}}"#);
+        assert_eq!(build_script(&folder), None);
+        write("not json");
+        assert_eq!(build_script(&folder), None);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn laravel_needs_composer_2() {
+        use crate::builds::resolve::fake_build;
+        use crate::catalog::ComponentKind;
+        let root = std::env::temp_dir().join(format!("pendevo-composer-2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        let bin = paths.bin();
+        assert!(!has_composer_2(&bin));
+        fake_build(&bin, ComponentKind::Composer, "composer-1.10.27", "1.10.27");
+        assert!(!has_composer_2(&bin));
+
+        let settings = Settings::default();
+        let downloader = Downloader::new();
+        let creator = Creator {
+            task: 0,
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ignore = |_step: CreateStep| {};
+        let mut new = new_project("shop", Template::Laravel, php_choice(Some("24.11.1")));
+        new.folder = root.join("www").join("shop");
+        let laravel = build(&new).unwrap();
+        let result = creator.create(&laravel, ViteFlavour::React, &mut ignore, &cancel);
+        assert!(matches!(result, Err(TemplateError::ComposerTwoNeeded)));
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Laravel needs Composer 2. Install it in Components."
+        );
+        // Nothing was made for the project.
+        assert!(!new.folder.exists());
+
+        fake_build(&bin, ComponentKind::Composer, "composer-2.9.2", "2.9.2");
+        assert!(has_composer_2(&bin));
+        let newest = crate::builds::newest_build(&bin, ComponentKind::Composer).unwrap();
+        assert_eq!(newest.manifest.version, "2.9.2");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_existing_php_folder_with_package_json_wants_node() {
+        let folder = std::env::temp_dir().join(format!("pendevo-php-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        assert!(!php_folder_wants_node(&folder));
+        std::fs::write(folder.join("package.json"), "{}").unwrap();
+        assert!(php_folder_wants_node(&folder));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -1043,10 +1203,8 @@ mod tests {
         creator
             .create(&blank, ViteFlavour::React, &mut ignore, &cancel)
             .unwrap();
-        assert_eq!(
-            std::fs::read_to_string(new.folder.join("index.php")).unwrap(),
-            BLANK_INDEX
-        );
+        assert!(new.folder.is_dir());
+        assert_eq!(std::fs::read_dir(&new.folder).unwrap().count(), 0);
         assert!(
             root.join("data")
                 .join("projects")
@@ -1055,11 +1213,19 @@ mod tests {
                 .is_file()
         );
 
+        std::fs::write(new.folder.join("index.php"), "<?php").unwrap();
         let mut new = new_project("landing", Template::Blank, node_choice());
         new.folder = root.join("www").join("hello");
         let blank_node = build(&new).unwrap();
         assert!(matches!(
             creator.create(&blank_node, ViteFlavour::React, &mut ignore, &cancel),
+            Err(TemplateError::FolderNotEmpty { .. })
+        ));
+        let mut new = new_project("again", Template::Blank, php_choice(None));
+        new.folder = root.join("www").join("hello");
+        let blank_php = build(&new).unwrap();
+        assert!(matches!(
+            creator.create(&blank_php, ViteFlavour::React, &mut ignore, &cancel),
             Err(TemplateError::FolderNotEmpty { .. })
         ));
 

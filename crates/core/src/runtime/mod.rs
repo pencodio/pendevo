@@ -13,6 +13,7 @@ pub mod shared;
 pub mod temp_files;
 pub mod terminal;
 pub mod tunnel;
+pub mod vite_hot;
 
 use std::path::{Path, PathBuf};
 

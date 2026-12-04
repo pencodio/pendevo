@@ -315,7 +315,7 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let mut server = MysqlServer::new(&setup.paths, clock());
     server.start(&mut instance).unwrap();
 
-    // Blank with PHP: an empty folder gets a one-line index.php.
+    // Blank with PHP: the folder stays empty until the user fills it.
     let blank = create(
         &setup,
         &new_project(
@@ -325,6 +325,8 @@ fn php_templates_serve_and_the_cms_installers_finish() {
         ),
         ViteFlavour::React,
     );
+    assert_eq!(std::fs::read_dir(&blank.folder).unwrap().count(), 0);
+    std::fs::write(blank.folder.join("index.php"), "<?php phpinfo();\n").unwrap();
     let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &blank, clock()).unwrap();
     start(&runner);
     let page = wait_for_page(

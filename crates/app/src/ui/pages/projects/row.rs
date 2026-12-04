@@ -681,6 +681,7 @@ fn show_details(
                 "Listening on :{listening}, not on its port :{expected}, so {} can't reach it.",
                 project.project.domain
             ),
+            ProjectWarning::StaleViteHot => "public/hot is left from a Vite dev server that stopped. The page loads CSS and JS from Vite and looks broken.".to_owned(),
             ProjectWarning::Text(text) => text.clone(),
         };
         details.horizontal_wrapped(|ui| {

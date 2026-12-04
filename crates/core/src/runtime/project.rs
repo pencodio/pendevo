@@ -1154,7 +1154,7 @@ const NPM_MARKER: &str = ".pendevo-npm-install";
 /// marker that cannot be written only means the next start installs again.
 ///
 /// * `folder` - the project folder.
-fn write_npm_marker(folder: &Path) {
+pub(crate) fn write_npm_marker(folder: &Path) {
     let node_modules = folder.join("node_modules");
     if node_modules.is_dir() {
         let _ = std::fs::write(

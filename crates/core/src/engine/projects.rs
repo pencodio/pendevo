@@ -85,6 +85,8 @@ pub(super) struct ProjectEntry {
     /// The linked instance that did not start, so the last start never reached the
     /// project's processes.
     pub failed_link: Option<String>,
+    /// The project's `public/hot` file and whether its dev server answers.
+    pub hot: super::vite_hot::HotCheck,
 }
 
 impl ProjectEntry {
@@ -114,6 +116,7 @@ impl ProjectEntry {
             xdebug_pending: None,
             waiting: None,
             failed_link: None,
+            hot: Default::default(),
         }
     }
 
@@ -1155,7 +1158,11 @@ impl Core {
                 .map(|listening| crate::api::ProjectWarning::WrongPort {
                     listening,
                     expected: entry.project.backend_port(),
-                }),
+                })
+                .or(entry
+                    .hot
+                    .stale
+                    .then_some(crate::api::ProjectWarning::StaleViteHot)),
             local_url,
             last_started_ms: entry.last_started_ms,
             busy: entry.phase != Phase::Idle,

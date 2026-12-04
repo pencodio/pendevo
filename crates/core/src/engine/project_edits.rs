@@ -354,13 +354,22 @@ impl Core {
     ///
     /// * `project` - the new project.
     ///
-    /// Returns the releases, or a message naming a version the catalog does not have.
+    /// Returns the releases, or a message naming a version the catalog does not have (or
+    /// saying that Laravel needs Composer 2 when only Composer 1 is installed).
     fn missing_components(&self, project: &Project) -> Result<Vec<Release>, String> {
         let bin = self.paths.bin();
         let mut wanted = project.components();
+        let has_composer =
+            !crate::catalog::install::installed_versions(&bin, ComponentKind::Composer).is_empty();
+        // Only Composer 1 is installed: say so before any download (Packagist no longer
+        // serves Composer 1).
         if project.template == Template::Laravel
-            && crate::catalog::install::installed_versions(&bin, ComponentKind::Composer).is_empty()
+            && has_composer
+            && !crate::templates::has_composer_2(&bin)
         {
+            return Err(crate::templates::TemplateError::ComposerTwoNeeded.to_string());
+        }
+        if project.template == Template::Laravel && !has_composer {
             let newest = newest_release(&self.catalog, ComponentKind::Composer)
                 .ok_or("Laravel needs Composer, and the catalog has no Composer version.")?;
             wanted.push((ComponentKind::Composer, newest.version.clone()));
@@ -1212,7 +1221,10 @@ mod tests {
         core.create_project(request("blog", &folder, php_request.clone()));
         wait_for_creation(&mut core);
         assert_eq!(task_state(&core, "blog"), Some(TaskState::Done));
-        assert!(folder.join("index.php").is_file());
+        // Blank PHP writes nothing into its folder.
+        assert!(folder.is_dir());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::write(folder.join("index.php"), "<?php").unwrap();
         let name = ProjectId::new("blog").unwrap();
         let index = core.project_index(&name).expect("the project is listed");
         assert!(project::project_dir(core.paths.data(), &name).is_dir());
