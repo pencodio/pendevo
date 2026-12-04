@@ -601,7 +601,7 @@ Technical choices (Claude, to confirm while building):
 
 | Step | What | Status |
 |---|---|---|
-| 17.1 | Design: MongoDB in Add instance (2.2), the instance page (databases, users, Backups, connection details, the Compass box in both states), dialog 2.8 for MongoDB with the auth switch, the port range in Settings; owner approves | Planned |
+| 17.1 | Design: MongoDB in Add instance (2.2), the instance page (databases, users, Backups, connection details, the Compass box in both states), dialog 2.8 for MongoDB with the auth switch, the port range in Settings; owner approves | ✅ Done (526c392), approved 2026-12-04: screens 2.1m, 2.1mb, 2.2m, 2.8m, 2.2 and 4.1d changed, section AI. Decisions: + Create user hidden while auth is off; cacheSizeGB defaults to 1 (MongoDB alone would take about half the RAM); Backup per database row and Import in the table header like the SQL pages |
 | 17.2 | Catalog and install: MongoDB server, mongosh, Database Tools, the PECL `mongodb` list; unit tests and a real install | Planned |
 | 17.3 | Core model: `Engine::Mongodb`, config fields and override merge, connection strings, port range; tests | Planned |
 | 17.4 | Runtime: first start, readiness, graceful stop, re-attach, auth on and off, databases and users through mongosh, backups and import with Database Tools fetched on first use; tests | Planned |
