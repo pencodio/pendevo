@@ -112,14 +112,12 @@ const MONGODB_SKIP: [&str; 6] = [
 /// older ones marked end of life (roadmap milestone 31).
 const GIT_LINES: usize = 3;
 
-/// What the Git for Windows `.tar.bz2` holds that PenDevo leaves out: the HTML manual (about
-/// 22 MB; `git help` opens it, `git <command> -h` still works) and, in 2.56.1(2), the LLVM and
-/// Rust compiler libraries that came into `libexec/git-core` with the build tools (about
-/// 226 MB; no program of Git loads them). Builds up to 2.55 keep everything in `mingw64`,
-/// newer ones in `ucrt64`.
-const GIT_SKIP: [&str; 6] = [
-    "mingw64/share/doc/git-doc",
-    "ucrt64/share/doc/git-doc",
+/// What the Git for Windows `.tar.bz2` holds that PenDevo leaves out: in 2.56.1(2), the LLVM
+/// and Rust compiler libraries that came into `libexec/git-core` with the build tools (about
+/// 226 MB; no program of Git loads them). The HTML manual stays, so `git help <command>` opens
+/// its page in the browser. Builds up to 2.55 keep everything in `mingw64`, newer ones in
+/// `ucrt64`.
+const GIT_SKIP: [&str; 4] = [
     "mingw64/libexec/git-core/libLLVM-*.dll",
     "ucrt64/libexec/git-core/libLLVM-*.dll",
     "mingw64/libexec/git-core/rustc_driver-*.dll",

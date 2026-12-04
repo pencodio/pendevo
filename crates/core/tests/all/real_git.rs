@@ -122,12 +122,6 @@ fn the_newest_git_installs_and_runs() {
     ] {
         assert!(folder.join(file).is_file(), "{file} is missing");
     }
-    for left_out in [
-        "mingw64\\share\\doc\\git-doc",
-        "ucrt64\\share\\doc\\git-doc",
-    ] {
-        assert!(!folder.join(left_out).exists(), "{left_out} was installed");
-    }
     for core in ["mingw64", "ucrt64"] {
         let git_core = folder.join(core).join("libexec").join("git-core");
         let Ok(entries) = std::fs::read_dir(&git_core) else {
@@ -160,6 +154,22 @@ fn the_newest_git_installs_and_runs() {
         )),
         "{output}"
     );
+
+    // The HTML manual is installed where `git help` looks for it.
+    let (code, output) = run_in(&git, &["help", "-a"], &work);
+    assert_eq!(code, 0, "{output}");
+    assert!(output.contains("commit"), "{output}");
+    let (code, output) = run_in(&git, &["--html-path"], &work);
+    assert_eq!(code, 0);
+    let html_path = output.trim();
+    let html_folder = if html_path.starts_with('/') {
+        // An MSYS path such as /ucrt64/share/doc/git-doc, relative to the build folder.
+        folder.join(html_path.trim_start_matches('/').replace('/', "\\"))
+    } else {
+        PathBuf::from(html_path)
+    };
+    let page = html_folder.join("git-commit.html");
+    assert!(page.is_file(), "{} is missing", page.display());
 
     // Real work in a fresh repository: the identity is given on the command line.
     let repository = work.join("repository");

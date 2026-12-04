@@ -1588,8 +1588,8 @@ mod tests {
     }
 
     /// Writes a small `.tar.bz2` like Git for Windows': a program, a hard link to it, a
-    /// symbolic link, the HTML manual and a compiler library that are left out, and a hard link
-    /// into the left-out manual.
+    /// symbolic link, the HTML manual with a hard link inside it, a compiler library that is
+    /// left out, and a hard link to that left-out library.
     fn write_git_like_archive(path: &Path, unsafe_entry: bool) {
         let file = std::fs::File::create(path).unwrap();
         let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::fast());
@@ -1618,6 +1618,11 @@ mod tests {
             tar::EntryType::Link,
             "ucrt64/share/doc/git-doc/index.html",
             "ucrt64/share/doc/git-doc/git.html",
+        );
+        link(
+            tar::EntryType::Link,
+            "ucrt64/bin/rustc_driver-c0d488bf.dll",
+            "ucrt64/libexec/git-core/rustc_driver-c0d488bf.dll",
         );
         link(tar::EntryType::Symlink, "dev/fd", "/proc/self/fd");
         if unsafe_entry {
@@ -1664,7 +1669,17 @@ mod tests {
                 .join("ucrt64\\libexec\\git-core\\libgit2-1.9.dll")
                 .is_file()
         );
-        assert!(!destination.join("ucrt64\\share\\doc\\git-doc").exists());
+        assert_eq!(
+            std::fs::read(destination.join("ucrt64\\share\\doc\\git-doc\\index.html")).unwrap(),
+            b"<html>",
+            "the HTML manual is kept, with its hard links"
+        );
+        assert!(
+            !destination
+                .join("ucrt64\\bin\\rustc_driver-c0d488bf.dll")
+                .exists(),
+            "a hard link to a left-out file is left out too"
+        );
         assert!(
             !destination
                 .join("ucrt64\\libexec\\git-core\\rustc_driver-c0d488bf.dll")

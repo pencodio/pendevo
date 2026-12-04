@@ -1144,8 +1144,6 @@
       "size": 207515373,
       "archive": "tar_bz2",
       "skip": [
-        "mingw64/share/doc/git-doc",
-        "ucrt64/share/doc/git-doc",
         "mingw64/libexec/git-core/libLLVM-*.dll",
         "ucrt64/libexec/git-core/libLLVM-*.dll",
         "mingw64/libexec/git-core/rustc_driver-*.dll",

@@ -1079,4 +1079,4 @@ never writes the user's `~/.gitconfig` or credentials.
 
 | Step | What | Status |
 |---|---|---|
-| 31.1 | Catalog, install, Components tab, Terminal PATH slot, project terminal; unit tests, a real install and a real Terminal PATH check; docs | ✅ Done (e603c23): bzip2 0.6.1 (pure Rust) and tar 0.4.46; 207.5 MB download, 347 MB installed without the HTML docs and unused LLVM/rustc DLLs; only <git>\cmd on PATH, Git Bash stays off PATH (Claude); previews 3.2g and 5.1g |
+| 31.1 | Catalog, install, Components tab, Terminal PATH slot, project terminal; unit tests, a real install and a real Terminal PATH check; docs | ✅ Done (e603c23): bzip2 0.6.1 (pure Rust) and tar 0.4.46; 207.5 MB download, 382 MB installed without the unused LLVM/rustc DLLs (the HTML docs stay so `git help` works, owner 2026-12-04); only <git>\cmd on PATH, Git Bash stays off PATH (Claude); previews 3.2g and 5.1g |
