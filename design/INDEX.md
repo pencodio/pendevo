@@ -57,7 +57,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.4 | Create user | [`screens/2.4-create-user.html`](screens/2.4-create-user.html) | 1100×640 | `crates/app/src/ui/dialogs/create_user.rs` |
 | 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
-| 2.7 | Import into a database | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
+| 2.7 | Import into a database (no instance dropdown since design updates AJ) | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
 | 2.8 | Instance config (MySQL, running: the build cannot change), with Remove instance… | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8b | Instance config · Redis, stopped, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8c | Instance config · PostgreSQL | [`screens/2.8c-instance-config-postgresql.html`](screens/2.8c-instance-config-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
@@ -80,3 +80,5 @@ Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Proje
 
 
 Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3c, 1.3i, 1.4, 1.8, 1.8b, 2.1p, 2.1x, 2.2, 2.8, 2.8b, 2.8c, 3.2, 3.3, 3.3b, 3.3c, 3.3d, 4.1, 4.1b, 4.1c, 4.1d, 5.1, the milestone 30 screens 1.1m, 1.3j, 1.4, 1.4b, 1.4c, 1.4d, 1.4e, 2.8, 2.8b, 2.8c and 2.9, the milestone 29 screens 1.1n, 1.4, 1.4c, 1.4d, 1.4e, 1.4f and 1.4g, and the milestone 17 (MongoDB) screens 2.1m, 2.1mb, 2.2, 2.2m, 2.8m and 4.1d changed after the spec, or are not in it was last updated: read `docs/design-updates.md` for them. Add from folder (old 3.5) was removed. The Settings preview variants `https`, `dns`, `suffix` and `sharing` (no design file) open the Web and domains tab (4.1c), and `orphans` opens General (4.1); see section V.
+
+The preview variants `2.1bk` (the Backups card), `2.1bkf` (the Backups card filtered to one database, with the backup toast) and `2.7b` (Import opened by Restore) have no design file; see design updates AJ. They are drawn by `crates/app/src/ui/pages/databases/tables.rs` and `crates/app/src/ui/dialogs/import_database.rs`.

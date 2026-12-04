@@ -773,8 +773,13 @@ pub struct InstanceView {
     /// The one status every page and the tray show for the instance, with the same words.
     pub status: InstanceStatus,
     pub logs: Vec<LogFile>,
-    /// PenDevo backups of this instance, newest first.
+    /// PenDevo backups of this instance, newest first. The backup folder is read when the
+    /// instance's page asks for it ([`Command::ReadBackups`]), not at start.
     pub backups: Vec<BackupInfo>,
+    /// The backup folder has been read; until then `backups` is empty.
+    pub backups_read: bool,
+    /// `<data>\backups\<instance>`, for Open folder.
+    pub backups_folder: PathBuf,
     pub started_ms: Option<u64>,
     /// The instance's override file (`my.override.ini` or `redis.override.conf`); it may not
     /// exist before the first start.
@@ -931,6 +936,49 @@ pub struct BackupInfo {
     pub path: PathBuf,
     pub size_bytes: u64,
     pub made_ms: u64,
+    /// Why it was made, read from its file name; `None` for backups made before PenDevo
+    /// recorded it.
+    pub reason: Option<BackupReason>,
+}
+
+/// Why a backup was made (design updates AJ).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupReason {
+    /// Backup on a database row.
+    Manual,
+    /// Drop backs the database up first.
+    BeforeDrop,
+    /// Import with Back up first.
+    BeforeImport,
+}
+
+impl BackupReason {
+    /// Every reason, in the order they are read from file names.
+    pub const ALL: [BackupReason; 3] = [
+        BackupReason::Manual,
+        BackupReason::BeforeDrop,
+        BackupReason::BeforeImport,
+    ];
+
+    /// Returns the reason's part of a backup's file name: `manual`, `before-drop` or
+    /// `before-import`.
+    pub fn tag(self) -> &'static str {
+        match self {
+            BackupReason::Manual => "manual",
+            BackupReason::BeforeDrop => "before-drop",
+            BackupReason::BeforeImport => "before-import",
+        }
+    }
+
+    /// Returns the reason as the Backups card shows it: "manual", "before drop" or "before
+    /// import".
+    pub fn label(self) -> &'static str {
+        match self {
+            BackupReason::Manual => "manual",
+            BackupReason::BeforeDrop => "before drop",
+            BackupReason::BeforeImport => "before import",
+        }
+    }
 }
 
 /// The Web proxy or Mailpit.
@@ -1413,6 +1461,8 @@ pub enum NoticeAction {
     /// A process from `<data>\bin` left over from a previous session (PID): the toast has
     /// a Stop button only.
     StopLeftover(u32),
+    /// A file the toast shows with its Show in folder button only, such as a new backup.
+    ShowInFolder(PathBuf),
 }
 
 /// How a [`Notice`] is shown.
@@ -1643,6 +1693,14 @@ pub enum Command {
     BackupDatabase {
         instance: String,
         name: String,
+    },
+    /// Reads an instance's backup folder on a worker thread, for its page (design updates AJ).
+    ReadBackups(String),
+    /// Deletes one backup file of an instance; refused while a backup or import of its
+    /// database runs.
+    DeleteBackup {
+        instance: String,
+        path: PathBuf,
     },
     ImportDatabase {
         instance: String,

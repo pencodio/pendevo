@@ -90,7 +90,7 @@ fn notice_log(
                 .map(|log| log.path.clone())
         }
         Some(NoticeAction::Mailpit) => snapshot.mailpit.logs.first().map(|log| log.path.clone()),
-        Some(NoticeAction::StopLeftover(_)) | None => None,
+        Some(NoticeAction::StopLeftover(_) | NoticeAction::ShowInFolder(_)) | None => None,
     };
     if from_action.is_some() {
         return from_action;

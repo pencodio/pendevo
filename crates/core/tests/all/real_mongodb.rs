@@ -31,12 +31,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pendevo_core::api::BackupReason;
 use pendevo_core::builds::list_builds;
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::{Step, component_dir};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
 use pendevo_core::databases::admin::Access;
-use pendevo_core::databases::backup::{MONGODB_BACKUP_SUFFIX, new_backup_path_with};
+use pendevo_core::databases::backup::{MONGODB_BACKUP_SUFFIX, new_backup_path};
 use pendevo_core::databases::config::InstanceConfig;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::paths::Paths;
@@ -662,7 +663,13 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
         hour: 9,
         minute: 30,
     };
-    let target = new_backup_path_with(&folder, "shop", &time, MONGODB_BACKUP_SUFFIX);
+    let target = new_backup_path(
+        &folder,
+        "shop",
+        &time,
+        BackupReason::Manual,
+        MONGODB_BACKUP_SUFFIX,
+    );
     let missing = dump_database(paths, &instance, "shop", &target, &AtomicBool::new(false))
         .unwrap_err()
         .to_string();
@@ -697,7 +704,7 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
     assert!(
         target
             .to_string_lossy()
-            .ends_with("shop-2026-12-04-0930.archive.gz")
+            .ends_with("shop-2026-12-04-0930-manual.archive.gz")
     );
     assert!(!PathBuf::from(format!("{}.part", target.display())).exists());
     let size = std::fs::metadata(&target).unwrap().len();

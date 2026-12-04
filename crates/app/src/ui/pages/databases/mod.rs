@@ -1,7 +1,8 @@
-// 2.1, 2.1p, 2.1m, 2.1mb: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf: Databases.
 
 //! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
-//! selected instance on the right with its databases, users and connection details.
+//! selected instance on the right with its databases, users, backups (design updates AJ) and
+//! connection details.
 
 pub mod connection;
 mod tables;
@@ -32,6 +33,30 @@ pub struct DatabasesState {
     pub selected: Option<String>,
     /// The database whose Copy .env shows its tooltip without a pointer (design preview only).
     pub preview_env_tip: Option<String>,
+    /// The Backups card of the selected instance.
+    pub backups: BackupsCardState,
+    /// Instances whose backup folder was asked for and has not reached the snapshot yet, so
+    /// the page asks only once.
+    pub backups_asked: Vec<String>,
+}
+
+/// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
+/// over when another one is selected.
+#[derive(Debug, Clone, Default)]
+pub struct BackupsCardState {
+    /// The instance this state belongs to.
+    pub instance: Option<String>,
+    /// Only the backups of this database (the chip in the card's title bar).
+    pub filter: Option<String>,
+    /// Show all backups instead of the newest ten.
+    pub show_all: bool,
+    /// The backup whose Delete waits for its confirmation.
+    pub confirm_delete: Option<std::path::PathBuf>,
+    /// Frames left to scroll the page to the card (a date in the Databases table was
+    /// clicked).
+    pub scroll_frames: u8,
+    /// Where the card's top was on the last frame of that scroll.
+    pub scroll_last_top: Option<f32>,
 }
 
 /// Draws the Databases page.
@@ -300,6 +325,19 @@ fn instance_detail(
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let name = view.instance.name.clone();
     let has_databases = view.instance.engine.has_databases();
+    // The backup folder is read when the page first shows the instance, not at start.
+    if view.backups_read {
+        state.databases.backups_asked.retain(|asked| asked != &name);
+    } else if has_databases && !state.databases.backups_asked.contains(&name) {
+        state.databases.backups_asked.push(name.clone());
+        core.send(Command::ReadBackups(name.clone()));
+    }
+    if state.databases.backups.instance.as_deref() != Some(name.as_str()) {
+        state.databases.backups = BackupsCardState {
+            instance: Some(name.clone()),
+            ..BackupsCardState::default()
+        };
+    }
     let auth_off = view.instance.engine == Engine::Mongodb && !view.instance.config.auth;
     let busy = view.busy.is_some();
     let running = view.state == ProcessState::Running;
@@ -428,6 +466,8 @@ fn instance_detail(
                 } else {
                     tables::users_card(ui, state, view);
                 }
+                ui.add_space(12.0);
+                tables::backups_card(ui, state, snapshot, core, view);
                 ui.add_space(12.0);
             } else {
                 tables::redis_card(ui, view);

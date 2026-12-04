@@ -1,5 +1,5 @@
 //! Database backups (spec: "Backups"): `.sql.gz` files in
-//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>.sql.gz`, and `.archive.gz` files
+//! `<data>\backups\<instance>\<db>-<yyyy-mm-dd-hhmm>-<reason>.sql.gz`, and `.archive.gz` files
 //! (`mongodump --archive --gzip`) for MongoDB.
 //!
 //! The dump itself is made by the instance's `mysqldump` (see `runtime::mysql`); this module
@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-use crate::api::BackupInfo;
+use crate::api::{BackupInfo, BackupReason};
 use crate::databases::instance::Engine;
 use crate::platform::windows::LocalTime;
 
@@ -37,24 +37,23 @@ pub fn backup_suffix(engine: Engine) -> &'static str {
 /// How much of the dump is read and compressed at a time.
 const CHUNK: usize = 1024 * 1024;
 
-/// Returns the file name of a backup made at `time`: `<db>-<yyyy-mm-dd-hhmm>.sql.gz`.
+/// Returns the file name of a backup made at `time`:
+/// `<db>-<yyyy-mm-dd-hhmm>-<reason><suffix>`, such as `shop-2026-12-01-0930-manual.sql.gz`.
+/// Backups made before the reason was recorded have no `-<reason>` part (design updates AJ).
 ///
 /// * `database` - the database name.
 /// * `time` - when the backup was made, local time.
-pub fn backup_name(database: &str, time: &LocalTime) -> String {
-    backup_name_with(database, time, BACKUP_SUFFIX)
-}
-
-/// Returns the file name of a backup made at `time` with the given ending:
-/// `<db>-<yyyy-mm-dd-hhmm><suffix>`.
-///
-/// * `database` - the database name.
-/// * `time` - when the backup was made, local time.
+/// * `reason` - why it was made.
 /// * `suffix` - the ending, from [`backup_suffix`].
-pub fn backup_name_with(database: &str, time: &LocalTime, suffix: &str) -> String {
+pub fn backup_name(database: &str, time: &LocalTime, reason: BackupReason, suffix: &str) -> String {
     format!(
-        "{database}-{:04}-{:02}-{:02}-{:02}{:02}{suffix}",
-        time.year, time.month, time.day, time.hour, time.minute
+        "{database}-{:04}-{:02}-{:02}-{:02}{:02}-{}{suffix}",
+        time.year,
+        time.month,
+        time.day,
+        time.hour,
+        time.minute,
+        reason.tag()
     )
 }
 
@@ -65,23 +64,16 @@ pub fn backup_name_with(database: &str, time: &LocalTime, suffix: &str) -> Strin
 /// * `folder` - `<data>\backups\<instance>`.
 /// * `database` - the database name.
 /// * `time` - when the backup is made, local time.
-pub fn new_backup_path(folder: &Path, database: &str, time: &LocalTime) -> PathBuf {
-    new_backup_path_with(folder, database, time, BACKUP_SUFFIX)
-}
-
-/// Returns a path for a new backup with the given ending, as [`new_backup_path`] does.
-///
-/// * `folder` - `<data>\backups\<instance>`.
-/// * `database` - the database name.
-/// * `time` - when the backup is made, local time.
+/// * `reason` - why it is made.
 /// * `suffix` - the ending, from [`backup_suffix`].
-pub fn new_backup_path_with(
+pub fn new_backup_path(
     folder: &Path,
     database: &str,
     time: &LocalTime,
+    reason: BackupReason,
     suffix: &str,
 ) -> PathBuf {
-    let name = backup_name_with(database, time, suffix);
+    let name = backup_name(database, time, reason, suffix);
     let mut path = folder.join(&name);
     let stem = name.trim_end_matches(suffix).to_owned();
     let mut number = 2;
@@ -95,9 +87,19 @@ pub fn new_backup_path_with(
 /// Returns the database a backup file belongs to, or `None` when the name is not one of
 /// PenDevo's backup names.
 ///
-/// * `file_name` - the file name, such as `shop-2026-12-01-0930.sql.gz` or
+/// * `file_name` - the file name, such as `shop-2026-12-01-0930-manual.sql.gz` or
 ///   `shop-2026-12-01-0930.archive.gz`.
 pub fn database_of(file_name: &str) -> Option<String> {
+    parse_backup_name(file_name).map(|(database, _)| database)
+}
+
+/// Reads the database and the reason back from a backup's file name.
+///
+/// * `file_name` - the file name.
+///
+/// Returns the database and the reason (`None` for a backup made before reasons were
+/// recorded), or `None` when the name is not one of PenDevo's backup names.
+pub fn parse_backup_name(file_name: &str) -> Option<(String, Option<BackupReason>)> {
     let stem = file_name
         .strip_suffix(BACKUP_SUFFIX)
         .or_else(|| file_name.strip_suffix(MONGODB_BACKUP_SUFFIX))?;
@@ -105,33 +107,59 @@ pub fn database_of(file_name: &str) -> Option<String> {
         if character != '-' || position == 0 {
             continue;
         }
-        if is_date_part(&stem[position + 1..]) {
-            return Some(stem[..position].to_owned());
+        if let Some(reason) = read_after_name(&stem[position + 1..]) {
+            return Some((stem[..position].to_owned(), reason));
         }
     }
     None
 }
 
-/// Checks the part after the database name: `yyyy-mm-dd-hhmm`, maybe followed by `-<number>`.
-fn is_date_part(text: &str) -> bool {
+/// Reads the part after the database name: `yyyy-mm-dd-hhmm`, maybe followed by
+/// `-<reason>`, maybe followed by `-<number>`.
+///
+/// * `text` - the part after the database name and its dash.
+///
+/// Returns the reason found (`Some(None)` when there is none), or `None` when the text does
+/// not match.
+fn read_after_name(text: &str) -> Option<Option<BackupReason>> {
+    const DATE_LENGTH: usize = "yyyy-mm-dd-hhmm".len();
+    let date = text.get(..DATE_LENGTH)?;
+    if !is_date(date) {
+        return None;
+    }
+    let mut rest = &text[DATE_LENGTH..];
+    let mut reason = None;
+    for known in BackupReason::ALL {
+        let tag = format!("-{}", known.tag());
+        if let Some(after) = rest.strip_prefix(tag.as_str())
+            && (after.is_empty() || after.starts_with('-'))
+        {
+            reason = Some(known);
+            rest = after;
+            break;
+        }
+    }
+    if rest.is_empty() {
+        return Some(reason);
+    }
+    let number = rest.strip_prefix('-')?;
+    let is_number =
+        !number.is_empty() && number.chars().all(|character| character.is_ascii_digit());
+    is_number.then_some(reason)
+}
+
+/// Checks a `yyyy-mm-dd-hhmm` date.
+///
+/// * `text` - the text to check.
+fn is_date(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
-    let lengths_match = match parts.len() {
-        4 => true,
-        5 => !parts[4].is_empty(),
-        _ => false,
-    };
-    if !lengths_match {
+    if parts.len() != 4 {
         return false;
     }
     let expected = [4, 2, 2, 4];
-    for (part, length) in parts.iter().zip(expected) {
-        if part.len() != length {
-            return false;
-        }
-    }
-    parts
-        .iter()
-        .all(|part| part.chars().all(|character| character.is_ascii_digit()))
+    parts.iter().zip(expected).all(|(part, length)| {
+        part.len() == length && part.chars().all(|character| character.is_ascii_digit())
+    })
 }
 
 /// Lists the backups in an instance's backup folder, newest first.
@@ -146,7 +174,7 @@ pub fn list_backups(folder: &Path) -> Vec<BackupInfo> {
     };
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(database) = database_of(&name) else {
+        let Some((database, reason)) = parse_backup_name(&name) else {
             continue;
         };
         let Ok(metadata) = entry.metadata() else {
@@ -167,6 +195,7 @@ pub fn list_backups(folder: &Path) -> Vec<BackupInfo> {
             path: entry.path(),
             size_bytes: metadata.len(),
             made_ms,
+            reason,
         });
     }
     backups.sort_by(|first, second| {
@@ -278,6 +307,10 @@ mod tests {
         }
     }
 
+    fn manual_path(folder: &Path) -> PathBuf {
+        new_backup_path(folder, "shop", &time(), BackupReason::Manual, BACKUP_SUFFIX)
+    }
+
     fn temp_folder(name: &str) -> PathBuf {
         let folder =
             std::env::temp_dir().join(format!("pendevo-backup-{name}-{}", std::process::id()));
@@ -287,8 +320,50 @@ mod tests {
     }
 
     #[test]
-    fn a_backup_is_named_after_the_database_and_the_minute() {
-        assert_eq!(backup_name("shop", &time()), "shop-2026-12-01-0905.sql.gz");
+    fn a_backup_is_named_after_the_database_the_minute_and_the_reason() {
+        assert_eq!(
+            backup_name("shop", &time(), BackupReason::Manual, BACKUP_SUFFIX),
+            "shop-2026-12-01-0905-manual.sql.gz"
+        );
+        assert_eq!(
+            backup_name("shop", &time(), BackupReason::BeforeDrop, BACKUP_SUFFIX),
+            "shop-2026-12-01-0905-before-drop.sql.gz"
+        );
+    }
+
+    /// Backups made before the reason was recorded keep being read, with no reason; new ones
+    /// give theirs back, with or without a number.
+    #[test]
+    fn the_reason_is_read_back_and_old_names_have_none() {
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905.sql.gz"),
+            Some(("shop".to_owned(), None))
+        );
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905-2.sql.gz"),
+            Some(("shop".to_owned(), None))
+        );
+        assert_eq!(
+            parse_backup_name("my-shop-2026-12-01-0905-before-import.sql.gz"),
+            Some(("my-shop".to_owned(), Some(BackupReason::BeforeImport)))
+        );
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905-before-drop-3.archive.gz"),
+            Some(("shop".to_owned(), Some(BackupReason::BeforeDrop)))
+        );
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905-manual.sql.gz"),
+            Some(("shop".to_owned(), Some(BackupReason::Manual)))
+        );
+        assert_eq!(parse_backup_name("shop-2026-12-01-0905-later.sql.gz"), None);
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905-manualx.sql.gz"),
+            None
+        );
+        assert_eq!(
+            parse_backup_name("shop-2026-12-01-0905-manual-.sql.gz"),
+            None
+        );
     }
 
     #[test]
@@ -316,8 +391,8 @@ mod tests {
         assert_eq!(backup_suffix(Engine::Mongodb), ".archive.gz");
         assert_eq!(backup_suffix(Engine::Postgresql), ".sql.gz");
         assert_eq!(
-            backup_name_with("shop", &time(), MONGODB_BACKUP_SUFFIX),
-            "shop-2026-12-01-0905.archive.gz"
+            backup_name("shop", &time(), BackupReason::Manual, MONGODB_BACKUP_SUFFIX),
+            "shop-2026-12-01-0905-manual.archive.gz"
         );
         assert_eq!(
             database_of("shop-2026-12-01-0905-3.archive.gz").as_deref(),
@@ -325,12 +400,24 @@ mod tests {
         );
         assert_eq!(database_of("shop-2026-12-01-0905.archive"), None);
         let folder = temp_folder("archive");
-        let first = new_backup_path_with(&folder, "shop", &time(), MONGODB_BACKUP_SUFFIX);
+        let first = new_backup_path(
+            &folder,
+            "shop",
+            &time(),
+            BackupReason::Manual,
+            MONGODB_BACKUP_SUFFIX,
+        );
         std::fs::write(&first, b"x").unwrap();
-        let second = new_backup_path_with(&folder, "shop", &time(), MONGODB_BACKUP_SUFFIX);
+        let second = new_backup_path(
+            &folder,
+            "shop",
+            &time(),
+            BackupReason::Manual,
+            MONGODB_BACKUP_SUFFIX,
+        );
         assert_eq!(
             second.file_name().unwrap(),
-            "shop-2026-12-01-0905-2.archive.gz"
+            "shop-2026-12-01-0905-manual-2.archive.gz"
         );
         assert_eq!(list_backups(&folder).len(), 1);
         let _ = std::fs::remove_dir_all(&folder);
@@ -339,10 +426,13 @@ mod tests {
     #[test]
     fn a_second_backup_in_the_same_minute_gets_a_number() {
         let folder = temp_folder("numbered");
-        let first = new_backup_path(&folder, "shop", &time());
+        let first = manual_path(&folder);
         std::fs::write(&first, b"x").unwrap();
-        let second = new_backup_path(&folder, "shop", &time());
-        assert_eq!(second.file_name().unwrap(), "shop-2026-12-01-0905-2.sql.gz");
+        let second = manual_path(&folder);
+        assert_eq!(
+            second.file_name().unwrap(),
+            "shop-2026-12-01-0905-manual-2.sql.gz"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -351,10 +441,13 @@ mod tests {
     #[test]
     fn a_backup_being_written_keeps_its_name() {
         let folder = temp_folder("partial");
-        let first = new_backup_path(&folder, "shop", &time());
+        let first = manual_path(&folder);
         std::fs::write(partial_path(&first), b"x").unwrap();
-        let second = new_backup_path(&folder, "shop", &time());
-        assert_eq!(second.file_name().unwrap(), "shop-2026-12-01-0905-2.sql.gz");
+        let second = manual_path(&folder);
+        assert_eq!(
+            second.file_name().unwrap(),
+            "shop-2026-12-01-0905-manual-2.sql.gz"
+        );
         let _ = std::fs::remove_dir_all(&folder);
     }
 
@@ -363,7 +456,11 @@ mod tests {
         let folder = temp_folder("list");
         std::fs::write(folder.join("shop-2026-12-01-0905.sql.gz"), b"old").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        std::fs::write(folder.join("blog-2026-12-01-0910.sql.gz"), b"newer").unwrap();
+        std::fs::write(
+            folder.join("blog-2026-12-01-0910-before-drop.sql.gz"),
+            b"newer",
+        )
+        .unwrap();
         std::fs::write(folder.join("notes.txt"), b"x").unwrap();
         let backups = list_backups(&folder);
         let names: Vec<&str> = backups
@@ -372,6 +469,8 @@ mod tests {
             .collect();
         assert_eq!(names, ["blog", "shop"]);
         assert_eq!(backups[0].size_bytes, 5);
+        assert_eq!(backups[0].reason, Some(BackupReason::BeforeDrop));
+        assert_eq!(backups[1].reason, None);
         assert!(list_backups(&folder.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&folder);
     }

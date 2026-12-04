@@ -142,6 +142,17 @@ enum Event {
         level: NoticeLevel,
         text: String,
     },
+    /// A notice whose toast has a button, such as Show in folder after a backup.
+    NoticeWithAction {
+        level: NoticeLevel,
+        text: String,
+        action: NoticeAction,
+    },
+    /// A worker read an instance's backup folder.
+    BackupsRead {
+        instance: String,
+        backups: Vec<crate::api::BackupInfo>,
+    },
     /// An import mapped collations (\"from → to\").
     ImportChanges {
         id: u64,
@@ -881,6 +892,8 @@ impl Core {
             } => self.create_database(&instance, &name, &charset, &collation, user),
             Command::DropDatabase { instance, name } => self.drop_database(&instance, &name),
             Command::BackupDatabase { instance, name } => self.backup_database(&instance, &name),
+            Command::ReadBackups(instance) => self.read_backups(&instance),
+            Command::DeleteBackup { instance, path } => self.delete_backup(&instance, &path),
             Command::CreateUser {
                 instance,
                 name,
@@ -1053,6 +1066,12 @@ impl Core {
                 self.on_databases_read(&instance, result);
             }
             Event::Notice { level, text } => self.notify(level, text),
+            Event::NoticeWithAction {
+                level,
+                text,
+                action,
+            } => self.notify_with_action(level, text, Some(action)),
+            Event::BackupsRead { instance, backups } => self.on_backups_read(&instance, backups),
             Event::ImportChanges { id, changes } => self.on_import_changes(id, changes),
             Event::BackupMade { instance } => self.refresh_backups(&instance),
             Event::ProxyDone { result } => self.on_proxy_done(result),

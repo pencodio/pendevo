@@ -4,12 +4,15 @@
 //! snapshot is shown once, in the lower right corner above the page. Info, success and
 //! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
 //! arrives while the window is not in front, its taskbar button flashes. A crash toast has
-//! View log and Restart buttons; Restart also closes it. Warning and error toasts have a Copy
+//! View log and Restart buttons; Restart also closes it. A backup's toast has Show in folder
+//! (design updates AJ). Warning and error toasts have a Copy
 //! button that puts the message, the end of the related log and the diagnostics on the
 //! clipboard, for a bug report.
 
 use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2};
-use pendevo_core::api::{Command, CoreHandle, Notice, NoticeAction, NoticeLevel, Snapshot};
+use pendevo_core::api::{
+    Command, CoreHandle, Notice, NoticeAction, NoticeLevel, OpenTarget, Snapshot,
+};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
@@ -236,6 +239,8 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
                 NoticeAction::Proxy => Command::StartProxy,
                 NoticeAction::Mailpit => Command::RestartMailpit,
                 NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
+                // This toast has no Restart button.
+                NoticeAction::ShowInFolder(_) => return,
             };
             core.send(command);
         }
@@ -254,6 +259,10 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
             }
             // This toast has no View log button.
             NoticeAction::StopLeftover(_) => {}
+            // Show in folder takes the place of View log: the click carries it out.
+            NoticeAction::ShowInFolder(path) => {
+                core.send(Command::Open(OpenTarget::ShowInFolder(path)));
+            }
         },
     }
 }
@@ -310,6 +319,14 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                                     .kind(ButtonKind::DangerOutline);
                                 if ui.add(stop).clicked() {
                                     click = ToastClick::Restart;
+                                }
+                                return;
+                            }
+                            if let NoticeAction::ShowInFolder(_) = action {
+                                // A new backup: Show in folder takes the place of View log.
+                                let show = PenButton::new("Show in folder").size(ButtonSize::Small);
+                                if ui.add(show).clicked() {
+                                    click = ToastClick::ViewLog;
                                 }
                                 return;
                             }

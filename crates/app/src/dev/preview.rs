@@ -146,4 +146,10 @@ impl eframe::App for PreviewApp {
         ));
         context.request_repaint();
     }
+
+    /// Never keeps egui's memory (scroll positions, open popups) between previews, so each
+    /// screenshot starts from the fixtures alone.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
 }

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    BackupInfo, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent,
+    BackupInfo, BackupReason, Closing, DatabaseInfo, FolderInfo, Folders, Hint, InstalledComponent,
     InstanceStatus, InstanceView, Leftover, LogFile, Notice, NoticeAction, NoticeLevel, PeclOffer,
     PhpExtension, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
     ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
@@ -42,6 +42,7 @@ use crate::ui::dialogs::{
     add_instance, create_database, create_user, edit_access, import_database, install_component,
     instance_config, new_project, reset_password,
 };
+use crate::ui::pages::databases::BackupsCardState;
 use crate::ui::pages::settings::{self, SettingsTab};
 
 /// Returns the snapshot a screen is drawn from.
@@ -802,13 +803,27 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
                 }
                 let backups = snapshot.folders.data.join("backups").join("mysql-8.4");
                 view.backups = (0..5)
-                    .map(|index| BackupInfo {
-                        database: "shop".to_owned(),
-                        path: backups.join(format!("shop-2026-11-{}-1012.sql.gz", 29 - index)),
-                        size_bytes: 61_000_000,
-                        made_ms: now - (index + 1) * day,
+                    .map(|index| {
+                        // The newest one has its reason in its name; older ones were made
+                        // before PenDevo recorded it.
+                        let (tag, reason) = if index == 0 {
+                            ("-manual", Some(BackupReason::Manual))
+                        } else {
+                            ("", None)
+                        };
+                        BackupInfo {
+                            database: "shop".to_owned(),
+                            path: backups
+                                .join(format!("shop-2026-11-{}-1012{tag}.sql.gz", 29 - index)),
+                            size_bytes: 61_000_000,
+                            made_ms: now - (index + 1) * day,
+                            reason,
+                        }
                     })
                     .collect();
+                if matches!(screen, "2.1bk" | "2.1bkf") {
+                    view.backups = backups_card_list(&backups, now);
+                }
             }
             "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
             "redis" => view.instance.port = Port(6380),
@@ -853,6 +868,24 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             state: TaskState::Running,
         });
     }
+    if screen == "2.1bkf" {
+        // The toast of the backup just made, with Show in folder.
+        let file = "shop-2026-11-29-1012-manual.sql.gz";
+        snapshot.notices.push(Notice {
+            id: 20,
+            level: NoticeLevel::Success,
+            text: format!("Backed up shop to {file}."),
+            at_ms: now,
+            action: Some(NoticeAction::ShowInFolder(
+                snapshot
+                    .folders
+                    .data
+                    .join("backups")
+                    .join("mysql-8.4")
+                    .join(file),
+            )),
+        });
+    }
     if screen == "2.7" {
         snapshot.tasks.push(Task {
             id: 7,
@@ -868,6 +901,76 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             state: TaskState::Running,
         });
     }
+}
+
+/// Returns the backups of mysql-8.4 in the Backups card screens (2.1bk, 2.1bkf): twelve
+/// backups, newest first, of shop and old_test, and of crm_old and blog_test, which were
+/// dropped; the older ones were made before PenDevo recorded the reason.
+///
+/// * `folder` - the instance's backups folder.
+/// * `now` - the fixtures' clock.
+fn backups_card_list(folder: &std::path::Path, now: u64) -> Vec<BackupInfo> {
+    let hour = 3_600_000;
+    let day = 24 * hour;
+    let rows: [(&str, u64, Option<BackupReason>, u64, &str); 12] = [
+        (
+            "shop",
+            day,
+            Some(BackupReason::Manual),
+            61,
+            "2026-11-29-1012-manual",
+        ),
+        (
+            "shop",
+            2 * day,
+            Some(BackupReason::BeforeImport),
+            60,
+            "2026-11-28-1640-before-import",
+        ),
+        (
+            "old_test",
+            2 * day + 3 * hour,
+            Some(BackupReason::Manual),
+            3,
+            "2026-11-28-1312-manual",
+        ),
+        (
+            "crm_old",
+            3 * day,
+            Some(BackupReason::BeforeDrop),
+            9,
+            "2026-11-27-1012-before-drop",
+        ),
+        ("shop", 4 * day, None, 59, "2026-11-26-1012"),
+        ("shop", 5 * day, None, 59, "2026-11-25-1012"),
+        ("shop", 6 * day, None, 58, "2026-11-24-1012"),
+        (
+            "blog_test",
+            7 * day,
+            Some(BackupReason::BeforeDrop),
+            14,
+            "2026-11-23-1012-before-drop",
+        ),
+        ("shop", 8 * day, None, 57, "2026-11-22-1012"),
+        (
+            "old_test",
+            9 * day,
+            Some(BackupReason::BeforeImport),
+            3,
+            "2026-11-21-1012-before-import",
+        ),
+        ("shop", 10 * day, None, 57, "2026-11-20-1012"),
+        ("shop", 12 * day, None, 56, "2026-11-18-1012"),
+    ];
+    rows.into_iter()
+        .map(|(database, ago, reason, megabytes, stamp)| BackupInfo {
+            database: database.to_owned(),
+            path: folder.join(format!("{database}-{stamp}.sql.gz")),
+            size_bytes: megabytes * 1_000_000,
+            made_ms: now - ago,
+            reason,
+        })
+        .collect()
 }
 
 /// Adds the running PostgreSQL 18 instance of 2.1p and 2.8c, with the database shop and its
@@ -1067,6 +1170,39 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.8b" => {
             state.databases.selected = Some("redis".to_owned());
             Some(Dialog::InstanceConfig("redis".to_owned()))
+        }
+        "2.1bk" => {
+            // Delete of a dropped database's backup waits for its confirmation.
+            state.databases.backups = BackupsCardState {
+                instance: Some(instance.to_owned()),
+                confirm_delete: Some(
+                    PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
+                        .join("blog_test-2026-11-23-1012-before-drop.sql.gz"),
+                ),
+                ..BackupsCardState::default()
+            };
+            None
+        }
+        "2.1bkf" => {
+            // The date of shop in the Backups column was clicked.
+            state.databases.backups = BackupsCardState {
+                instance: Some(instance.to_owned()),
+                filter: Some("shop".to_owned()),
+                scroll_frames: 30,
+                ..BackupsCardState::default()
+            };
+            None
+        }
+        "2.7b" => {
+            // Restore on the Backups card: the third backup of shop is the source.
+            let backup = PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
+                .join("shop-2026-11-27-1012.sql.gz");
+            state.dialogs.import_database =
+                Some(import_database::Form::restore(instance, "shop", &backup));
+            Some(Dialog::ImportDatabase(
+                instance.to_owned(),
+                Some("shop".to_owned()),
+            ))
         }
         "2.7" => {
             let mut form = import_database::Form::new(instance, Some("shop"));
@@ -2296,6 +2432,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 760.0]
     } else if screen == "2.1mb" {
         [1100.0, 700.0]
+    } else if screen == "2.1bk" {
+        // The whole instance page down to the connection box, with the Backups card.
+        [1100.0, 1340.0]
     } else if screen == "1.4c" || screen == "1.4e" {
         // New project in a taller window: the whole form fits.
         [1100.0, 940.0]
@@ -2976,6 +3115,8 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
     ));
     let status = InstanceStatus::from_parts(None, &state);
     let connection = pendevo_core::api::ConnectionDetails::for_instance(&instance, &[]);
+    let backups_folder =
+        std::path::PathBuf::from(format!("D:\\PenDevo\\data\\backups\\{}", instance.name));
     InstanceView {
         connection,
         linked_by: Vec::new(),
@@ -2988,6 +3129,8 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         status,
         logs: Vec::new(),
         backups: Vec::new(),
+        backups_read: true,
+        backups_folder,
         started_ms,
         override_file,
     }

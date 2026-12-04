@@ -977,6 +977,142 @@ fn screen_2_8c_instance_config_postgresql() {
 }
 
 #[test]
+fn screen_2_1bk_databases_backups() {
+    check("2.1bk");
+}
+
+#[test]
+fn screen_2_1bkf_databases_backups_filtered() {
+    check("2.1bkf");
+}
+
+#[test]
+fn screen_2_7b_import_database_restore() {
+    check("2.7b");
+}
+
+/// Builds a harness for a screen from a given snapshot and returns it with the commands the
+/// screen sends.
+///
+/// * `screen` - the screen number.
+/// * `snapshot` - the snapshot to draw.
+fn harness_with_commands(
+    screen: &str,
+    snapshot: pendevo_core::api::Snapshot,
+) -> (
+    Harness<'static, PenDevoApp>,
+    std::sync::mpsc::Receiver<pendevo_core::api::Command>,
+) {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up(screen, &mut app.state);
+    let size = fixtures::screen_size(screen);
+    let harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    (harness, receiver)
+}
+
+/// The instance page asks for its backup folder once, and only while it has not been read
+/// (design updates AJ).
+#[test]
+fn the_instance_page_reads_its_backups_once() {
+    use pendevo_core::api::Command;
+
+    let mut snapshot = fixtures::snapshot("2.1");
+    for view in &mut snapshot.instances {
+        view.backups_read = false;
+        view.backups.clear();
+    }
+    let (mut harness, receiver) = harness_with_commands("2.1", snapshot);
+    harness.run_steps(4);
+    let asked: Vec<Command> = receiver
+        .try_iter()
+        .filter(|command| matches!(command, Command::ReadBackups(_)))
+        .collect();
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert!(matches!(&asked[0], Command::ReadBackups(name) if name == "mysql-8.4"));
+}
+
+/// Clicking a date in the Backup column filters the Backups card to that database; the chip
+/// takes the filter away.
+#[test]
+fn a_backup_date_filters_the_backups_card() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, _receiver) = harness_with_commands("2.1bk", fixtures::snapshot("2.1bk"));
+    harness.run_steps(2);
+    harness.get_by_label("Nov 28").click();
+    harness.run_steps(2);
+    // Two backups of old_test: no Show all.
+    assert!(harness.query_by_label_contains("Show all").is_none());
+    harness.get_by_label("old_test ×").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("old_test ×").is_none());
+    harness.get_by_label("Show all (12)");
+}
+
+/// Delete on the Backups card asks first and then sends the deletion of that one file;
+/// Restore opens Import with that backup as the source.
+#[test]
+fn delete_asks_first_and_restore_opens_import_with_the_backup() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, ImportSource};
+
+    let (mut harness, receiver) = harness_with_commands("2.1bk", fixtures::snapshot("2.1bk"));
+    harness.run_steps(2);
+    let file = "blog_test-2026-11-23-1012-before-drop.sql.gz";
+    harness.get_by_label(&format!("Delete {file}")).click();
+    harness.run_steps(2);
+    let deleted: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        deleted.iter().any(|command| matches!(command,
+            Command::DeleteBackup { instance, path }
+                if instance == "mysql-8.4" && path.ends_with(file))),
+        "{deleted:?}"
+    );
+    harness.get_by_label("Show all (12)").click();
+    harness.run_steps(2);
+    harness.get_by_label("Show the newest 10").click();
+    harness.run_steps(2);
+    let restore = harness.get_all_by_label("Restore").next().unwrap();
+    restore.click();
+    harness.run_steps(2);
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    let imported = receiver.try_iter().any(|command| {
+        matches!(command, Command::ImportDatabase { instance, database, source: ImportSource::Backup(path), .. }
+            if instance == "mysql-8.4" && database == "shop"
+                && path.ends_with("shop-2026-11-29-1012-manual.sql.gz"))
+    });
+    assert!(imported, "Restore did not import that backup");
+}
+
+/// The toast of a backup has Show in folder, which selects the new file in Explorer.
+#[test]
+fn the_backup_toast_shows_the_file_in_its_folder() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, OpenTarget};
+
+    // Without backups on the card, the toast has the only Show in folder.
+    let mut snapshot = fixtures::snapshot("2.1bkf");
+    for view in &mut snapshot.instances {
+        view.backups.clear();
+    }
+    let (mut harness, receiver) = harness_with_commands("2.1bkf", snapshot);
+    harness.run_steps(2);
+    harness.get_by_label("Show in folder").click();
+    harness.run_steps(2);
+    let opened = receiver.try_iter().any(|command| {
+        matches!(command, Command::Open(OpenTarget::ShowInFolder(path))
+            if path.ends_with("shop-2026-11-29-1012-manual.sql.gz"))
+    });
+    assert!(opened, "Show in folder did not open the backup");
+}
+
+#[test]
 fn screen_3_1_services() {
     check("3.1");
 }

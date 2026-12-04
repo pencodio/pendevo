@@ -11,7 +11,6 @@ use crate::api::{
 use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
 use crate::catalog::ComponentKind;
 use crate::catalog::install::is_installed;
-use crate::databases::backup::list_backups;
 use crate::databases::config::{InstanceConfig, validate_redis_password};
 use crate::databases::instance::{
     Engine, Instance, new_instance_port, save_instances, validate_instance_name, version_line,
@@ -111,8 +110,16 @@ pub(super) struct InstanceEntry {
     disk_bytes: Option<u64>,
     /// The databases, read from the running server after each change.
     pub databases: Vec<DatabaseSize>,
-    /// The backups in `<data>\backups\<instance>`, newest first.
+    /// The backups in `<data>\backups\<instance>`, newest first, once read.
     pub backups: Vec<BackupInfo>,
+    /// The backup folder has been read at least once. It is read when the instance's page
+    /// asks, not at start, so a sleeping disk does not slow PenDevo's start.
+    pub backups_read: bool,
+    /// A worker reads the backup folder now.
+    pub backups_reading: bool,
+    /// Another read was asked while one ran: it runs once that one ends, so a new or deleted
+    /// file is never missed.
+    pub backups_read_again: bool,
     /// Why the last start did not work, for a project that waited for it; cleared at each
     /// start.
     pub last_start_error: Option<String>,
@@ -146,7 +153,6 @@ impl InstanceEntry {
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
         let disk_bytes = None;
-        let backups = list_backups(&paths.instance_backups(&instance.name));
         InstanceEntry {
             instance,
             mysql,
@@ -155,7 +161,10 @@ impl InstanceEntry {
             started_ms: None,
             disk_bytes,
             databases: Vec::new(),
-            backups,
+            backups: Vec::new(),
+            backups_read: false,
+            backups_reading: false,
+            backups_read_again: false,
             last_start_error: None,
             #[cfg(test)]
             running_for_test: false,
@@ -1161,6 +1170,8 @@ impl Core {
             });
         }
         let backups = entry.backups.clone();
+        let backups_read = entry.backups_read;
+        let backups_folder = self.paths.instance_backups(&instance.name);
         let override_file = instance_override_path(&self.paths, &instance);
         let linked_by = self.projects_linking(&instance.name);
         let connection = crate::api::ConnectionDetails::for_instance(&instance, &databases);
@@ -1174,6 +1185,8 @@ impl Core {
             status: instance_status,
             logs,
             backups,
+            backups_read,
+            backups_folder,
             started_ms,
             override_file,
             linked_by,

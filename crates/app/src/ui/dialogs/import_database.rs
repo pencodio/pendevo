@@ -1,10 +1,13 @@
 // 2.7: Import into a database.
 
-//! Import into a database (spec: 2.7): the instance and database, the source (a dump file or
-//! one of PenDevo's backups of that database), back up first and drop all tables, and the
-//! progress of the running import. MongoDB takes mongodump archives and drops collections
+//! Import into a database (spec: 2.7): the database of the instance whose page opened it (no
+//! instance to pick, design updates AJ), the source (a dump file or one of PenDevo's backups
+//! of that database; Restore on the Backups card picks the backup), back up first and drop
+//! all tables, and the progress of the running import. MongoDB takes mongodump archives and drops collections
 //! instead of tables; its first import gets MongoDB Database Tools first (design updates
 //! AI.5).
+
+use std::path::PathBuf;
 
 use eframe::egui::{self, CornerRadius, Margin, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
@@ -30,6 +33,8 @@ pub struct Form {
     pub database: String,
     /// Import one of PenDevo's backups instead of a file.
     pub from_backup: bool,
+    /// The backup Restore picked; `None` takes the newest backup of the database.
+    pub backup: Option<PathBuf>,
     pub path: String,
     pub backup_first: bool,
     pub drop_tables: bool,
@@ -65,11 +70,38 @@ impl Form {
             instance: instance.to_owned(),
             database: database.unwrap_or_default().to_owned(),
             from_backup: false,
+            backup: None,
             path: String::new(),
             backup_first: true,
             drop_tables: true,
             following: None,
         }
+    }
+
+    /// Creates the form of Restore on the Backups card: the backup's database, with that
+    /// backup as the source.
+    ///
+    /// * `instance` - the instance.
+    /// * `database` - the database the backup belongs to.
+    /// * `backup` - the backup file.
+    pub fn restore(instance: &str, database: &str, backup: &std::path::Path) -> Form {
+        let mut form = Form::new(instance, Some(database));
+        form.from_backup = true;
+        form.backup = Some(backup.to_path_buf());
+        form
+    }
+
+    /// Returns the backup the form imports: the one Restore picked while it is still a backup
+    /// of the picked database, otherwise the newest one.
+    ///
+    /// * `view` - the instance.
+    fn chosen_backup<'a>(&self, view: &'a InstanceView) -> Option<&'a BackupInfo> {
+        let backups = backups_of(view, &self.database);
+        let picked = self
+            .backup
+            .as_ref()
+            .and_then(|path| backups.iter().find(|backup| &backup.path == path).copied());
+        picked.or(backups.first().copied())
     }
 
     /// Returns the command, or why the import cannot start.
@@ -84,7 +116,7 @@ impl Form {
             return Err("Pick a database.".to_owned());
         }
         let source = if self.from_backup {
-            match backups_of(view, &self.database).first() {
+            match self.chosen_backup(view) {
                 Some(backup) => ImportSource::Backup(backup.path.clone()),
                 None => return Err(format!("There is no backup of {} yet.", self.database)),
             }
@@ -404,13 +436,6 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
         ui.spacing_mut().item_spacing.x = 12.0;
         ui.vertical(|ui| {
             ui.set_width(column);
-            dialogs::label(ui, "Instance");
-            if db_form::instance_select(ui, snapshot, &mut form.instance, column) {
-                form.database.clear();
-            }
-        });
-        ui.vertical(|ui| {
-            ui.set_width(column);
             dialogs::label(ui, "Into database");
             let names: Vec<String> = view
                 .databases
@@ -443,9 +468,24 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
                 column,
                 FIELD_HEIGHT,
             ) && let Some(name) = names.get(index)
+                && name != &form.database
             {
                 form.database = name.clone();
+                form.backup = None;
             }
+        });
+        // The import goes into the instance whose page opened the dialog.
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Instance");
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(column, FIELD_HEIGHT), Sense::hover());
+            ui.painter().text(
+                egui::pos2(rect.left(), rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                format::instance_label(&view.instance, &snapshot.components),
+                theme().body(13.0),
+                theme().ink2,
+            );
         });
     });
     ui.add_space(14.0);
@@ -507,23 +547,23 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
         });
     }
     ui.add_space(10.0);
-    let backups = backups_of(view, &form.database);
-    let backup_text = match backups.split_first() {
-        Some((newest, rest)) => {
-            let file = newest
+    let others = backups_of(view, &form.database).len().saturating_sub(1);
+    let backup_text = match form.chosen_backup(view) {
+        Some(chosen) => {
+            let file = chosen
                 .path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let mut text = format!(
                 " · {} · made {}",
-                format::megabytes(newest.size_bytes),
-                format::month_day(newest.made_ms)
+                format::megabytes(chosen.size_bytes),
+                format::month_day(chosen.made_ms)
             );
-            if !rest.is_empty() {
+            if others > 0 {
                 text.push_str(&format!(
                     " · {}",
-                    format::plural(rest.len() as u64, "more backup")
+                    format::plural(others as u64, "more backup")
                 ));
             }
             Some((file, text))

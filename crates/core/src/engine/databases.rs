@@ -12,15 +12,16 @@ use std::sync::mpsc::Sender;
 
 use super::{Core, Event};
 use crate::api::{
-    DROPPING_STEP, GETTING_DATABASE_TOOLS_STEP, ImportSource, NoticeLevel, TaskKind, TaskState,
+    BackupInfo, BackupReason, DROPPING_STEP, GETTING_DATABASE_TOOLS_STEP, ImportSource,
+    NoticeAction, NoticeLevel, TaskKind, TaskState,
 };
 use crate::catalog::download::Downloader;
 use crate::catalog::install::{Step, install};
 use crate::catalog::{ComponentKind, Release};
 use crate::databases::admin::{self, Access};
 use crate::databases::backup::{
-    GzipError, MONGODB_BACKUP_SUFFIX, gzip_file, list_backups, new_backup_path,
-    new_backup_path_with,
+    BACKUP_SUFFIX, GzipError, MONGODB_BACKUP_SUFFIX, database_of, gzip_file, list_backups,
+    new_backup_path,
 };
 use crate::databases::import::{SourceKind, unzip_single_sql};
 use crate::databases::instance::{DbUser, Engine, Instance};
@@ -428,14 +429,123 @@ impl Core {
         }
     }
 
-    /// Reads an instance's backup folder again.
+    /// Reads an instance's backup folder again on a worker thread; the list reaches the
+    /// snapshot with [`Event::BackupsRead`]. A read asked while one runs follows it.
     ///
     /// * `name` - the instance.
     pub(super) fn refresh_backups(&mut self, name: &str) {
         let Some(index) = self.instance_index(name) else {
             return;
         };
-        self.instances[index].backups = list_backups(&self.paths.instance_backups(name));
+        let entry = &mut self.instances[index];
+        if entry.backups_reading {
+            entry.backups_read_again = true;
+            return;
+        }
+        entry.backups_reading = true;
+        let folder = self.paths.instance_backups(name);
+        let events = self.events.clone();
+        let instance = name.to_owned();
+        std::thread::spawn(move || {
+            let backups = list_backups(&folder);
+            let _ = events.send(Event::BackupsRead { instance, backups });
+        });
+    }
+
+    /// Reads an instance's backup folder for its page, unless it has been read already
+    /// (design updates AJ). Backups, imports and deletions read it again by themselves.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn read_backups(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &self.instances[index];
+        if entry.backups_read || entry.backups_reading {
+            return;
+        }
+        self.refresh_backups(name);
+    }
+
+    /// Keeps the backups a worker read, and reads again when that was asked meanwhile.
+    ///
+    /// * `name` - the instance.
+    /// * `backups` - the backups, newest first.
+    pub(super) fn on_backups_read(&mut self, name: &str, backups: Vec<BackupInfo>) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &mut self.instances[index];
+        entry.backups = backups;
+        entry.backups_read = true;
+        entry.backups_reading = false;
+        if entry.backups_read_again {
+            entry.backups_read_again = false;
+            self.refresh_backups(name);
+        }
+    }
+
+    /// Deletes one backup file of an instance on a worker thread, then reads the folder
+    /// again. Refused while a backup or import of the backup's database runs, and for any
+    /// file that is not one of PenDevo's backups in the instance's backup folder.
+    ///
+    /// * `name` - the instance.
+    /// * `path` - the backup file.
+    pub(super) fn delete_backup(&mut self, name: &str, path: &std::path::Path) {
+        if let Err(message) = self.check_backup_delete(name, path) {
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
+        let folder = self.paths.instance_backups(name);
+        let events = self.events.clone();
+        let instance = name.to_owned();
+        let path = path.to_path_buf();
+        if let Some(index) = self.instance_index(name) {
+            // The worker reads the folder itself once the file is gone.
+            self.instances[index].backups_reading = true;
+        }
+        std::thread::spawn(move || {
+            let file = path
+                .file_name()
+                .map(|file| file.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let (level, text) = match std::fs::remove_file(&path) {
+                Ok(()) => (NoticeLevel::Success, format!("Deleted the backup {file}.")),
+                Err(error) => (
+                    NoticeLevel::Error,
+                    format!("Cannot delete the backup {file}: {error}"),
+                ),
+            };
+            let _ = events.send(Event::Notice { level, text });
+            let backups = list_backups(&folder);
+            let _ = events.send(Event::BackupsRead { instance, backups });
+        });
+    }
+
+    /// Checks a Delete of a backup before the file is touched.
+    ///
+    /// * `name` - the instance.
+    /// * `path` - the backup file.
+    ///
+    /// Returns why the file cannot be deleted, if it cannot.
+    fn check_backup_delete(&self, name: &str, path: &std::path::Path) -> Result<(), String> {
+        if self.instance_index(name).is_none() {
+            return Err(format!("There is no instance named {name}."));
+        }
+        let file = path
+            .file_name()
+            .map(|file| file.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let in_folder = path.parent() == Some(self.paths.instance_backups(name).as_path());
+        let Some(database) = database_of(&file).filter(|_| in_folder) else {
+            return Err(format!("{file} is not a backup of {name}."));
+        };
+        if let Some(task) = self.running_database_task(name, Some(&database)) {
+            return Err(format!(
+                "{file} cannot be deleted while {task} runs. Wait for it to end, then try again."
+            ));
+        }
+        Ok(())
     }
 
     /// Creates a database, and optionally a user with all privileges on it (screen 2.3).
@@ -995,6 +1105,11 @@ impl Core {
         let paths = self.paths.clone();
         let database = database.to_owned();
         let tools = self.tools_source();
+        let reason = if then_drop.is_some() {
+            BackupReason::BeforeDrop
+        } else {
+            BackupReason::Manual
+        };
         std::thread::spawn(move || {
             let made = make_backup(
                 &paths,
@@ -1006,6 +1121,7 @@ impl Core {
                     events: &events,
                     compress_step: "Compressing",
                     tools: &tools,
+                    reason,
                 },
             );
             let mut run =
@@ -1402,6 +1518,7 @@ impl ImportSteps for ImportJob {
                 events: &self.events,
                 compress_step: "Compressing the backup",
                 tools: &self.tools,
+                reason: BackupReason::BeforeImport,
             },
         )?;
         let _ = self.events.send(Event::BackupMade {
@@ -1759,6 +1876,8 @@ struct BackupTask<'a> {
     compress_step: &'a str,
     /// Where MongoDB Database Tools come from when they are missing.
     tools: &'a ToolsSource,
+    /// Why the backup is made; it goes into the file name.
+    reason: BackupReason,
 }
 
 /// Dumps a database and compresses the dump into a new backup file, reporting progress. A
@@ -1783,6 +1902,7 @@ fn make_backup(
         events,
         compress_step,
         tools,
+        reason,
     } = *task;
     if instance.engine == Engine::Mongodb {
         ensure_database_tools(paths, tools, id, cancel, events)?;
@@ -1793,8 +1913,13 @@ fn make_backup(
             total: None,
         });
         let folder = paths.instance_backups(&instance.name);
-        let target =
-            new_backup_path_with(&folder, database, &local_time_now(), MONGODB_BACKUP_SUFFIX);
+        let target = new_backup_path(
+            &folder,
+            database,
+            &local_time_now(),
+            reason,
+            MONGODB_BACKUP_SUFFIX,
+        );
         return match crate::runtime::mongodb::dump_database(
             paths, instance, database, &target, cancel,
         ) {
@@ -1816,7 +1941,7 @@ fn make_backup(
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     let folder = paths.instance_backups(&instance.name);
-    let target = new_backup_path(&folder, database, &local_time_now());
+    let target = new_backup_path(&folder, database, &local_time_now(), reason, BACKUP_SUFFIX);
     let mut report = |done: u64| {
         let _ = events.send(Event::TaskProgress {
             id,
@@ -1952,10 +2077,11 @@ fn end_backup(
         .unwrap_or_default();
     let Some(plan) = then_drop else {
         finish(TaskState::Done);
-        notice(
-            NoticeLevel::Success,
-            format!("Backed up {database} to {file}."),
-        );
+        let _ = task.events.send(Event::NoticeWithAction {
+            level: NoticeLevel::Success,
+            text: format!("Backed up {database} to {file}."),
+            action: NoticeAction::ShowInFolder(path),
+        });
         return;
     };
     if cancel.load(Ordering::SeqCst) {
@@ -2916,6 +3042,94 @@ mod tests {
                 .starts_with("blog cannot be backed up while the import into blog runs.")
         });
         assert!(said);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Delete of a backup takes only a PenDevo backup in the instance's backup folder, is
+    /// refused while a backup of its database runs, and reads the folder again afterwards.
+    /// The folder is not read at start, only when the page asks.
+    #[test]
+    fn a_backup_is_deleted_only_when_safe_and_the_list_follows() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-backup-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let folder = paths.instance_backups("mysql-8.4");
+        std::fs::create_dir_all(&folder).unwrap();
+        let shop = folder.join("shop-2026-12-03-0905-manual.sql.gz");
+        let blog = folder.join("blog-2026-12-03-0905.sql.gz");
+        let notes = folder.join("notes.txt");
+        for path in [&shop, &blog, &notes] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut instance = instance();
+        instance.name = "mysql-8.4".to_owned();
+        let entry = super::super::InstanceEntry::new(instance, &core.paths, core.clock());
+        core.instances.push(entry);
+        assert!(!core.instances[0].backups_read, "read at start");
+
+        let wait_for_backups = |core: &mut Core| {
+            for _ in 0..100 {
+                if let Ok(event) = core
+                    .events_in
+                    .recv_timeout(std::time::Duration::from_millis(100))
+                {
+                    let done = matches!(event, Event::BackupsRead { .. });
+                    core.on_event(event);
+                    if done {
+                        return;
+                    }
+                }
+            }
+            panic!("the backup folder was never read");
+        };
+        core.read_backups("mysql-8.4");
+        wait_for_backups(&mut core);
+        assert!(core.instances[0].backups_read);
+        assert_eq!(core.instances[0].backups.len(), 2);
+
+        let refused = core.check_backup_delete("mysql-8.4", &notes).unwrap_err();
+        assert!(
+            refused.contains("is not a backup of mysql-8.4"),
+            "{refused}"
+        );
+        let elsewhere = root.join("shop-2026-12-03-0905.sql.gz");
+        assert!(core.check_backup_delete("mysql-8.4", &elsewhere).is_err());
+        core.add_task(
+            TaskKind::Backup {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+            },
+            "Dumping",
+        );
+        let refused = core.check_backup_delete("mysql-8.4", &shop).unwrap_err();
+        assert!(
+            refused.contains("while the backup of shop runs"),
+            "{refused}"
+        );
+        core.delete_backup("mysql-8.4", &shop);
+        assert!(shop.exists());
+
+        core.delete_backup("mysql-8.4", &blog);
+        wait_for_backups(&mut core);
+        assert!(!blog.exists());
+        assert!(shop.exists() && notes.exists());
+        let left: Vec<&str> = core.instances[0]
+            .backups
+            .iter()
+            .map(|backup| backup.database.as_str())
+            .collect();
+        assert_eq!(left, ["shop"]);
+        assert_eq!(
+            core.instances[0].backups[0].reason,
+            Some(BackupReason::Manual)
+        );
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
