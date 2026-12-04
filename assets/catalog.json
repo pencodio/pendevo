@@ -879,21 +879,6 @@
       "end_of_life": false
     },
     {
-      "kind": "composer",
-      "version": "1.10.28",
-      "build": "phar",
-      "urls": [
-        "https://getcomposer.org/download/1.10.28/composer.phar"
-      ],
-      "sha256": "0915af36eb01e3f0e16cd309adff7051832b9ef014e38371756804b20425cd5a",
-      "size": null,
-      "archive": "file",
-      "file_name": "composer.phar",
-      "lts": false,
-      "end_of_life": true,
-      "archived": true
-    },
-    {
       "kind": "ca_bundle",
       "version": "2026-12-03",
       "build": "Mozilla CA bundle (curl.se)",

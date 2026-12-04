@@ -1169,11 +1169,11 @@ mod tests {
             section_text(&mariadb, &group_title(&mariadb)),
             "MariaDB 10.6 · end of life"
         );
-        let mut composer = node("1.10.28", true, true);
+        let mut composer = node("2.2.33", true, true);
         composer.kind = ComponentKind::Composer;
         assert_eq!(
             section_text(&composer, &group_title(&composer)),
-            "Composer 1.10 · end of life"
+            "Composer 2.2 · end of life"
         );
         let mut postgresql = node("14.25", true, true);
         postgresql.kind = ComponentKind::Postgresql;

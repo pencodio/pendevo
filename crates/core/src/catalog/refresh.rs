@@ -1,8 +1,9 @@
 //! Refreshing version lists from the official sources (spec: "Version lists for PHP, Node,
 //! Redis, Mailpit and Bun refresh from their official sources; Apache, Nginx and MySQL use a
 //! built-in list"). Composer (getcomposer.org), MariaDB (the downloads.mariadb.org REST API),
-//! Adminer and cloudflared are refreshed too. Node.js, Bun, Composer and MariaDB offer the
-//! newest patch of some older lines as archived releases (design updates AB and AD).
+//! Adminer and cloudflared are refreshed too. Node.js, Bun and MariaDB offer the newest patch
+//! of some older lines as archived releases (design updates AB and AD); Composer offers only
+//! its newest 2.x.
 //!
 //! Runs only when the user presses Check for new versions. The parsers are plain functions,
 //! tested with saved samples; [`refresh`] does the network part.
@@ -304,7 +305,7 @@ pub fn node_release(choice: NodeChoice, sha256: String, today: &str) -> Release 
     }
 }
 
-/// Reads the Composer versions and the official `.sha256sum` of each chosen version.
+/// Reads the Composer versions and the official `.sha256sum` of the chosen version.
 ///
 /// * `downloader` - the HTTPS client.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
@@ -319,21 +320,15 @@ fn refresh_composer(
     let versions = downloader
         .get_text_unless_cancelled("https://getcomposer.org/versions", cancel)
         .map_err(|error| error.to_string())?;
-    let choices = choose_composer_versions(&versions, today)?;
-    let mut urls = Vec::new();
-    for choice in &choices {
-        urls.push(format!("{}.sha256sum", composer_url(&choice.version)));
-    }
-    let sums = fetch_all(downloader, &urls, cancel);
-    let mut releases = Vec::new();
-    for (choice, sum) in choices.into_iter().zip(sums) {
-        let sum = sum?;
-        let Some(sha256) = find_checksum(&sum, "composer.phar") else {
-            continue;
-        };
-        releases.push(composer_release(choice, sha256));
-    }
-    Ok(releases)
+    let choice = choose_composer_version(&versions, today)?;
+    let sum_url = format!("{}.sha256sum", composer_url(&choice.version));
+    let sum = downloader
+        .get_text_unless_cancelled(&sum_url, cancel)
+        .map_err(|error| error.to_string())?;
+    let Some(sha256) = find_checksum(&sum, "composer.phar") else {
+        return Ok(Vec::new());
+    };
+    Ok(vec![composer_release(choice, sha256)])
 }
 
 /// Returns the download address of a Composer version.
@@ -343,7 +338,7 @@ fn composer_url(version: &str) -> String {
 
 /// Builds the catalog entry of a chosen Composer version.
 ///
-/// * `choice` - the version picked from the lists.
+/// * `choice` - the version picked from the list.
 /// * `sha256` - its phar's hash from `.sha256sum`.
 ///
 /// Returns the release.
@@ -356,7 +351,7 @@ pub fn composer_release(choice: ComposerChoice, sha256: String) -> Release {
         sha256: Some(sha256),
         sha256_source: None,
         sha1: None,
-        archived: choice.archived,
+        archived: false,
         arch: Default::default(),
         size: None,
         archive: ArchiveKind::File,
@@ -788,60 +783,46 @@ struct ComposerVersion {
     maintenance_until: Option<String>,
 }
 
-/// A Composer version picked from the lists.
+/// The Composer version picked from `getcomposer.org/versions`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComposerChoice {
     pub version: String,
-    /// The 1.x line, which getcomposer.org lists apart from the stable versions.
-    pub archived: bool,
     /// getcomposer.org marks the version as long-term support.
     pub lts: bool,
     /// getcomposer.org marks the line end of life, or its maintenance date is past.
     pub end_of_life: bool,
 }
 
-/// Picks the Composer versions to offer from `getcomposer.org/versions`: the newest stable
-/// 2.x version, then the newest 1.x version (1.10, end of life), archived. Other lines, the
-/// 2.2 LTS line too, are not offered (design updates AD).
+/// Picks the Composer version to offer from `getcomposer.org/versions`: the newest stable
+/// 2.x version. Other lines are not offered, neither 1.x (Packagist.org shut down Composer 1
+/// metadata on 2025-09-01) nor the 2.2 LTS line (design updates AD).
 ///
 /// * `versions_json` - the text of `getcomposer.org/versions`.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 ///
-/// Returns the versions, newest first.
-pub fn choose_composer_versions(
-    versions_json: &str,
-    today: &str,
-) -> Result<Vec<ComposerChoice>, String> {
+/// Returns the version, or an error when the text cannot be read or lists no stable version.
+pub fn choose_composer_version(versions_json: &str, today: &str) -> Result<ComposerChoice, String> {
     let channels: std::collections::BTreeMap<String, Vec<ComposerVersion>> =
         serde_json::from_str(versions_json)
             .map_err(|error| format!("Composer versions: {error}"))?;
-    let newest = |channel: &str| -> Option<&ComposerVersion> {
-        channels
-            .get(channel)?
-            .iter()
-            .filter(|entry| is_plain_version(&entry.version))
-            .max_by(|first, second| compare_versions(&first.version, &second.version))
-    };
-    let Some(stable) = newest("stable") else {
+    let stable = channels
+        .get("stable")
+        .into_iter()
+        .flatten()
+        .filter(|entry| is_plain_version(&entry.version) && entry.version.starts_with("2."))
+        .max_by(|first, second| compare_versions(&first.version, &second.version));
+    let Some(stable) = stable else {
         return Err("Composer versions: no stable version".to_owned());
     };
-    let to_choice = |entry: &ComposerVersion, archived: bool| -> ComposerChoice {
-        let past_maintenance = entry
-            .maintenance_until
-            .as_deref()
-            .is_some_and(|last_day| today > last_day);
-        ComposerChoice {
-            version: entry.version.clone(),
-            archived,
-            lts: entry.lts,
-            end_of_life: entry.eol || past_maintenance,
-        }
-    };
-    let mut choices = vec![to_choice(stable, false)];
-    if let Some(version_one) = newest("1") {
-        choices.push(to_choice(version_one, true));
-    }
-    Ok(choices)
+    let past_maintenance = stable
+        .maintenance_until
+        .as_deref()
+        .is_some_and(|last_day| today > last_day);
+    Ok(ComposerChoice {
+        version: stable.version.clone(),
+        lts: stable.lts,
+        end_of_life: stable.eol || past_maintenance,
+    })
 }
 
 /// Returns whether a version is three numbers, such as "2.10.3" (no "-RC1").
@@ -1365,29 +1346,20 @@ mod tests {
       "1": [{"path": "/download/1.10.28/composer.phar", "version": "1.10.28", "lts": false, "maintenance": "eol", "maintenance-until": "2026-05-30", "eol": true}]
     }"#;
 
-    /// Composer offers the newest 2.x and 1.10 (end of life), nothing else: not the 2.2 LTS line.
+    /// Composer offers only the newest 2.x: not 1.10, not the 2.2 LTS line.
     #[test]
-    fn composer_offers_the_newest_2_x_and_1_10() {
-        let choices = choose_composer_versions(COMPOSER_VERSIONS, "2026-12-03").unwrap();
-        let listed: Vec<(&str, bool, bool, bool)> = choices
-            .iter()
-            .map(|choice| {
-                (
-                    choice.version.as_str(),
-                    choice.archived,
-                    choice.lts,
-                    choice.end_of_life,
-                )
-            })
-            .collect();
+    fn composer_offers_only_the_newest_2_x() {
+        let choice = choose_composer_version(COMPOSER_VERSIONS, "2026-12-03").unwrap();
         assert_eq!(
-            listed,
-            vec![
-                ("2.11.3", false, false, false),
-                ("1.10.28", true, false, true),
-            ]
+            choice,
+            ComposerChoice {
+                version: "2.11.3".to_owned(),
+                lts: false,
+                end_of_life: false,
+            }
         );
-        let release = composer_release(choices[0].clone(), "b".repeat(64));
+        let release = composer_release(choice, "b".repeat(64));
+        assert!(!release.archived);
         assert_eq!(
             release.urls,
             vec!["https://getcomposer.org/download/2.11.3/composer.phar".to_owned()]
@@ -1573,7 +1545,7 @@ mod tests {
         assert!(choose_node_versions("{}").is_err());
         assert!(parse_github_releases("null", ComponentKind::Mailpit).is_err());
         assert!(choose_bun_versions("null").is_err());
-        assert!(choose_composer_versions("", "2026-01-01").is_err());
+        assert!(choose_composer_version("", "2026-01-01").is_err());
         assert!(choose_mariadb_versions("{}", "{}", "2026-01-01").is_err());
         let choice = MariadbChoice {
             version: "10.6.28".to_owned(),

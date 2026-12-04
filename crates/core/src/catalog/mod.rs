@@ -645,7 +645,7 @@ mod tests {
         }
     }
 
-    /// Bun from 1.1, the newest Composer 2.x and 1.10, the maintained MariaDB series and the
+    /// Bun from 1.1, only the newest Composer 2.x, the maintained MariaDB series and the
     /// end-of-life LTS series from 10.6: one release per line, the older lines archived
     /// (design updates AD).
     #[test]
@@ -664,8 +664,10 @@ mod tests {
             found
         };
         assert_eq!(lines(ComponentKind::Bun), vec!["1.3", "1.2", "1.1"]);
-        assert_eq!(lines(ComponentKind::Composer), vec!["1.10"]);
-        assert_eq!(catalog.releases(ComponentKind::Composer).len(), 2);
+        assert!(lines(ComponentKind::Composer).is_empty());
+        let composer = catalog.releases(ComponentKind::Composer);
+        assert_eq!(composer.len(), 1);
+        assert!(composer[0].version.starts_with("2."));
         assert_eq!(lines(ComponentKind::Mariadb), vec!["10.6"]);
         for release in catalog.releases(ComponentKind::Mariadb) {
             assert_eq!(

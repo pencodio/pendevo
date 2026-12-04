@@ -939,8 +939,10 @@ Scope agreed on 2026-12-03 (table above). Decisions (owner, 2026-12-04):
   address in that file does not answer (a Vite started in a terminal gives no warning); Laravel
   projects that already exist keep their "vite" On start command; Existing folder with
   `package.json` suggests the default Node.js of Settings › Defaults.
-- Open: a Laravel version choice (A: always the newest, Composer picks the newest Laravel the
-  chosen PHP runs; or a version dropdown with a built-in table of PHP and Node needs).
+- No Laravel version choice (option A): `composer create-project laravel/laravel` with no
+  version, so Composer installs the newest Laravel the picked PHP runs (to be checked in the
+  real test). The template note says so. An older Laravel on a newer PHP is made in a terminal
+  and added with Existing folder.
 
 | Step | What | Status |
 |---|---|---|
