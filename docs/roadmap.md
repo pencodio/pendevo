@@ -946,4 +946,8 @@ Scope agreed on 2026-12-03 (table above). Decisions (owner, 2026-12-04):
 
 | Step | What | Status |
 |---|---|---|
-| 29.1 | Catalog: drop Composer 1.x (refresh and built-in catalog), docs (design updates AD.2) | Planned |
+| 29.1 | Catalog: drop Composer 1.x (refresh and built-in catalog), docs (design updates AD.2) | ✅ Done (e7a8c61) |
+| 29.2 | Design: 1.4 with "Node.js version" (None first) for every PHP template and the Laravel note; the terminal icon left of Share on a running row; the `public/hot` warning with Remove; owner approves | Planned |
+| 29.3 | Core: PHP projects keep an optional Node.js; Laravel needs Composer 2 and a Node.js; Laravel create runs npm install and npm run build once and no longer adds a "vite" process; Existing folder with package.json suggests the default Node.js; the stale `public/hot` check and its Remove command; tests | Planned |
+| 29.4 | UI: New project, the terminal icon, the `public/hot` warning; previews and snapshots | Planned |
+| 29.5 | Real test: a Laravel project is created with public/build, starts with no Vite process and serves its page with CSS; PHP 8.1 gets the newest Laravel it runs; docs and the milestone summary | Planned |
