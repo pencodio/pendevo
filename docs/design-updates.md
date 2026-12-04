@@ -747,3 +747,10 @@ For every engine with backups (MySQL, MariaDB, PostgreSQL, MongoDB). The screens
 6. **Reading the folder.** PenDevo no longer reads the backup folders at start (that cost a disk read per instance on a sleeping HDD). An instance's folder is read on a worker thread the first time its page is shown, and again after each backup, import and Delete.
 7. **Backup toast** (2.1bkf). The toast after a backup ("Backed up shop to shop-2026-11-29-1012-manual.sql.gz.") has a **Show in folder** button that selects the new file in Explorer.
 8. **Import from the instance page** (2.7, 2.7b). Import is only opened from an instance page (the Import… button and Restore), so the dialog has no instance dropdown: it imports into that instance, shown as plain text beside **Into database**, whose list holds only that instance's databases.
+
+## AK. Instance page cards in a scrolling frame (2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf; owner request after milestone 17)
+
+For every engine. The instance page has grown long (Databases, Users, Backups, connection), so what scrolls is framed like the Components table (3.2).
+
+1. **Fixed header.** The title, state tag, buttons, the Server/address/folder line and "Start when PenDevo opens" stay at the top and do not scroll.
+2. **Frame.** Everything below (the cards) sits in one white box with a 1 pt border and radius 8, the Components table's, from 14 pt under the checkbox down to 16 pt above the bottom of the page. The cards scroll inside it, with the scrollbar inside the box, and keep their own look; 12 pt of padding separates them from the box's border. A date link in the Backup column (AJ 5) scrolls the Backups card to the top of the box, below that padding.

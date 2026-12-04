@@ -8,8 +8,8 @@ pub mod connection;
 mod tables;
 
 use eframe::egui::{
-    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Ui,
-    UiBuilder, Vec2,
+    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, ScrollArea, Sense, StrokeKind,
+    Ui, UiBuilder, Vec2,
 };
 use pendevo_core::api::{
     Command, Components, CoreHandle, InstanceStatus, InstanceView, ProcessState, Snapshot,
@@ -25,6 +25,15 @@ use crate::ui::widgets::services_strip::state_color;
 
 /// Width of the instance list.
 const LIST_WIDTH: f32 = 210.0;
+
+/// Corner radius of the frame around the cards of an instance (the Components table's).
+const FRAME_RADIUS: u8 = 8;
+
+/// Space between the frame around the cards and the bottom of the page (as on Components).
+const FRAME_BOTTOM_MARGIN: f32 = 16.0;
+
+/// Space between the frame around the cards and the cards inside it.
+pub(super) const FRAME_PADDING: i8 = 12;
 
 /// What the Databases page remembers.
 #[derive(Debug, Clone, Default)]
@@ -453,29 +462,49 @@ fn instance_detail(
     }
     ui.add_space(14.0);
 
+    // The cards scroll inside a framed box like the Components table (design updates AK).
+    let frame_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), ui.cursor().min.y),
+        Pos2::new(rect.right(), rect.bottom() - FRAME_BOTTOM_MARGIN),
+    );
+    let radius = CornerRadius::same(FRAME_RADIUS);
+    ui.painter().rect_filled(frame_rect, radius, theme.surface);
+    let inside = frame_rect.shrink(1.0);
+    let mut scroller = ui.new_child(
+        UiBuilder::new()
+            .max_rect(inside)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    scroller.set_clip_rect(inside.intersect(ui.clip_rect()));
     ScrollArea::vertical()
         .id_salt(("instance-detail", name.as_str()))
         .auto_shrink([false, false])
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            if has_databases {
-                tables::databases_card(ui, state, snapshot, core, view);
-                ui.add_space(12.0);
-                if auth_off {
-                    tables::users_off_card(ui, state, view);
-                } else {
-                    tables::users_card(ui, state, view);
-                }
-                ui.add_space(12.0);
-                tables::backups_card(ui, state, snapshot, core, view);
-                ui.add_space(12.0);
-            } else {
-                tables::redis_card(ui, view);
-                ui.add_space(12.0);
-            }
-            tables::connection_box(ui, core, view, snapshot, &mut state.cancelling);
-            ui.add_space(24.0);
+        .show(&mut scroller, |ui| {
+            egui::Frame::NONE
+                .inner_margin(Margin::same(FRAME_PADDING))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    if has_databases {
+                        tables::databases_card(ui, state, snapshot, core, view);
+                        ui.add_space(12.0);
+                        if auth_off {
+                            tables::users_off_card(ui, state, view);
+                        } else {
+                            tables::users_card(ui, state, view);
+                        }
+                        ui.add_space(12.0);
+                        tables::backups_card(ui, state, snapshot, core, view);
+                        ui.add_space(12.0);
+                    } else {
+                        tables::redis_card(ui, view);
+                        ui.add_space(12.0);
+                    }
+                    tables::connection_box(ui, core, view, snapshot, &mut state.cancelling);
+                });
         });
+    ui.painter()
+        .rect_stroke(frame_rect, radius, theme.line_stroke(), StrokeKind::Inside);
 }
 
 /// Returns the state tag beside the title: its word and colours.

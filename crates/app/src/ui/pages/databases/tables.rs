@@ -340,8 +340,10 @@ pub fn backups_card(
     });
     let card_state = &mut state.databases.backups;
     if card_state.scroll_frames > 0 {
-        // Stops once the card is at the top, or where the page cannot scroll further.
-        let arrived = (rect.top() - ui.clip_rect().top()).abs() < 1.0;
+        // Stops once the card is at the top (below the frame's padding), or where the page
+        // cannot scroll further.
+        let target = rect.with_min_y(rect.top() - f32::from(super::FRAME_PADDING));
+        let arrived = (target.top() - ui.clip_rect().top()).abs() < 1.0;
         let stuck = card_state.scroll_last_top == Some(rect.top());
         card_state.scroll_last_top = Some(rect.top());
         if arrived || stuck {
@@ -352,7 +354,11 @@ pub fn backups_card(
         card_state.scroll_frames -= 1;
         ui.ctx().request_repaint();
         // A jump, not an animation: the page moves at once to the card the click asked for.
-        ui.scroll_to_rect_animation(rect, Some(Align::TOP), egui::style::ScrollAnimation::none());
+        ui.scroll_to_rect_animation(
+            target,
+            Some(Align::TOP),
+            egui::style::ScrollAnimation::none(),
+        );
     }
 }
 
