@@ -1170,7 +1170,7 @@ Decisions (owner, 2026-12-04):
 6. **Mailpit build choice**: the Mailpit card in Services gets a Build list, "Newest installed"
    by default (today PenDevo always runs the newest installed Mailpit).
 
-Open: whether Redis and Meilisearch move from Databases to Services (asked 2026-12-04).
+Redis and Meilisearch stay in Databases, and the page keeps its name (owner, 2026-12-04).
 
 | Step | What | Status |
 |---|---|---|
