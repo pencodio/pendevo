@@ -868,6 +868,7 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             state: TaskState::Running,
         });
     }
+    add_pending_rows(snapshot, screen, now);
     if screen == "2.1bkf" {
         // The toast of the backup just made, with Show in folder.
         let file = "shop-2026-11-29-1012-manual.sql.gz";
@@ -900,6 +901,45 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             total_bytes: Some(412_000_000),
             state: TaskState::Running,
         });
+    }
+}
+
+/// Adds the rows of design updates AL: in 2.1p crm is being created and old_logs dropped
+/// (its backup runs), in 2.1bk shop is being backed up, and in 2.1m analytics is being
+/// backed up while its row asks "Cancel this backup?".
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn add_pending_rows(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let backup = |id: u64, instance: &str, database: &str| Task {
+        id,
+        kind: TaskKind::Backup {
+            instance: instance.to_owned(),
+            database: database.to_owned(),
+        },
+        step: "Dumping".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    };
+    match screen {
+        "2.1p" => {
+            if let Some(view) = snapshot
+                .instances
+                .iter_mut()
+                .find(|view| view.instance.name == "postgresql-18")
+            {
+                view.creating.push("crm".to_owned());
+                view.databases
+                    .push(database("old_logs", 8, Some(now - 5 * 86_400_000)));
+                view.dropping.push("old_logs".to_owned());
+            }
+            snapshot.tasks.push(backup(11, "postgresql-18", "old_logs"));
+        }
+        "2.1bk" => snapshot.tasks.push(backup(12, "mysql-8.4", "shop")),
+        "2.1m" => snapshot.tasks.push(backup(13, "mongodb-8.0", "analytics")),
+        _ => {}
     }
 }
 
@@ -1142,6 +1182,9 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             state.databases.selected = Some("mongodb-8.0".to_owned());
             if screen == "2.1m" {
                 state.databases.preview_env_tip = Some("shop".to_owned());
+                // The backup of analytics asks whether to cancel it (design updates AL).
+                state.databases.cancel_backup =
+                    Some(("mongodb-8.0".to_owned(), "analytics".to_owned()));
             }
             None
         }
@@ -3125,6 +3168,8 @@ fn instance_view(instance: Instance, state: ProcessState, started_ms: Option<u64
         pid: None,
         disk_bytes: None,
         databases: Vec::new(),
+        creating: Vec::new(),
+        dropping: Vec::new(),
         busy: None,
         status,
         logs: Vec::new(),

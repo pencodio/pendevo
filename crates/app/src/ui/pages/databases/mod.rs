@@ -44,6 +44,9 @@ pub struct DatabasesState {
     pub preview_env_tip: Option<String>,
     /// The Backups card of the selected instance.
     pub backups: BackupsCardState,
+    /// The instance and database whose running backup asks "Cancel this backup?" in its row
+    /// (design updates AL).
+    pub cancel_backup: Option<(String, String)>,
     /// Instances whose backup folder was asked for and has not reached the snapshot yet, so
     /// the page asks only once.
     pub backups_asked: Vec<String>,

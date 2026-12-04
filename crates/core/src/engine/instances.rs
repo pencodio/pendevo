@@ -110,6 +110,10 @@ pub(super) struct InstanceEntry {
     disk_bytes: Option<u64>,
     /// The databases, read from the running server after each change.
     pub databases: Vec<DatabaseSize>,
+    /// Databases whose create job runs or waits.
+    pub creating: Vec<String>,
+    /// Databases whose drop runs, with the id of the backup task that drops them.
+    pub dropping: Vec<(String, u64)>,
     /// The backups in `<data>\backups\<instance>`, newest first, once read.
     pub backups: Vec<BackupInfo>,
     /// The backup folder has been read at least once. It is read when the instance's page
@@ -161,6 +165,8 @@ impl InstanceEntry {
             started_ms: None,
             disk_bytes,
             databases: Vec::new(),
+            creating: Vec::new(),
+            dropping: Vec::new(),
             backups: Vec::new(),
             backups_read: false,
             backups_reading: false,
@@ -1169,6 +1175,12 @@ impl Core {
                 last_backup_ms,
             });
         }
+        let creating = entry.creating.clone();
+        let dropping = entry
+            .dropping
+            .iter()
+            .map(|(database, _)| database.clone())
+            .collect();
         let backups = entry.backups.clone();
         let backups_read = entry.backups_read;
         let backups_folder = self.paths.instance_backups(&instance.name);
@@ -1181,6 +1193,8 @@ impl Core {
             pid,
             disk_bytes,
             databases,
+            creating,
+            dropping,
             busy,
             status: instance_status,
             logs,

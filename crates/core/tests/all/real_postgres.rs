@@ -34,7 +34,8 @@ use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::process::supervisor::Service;
 use pendevo_core::runtime::postgres::{
-    ImportInput, PostgresServer, dump_database, import_sql, list_databases, run_sql,
+    ImportInput, LIST_DATABASES_SQL, PostgresServer, dump_database, import_sql, list_databases,
+    parse_database_sizes, run_sql,
 };
 use pendevo_core::runtime::shared::adminer_spec;
 use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
@@ -304,6 +305,91 @@ fn postgresql_19_runs() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     series_runs("19", 15441);
+}
+
+/// Times each `psql` call of Create database with a user and prints them: a bare `SELECT 1`
+/// (the cost of one `psql` run); the way before design updates AL, the create script with
+/// `\timing` on and then the list in a second run; and the way now, the script and the list
+/// in one run.
+#[test]
+#[ignore = "downloads PostgreSQL 17 and 18 unless they are cached"]
+fn create_database_timings() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (series, port) in [("17", 15442), ("18", 15443)] {
+        let setup = setup(&[(ComponentKind::Postgresql, series)]);
+        let catalog = Catalog::built_in().unwrap();
+        let version = release(&catalog, ComponentKind::Postgresql, series).version;
+        let paths = &setup.paths;
+        let mut instance = fresh_instance(
+            paths,
+            &format!("postgresql-timings-{series}"),
+            &version,
+            port,
+            InstanceConfig::default(),
+        );
+        let mut server = PostgresServer::new(paths, clock());
+        server.start(&mut instance).unwrap();
+        for round in 0..3 {
+            let started = Instant::now();
+            run_sql(paths, &instance, "SELECT 1;").unwrap();
+            let bare = started.elapsed();
+            let database = format!("shop{round}");
+            let user = format!("shop{round}_user");
+            let mut statements = vec![postgres::create_database(&database).unwrap()];
+            statements.extend(
+                postgres::create_user(&user, "s3cret-pass", &Access::Databases(vec![database]))
+                    .unwrap(),
+            );
+            let started = Instant::now();
+            let output = run_sql(
+                paths,
+                &instance,
+                &format!("\\timing on\n{}", statements.join("\n")),
+            )
+            .unwrap();
+            let create = started.elapsed();
+            let started = Instant::now();
+            list_databases(paths, &instance).unwrap();
+            let list = started.elapsed();
+            println!(
+                "PostgreSQL {version} round {round}: SELECT 1 {} ms; before: create script {} ms + list {} ms = {} ms",
+                bare.as_millis(),
+                create.as_millis(),
+                list.as_millis(),
+                (create + list).as_millis()
+            );
+            for line in output.lines().filter(|line| line.starts_with("Time:")) {
+                println!("    {line}");
+            }
+            let database = format!("blog{round}");
+            let user = format!("blog{round}_user");
+            let mut statements = vec![postgres::create_database(&database).unwrap()];
+            statements.extend(
+                postgres::create_user(
+                    &user,
+                    "s3cret-pass",
+                    &Access::Databases(vec![database.clone()]),
+                )
+                .unwrap(),
+            );
+            statements.push(LIST_DATABASES_SQL.to_owned());
+            let started = Instant::now();
+            let output = run_sql(paths, &instance, &statements.join("\n")).unwrap();
+            let one_run = started.elapsed();
+            let listed = parse_database_sizes(&output);
+            assert!(
+                listed.iter().any(|known| known.name == database),
+                "{output}"
+            );
+            println!(
+                "PostgreSQL {version} round {round}: now: create script and list in one run {} ms",
+                one_run.as_millis()
+            );
+        }
+        server.stop().unwrap();
+    }
 }
 
 /// Runs one query as a user with a password, the way a project connects: `psql` over TCP

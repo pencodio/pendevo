@@ -67,6 +67,11 @@ pub(super) struct AdminOutcome {
     /// Sent by a job of [`Core::run_admin`] (not by a drop task), which then lets the next
     /// job of the instance run.
     pub job: bool,
+    /// The database a Create database job made, or tried to make.
+    pub created: Option<String>,
+    /// The job read the database list itself and sent it before this report, so it is not
+    /// read again.
+    pub listed: bool,
 }
 
 /// An SQL job of [`Core::run_admin`] that waits for the job before it on the same instance.
@@ -85,6 +90,9 @@ pub(super) struct AdminJob {
     /// MongoDB: the new password a script reads from [`NEW_PASSWORD_VARIABLE`] (Create
     /// user, Reset password); SQL carries it in its statements.
     new_password: Option<JobPassword>,
+    /// Set for Create database: the new database, which the Databases table shows as a
+    /// "Creating…" row until the job ends (design updates AL).
+    creates: Option<String>,
 }
 
 /// A password handed to a `mongosh` script; it never shows in logs or debug output.
@@ -228,6 +236,7 @@ impl Core {
             steps: vec![statements],
             success,
             changes,
+            creates: None,
             stepwise: None,
             user_job: None,
             new_password: None,
@@ -252,15 +261,36 @@ impl Core {
         let paths = self.paths.clone();
         std::thread::spawn(move || {
             let mut failure = None;
+            // PostgreSQL: Create database reads the new list in the same psql session, which
+            // saves a psql run and a server connection after the CREATE DATABASE.
+            let list_in_job = job.creates.is_some() && job.instance.engine == Engine::Postgresql;
+            let mut listed = false;
+            let last = job.steps.len().saturating_sub(1);
             for (index, step) in job.steps.iter().enumerate() {
                 let password = job
                     .new_password
                     .as_ref()
                     .map(|password| password.0.as_str());
-                let ran = run_statements(&paths, &job.instance, &step.join("\n"), password);
-                if let Err(error) = ran {
-                    failure = Some((index, explain_admin_error(&error.to_string())));
-                    break;
+                let mut text = step.join("\n");
+                let list_here = list_in_job && index == last;
+                if list_here {
+                    text.push('\n');
+                    text.push_str(crate::runtime::postgres::LIST_DATABASES_SQL);
+                }
+                match run_statements(&paths, &job.instance, &text, password) {
+                    Ok(output) if list_here => {
+                        let list = crate::runtime::postgres::parse_database_sizes(&output);
+                        let _ = events.send(Event::DatabasesRead {
+                            instance: job.instance.name.clone(),
+                            result: Ok(list),
+                        });
+                        listed = true;
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        failure = Some((index, explain_admin_error(&error.to_string())));
+                        break;
+                    }
                 }
             }
             let (result, changes) = match (failure, &job.stepwise) {
@@ -276,6 +306,8 @@ impl Core {
                 result,
                 changes,
                 job: true,
+                created: job.creates.clone(),
+                listed,
             }));
         });
     }
@@ -371,6 +403,7 @@ impl Core {
         if outcome.job {
             self.run_next_admin_job(&outcome.instance);
         }
+        self.settle_pending_rows(&outcome);
         // A job that failed part of the way reports what its done steps changed.
         if let Some(index) = self.instance_index(&outcome.instance)
             && !outcome.changes.is_empty()
@@ -385,7 +418,55 @@ impl Core {
             Ok(message) => self.notify(NoticeLevel::Success, message),
             Err(message) => self.notify(NoticeLevel::Error, message),
         }
-        self.read_databases(&outcome.instance);
+        if !outcome.listed {
+            self.read_databases(&outcome.instance);
+        }
+    }
+
+    /// Ends the "Creating…" and "Dropping…" rows a job's report settles (design updates AL):
+    /// a created database joins the list at once and a dropped one leaves it, so neither row
+    /// blinks while the list is read again.
+    ///
+    /// * `outcome` - the job's report.
+    fn settle_pending_rows(&mut self, outcome: &AdminOutcome) {
+        let Some(index) = self.instance_index(&outcome.instance) else {
+            return;
+        };
+        let entry = &mut self.instances[index];
+        if let Some(database) = &outcome.created {
+            entry.creating.retain(|known| known != database);
+            let listed = entry.databases.iter().any(|known| &known.name == database);
+            if outcome.result.is_ok() && !listed {
+                let at = entry
+                    .databases
+                    .partition_point(|known| known.name.as_str() < database.as_str());
+                entry.databases.insert(
+                    at,
+                    DatabaseSize {
+                        name: database.clone(),
+                        size_bytes: 0,
+                    },
+                );
+            }
+        }
+        if outcome.result.is_ok() {
+            for change in &outcome.changes {
+                if let UserChange::ForgetDatabase(database) = change {
+                    entry.databases.retain(|known| &known.name != database);
+                    entry.dropping.retain(|(known, _)| known != database);
+                }
+            }
+        }
+    }
+
+    /// Ends the "Dropping…" row of a drop whose task ended without dropping (cancelled, or
+    /// the backup or the drop failed).
+    ///
+    /// * `id` - the backup task.
+    pub(super) fn forget_drop(&mut self, id: u64) {
+        for entry in &mut self.instances {
+            entry.dropping.retain(|(_, task)| *task != id);
+        }
     }
 
     /// Reads an instance's database list on a worker thread, when it is running.
@@ -573,6 +654,13 @@ impl Core {
             );
             return;
         }
+        if self.is_creating(name, database) {
+            self.notify(
+                NoticeLevel::Info,
+                format!("{database} is being created on {name} already."),
+            );
+            return;
+        }
         let mut statements = Vec::new();
         let mut changes = Vec::new();
         let mut success = format!("Created database {database} on {name}.");
@@ -600,15 +688,32 @@ impl Core {
             success = format!("Created database {database} and user {user} on {name}.");
             new_password = mongodb_password(&instance, &password);
         }
+        if let Some(index) = self.instance_index(name) {
+            self.instances[index].creating.push(database.to_owned());
+        }
         self.run_admin_job(AdminJob {
             instance,
             steps: vec![statements],
             success,
             changes,
+            creates: Some(database.to_owned()),
             stepwise: None,
             user_job: None,
             new_password,
         });
+    }
+
+    /// Returns whether a Create database of this database runs or waits.
+    ///
+    /// * `name` - the instance.
+    /// * `database` - the database.
+    fn is_creating(&self, name: &str, database: &str) -> bool {
+        self.instance_index(name).is_some_and(|index| {
+            self.instances[index]
+                .creating
+                .iter()
+                .any(|known| known == database)
+        })
     }
 
     /// Returns whether the last read database list of an instance has this database.
@@ -706,6 +811,7 @@ impl Core {
             steps: vec![statements],
             success: format!("Created user {user} on {name}."),
             changes: vec![UserChange::Add(new_user)],
+            creates: None,
             stepwise: None,
             user_job: Some(format!("the creation of user {user}")),
             new_password,
@@ -770,6 +876,7 @@ impl Core {
             steps: vec![statements],
             success: format!("Changed what {user} can use on {name}."),
             changes: vec![change],
+            creates: None,
             stepwise: None,
             user_job: Some(format!("the access change of user {user}")),
             new_password: None,
@@ -818,6 +925,7 @@ impl Core {
             steps: vec![statements],
             success,
             changes: vec![change],
+            creates: None,
             stepwise: None,
             user_job: None,
             new_password,
@@ -875,6 +983,7 @@ impl Core {
             steps,
             success: format!("Deleted user {user} from {name}."),
             changes: vec![UserChange::Remove(user.to_owned())],
+            creates: None,
             stepwise,
             user_job: Some(format!("the deletion of user {user}")),
             new_password: None,
@@ -1010,7 +1119,13 @@ impl Core {
             revokes,
             check_in_use: !is_postgres && !is_mongodb,
         };
-        self.start_backup(instance, database, Some(plan));
+        if let Some(id) = self.start_backup(instance, database, Some(plan))
+            && let Some(index) = self.instance_index(name)
+        {
+            self.instances[index]
+                .dropping
+                .push((database.to_owned(), id));
+        }
     }
 
     /// Names the running Backup or Import task of an instance, for refusals: "the backup of
@@ -1060,9 +1175,16 @@ impl Core {
     /// * `instance` - a running SQL instance.
     /// * `database` - the database.
     /// * `then_drop` - the drop to run once the backup is safe.
-    fn start_backup(&mut self, instance: Instance, database: &str, then_drop: Option<DropPlan>) {
+    ///
+    /// Returns the backup task's id, or `None` when the backup was refused.
+    fn start_backup(
+        &mut self,
+        instance: Instance,
+        database: &str,
+        then_drop: Option<DropPlan>,
+    ) -> Option<u64> {
         if self.refuses_start_while_closing("A backup") {
-            return;
+            return None;
         }
         let kind = TaskKind::Backup {
             instance: instance.name.clone(),
@@ -1077,7 +1199,7 @@ impl Core {
                     "{database} cannot be backed up while the import into {database} runs. Wait for it to end or cancel it, then try again."
                 ),
             );
-            return;
+            return None;
         }
         if let Some(job) = self.pending_user_job(&instance) {
             self.notify(
@@ -1087,7 +1209,7 @@ impl Core {
                     instance.name
                 ),
             );
-            return;
+            return None;
         }
         let already_running = self
             .tasks
@@ -1098,7 +1220,7 @@ impl Core {
                 NoticeLevel::Info,
                 format!("{database} is being backed up already."),
             );
-            return;
+            return None;
         }
         let (id, cancel) = self.add_task(kind, "Dumping");
         let events = self.events.clone();
@@ -1134,6 +1256,7 @@ impl Core {
             };
             end_backup(&task, made, then_drop, &cancel, &mut run);
         });
+        Some(id)
     }
 }
 
@@ -2136,6 +2259,8 @@ fn end_backup(
         )),
         changes: vec![UserChange::ForgetDatabase(database.to_owned())],
         job: false,
+        created: None,
+        listed: false,
     }));
     finish(TaskState::Done);
 }
@@ -2459,6 +2584,8 @@ mod tests {
             result: Err(text.to_owned()),
             changes: Vec::new(),
             job: true,
+            created: None,
+            listed: false,
         };
         core.run_admin(
             instance.clone(),
@@ -2488,6 +2615,8 @@ mod tests {
         // A drop task's report does not end a job.
         core.on_admin_done(AdminOutcome {
             job: false,
+            created: None,
+            listed: false,
             ..job("drop")
         });
         assert_eq!(core.admin_running.len(), 1);
@@ -3162,6 +3291,7 @@ mod tests {
             steps: Vec::new(),
             success: String::new(),
             changes: Vec::new(),
+            creates: None,
             stepwise: None,
             user_job: Some("the deletion of user shop".to_owned()),
             new_password: None,
@@ -3249,6 +3379,102 @@ mod tests {
         apply_change(&mut instance, UserChange::Root(Some(root.clone())));
         assert_eq!(instance.root_password, Some(root));
     }
+
+    /// Create database shows its row at once and keeps it through the job's end: the new
+    /// database joins the list when the job succeeds and the row goes when it fails; a drop's
+    /// row ends with the drop's report or with its task (design updates AL).
+    #[test]
+    fn creating_and_dropping_rows_last_until_the_job_ends() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-pending-rows-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        let mut entry = super::super::InstanceEntry::new(instance(), &core.paths, core.clock());
+        entry.running_for_test = true;
+        entry.databases = vec![DatabaseSize {
+            name: "shop".to_owned(),
+            size_bytes: 8192,
+        }];
+        core.instances.push(entry);
+        let name = core.instances[0].instance.name.clone();
+        // A job that runs keeps the next ones waiting.
+        core.admin_running.push((name.clone(), None));
+
+        core.create_database(&name, "blog", "utf8mb4", "utf8mb4_0900_ai_ci", None);
+        assert_eq!(core.instances[0].creating, ["blog"]);
+        assert_eq!(core.instance_view(0).creating, ["blog"]);
+        // A second click while it waits is refused.
+        core.create_database(&name, "blog", "utf8mb4", "utf8mb4_0900_ai_ci", None);
+        assert_eq!(core.admin_waiting.len(), 1);
+        assert_eq!(core.admin_waiting[0].creates.as_deref(), Some("blog"));
+
+        let outcome = |database: &str, result: Result<String, String>| AdminOutcome {
+            instance: name.clone(),
+            result,
+            changes: Vec::new(),
+            job: false,
+            created: Some(database.to_owned()),
+            listed: true,
+        };
+        core.on_admin_done(outcome("blog", Ok("Created".to_owned())));
+        assert!(core.instances[0].creating.is_empty());
+        let names: Vec<&str> = core.instances[0]
+            .databases
+            .iter()
+            .map(|database| database.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            ["blog", "shop"],
+            "the new database is listed at once"
+        );
+
+        core.instances[0].creating.push("crm".to_owned());
+        core.on_admin_done(outcome("crm", Err("refused".to_owned())));
+        assert!(core.instances[0].creating.is_empty());
+        assert_eq!(
+            core.instances[0].databases.len(),
+            2,
+            "a failed create adds nothing"
+        );
+
+        // A drop: its report removes the row and the database.
+        core.instances[0].dropping.push(("shop".to_owned(), 41));
+        assert_eq!(core.instance_view(0).dropping, ["shop"]);
+        core.on_admin_done(AdminOutcome {
+            instance: name.clone(),
+            result: Ok("Dropped shop.".to_owned()),
+            changes: vec![UserChange::ForgetDatabase("shop".to_owned())],
+            job: false,
+            created: None,
+            listed: false,
+        });
+        assert!(core.instances[0].dropping.is_empty());
+        assert!(
+            core.instances[0]
+                .databases
+                .iter()
+                .all(|database| database.name != "shop")
+        );
+
+        // A drop whose task ends without dropping leaves the database.
+        core.instances[0].dropping.push(("blog".to_owned(), 42));
+        core.forget_drop(42);
+        assert!(core.instances[0].dropping.is_empty());
+        assert!(
+            core.instances[0]
+                .databases
+                .iter()
+                .any(|database| database.name == "blog")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// A MongoDB instance takes mongosh scripts in place of SQL: Create user, Reset password,
     /// Edit access, Delete user and Create database each queue one script, a new password
     /// travels beside the script (hidden in debug output), and Set root password is refused.

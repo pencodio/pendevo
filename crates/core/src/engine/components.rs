@@ -418,6 +418,9 @@ impl Core {
             _ => "The task".to_owned(),
         };
         self.keep_ended(ended);
+        if matches!(kind, TaskKind::Backup { .. }) && state != TaskState::Running {
+            self.forget_drop(id);
+        }
         if let TaskKind::Backup { instance, .. } | TaskKind::Import { instance, .. } = &kind {
             let instance = instance.clone();
             self.refresh_backups(&instance);

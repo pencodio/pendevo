@@ -448,19 +448,20 @@ fn without_file_prefix(output: &str, sql_file: &Path) -> String {
 ///
 /// Returns the databases by name, with their size on disk.
 pub fn list_databases(paths: &Paths, instance: &Instance) -> Result<Vec<DatabaseSize>, RunError> {
-    let output = run_sql(
-        paths,
-        instance,
-        "SELECT datname, pg_database_size(datname) FROM pg_database
-WHERE NOT datistemplate AND datname <> 'postgres'
-ORDER BY datname;
-",
-    )?;
+    let output = run_sql(paths, instance, LIST_DATABASES_SQL)?;
     Ok(parse_database_sizes(&output))
 }
 
-/// Reads the rows of the database list: a name and a size, separated by a tab.
-fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
+/// The query of [`list_databases`]. It works from any database, so it can end a script that
+/// has `\connect`ed elsewhere (Create database reads the new list this way).
+pub const LIST_DATABASES_SQL: &str = "SELECT datname, pg_database_size(datname) FROM pg_database
+WHERE NOT datistemplate AND datname <> 'postgres'
+ORDER BY datname;
+";
+
+/// Reads the rows of the database list: a name and a size, separated by a tab. Lines
+/// without a tab (output of other statements) are skipped.
+pub fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
     let mut list = Vec::new();
     for line in output.lines() {
         let mut columns = line.split('\t');

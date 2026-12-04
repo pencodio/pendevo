@@ -768,6 +768,12 @@ pub struct InstanceView {
     pub disk_bytes: Option<u64>,
     /// The databases, read from the running server.
     pub databases: Vec<DatabaseInfo>,
+    /// Databases whose Create database was sent and has not ended yet; the Databases table
+    /// shows each as a greyed "Creating…" row (design updates AL).
+    pub creating: Vec<String>,
+    /// Databases whose Drop runs (its backup first, then the drop); the Databases table
+    /// greys their rows with "Dropping…" until they are gone (design updates AL).
+    pub dropping: Vec<String>,
     /// What the instance is doing, for a spinner ("Initializing", "Stopping").
     pub busy: Option<String>,
     /// The one status every page and the tray show for the instance, with the same words.

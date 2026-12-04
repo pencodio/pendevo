@@ -91,7 +91,8 @@ impl Form {
             _ => validate_database_name(name),
         };
         valid_name.map_err(|error| error.0)?;
-        if view.databases.iter().any(|database| database.name == name) {
+        let creating = view.creating.iter().any(|database| database == name);
+        if creating || view.databases.iter().any(|database| database.name == name) {
             return Err(format!("{name} already exists on this instance."));
         }
         let user = if self.with_user && offers_user(view) {

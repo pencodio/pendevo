@@ -12,8 +12,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    BackupInfo, Command, CoreHandle, GETTING_DATABASE_TOOLS_STEP, InstanceView, OpenTarget,
-    ProcessState, Snapshot, Task, TaskKind, TaskState,
+    BackupInfo, Command, CoreHandle, DROPPING_STEP, DatabaseInfo, GETTING_DATABASE_TOOLS_STEP,
+    InstanceView, OpenTarget, ProcessState, Snapshot, Task, TaskKind, TaskState,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::{ADMIN_USER, Access};
@@ -42,18 +42,20 @@ const HEADER_HEIGHT: f32 = 30.0;
 /// Left edge of the second column, from the card's left edge.
 const SECOND_COLUMN: f32 = 144.0;
 
-/// Left edge of the third column (Backup), from the card's left edge.
-const THIRD_COLUMN: f32 = 204.0;
+/// Left edge of the third column (Backup), from the card's left edge. The Size column leaves
+/// room for a spinner with "Dropping…" (design updates AL).
+const THIRD_COLUMN: f32 = 232.0;
 
 /// The oldest MongoDB major version MongoDB Compass connects to.
 const COMPASS_OLDEST_MAJOR: u32 = 7;
 
-/// Draws the Databases card.
+/// Draws the Databases card: a row per database, and a greyed row for each database being
+/// created or dropped (design updates AL).
 ///
 /// * `ui` - the detail area.
-/// * `state` - the UI state; buttons open dialogs.
-/// * `snapshot` - running backups.
-/// * `core` - for Backup.
+/// * `state` - the UI state; buttons open dialogs, and a backup's Cancel asks in its row.
+/// * `snapshot` - running backups and imports.
+/// * `core` - for Backup and its cancel.
 /// * `view` - the instance.
 pub fn databases_card(
     ui: &mut Ui,
@@ -64,6 +66,7 @@ pub fn databases_card(
 ) {
     let name = view.instance.name.clone();
     let running = view.state == ProcessState::Running && view.busy.is_none();
+    forget_cancel_question(state, snapshot, &name);
     card(ui, |ui| {
         title_bar(ui, "Databases", |ui| {
             let create = PenButton::primary("+ Create database").enabled(running);
@@ -87,135 +90,507 @@ pub fn databases_card(
             note_row(ui, "Start the instance to see its databases.");
             return;
         }
-        if view.databases.is_empty() {
+        let rows = database_rows(view);
+        if rows.is_empty() {
             note_row(ui, "No databases yet. + Create database makes one.");
             return;
         }
-        for database in &view.databases {
-            let rect = row(ui);
-            let theme = theme();
-            let painter = ui.painter();
-            let middle = rect.center().y;
-            painter.text(
-                Pos2::new(rect.left() + 16.0, middle),
-                Align2::LEFT_CENTER,
-                &database.name,
-                theme.mono(13.0),
-                theme.ink,
-            );
-            painter.text(
-                Pos2::new(rect.left() + SECOND_COLUMN, middle),
-                Align2::LEFT_CENTER,
-                format::megabytes(database.size_bytes),
-                theme.body(12.0),
-                theme.ink2,
-            );
-            match database.last_backup_ms {
-                Some(at_ms) => {
-                    // The date opens the Backups card filtered to this database.
-                    let at = Pos2::new(rect.left() + THIRD_COLUMN, middle - 9.0);
-                    let mut cell = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(Rect::from_min_size(at, Vec2::new(SECOND_COLUMN, 18.0)))
-                            .layout(Layout::left_to_right(Align::Center)),
-                    );
-                    let date = pen::link(&mut cell, &format::month_day(at_ms), 12.0)
-                        .on_hover_text("Show the backups of this database");
-                    if date.clicked() {
-                        let card = &mut state.databases.backups;
-                        card.filter = Some(database.name.clone());
-                        card.show_all = false;
-                        card.confirm_delete = None;
-                        card.scroll_frames = SCROLL_FRAMES;
-                    }
-                }
-                None => {
-                    let text = if view.backups_read { "never" } else { "…" };
-                    painter.text(
-                        Pos2::new(rect.left() + THIRD_COLUMN, middle),
-                        Align2::LEFT_CENTER,
-                        text,
-                        theme.body(12.0),
-                        theme.ink2,
-                    );
+        for row in &rows {
+            database_row(ui, state, snapshot, core, view, row);
+        }
+    });
+}
+
+/// What a row of the Databases table shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowState {
+    /// A database with its buttons.
+    Ready,
+    /// Create database was sent and has not ended: greyed, "Creating…", no buttons.
+    Creating,
+    /// Drop runs (its backup, then the drop): greyed, "Dropping…", only the Backup button.
+    Dropping,
+}
+
+/// One row of the Databases table.
+struct DatabaseRow<'a> {
+    name: &'a str,
+    /// `None` for a database still being created.
+    info: Option<&'a DatabaseInfo>,
+    state: RowState,
+}
+
+/// Returns the rows of the Databases table: the databases as the server lists them, and those
+/// being created at their place by name.
+///
+/// * `view` - the instance.
+fn database_rows(view: &InstanceView) -> Vec<DatabaseRow<'_>> {
+    let mut rows: Vec<DatabaseRow<'_>> = view
+        .databases
+        .iter()
+        .map(|info| DatabaseRow {
+            name: &info.name,
+            info: Some(info),
+            state: if view.dropping.contains(&info.name) {
+                RowState::Dropping
+            } else {
+                RowState::Ready
+            },
+        })
+        .collect();
+    for creating in &view.creating {
+        if rows.iter().any(|row| row.name == creating) {
+            continue;
+        }
+        // The server lists by name, so a new database goes where the next read puts it.
+        let at = rows
+            .iter()
+            .position(|row| row.name > creating.as_str())
+            .unwrap_or(rows.len());
+        rows.insert(
+            at,
+            DatabaseRow {
+                name: creating,
+                info: None,
+                state: RowState::Creating,
+            },
+        );
+    }
+    rows
+}
+
+/// Closes the "Cancel this backup?" question of a row once its backup has ended or can no
+/// longer be cancelled.
+///
+/// * `state` - the UI state with the question.
+/// * `snapshot` - the tasks.
+/// * `instance` - the instance on the page.
+fn forget_cancel_question(state: &mut UiState, snapshot: &Snapshot, instance: &str) {
+    let Some((question_instance, database)) = &state.databases.cancel_backup else {
+        return;
+    };
+    let still_asks = question_instance == instance
+        && running_backup(snapshot, instance, database)
+            .is_some_and(|task| task.can_cancel() && !state.cancelling.is_asked(task.id));
+    if !still_asks {
+        state.databases.cancel_backup = None;
+    }
+}
+
+/// Draws one row of the Databases table.
+///
+/// * `ui` - the card.
+/// * `state` - the UI state.
+/// * `snapshot` - running backups and imports.
+/// * `core` - for Backup and its cancel.
+/// * `view` - the instance.
+/// * `database` - the row.
+fn database_row(
+    ui: &mut Ui,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    view: &InstanceView,
+    database: &DatabaseRow<'_>,
+) {
+    let theme = theme();
+    let name = &view.instance.name;
+    let rect = row(ui);
+    let middle = rect.center().y;
+    let pending = database.state != RowState::Ready;
+    let name_color = if pending { theme.muted } else { theme.ink };
+    ui.painter().text(
+        Pos2::new(rect.left() + 16.0, middle),
+        Align2::LEFT_CENTER,
+        database.name,
+        theme.mono(13.0),
+        name_color,
+    );
+    // Size: the size, or a spinner with what is happening.
+    let doing = match database.state {
+        RowState::Ready => None,
+        RowState::Creating => Some("Creating…"),
+        RowState::Dropping => Some("Dropping…"),
+    };
+    if let Some(doing) = doing {
+        let spinner_rect = Rect::from_center_size(
+            Pos2::new(rect.left() + SECOND_COLUMN + 6.0, middle),
+            Vec2::splat(12.0),
+        );
+        let mut cell = ui.new_child(
+            UiBuilder::new()
+                .max_rect(spinner_rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        pen::spinner(&mut cell, 12.0, theme.primary);
+        ui.painter().text(
+            Pos2::new(rect.left() + SECOND_COLUMN + 17.0, middle),
+            Align2::LEFT_CENTER,
+            doing,
+            theme.body(12.0),
+            theme.muted,
+        );
+    } else if let Some(info) = database.info {
+        ui.painter().text(
+            Pos2::new(rect.left() + SECOND_COLUMN, middle),
+            Align2::LEFT_CENTER,
+            format::megabytes(info.size_bytes),
+            theme.body(12.0),
+            theme.ink2,
+        );
+    }
+    if database.state == RowState::Creating {
+        return;
+    }
+    let backup_task = running_backup(snapshot, name, database.name);
+    let asking = backup_task.is_some()
+        && state.databases.cancel_backup.as_ref()
+            == Some(&(name.clone(), database.name.to_owned()));
+    if asking && let Some(task) = backup_task {
+        let buttons_left = row_buttons(ui, rect, |ui| {
+            if ui
+                .add(PenButton::new("Keep going").size(ButtonSize::Row))
+                .clicked()
+            {
+                state.databases.cancel_backup = None;
+            }
+            let cancel = PenButton::new("Cancel backup")
+                .kind(ButtonKind::Danger)
+                .size(ButtonSize::Row);
+            if ui.add(cancel).clicked() {
+                state.cancelling.ask(core, task.id);
+                state.databases.cancel_backup = None;
+            }
+        });
+        backup_cell(
+            ui,
+            state,
+            rect,
+            buttons_left,
+            view,
+            database,
+            backup_task,
+            true,
+        );
+        return;
+    }
+    // A backup waits for an import into the same database to end.
+    let importing = running_import(snapshot, name, database.name);
+    let buttons_left = row_buttons(ui, rect, |ui| {
+        if database.state == RowState::Dropping {
+            // Drop's place stays empty, so the Backup button keeps its place.
+            ui.add_space(ICON_BUTTON_WIDTH);
+        } else {
+            let drop = ui
+                .add(
+                    PenButton::new("")
+                        .icon(icon::TRASH)
+                        .kind(ButtonKind::DangerOutline)
+                        .size(ButtonSize::RowSmall)
+                        .min_width(ICON_BUTTON_WIDTH),
+                )
+                .accessible_name(format!("Drop {}", database.name))
+                .on_hover_text("Drop database");
+            if drop.clicked() {
+                state.dialog = Some(Dialog::DropDatabase(name.clone(), database.name.to_owned()));
+            }
+        }
+        match backup_task {
+            Some(task) => {
+                let asked = state.cancelling.is_asked(task.id);
+                let cancellable = task.can_cancel() && !asked;
+                let hint = if asked {
+                    "Cancelling…"
+                } else {
+                    "Finishing…"
+                };
+                if backing_up_button(ui, cancellable, hint, database.name).clicked() && cancellable
+                {
+                    state.databases.cancel_backup = Some((name.clone(), database.name.to_owned()));
                 }
             }
-            let backup_task = running_backup(snapshot, &name, &database.name);
-            let backing_up = backup_task.is_some();
-            // A first MongoDB backup gets Database Tools first; its line at the bottom of the
-            // card shows that, with Cancel.
-            let getting_tools = backup_task.is_some_and(is_getting_tools);
-            // A backup waits for an import into the same database to end.
-            let importing = running_import(snapshot, &name, &database.name);
-            row_buttons(ui, rect, |ui| {
-                let drop = PenButton::new("Drop")
-                    .kind(ButtonKind::DangerOutline)
-                    .size(ButtonSize::Row);
-                if ui.add(drop).clicked() {
-                    state.dialog = Some(Dialog::DropDatabase(name.clone(), database.name.clone()));
-                }
-                let label = if backing_up && !getting_tools {
-                    "Backing up…"
+            None => {
+                let backup = ui
+                    .add(
+                        PenButton::new("")
+                            .icon(icon::ARCHIVE)
+                            .size(ButtonSize::RowSmall)
+                            .min_width(ICON_BUTTON_WIDTH)
+                            .enabled(!importing),
+                    )
+                    .accessible_name(format!("Back up {}", database.name));
+                let backup = if importing {
+                    backup.on_disabled_hover_text(format!(
+                        "Wait for the import into {} to end",
+                        database.name
+                    ))
                 } else {
-                    "Backup"
+                    backup.on_hover_text("Back up this database")
                 };
-                let backup = PenButton::new(label)
-                    .size(ButtonSize::Row)
-                    .enabled(!backing_up && !importing);
-                let mut backup = ui.add(backup);
-                if getting_tools {
-                    backup = backup.on_disabled_hover_text(
-                        "Backs up as soon as MongoDB Database Tools are in place",
-                    );
-                }
                 if backup.clicked() {
                     core.send(Command::BackupDatabase {
                         instance: name.clone(),
-                        name: database.name.clone(),
+                        name: database.name.to_owned(),
                     });
                 }
-                if let Some(task) = backup_task.filter(|_| !getting_tools) {
-                    if task.can_cancel() {
-                        cancel::link(ui, &mut state.cancelling, core, task.id, 12.0);
-                    } else {
-                        // The drop after the backup is the point of no return.
-                        pen::text(ui, &task.step, theme.body(12.0), theme.muted);
-                    }
-                }
-                let mut copy_env = ui.add(PenButton::new("Copy .env").size(ButtonSize::Row));
-                if view.instance.engine == Engine::Mongodb {
-                    let shown = connection::login_for(&view.instance, Some(&database.name), false);
-                    let lines = connection::env_lines(&view.instance, &shown, &database.name);
-                    let pinned =
-                        state.databases.preview_env_tip.as_deref() == Some(database.name.as_str());
-                    if pinned {
-                        copy_env.show_tooltip_ui(|ui| env_tip(ui, &lines));
-                    }
-                    copy_env = copy_env.on_hover_ui(|ui| env_tip(ui, &lines));
-                }
-                if copy_env.clicked() {
-                    let login = connection::login_for(&view.instance, Some(&database.name), true);
-                    let lines = connection::env_lines(&view.instance, &login, &database.name);
-                    ui.ctx().copy_text(lines);
-                }
-                if ui
-                    .add(PenButton::new("Copy URL").size(ButtonSize::Row))
-                    .clicked()
-                {
-                    let login = connection::login_for(&view.instance, Some(&database.name), true);
-                    let url = connection::url(&view.instance, &login, Some(&database.name));
-                    ui.ctx().copy_text(url);
-                }
-            });
-        }
-        for database in &view.databases {
-            if let Some(task) = running_backup(snapshot, &name, &database.name)
-                && is_getting_tools(task)
-            {
-                tools_progress(ui, core, task, &database.name, &mut state.cancelling);
             }
         }
+        if database.state == RowState::Dropping {
+            return;
+        }
+        copy_buttons(ui, state, view, database.name);
     });
+    backup_cell(
+        ui,
+        state,
+        rect,
+        buttons_left,
+        view,
+        database,
+        backup_task,
+        false,
+    );
+}
+
+/// Draws the Backup column of a row: "Cancel this backup?" while its question is open, the
+/// progress of a running backup in grey, or the date of the newest backup as a link that
+/// filters the Backups card ("never" when there is none).
+///
+/// * `ui` - the card.
+/// * `state` - the UI state: a date click filters the Backups card.
+/// * `rect` - the row.
+/// * `buttons_left` - the left edge of the row's buttons; a long progress text wraps before
+///   it.
+/// * `view` - the instance.
+/// * `database` - the row.
+/// * `task` - the running backup of the database, if any.
+/// * `asking` - whether the row asks to cancel the backup.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the cell needs the row, its place and its state"
+)]
+fn backup_cell(
+    ui: &mut Ui,
+    state: &mut UiState,
+    rect: Rect,
+    buttons_left: f32,
+    view: &InstanceView,
+    database: &DatabaseRow<'_>,
+    task: Option<&Task>,
+    asking: bool,
+) {
+    let theme = theme();
+    let middle = rect.center().y;
+    let at = Pos2::new(rect.left() + THIRD_COLUMN, middle);
+    if asking {
+        ui.painter().text(
+            at,
+            Align2::LEFT_CENTER,
+            "Cancel this backup?",
+            theme.body(12.0),
+            theme.ink,
+        );
+        return;
+    }
+    if let Some(task) = task.filter(|task| task.step != DROPPING_STEP) {
+        // "Getting Database Tools… 12 of 46 MB" takes two lines on a narrow window.
+        let width = (buttons_left - 8.0 - at.x).max(40.0);
+        let mut job = egui::text::LayoutJob::simple(
+            backup_progress(task),
+            theme.body(12.0),
+            theme.muted,
+            width,
+        );
+        job.wrap.max_rows = 2;
+        job.wrap.overflow_character = Some('…');
+        let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+        ui.painter().galley(
+            Pos2::new(at.x, middle - galley.size().y / 2.0),
+            galley,
+            theme.muted,
+        );
+        return;
+    }
+    let last_backup = database.info.and_then(|info| info.last_backup_ms);
+    match last_backup {
+        Some(at_ms) if database.state == RowState::Ready => {
+            // The date opens the Backups card filtered to this database.
+            let top_left = Pos2::new(rect.left() + THIRD_COLUMN, middle - 9.0);
+            let mut cell = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(Rect::from_min_size(
+                        top_left,
+                        Vec2::new(SECOND_COLUMN, 18.0),
+                    ))
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            let date = pen::link(&mut cell, &format::month_day(at_ms), 12.0)
+                .on_hover_text("Show the backups of this database");
+            if date.clicked() {
+                let card = &mut state.databases.backups;
+                card.filter = Some(database.name.to_owned());
+                card.show_all = false;
+                card.confirm_delete = None;
+                card.scroll_frames = SCROLL_FRAMES;
+            }
+        }
+        Some(at_ms) => {
+            ui.painter().text(
+                at,
+                Align2::LEFT_CENTER,
+                format::month_day(at_ms),
+                theme.body(12.0),
+                theme.muted,
+            );
+        }
+        None => {
+            let text = if view.backups_read { "never" } else { "…" };
+            let color = if database.state == RowState::Ready {
+                theme.ink2
+            } else {
+                theme.muted
+            };
+            ui.painter()
+                .text(at, Align2::LEFT_CENTER, text, theme.body(12.0), color);
+        }
+    }
+}
+
+/// Returns what the Backup column says while a backup runs: "Backing up…", or on a first
+/// MongoDB backup "Getting Database Tools… 12 of 46 MB".
+///
+/// * `task` - the backup task.
+fn backup_progress(task: &Task) -> String {
+    if !is_getting_tools(task) {
+        return "Backing up…".to_owned();
+    }
+    let done = task.done_bytes / 1_000_000;
+    match task.total_bytes {
+        Some(total) => format!(
+            "Getting Database Tools… {done} of {}",
+            format::megabytes(total)
+        ),
+        None => format!(
+            "Getting Database Tools… {}",
+            format::megabytes(task.done_bytes)
+        ),
+    }
+}
+
+/// Draws Copy .env and Copy URL of a database row, right to left.
+///
+/// * `ui` - the row's buttons, right to left.
+/// * `state` - the UI state: a pinned tooltip of the design preview.
+/// * `view` - the instance.
+/// * `database` - the database.
+fn copy_buttons(ui: &mut Ui, state: &UiState, view: &InstanceView, database: &str) {
+    let mut copy_env = ui.add(PenButton::new("Copy .env").size(ButtonSize::Row));
+    if view.instance.engine == Engine::Mongodb {
+        let shown = connection::login_for(&view.instance, Some(database), false);
+        let lines = connection::env_lines(&view.instance, &shown, database);
+        let pinned = state.databases.preview_env_tip.as_deref() == Some(database);
+        if pinned {
+            copy_env.show_tooltip_ui(|ui| env_tip(ui, &lines));
+        }
+        copy_env = copy_env.on_hover_ui(|ui| env_tip(ui, &lines));
+    }
+    if copy_env.clicked() {
+        let login = connection::login_for(&view.instance, Some(database), true);
+        let lines = connection::env_lines(&view.instance, &login, database);
+        ui.ctx().copy_text(lines);
+    }
+    if ui
+        .add(PenButton::new("Copy URL").size(ButtonSize::Row))
+        .clicked()
+    {
+        let login = connection::login_for(&view.instance, Some(database), true);
+        let url = connection::url(&view.instance, &login, Some(database));
+        ui.ctx().copy_text(url);
+    }
+}
+
+/// Width of a row's icon buttons (Drop, Backup, and the Backups card's folder and trash).
+const ICON_BUTTON_WIDTH: f32 = 32.0;
+
+/// Draws the Backup button of a database whose backup runs (design updates AL): a blue ring
+/// turning around the button's centre, with an × in it while the backup can be cancelled.
+/// Hovered, a cancellable one turns red with a light red border, like Drop. It keeps the size
+/// of the Backup button.
+///
+/// * `ui` - the row's buttons, right to left.
+/// * `cancellable` - whether a click asks to cancel; `false` at the drop after a backup,
+///   the point of no return, or once Cancel was asked.
+/// * `hint` - the tooltip when it cannot be cancelled ("Finishing…" or "Cancelling…").
+/// * `database` - the database, for the accessible name.
+///
+/// Returns the button's response; a click only counts when it is cancellable.
+fn backing_up_button(ui: &mut Ui, cancellable: bool, hint: &str, database: &str) -> egui::Response {
+    let theme = theme();
+    let sense = if cancellable {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ICON_BUTTON_WIDTH, 28.0), sense);
+    let label = if cancellable {
+        format!("Cancel the backup of {database}")
+    } else {
+        format!("Backing up {database}")
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, cancellable, &label));
+    let hovered = cancellable && response.hovered();
+    if ui.is_rect_visible(rect) {
+        ui.ctx().request_repaint();
+        let (fill, border, mark) = if hovered {
+            (theme.error_box, theme.error_border, theme.error_text)
+        } else {
+            (theme.surface, theme.control, theme.primary)
+        };
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(theme.radius_control),
+            fill,
+            egui::Stroke::new(theme.stroke_control, border),
+            egui::StrokeKind::Inside,
+        );
+        let center = rect.center();
+        let radius = 8.0;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "the part of a turn is between 0 and 1"
+        )]
+        let turn = ui.input(|input| input.time).fract() as f32;
+        let start = turn * std::f32::consts::TAU;
+        let sweep = 270_f32.to_radians();
+        let point_count = 24;
+        let points: Vec<Pos2> = (0..=point_count)
+            .map(|index| {
+                let angle = start + sweep * index as f32 / point_count as f32;
+                center + radius * Vec2::new(angle.cos(), angle.sin())
+            })
+            .collect();
+        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, mark)));
+        if cancellable {
+            let arm = 3.0;
+            let stroke = egui::Stroke::new(1.5, mark);
+            painter.line_segment(
+                [center + Vec2::new(-arm, -arm), center + Vec2::new(arm, arm)],
+                stroke,
+            );
+            painter.line_segment(
+                [center + Vec2::new(-arm, arm), center + Vec2::new(arm, -arm)],
+                stroke,
+            );
+        }
+    }
+    if cancellable {
+        response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Cancel backup")
+    } else {
+        response.on_hover_text(hint)
+    }
 }
 
 /// For how many frames at most a click on a date scrolls the page to the Backups card: a page
@@ -516,7 +891,7 @@ fn backup_row(
                     .icon(icon::TRASH)
                     .kind(ButtonKind::DangerOutline)
                     .size(ButtonSize::RowSmall)
-                    .min_width(30.0)
+                    .min_width(ICON_BUTTON_WIDTH)
                     .enabled(busy_task.is_none()),
             )
             .accessible_name(format!("Delete {file}"));
@@ -533,7 +908,7 @@ fn backup_row(
                 PenButton::new("")
                     .icon(icon::FOLDER)
                     .size(ButtonSize::RowSmall)
-                    .min_width(30.0),
+                    .min_width(ICON_BUTTON_WIDTH),
             )
             .accessible_name(format!("Show {file} in folder"))
             .on_hover_text("Show in folder");
@@ -597,48 +972,6 @@ fn env_tip(ui: &mut Ui, lines: &str) {
 /// * `task` - the task.
 fn is_getting_tools(task: &Task) -> bool {
     task.step == GETTING_DATABASE_TOOLS_STEP
-}
-
-/// Draws the line at the bottom of the Databases card while a first MongoDB backup gets
-/// Database Tools: a spinner, "Getting MongoDB Database Tools… 12 MB of 46 MB · then backing
-/// up shop" and Cancel, at the right (design updates AI.5).
-///
-/// * `ui` - the card.
-/// * `core` - for the cancel.
-/// * `task` - the backup task.
-/// * `database` - the database it backs up.
-/// * `cancelling` - the tasks already asked to cancel.
-fn tools_progress(
-    ui: &mut Ui,
-    core: &CoreHandle,
-    task: &Task,
-    database: &str,
-    cancelling: &mut Cancelling,
-) {
-    let theme = theme();
-    let amount = match task.total_bytes {
-        Some(total) => format!(
-            "{} of {}",
-            format::megabytes(task.done_bytes),
-            format::megabytes(total)
-        ),
-        None => format::megabytes(task.done_bytes),
-    };
-    let text = format!("{GETTING_DATABASE_TOOLS_STEP}… {amount} · then backing up");
-    let rect = row(ui);
-    let mut right = ui.new_child(
-        UiBuilder::new()
-            .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    right.spacing_mut().item_spacing.x = 8.0;
-    cancel::link(&mut right, cancelling, core, task.id, 12.0);
-    right.spacing_mut().item_spacing.x = 0.0;
-    pen::text(&mut right, database, theme.mono(12.0), theme.muted);
-    right.add_space(4.0);
-    pen::text(&mut right, text, theme.body(12.0), theme.muted);
-    right.add_space(8.0);
-    pen::spinner(&mut right, 14.0, theme.primary);
 }
 
 /// Returns the running backup of a database, if any.
@@ -710,10 +1043,21 @@ pub fn users_card(ui: &mut Ui, state: &mut UiState, view: &InstanceView) {
         for user in &view.instance.users {
             let rect = user_row(ui, &user.name, &access_text(&user.access));
             row_buttons(ui, rect, |ui| {
-                let delete = PenButton::new("Delete")
-                    .size(ButtonSize::Row)
+                let delete = PenButton::new("")
+                    .icon(icon::TRASH)
+                    .kind(ButtonKind::DangerOutline)
+                    .size(ButtonSize::RowSmall)
+                    .min_width(ICON_BUTTON_WIDTH)
                     .enabled(running);
-                if ui.add(delete).clicked() {
+                let delete = ui
+                    .add(delete)
+                    .accessible_name(format!("Delete {}", user.name));
+                let delete = if running {
+                    delete.on_hover_text("Delete user")
+                } else {
+                    delete.on_disabled_hover_text("Start the instance first")
+                };
+                if delete.clicked() {
                     state.dialog = Some(Dialog::DeleteUser(name.clone(), user.name.clone()));
                 }
                 let reset = PenButton::new("Reset password")
@@ -1267,7 +1611,9 @@ fn note_row(ui: &mut Ui, text: &str) {
 /// * `ui` - the card.
 /// * `rect` - the row.
 /// * `buttons` - draws the buttons, right to left.
-fn row_buttons(ui: &mut Ui, rect: Rect, buttons: impl FnOnce(&mut Ui)) {
+///
+/// Returns the left edge of the buttons.
+fn row_buttons(ui: &mut Ui, rect: Rect, buttons: impl FnOnce(&mut Ui)) -> f32 {
     let mut right = ui.new_child(
         UiBuilder::new()
             .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
@@ -1275,4 +1621,5 @@ fn row_buttons(ui: &mut Ui, rect: Rect, buttons: impl FnOnce(&mut Ui)) {
     );
     right.spacing_mut().item_spacing.x = 6.0;
     buttons(&mut right);
+    right.min_rect().left()
 }

@@ -1015,6 +1015,39 @@ fn harness_with_commands(
     (harness, receiver)
 }
 
+/// The Backup button of a database whose backup runs asks in its row before it cancels: Keep
+/// going closes the question, Cancel backup sends the cancel (design updates AL).
+#[test]
+fn a_running_backup_asks_before_it_is_cancelled() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("2.1bk", fixtures::snapshot("2.1bk"));
+    harness.run_steps(2);
+    harness.get_by_label("Cancel the backup of shop").click();
+    harness.run_steps(2);
+    harness.get_by_label("Keep going").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Keep going").is_none());
+    assert!(
+        !receiver
+            .try_iter()
+            .any(|command| matches!(command, Command::CancelTask(_))),
+        "Keep going cancelled the backup"
+    );
+
+    harness.get_by_label("Cancel the backup of shop").click();
+    harness.run_steps(2);
+    harness.get_by_label("Cancel backup").click();
+    harness.run_steps(2);
+    assert!(
+        receiver
+            .try_iter()
+            .any(|command| matches!(command, Command::CancelTask(12)))
+    );
+    assert!(harness.query_by_label("Keep going").is_none());
+}
+
 /// The instance page asks for its backup folder once, and only while it has not been read
 /// (design updates AJ).
 #[test]
@@ -1059,9 +1092,14 @@ fn a_backup_date_filters_the_backups_card() {
 #[test]
 fn delete_asks_first_and_restore_opens_import_with_the_backup() {
     use egui_kittest::kittest::Queryable;
-    use pendevo_core::api::{Command, ImportSource};
+    use pendevo_core::api::{Command, ImportSource, TaskKind};
 
-    let (mut harness, receiver) = harness_with_commands("2.1bk", fixtures::snapshot("2.1bk"));
+    // Without the running backup of shop, whose Restore and Delete wait for it.
+    let mut snapshot = fixtures::snapshot("2.1bk");
+    snapshot
+        .tasks
+        .retain(|task| !matches!(task.kind, TaskKind::Backup { .. }));
+    let (mut harness, receiver) = harness_with_commands("2.1bk", snapshot);
     harness.run_steps(2);
     let file = "blog_test-2026-11-23-1012-before-drop.sql.gz";
     harness.get_by_label(&format!("Delete {file}")).click();
