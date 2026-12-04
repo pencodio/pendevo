@@ -553,6 +553,10 @@ hand: the right-click menu on a real project and instance, and a crash notificat
 hidden. Left for later: starting with Windows (milestone note 6).
 
 ### Milestone 17: MongoDB
+Order (owner, 2026-12-04): milestone 17 now; milestone 27 (self-update) comes before 23.
+Decisions so far (owner, 2026-12-04): auth off by default (127.0.0.1 only) with a switch to turn
+it on; the PECL `mongodb` extension joins the pinned PECL list; a light open-source GUI is
+looked for; backups to be explained before deciding.
 - A new engine next to MySQL, MariaDB and Redis: catalog entries (the official Windows zip,
   SHA-256), its own port and data folder, graceful stop (`shutdown` through `mongosh` or
   `db.adminCommand`), the instance config and override file of milestone 11 (`mongod.cfg`).
