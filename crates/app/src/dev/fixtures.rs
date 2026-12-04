@@ -231,6 +231,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
         "1.1b" => node_starting(&mut snapshot, now),
         "1.1l" => missing_builds(&mut snapshot, screen),
         "1.1g" => blank_states(&mut snapshot, now),
+        "1.1n" => terminal_hot(&mut snapshot),
         "1.1h" => first_run(&mut snapshot, now),
         "0.1" | "0.1b" | "0.1b-cancelling" | "0.1c" => {
             first_run(&mut snapshot, now);
@@ -242,7 +243,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 linked_instances(&mut snapshot, screen, now);
             }
         }
-        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4e" | "1.5" | "1.6" => {
+        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4e" | "1.4f" | "1.4g" | "1.5" | "1.6" => {
             dialogs(&mut snapshot);
             if screen.starts_with("1.4") {
                 linked_instances(&mut snapshot, screen, now);
@@ -1549,6 +1550,33 @@ fn node_starting(snapshot: &mut Snapshot, now: u64) {
     });
 }
 
+/// 1.1n: joomla-demo and shop-api (a new Laravel project, with no Vite process) have a
+/// Node.js, so their terminal icon's tooltip names it; shop-api's `public/hot` is stale.
+///
+/// * `snapshot` - the snapshot to change.
+fn terminal_hot(snapshot: &mut Snapshot) {
+    for view in &mut snapshot.projects {
+        let name = view.name().to_owned();
+        if name != "joomla-demo" && name != "shop-api" {
+            continue;
+        }
+        if let Runtime::Php(php) = &mut view.project.runtime {
+            php.node = Some("24.11.0".to_owned());
+        }
+        if name == "shop-api" {
+            view.project
+                .commands
+                .processes
+                .retain(|command| command.name != "vite");
+            view.processes.retain(|process| process.key != "vite");
+            view.warning = Some(ProjectWarning::StaleViteHot);
+        }
+    }
+    if let Some(footer) = &mut snapshot.footer {
+        footer.text.push_str(" · shop-api has a stale public/hot");
+    }
+}
+
 /// 1.1g: projects that are not set up, suggested commands and processes from a terminal.
 fn blank_states(snapshot: &mut Snapshot, now: u64) {
     let mut list = Vec::new();
@@ -2165,7 +2193,11 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 760.0]
     } else if screen == "1.4c" || screen == "1.4e" {
         // New project in a taller window: the whole form fits.
-        [1100.0, 880.0]
+        [1100.0, 940.0]
+    } else if screen == "1.4f" {
+        [1100.0, 900.0]
+    } else if screen == "1.4g" {
+        [1100.0, 980.0]
     } else if screen == "1.3j" {
         // The Runtime tab down to the second Connection details block.
         [1100.0, 1080.0]
@@ -2290,6 +2322,24 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             form.start_with_open = screen != "1.4c";
             state.dialog = Some(Dialog::NewProject);
             state.dialogs.new_project = Some(form);
+        }
+        "1.4f" | "1.4g" => {
+            let (template, name) = if screen == "1.4f" {
+                (Template::Laravel, "crm-app")
+            } else {
+                (Template::Blank, "api-php")
+            };
+            let mut form = new_project::Form::new(template);
+            form.name = name.to_owned();
+            form.name_edited = true;
+            form.php = build_id(&snapshot(screen), ComponentKind::Php, "8.4.15");
+            state.dialog = Some(Dialog::NewProject);
+            state.dialogs.new_project = Some(form);
+        }
+        "1.1n" => {
+            // Running only, so shop-api's open row is above the fold.
+            state.projects.preview_terminal_tip = Some(id("joomla-demo"));
+            state.projects.view.status = StatusTab::Running;
         }
         "1.4b" => {
             let mut form = new_project::Form::new(Template::Blank);

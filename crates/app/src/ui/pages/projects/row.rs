@@ -1,10 +1,12 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
 //! progress, the error line, process chips, the Xdebug state, a suggestion or a warning. A
 //! project that waits for a database instance it starts with shows that instance as its
-//! first chip; one whose instance did not start says so, with the instance's log (1.1m).
+//! first chip; one whose instance did not start says so, with the instance's log (1.1m). A
+//! running row has a terminal icon left of Share, and a stale `public/hot` shows as a warning
+//! with Remove public/hot (1.1n).
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui,
@@ -299,7 +301,10 @@ fn row_fill(project: &ProjectView, hovered: bool) -> Color32 {
     let theme = theme();
     if project.status == ProjectStatus::Crashed {
         theme.error_row
-    } else if matches!(project.warning, Some(ProjectWarning::WrongPort { .. })) {
+    } else if matches!(
+        project.warning,
+        Some(ProjectWarning::WrongPort { .. } | ProjectWarning::StaleViteHot)
+    ) {
         theme.warn_row
     } else if project.status == ProjectStatus::NotSetUp {
         theme.paper
@@ -424,6 +429,7 @@ fn row_actions(
     match project.status {
         ProjectStatus::Running => {
             share_button(ui, state, project, core);
+            terminal_button(ui, state, project, core);
             if ui.add(row("Stop")).clicked() {
                 core.send(Command::StopProject(id));
             }
@@ -462,6 +468,7 @@ fn row_actions(
             }
         }
         ProjectStatus::InTerminal => {
+            terminal_button(ui, state, project, core);
             if ui.add(row("Stop…")).clicked() {
                 state.dialog = Some(Dialog::StopExternal(id));
             }
@@ -506,6 +513,46 @@ fn share_button(ui: &mut Ui, state: &mut UiState, project: &ProjectView, core: &
         } else {
             state.dialog = Some(Dialog::ShareProject(id));
         }
+    }
+}
+
+/// Draws the icon button left of Share that opens a terminal with the project's runtime on
+/// PATH, like Open terminal here (1.1n).
+///
+/// * `ui` - the right-to-left action cell.
+/// * `state` - the UI state; a preview may show the tooltip.
+/// * `project` - the project.
+/// * `core` - for Open terminal.
+fn terminal_button(ui: &mut Ui, state: &UiState, project: &ProjectView, core: &CoreHandle) {
+    let tip = terminal_tip(&project.project.runtime);
+    let button = PenButton::new("")
+        .icon(icon::TERMINAL)
+        .size(ButtonSize::Row);
+    let response = ui
+        .add(button)
+        .accessible_name(format!("Open terminal for {}", project.name()));
+    if state.projects.preview_terminal_tip.as_ref() == Some(&project.project.name) {
+        response.show_tooltip_text(tip.as_str());
+    }
+    let response = response.on_hover_text(tip);
+    if response.clicked() {
+        core.send(Command::OpenTerminal(project.project.name.clone()));
+    }
+}
+
+/// Returns the tooltip of the terminal icon: what the terminal has on PATH.
+///
+/// * `runtime` - the project's runtime.
+fn terminal_tip(runtime: &Runtime) -> String {
+    match runtime {
+        Runtime::Php(php) if php.node.is_some() => {
+            "Open terminal with this project's PHP, Composer and Node.js".to_owned()
+        }
+        Runtime::Php(_) => "Open terminal with this project's PHP and Composer".to_owned(),
+        Runtime::Js(js) => format!(
+            "Open terminal with this project's {}",
+            format::engine_full_name(js.engine)
+        ),
     }
 }
 
@@ -681,15 +728,28 @@ fn show_details(
                 "Listening on :{listening}, not on its port :{expected}, so {} can't reach it.",
                 project.project.domain
             ),
-            ProjectWarning::StaleViteHot => "public/hot is left from a Vite dev server that stopped. The page loads CSS and JS from Vite and looks broken.".to_owned(),
+            ProjectWarning::StaleViteHot => " is left from a Vite dev server that stopped. The page loads CSS and JS from Vite and looks broken.".to_owned(),
             ProjectWarning::Text(text) => text.clone(),
         };
         details.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if matches!(warning, ProjectWarning::StaleViteHot) {
+                pen::text(ui, "public/hot", theme.mono(12.0), theme.warn_text);
+            }
             pen::text(ui, text, small.clone(), theme.warn_text);
-            if matches!(warning, ProjectWarning::WrongPort { .. })
-                && pen::link(ui, "Fix start command", 12.0).clicked()
-            {
-                state.dialog = Some(Dialog::OnStart(id.clone()));
+            ui.add_space(4.0);
+            match warning {
+                ProjectWarning::WrongPort { .. } => {
+                    if pen::link(ui, "Fix start command", 12.0).clicked() {
+                        state.dialog = Some(Dialog::OnStart(id.clone()));
+                    }
+                }
+                ProjectWarning::StaleViteHot => {
+                    if pen::link(ui, "Remove public/hot", 12.0).clicked() {
+                        core.send(Command::RemoveViteHot(id.clone()));
+                    }
+                }
+                ProjectWarning::Text(_) => {}
             }
         });
     }

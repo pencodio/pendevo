@@ -43,6 +43,8 @@ pub struct ProjectsState {
     pub menu: Option<ProjectId>,
     /// A row drawn as hovered without a pointer (design preview only).
     pub preview_hover: Option<ProjectId>,
+    /// The row whose terminal icon shows its tooltip without a pointer (design preview only).
+    pub preview_terminal_tip: Option<ProjectId>,
     /// Components the user ticked in Install the basics.
     pub basics_ticked: Vec<ComponentKind>,
     /// Rows of Install the basics whose download was cancelled (`true`) or failed (`false`)

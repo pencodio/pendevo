@@ -796,6 +796,16 @@ fn screen_1_4e_new_project_start_with_empty() {
 }
 
 #[test]
+fn screen_1_4f_new_project_laravel() {
+    check("1.4f");
+}
+
+#[test]
+fn screen_1_4g_new_project_blank_php() {
+    check("1.4g");
+}
+
+#[test]
 fn screen_1_3j_project_runtime_start_with() {
     check("1.3j");
 }
@@ -803,6 +813,52 @@ fn screen_1_3j_project_runtime_start_with() {
 #[test]
 fn screen_1_1m_projects_start_with() {
     check("1.1m");
+}
+
+#[test]
+fn screen_1_1n_projects_terminal_hot() {
+    check("1.1n");
+}
+
+/// The terminal icon of a running row opens the project's terminal, and Remove public/hot
+/// asks the core to delete the stale file (1.1n).
+#[test]
+fn terminal_icon_and_remove_public_hot_reach_the_core() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+    use pendevo_core::project::ProjectId;
+
+    let snapshot = fixtures::snapshot("1.1n");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.1n", &mut app.state);
+    app.state.projects.preview_terminal_tip = None;
+    let size = fixtures::screen_size("1.1n");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Open terminal for api-bun").click();
+    harness.run_steps(2);
+    harness.get_by_label("Remove public/hot").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    let api_bun = ProjectId::new("api-bun").unwrap();
+    let shop_api = ProjectId::new("shop-api").unwrap();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::OpenTerminal(id) if *id == api_bun)),
+        "the terminal icon did not send OpenTerminal"
+    );
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveViteHot(id) if *id == shop_api)),
+        "Remove public/hot did not send RemoveViteHot"
+    );
 }
 
 #[test]

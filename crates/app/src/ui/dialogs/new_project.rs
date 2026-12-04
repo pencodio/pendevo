@@ -1,13 +1,13 @@
-// 1.4, 1.4b, 1.4c, 1.4d, 1.4e: New project.
+// 1.4, 1.4b, 1.4c, 1.4d, 1.4e, 1.4f, 1.4g: New project.
 
-//! New project (spec: 1.4 and 1.4b, design updates AE): template, name, folder, domain,
-//! runtime and ports, the database instances it starts with, the On start summary with Edit,
+//! New project (spec: 1.4 and 1.4b, design updates AE and AG): template, name, folder, domain,
+//! runtime and ports, the Node.js of a PHP project, the database instances it starts with, the On start summary with Edit,
 //! a note on mail and databases, and what the template does. The dialog grows with the window
 //! and its form scrolls under a fixed footer in a small one. Create sends one
 //! [`CreateProject`] command; the core downloads missing versions first and the footer shows
 //! its progress.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
@@ -25,7 +25,8 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::WebServerKind;
 use pendevo_core::templates::{
-    NodeMinimum, ViteFlavour, default_commands, needs_php, node_minimum, scaffold_line,
+    NodeMinimum, ViteFlavour, default_commands, needs_php, node_minimum, php_folder_wants_node,
+    scaffold_line,
 };
 
 use crate::app::{Page, UiState};
@@ -96,6 +97,13 @@ pub struct Form {
     pub web_server: WebServerKind,
     pub server_version: String,
     pub node: String,
+    /// The Node.js of a PHP project other than Laravel (design updates AG.1); empty for None.
+    pub php_node: String,
+    /// The user picked the Node.js of a PHP project; Existing folder no longer suggests one.
+    pub php_node_edited: bool,
+    /// The folder Existing folder last suggested the Node.js of a PHP project for, so the
+    /// folder is looked at only when it changes.
+    pub php_node_folder: Option<String>,
     pub bun: String,
     /// The port typed by the user; empty for Auto.
     pub port: String,
@@ -147,6 +155,9 @@ impl Form {
             web_server: WebServerKind::Apache,
             server_version: String::new(),
             node: String::new(),
+            php_node: String::new(),
+            php_node_edited: false,
+            php_node_folder: None,
             bun: String::new(),
             port: String::new(),
             vite: ViteFlavour::React,
@@ -191,9 +202,28 @@ impl Form {
         }
     }
 
-    /// Returns whether this is a Blank project with Node.js or Bun (1.4b).
-    fn is_blank_js(&self) -> bool {
-        self.template == Template::Blank && self.runtime != RuntimeKind::Php
+    /// Returns whether this is a Blank project, with PHP, Node.js or Bun (1.4b, 1.4g): it
+    /// offers "Open a terminal in the folder after creating".
+    fn is_blank(&self) -> bool {
+        self.template == Template::Blank
+    }
+
+    /// Returns the Node.js a PHP project gets: Laravel's required one, or the one picked for
+    /// the other PHP templates. `None` for None, and for Node.js and Bun projects.
+    fn php_node_pin(&self) -> Option<String> {
+        if self.runtime != RuntimeKind::Php {
+            return None;
+        }
+        let pin = if self.template == Template::Laravel {
+            &self.node
+        } else {
+            &self.php_node
+        };
+        if pin.is_empty() {
+            None
+        } else {
+            Some(pin.clone())
+        }
     }
 
     /// Fills what the user has not typed: a free name, the folder and domain from the name,
@@ -231,6 +261,21 @@ impl Form {
         if self.bun.is_empty() {
             self.bun = default_version(snapshot, ComponentKind::Bun, &defaults.bun, None);
         }
+        // Existing folder with a package.json suggests the default Node.js for a PHP project
+        // instead of None, until the user picks one.
+        if self.template == Template::Existing
+            && self.runtime == RuntimeKind::Php
+            && !self.php_node_edited
+            && self.php_node_folder.as_deref() != Some(self.folder.as_str())
+        {
+            let folder = self.folder.trim();
+            self.php_node = if !folder.is_empty() && php_folder_wants_node(Path::new(folder)) {
+                default_version(snapshot, ComponentKind::Node, &defaults.node, None)
+            } else {
+                String::new()
+            };
+            self.php_node_folder = Some(self.folder.clone());
+        }
         // Joomla, WordPress and Laravel start with the first MySQL or MariaDB instance until
         // the user picks; an instance that was removed meanwhile leaves the list.
         let choices = multi_select::Choice::all(snapshot);
@@ -254,7 +299,7 @@ impl Form {
                 backend_port: Port(0),
                 fastcgi_port: Port(0),
                 workers: 1,
-                node: None,
+                node: self.php_node_pin(),
             }),
             RuntimeKind::Node | RuntimeKind::Bun => Runtime::Js(JsRuntime {
                 engine: self.engine(),
@@ -345,17 +390,11 @@ impl Form {
                         format::web_server_name(self.web_server)
                     ));
                 }
-                // Laravel runs Vite through npm, so it gets a Node.js version too.
-                let node = if self.template == Template::Laravel && !self.node.is_empty() {
-                    Some(self.node.clone())
-                } else {
-                    None
-                };
                 RuntimeRequest::Php {
                     php: self.php.clone(),
                     web_server: self.web_server,
                     web_server_version: self.server_version.clone(),
-                    node,
+                    node: self.php_node_pin(),
                 }
             }
             RuntimeKind::Node | RuntimeKind::Bun => {
@@ -381,7 +420,7 @@ impl Form {
             commands: self.commands.clone(),
             vite: self.vite,
             port,
-            open_terminal: self.is_blank_js() && open_terminal,
+            open_terminal: self.is_blank() && open_terminal,
             start_with: self.start_with.clone(),
         })
     }
@@ -457,7 +496,7 @@ pub fn show(
             });
         },
         |ui, (form, open_terminal)| {
-            let label = if form.is_blank_js() && **open_terminal {
+            let label = if form.is_blank() && **open_terminal {
                 "Create and open terminal"
             } else {
                 "Create project"
@@ -679,7 +718,7 @@ fn body(
     ui.add_space(10.0);
     services_note(ui, form, snapshot, actions);
     ui.add_space(16.0);
-    if form.is_blank_js() {
+    if form.is_blank() {
         pen::checkbox(
             ui,
             open_terminal,
@@ -1145,6 +1184,88 @@ fn runtime_rows(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         field_row(ui, label, "", |ui| {
             dialogs::input(ui, label, &mut form.port, PORT_WIDTH, false, &hint);
         });
+        if form.runtime == RuntimeKind::Php {
+            php_node_row(ui, form, snapshot);
+        }
+    });
+}
+
+/// Draws the Node.js version row of a PHP project (1.4, 1.4f, 1.4g): the dropdown with the
+/// picked build's version beside it and a grey line under it. Laravel needs a Node.js and
+/// offers only the builds Vite runs on; the other templates offer None first.
+///
+/// * `ui` - the runtime rows.
+/// * `form` - the form.
+/// * `snapshot` - the components.
+fn php_node_row(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
+    let theme = theme();
+    let label = "Node.js version";
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        if form.template == Template::Laravel {
+            version_row(
+                ui,
+                label,
+                snapshot,
+                ComponentKind::Node,
+                &mut form.node,
+                node_minimum(form.template),
+            );
+        } else {
+            let (mut values, builds) = version_choices(snapshot, ComponentKind::Node, None);
+            let mut choices = vec![form::BuildChoice::plain("None")];
+            choices.extend(builds);
+            values.insert(0, String::new());
+            let mut selected = if form.php_node.is_empty() {
+                0
+            } else {
+                picked_index(snapshot, ComponentKind::Node, &form.php_node, &values[1..]) + 1
+            };
+            let hint = choices
+                .get(selected)
+                .map(|choice| choice.detail.clone())
+                .unwrap_or_default();
+            field_row(ui, label, &hint, |ui| {
+                if form::build_select(
+                    ui,
+                    label,
+                    &mut selected,
+                    &choices,
+                    SELECT_WIDTH,
+                    FIELD_HEIGHT,
+                ) && let Some(value) = values.get(selected)
+                {
+                    form.php_node = value.clone();
+                    form.php_node_edited = true;
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(LABEL_WIDTH + COLUMN_GAP);
+            if form.template == Template::Laravel {
+                pen::wrapped(
+                    ui,
+                    "Required: Laravel builds its CSS and JS with Vite.",
+                    theme.body(12.0),
+                    theme.muted,
+                );
+            } else {
+                dialogs::paragraph(
+                    ui,
+                    &[
+                        ("For npm commands such as ", Part::Plain),
+                        ("npm run build", Part::Code),
+                        (". PenDevo runs ", Part::Plain),
+                        ("npm install", Part::Code),
+                        (" on start when package.json exists.", Part::Plain),
+                    ],
+                    12.0,
+                    theme.muted,
+                    theme.muted,
+                );
+            }
+        });
     });
 }
 
@@ -1488,6 +1609,8 @@ fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
             plain,
         ),
         Some(commands) => {
+            // One step says when it runs; several are only named (1.4f).
+            let single = commands.install.len() == 1;
             for (index, step) in commands.install.iter().enumerate() {
                 if index > 0 {
                     job.append(", ", 0.0, plain.clone());
@@ -1498,7 +1621,9 @@ fn summary(commands: Option<&Commands>, js: bool, width: f32) -> LayoutJob {
                     InstallStep::Bun => ("bun install", "package.json"),
                 };
                 job.append(command, 0.0, code.clone());
-                job.append(&format!(" if {file} exists"), 0.0, plain.clone());
+                if single {
+                    job.append(&format!(" if {file} exists"), 0.0, plain.clone());
+                }
             }
             if !commands.install.is_empty() {
                 job.append(" · ", 0.0, plain.clone());
@@ -1546,6 +1671,25 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
         "PenDevo creates an empty folder and opens a terminal with {engine_name} on PATH. Run any setup tool there, for example "
     );
     let scaffold = scaffold_line(form.template, engine, form.vite).unwrap_or_default();
+    let php_name = format!(
+        "PHP {}",
+        format::short_version(
+            &snapshot
+                .components
+                .version_of(ComponentKind::Php, &form.php),
+            2
+        )
+    );
+    let blank_php_intro = format!(
+        "PenDevo creates an empty folder and opens a terminal with {php_name} and Composer on PATH. Run any setup tool there, for example "
+    );
+    let blank_php_end = format!(
+        " {} serves the folder as soon as the project starts; nothing is written into it.",
+        format::web_server_name(form.web_server)
+    );
+    let laravel_intro = format!(
+        "Composer installs the newest Laravel that runs on {php_name} (needs Composer 2). "
+    );
     let mut parts: Vec<(&str, Part)> = match form.template {
         Template::Blank if form.runtime != RuntimeKind::Php => vec![
             (intro.as_str(), Part::Plain),
@@ -1557,9 +1701,12 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
             (" until it has a start command.", Part::Plain),
         ],
         Template::Blank => vec![
-            ("PenDevo creates the folder with an ", Part::Plain),
-            ("index.php", Part::Code),
-            (" that shows phpinfo(). Put your code there.", Part::Plain),
+            (blank_php_intro.as_str(), Part::Plain),
+            (
+                "composer create-project laravel/laravel:^10.0 .",
+                Part::Code,
+            ),
+            (blank_php_end.as_str(), Part::Plain),
         ],
         Template::Joomla => vec![
             (
@@ -1578,10 +1725,17 @@ fn template_note(ui: &mut Ui, form: &Form, snapshot: &Snapshot) {
             (" to finish the WordPress installer.", Part::Plain),
         ],
         Template::Laravel => vec![
-            ("PenDevo runs ", Part::Plain),
-            ("composer create-project laravel/laravel .", Part::Code),
+            (laravel_intro.as_str(), Part::Plain),
+            ("npm install", Part::Code),
+            (" and ", Part::Plain),
+            ("npm run build", Part::Code),
             (
-                " in the empty folder. The first start installs the npm packages and runs Vite.",
+                " run once when the project is created. For Vite's hot reload, run ",
+                Part::Plain,
+            ),
+            ("npm run dev", Part::Code),
+            (
+                " in a terminal (the terminal icon on the project's row).",
                 Part::Plain,
             ),
         ],
@@ -1916,6 +2070,81 @@ mod tests {
             Creation::Failed(message) => assert!(message.contains("Port 8080"), "{message}"),
             _ => panic!("the new create was not read as failed"),
         }
+    }
+
+    /// Every PHP template sends the picked Node.js: None by default, Laravel the newest build
+    /// Vite runs on. Blank PHP opens a terminal like Blank Node.js.
+    #[test]
+    fn php_templates_send_their_node() {
+        let snapshot = crate::dev::fixtures::snapshot("1.4");
+        let node = default_version(&snapshot, ComponentKind::Node, &None, None);
+        assert!(!node.is_empty());
+        for template in [Template::Blank, Template::Joomla, Template::WordPress] {
+            let mut form = Form::new(template);
+            form.fill(&snapshot);
+            let request = form.request(&snapshot, true).unwrap();
+            let RuntimeRequest::Php { node: picked, .. } = &request.runtime else {
+                panic!("PHP expected")
+            };
+            assert_eq!(*picked, None, "{template:?}");
+            assert_eq!(request.open_terminal, template == Template::Blank);
+            form.php_node = node.clone();
+            let request = form.request(&snapshot, false).unwrap();
+            let RuntimeRequest::Php { node: picked, .. } = &request.runtime else {
+                panic!("PHP expected")
+            };
+            assert_eq!(picked.as_deref(), Some(node.as_str()), "{template:?}");
+            assert!(!request.open_terminal);
+            // With a Node.js, the On start summary names npm install too.
+            let commands = form.shown_commands().unwrap();
+            assert_eq!(
+                commands.install,
+                vec![InstallStep::Composer, InstallStep::Node]
+            );
+        }
+        let mut laravel = Form::new(Template::Laravel);
+        laravel.fill(&snapshot);
+        let request = laravel.request(&snapshot, true).unwrap();
+        let RuntimeRequest::Php { node: picked, .. } = &request.runtime else {
+            panic!("PHP expected")
+        };
+        assert_eq!(picked.as_deref(), Some(node.as_str()));
+        assert!(!request.open_terminal);
+    }
+
+    /// Existing folder on PHP suggests the default Node.js when the folder has a package.json,
+    /// and None when it has not.
+    #[test]
+    fn an_existing_php_folder_with_package_json_preselects_node() {
+        let snapshot = crate::dev::fixtures::snapshot("1.4");
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-new-php-node-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut form = Form::new(Template::Existing);
+        form.runtime = RuntimeKind::Php;
+        form.folder = folder.display().to_string();
+        form.folder_edited = true;
+        form.fill(&snapshot);
+        assert!(form.php_node.is_empty());
+
+        std::fs::write(folder.join("package.json"), "{}").unwrap();
+        let mut form = Form::new(Template::Existing);
+        form.runtime = RuntimeKind::Php;
+        form.folder = folder.display().to_string();
+        form.folder_edited = true;
+        form.fill(&snapshot);
+        assert_eq!(
+            form.php_node,
+            default_version(&snapshot, ComponentKind::Node, &None, None)
+        );
+        // A pick made by the user stays.
+        form.php_node.clear();
+        form.php_node_edited = true;
+        form.php_node_folder = None;
+        form.fill(&snapshot);
+        assert!(form.php_node.is_empty());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

@@ -1,4 +1,4 @@
-// 1.1, 1.1f: the column widths shared by the project list's header and rows.
+// 1.1, 1.1f, 1.1n: the column widths shared by the project list's header and rows.
 
 //! [`ListColumns`]: one set of column positions for the current width, so the header and
 //! every row line up (spec: UI rules 16).
@@ -38,6 +38,8 @@ impl ListColumns {
     pub const WIDE_FROM: f32 = 1400.0;
     const GAP: f32 = 10.0;
     const PADDING: f32 = 12.0;
+    /// Room for Open, Stop, the terminal icon, Share and ··· (design updates AG.4).
+    const ACTIONS: f32 = 232.0;
 
     /// Lays out the columns of a list.
     ///
@@ -53,7 +55,7 @@ impl ListColumns {
             fixed.push(170.0);
         }
         fixed.push(92.0);
-        fixed.push(196.0);
+        fixed.push(Self::ACTIONS);
         let gaps = Self::GAP * fixed.len() as f32;
         let name_width = (width - Self::PADDING * 2.0 - gaps - fixed.iter().sum::<f32>()).max(80.0);
 
@@ -74,7 +76,7 @@ impl ListColumns {
         let port = if wide { Some(next(64.0)) } else { None };
         let on_start = if wide { Some(next(170.0)) } else { None };
         let status = next(92.0);
-        let actions = next(196.0);
+        let actions = next(Self::ACTIONS);
         ListColumns {
             chevron,
             dot,
