@@ -1531,7 +1531,7 @@ mod tests {
         let settings =
             std::fs::read_to_string(core.paths.data().join(crate::settings::SETTINGS_FILE))
                 .unwrap();
-        assert!(!settings.contains("databases"), "{settings}");
+        assert!(!settings.contains("\"databases\""), "{settings}");
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

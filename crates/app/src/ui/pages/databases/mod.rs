@@ -1,6 +1,7 @@
-// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf: Databases.
 
-//! The Databases page (spec: 2.1): the instances grouped by engine on the left, and the
+//! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, one
+//! line each, with an engine filter from six instances up (design updates AP), and the
 //! selected instance on the right with its databases, users, backups (design updates AJ) and
 //! connection details; a Meilisearch instance shows its indexes, connection box and dumps
 //! instead (design updates AO).
@@ -23,7 +24,6 @@ use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, DotStyle, PenButton};
 use crate::ui::theme::theme;
-use crate::ui::widgets::services_strip::state_color;
 
 /// Width of the instance list.
 const LIST_WIDTH: f32 = 210.0;
@@ -57,6 +57,17 @@ pub struct DatabasesState {
     pub restore: Option<search::RestoreAsk>,
     /// The Meilisearch instance whose indexes were last asked for, so selecting it asks once.
     pub indexes_asked: Option<String>,
+    /// Only this engine's group is shown (the engine filter, design updates AP.3); kept while
+    /// PenDevo runs, never saved.
+    pub filter: Option<Engine>,
+    /// The folded groups, loaded once from the settings and saved there at each change.
+    pub folded: Vec<Engine>,
+    /// Whether `folded` was loaded from the settings.
+    pub folded_loaded: bool,
+    /// The instance line drawn as hovered without a pointer (design preview only).
+    pub preview_hover: Option<String>,
+    /// The instance line whose tooltip shows without a pointer (design preview only).
+    pub preview_row_tip: Option<String>,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
@@ -106,7 +117,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             .max_rect(list_rect)
             .layout(Layout::top_down(Align::Min)),
     );
-    instance_list(&mut list, state, snapshot, selected.as_deref());
+    instance_list(&mut list, state, snapshot, core, selected.as_deref());
 
     let mut detail = ui.new_child(
         UiBuilder::new()
@@ -148,13 +159,43 @@ fn selected_instance(state: &mut UiState, snapshot: &Snapshot) -> Option<String>
     state.databases.selected.clone()
 }
 
-/// Draws the title, the instances grouped by engine and + Add instance.
+/// The groups of the list in their order: the engine, the header label and the filter chip
+/// label (design updates AP.2, AP.3).
+const GROUPS: [(Engine, &str, &str); 6] = [
+    (Engine::Mysql, "MYSQL", "MySQL"),
+    (Engine::Mariadb, "MARIADB", "MariaDB"),
+    (Engine::Postgresql, "POSTGRESQL", "Postgres"),
+    (Engine::Mongodb, "MONGODB", "Mongo"),
+    (Engine::Redis, "CACHE", "Redis"),
+    (Engine::Meilisearch, "SEARCH", "Meili"),
+];
+
+/// The engine filter shows from this many instances up (design updates AP.3).
+const FILTER_FROM: usize = 6;
+
+/// Height of one instance line (design updates AP.1).
+const ROW_HEIGHT: f32 = 28.0;
+
+/// Height of a group header (design updates AP.2).
+const HEADER_HEIGHT: f32 = 22.0;
+
+/// Height of an engine filter chip (design updates AP.3).
+const CHIP_HEIGHT: f32 = 22.0;
+
+/// Draws the title, the engine filter, the instances grouped by engine and + Add instance.
 ///
 /// * `ui` - the list column.
-/// * `state` - the UI state; a click selects an instance.
-/// * `snapshot` - the instances.
+/// * `state` - the UI state; a click selects an instance, folds a group or sets the filter.
+/// * `snapshot` - the instances and the saved folded groups.
+/// * `core` - for saving the folded groups.
 /// * `selected` - the selected instance.
-fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected: Option<&str>) {
+fn instance_list(
+    ui: &mut Ui,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    selected: Option<&str>,
+) {
     let theme = theme();
     let rect = ui.max_rect();
     let inner = rect.shrink2(Vec2::new(12.0, 0.0));
@@ -165,9 +206,59 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
         theme.bold(24.0),
         theme.ink,
     );
+    if !state.databases.folded_loaded {
+        state.databases.folded = snapshot.settings.databases_folded.clone();
+        state.databases.folded_loaded = true;
+    }
+    let count_of = |engine: Engine| {
+        snapshot
+            .instances
+            .iter()
+            .filter(|view| view.instance.engine == engine)
+            .count()
+    };
+    // The filter goes back to All when the row is not shown or its engine has no instance left.
+    let show_filter = snapshot.instances.len() >= FILTER_FROM;
+    if !show_filter
+        || state
+            .databases
+            .filter
+            .is_some_and(|engine| count_of(engine) == 0)
+    {
+        state.databases.filter = None;
+    }
+    let mut top = rect.top() + 66.0;
+    if show_filter {
+        let chips_rect = Rect::from_min_max(
+            Pos2::new(inner.left(), top),
+            Pos2::new(inner.right(), rect.bottom()),
+        );
+        let mut chips = ui.new_child(
+            UiBuilder::new()
+                .max_rect(chips_rect)
+                .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),
+        );
+        chips.spacing_mut().item_spacing = Vec2::splat(4.0);
+        let all = state.databases.filter.is_none();
+        if filter_chip(&mut chips, "All", snapshot.instances.len(), all).clicked() {
+            state.databases.filter = None;
+        }
+        for (engine, _, short) in GROUPS {
+            let count = count_of(engine);
+            if count == 0 {
+                continue;
+            }
+            let on = state.databases.filter == Some(engine);
+            if filter_chip(&mut chips, short, count, on).clicked() {
+                // Clicking the selected engine again goes back to All.
+                state.databases.filter = if on { None } else { Some(engine) };
+            }
+        }
+        top = chips.min_rect().bottom() + 8.0;
+    }
     let button_top = rect.bottom() - 20.0 - 32.0;
     let list_rect = Rect::from_min_max(
-        Pos2::new(inner.left(), rect.top() + 72.0),
+        Pos2::new(inner.left(), top),
         Pos2::new(inner.right(), button_top - 8.0),
     );
     let mut list = ui.new_child(
@@ -175,19 +266,21 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
             .max_rect(list_rect)
             .layout(Layout::top_down(Align::Min)),
     );
+    let mut fold_changed = false;
     ScrollArea::vertical()
         .id_salt("instance-list")
         .auto_shrink([false, false])
         .show(&mut list, |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (group, engine) in [
-                ("MYSQL", Engine::Mysql),
-                ("MARIADB", Engine::Mariadb),
-                ("POSTGRESQL", Engine::Postgresql),
-                ("MONGODB", Engine::Mongodb),
-                ("CACHE", Engine::Redis),
-                ("SEARCH", Engine::Meilisearch),
-            ] {
+            let mut first = true;
+            for (engine, label, _) in GROUPS {
+                if state
+                    .databases
+                    .filter
+                    .is_some_and(|filter| filter != engine)
+                {
+                    continue;
+                }
                 let views: Vec<&InstanceView> = snapshot
                     .instances
                     .iter()
@@ -196,22 +289,35 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
                 if views.is_empty() {
                     continue;
                 }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(8.0);
-                    pen::text(ui, group, theme.bold(11.0), theme.muted);
-                });
-                ui.add_space(8.0);
-                for view in views {
-                    let is_selected = selected == Some(view.instance.name.as_str());
-                    if instance_item(ui, view, is_selected, &snapshot.components).clicked() {
-                        state.databases.selected = Some(view.instance.name.clone());
-                    }
+                if !first {
                     ui.add_space(4.0);
                 }
-                ui.add_space(12.0);
+                first = false;
+                let folded = state.databases.folded.contains(&engine);
+                if group_header(ui, label, &views, folded).clicked() {
+                    if folded {
+                        state.databases.folded.retain(|other| *other != engine);
+                    } else {
+                        state.databases.folded.push(engine);
+                    }
+                    fold_changed = true;
+                }
+                if folded {
+                    continue;
+                }
+                for view in views {
+                    let is_selected = selected == Some(view.instance.name.as_str());
+                    if instance_item(ui, state, view, is_selected, &snapshot.components).clicked() {
+                        state.databases.selected = Some(view.instance.name.clone());
+                    }
+                }
             }
         });
+    if fold_changed {
+        let mut settings = snapshot.settings.clone();
+        settings.databases_folded = state.databases.folded.clone();
+        core.send(Command::SaveSettings(Box::new(settings)));
+    }
     let button_rect = Rect::from_min_size(
         Pos2::new(inner.left(), button_top),
         Vec2::new(inner.width(), 32.0),
@@ -223,15 +329,162 @@ fn instance_list(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, selected
     }
 }
 
-/// Draws one instance in the list: state dot, name, address and state.
+/// Draws one round chip of the engine filter: its label and count.
+///
+/// * `ui` - the filter row.
+/// * `label` - "All" or the short engine name.
+/// * `count` - how many instances it stands for.
+/// * `selected` - whether it is the selected chip.
+///
+/// Returns the chip's response.
+fn filter_chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::Response {
+    let theme = theme();
+    let (fill, border, label_color, count_color) = if selected {
+        (
+            theme.primary,
+            theme.primary,
+            theme.on_primary,
+            theme.primary_tint,
+        )
+    } else {
+        (theme.surface, theme.hatch, theme.ink, theme.muted)
+    };
+    let label_galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme.body(12.0), label_color);
+    let count_galley =
+        ui.painter()
+            .layout_no_wrap(count.to_string(), theme.body(11.0), count_color);
+    let width = 7.0 + label_galley.size().x + 3.0 + count_galley.size().x + 7.0;
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CHIP_HEIGHT), Sense::click());
+    let response = response.accessible_name(format!("{label} {count}"));
+    let painter = ui.painter();
+    // Fully round: half the chip height.
+    let radius = CornerRadius::same(11);
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let middle = rect.center().y;
+    let label_left = rect.left() + 7.0;
+    let count_left = label_left + label_galley.size().x + 3.0;
+    let label_top = middle - label_galley.size().y / 2.0;
+    let count_top = middle - count_galley.size().y / 2.0;
+    painter.galley(Pos2::new(label_left, label_top), label_galley, label_color);
+    painter.galley(Pos2::new(count_left, count_top), count_galley, count_color);
+    response
+}
+
+/// Draws the header of an engine group: the chevron, "MYSQL · 3" and at the right what runs
+/// and what crashed (design updates AP.2).
 ///
 /// * `ui` - the list.
+/// * `label` - the group label, "MYSQL".
+/// * `views` - the group's instances.
+/// * `folded` - whether the group is folded.
+///
+/// Returns the header's response; a click folds or opens the group.
+fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool) -> egui::Response {
+    let theme = theme();
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::click());
+    let response = response.accessible_name(format!("{label} {}", views.len()));
+    let painter = ui.painter();
+    let middle = rect.center().y;
+    // The chevron: down while open, right while folded.
+    let chevron = Pos2::new(rect.left() + 6.0 + 5.0, middle);
+    let points = if folded {
+        vec![
+            chevron + Vec2::new(-1.25, -2.5),
+            chevron + Vec2::new(1.25, 0.0),
+            chevron + Vec2::new(-1.25, 2.5),
+        ]
+    } else {
+        vec![
+            chevron + Vec2::new(-2.5, -1.25),
+            chevron + Vec2::new(0.0, 1.25),
+            chevron + Vec2::new(2.5, -1.25),
+        ]
+    };
+    painter.add(egui::Shape::line(
+        points,
+        egui::Stroke::new(1.25, theme.muted),
+    ));
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &format!("{label} · {}", views.len()),
+        0.0,
+        egui::TextFormat {
+            font_id: theme.bold(11.0),
+            color: theme.muted,
+            extra_letter_spacing: 0.44,
+            ..Default::default()
+        },
+    );
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    painter.galley(
+        Pos2::new(rect.left() + 22.0, middle - galley.size().y / 2.0),
+        galley,
+        theme.muted,
+    );
+    let running = views
+        .iter()
+        .filter(|view| view.status == InstanceStatus::Running)
+        .count();
+    let crashed = views
+        .iter()
+        .filter(|view| view.status == InstanceStatus::Crashed)
+        .count();
+    let mut right = rect.right() - 10.0;
+    if crashed > 0 {
+        let crashed_rect = painter.text(
+            Pos2::new(right, middle),
+            Align2::RIGHT_CENTER,
+            format!("{crashed} crashed"),
+            theme.body(11.0),
+            theme.error_text,
+        );
+        right = crashed_rect.left();
+        if running > 0 {
+            let joiner = painter.text(
+                Pos2::new(right, middle),
+                Align2::RIGHT_CENTER,
+                " · ",
+                theme.body(11.0),
+                theme.muted,
+            );
+            right = joiner.left();
+        }
+    }
+    if running > 0 {
+        painter.text(
+            Pos2::new(right, middle),
+            Align2::RIGHT_CENTER,
+            format!("{running} running"),
+            theme.body(11.0),
+            theme.muted,
+        );
+    }
+    response
+}
+
+/// Draws one instance line in the list: status dot, label and port, with the address and the
+/// database count in its tooltip (design updates AP.1).
+///
+/// * `ui` - the list.
+/// * `state` - the UI state, for the line drawn as hovered and the tooltip shown without a
+///   pointer in the design preview.
 /// * `view` - the instance.
 /// * `selected` - whether it is the selected one.
+/// * `components` - for the instance label.
 ///
-/// Returns the item's response.
+/// Returns the line's response.
 fn instance_item(
     ui: &mut Ui,
+    state: &UiState,
     view: &InstanceView,
     selected: bool,
     components: &Components,
@@ -239,60 +492,114 @@ fn instance_item(
     let theme = theme();
     let width = ui.available_width();
     let name = format::instance_label(&view.instance, components);
-    let detail = format!("127.0.0.1:{} · {}", view.instance.port.0, state_line(view));
-    let text_width = width - 28.0 - 12.0;
-    let galley = ui
-        .painter()
-        .layout(detail, theme.body(12.0), theme.muted, text_width);
-    let height = 12.0 + 18.0 + galley.size().y + 12.0;
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
     let response = response.accessible_name(&name);
+    let preview_hover =
+        state.databases.preview_hover.as_deref() == Some(view.instance.name.as_str());
     let fill = if selected {
         Some(theme.chip)
-    } else if response.hovered() {
+    } else if response.hovered() || preview_hover {
         Some(theme.subtle)
     } else {
         None
     };
     let painter = ui.painter();
     if let Some(fill) = fill {
-        painter.rect_filled(rect, CornerRadius::same(8), fill);
+        painter.rect_filled(rect, CornerRadius::same(6), fill);
     }
-    let name_center = rect.top() + 12.0 + 9.0;
+    let middle = rect.center().y;
     pen::paint_dot(
         painter,
-        Pos2::new(rect.left() + 15.0, name_center + 12.0),
-        7.0,
-        state_color(&view.state),
+        Pos2::new(rect.left() + 14.0, middle),
+        8.0,
+        dot_color(view.status),
         DotStyle::Filled,
     );
-    painter.text(
-        Pos2::new(rect.left() + 28.0, name_center),
-        Align2::LEFT_CENTER,
-        name,
-        theme.bold(13.0),
-        theme.ink,
-    );
-    painter.galley(
-        Pos2::new(rect.left() + 28.0, rect.top() + 12.0 + 18.0),
-        galley,
+    let port_rect = painter.text(
+        Pos2::new(rect.right() - 10.0, middle),
+        Align2::RIGHT_CENTER,
+        format!(":{}", view.instance.port.0),
+        theme.mono(12.0),
         theme.muted,
     );
+    let label_left = rect.left() + 26.0;
+    let font = if selected {
+        theme.bold(13.0)
+    } else {
+        theme.body(13.0)
+    };
+    let mut job = egui::text::LayoutJob::simple(
+        name.clone(),
+        font,
+        theme.ink,
+        (port_rect.left() - 8.0 - label_left).max(10.0),
+    );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.painter().galley(
+        Pos2::new(label_left, middle - galley.size().y / 2.0),
+        galley,
+        theme.ink,
+    );
+    let detail = format!("127.0.0.1:{} · {}", view.instance.port.0, state_line(view));
+    let pinned = state.databases.preview_row_tip.as_deref() == Some(view.instance.name.as_str());
+    let mut tooltip = if pinned {
+        egui::Tooltip::for_widget(&response)
+    } else {
+        egui::Tooltip::for_enabled(&response)
+    };
+    tooltip.popup = tooltip.popup.align(egui::RectAlign::RIGHT_START).gap(8.0);
+    tooltip.show(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+        pen::text(ui, &name, theme.bold(12.0), theme.ink);
+        pen::text(ui, &detail, theme.mono(12.0), theme.ink);
+    });
     response
 }
 
-/// Returns the second line of an instance in the list: "3 databases" while it runs,
-/// otherwise its state.
+/// Returns the colour of an instance's status dot: green running, grey stopped, red crashed,
+/// blue while it comes up and amber while it stops, as on the Services strip.
+///
+/// * `status` - the instance's status.
+fn dot_color(status: InstanceStatus) -> egui::Color32 {
+    let theme = theme();
+    match status {
+        InstanceStatus::Running => theme.ok,
+        InstanceStatus::Crashed => theme.error_dot,
+        InstanceStatus::Stopped => theme.disabled,
+        InstanceStatus::Initializing
+        | InstanceStatus::Starting
+        | InstanceStatus::Restarting
+        | InstanceStatus::Restoring => theme.primary,
+        InstanceStatus::Stopping => theme.warn,
+    }
+}
+
+/// Returns what follows the address in a line's tooltip: "3 databases" or "3 indexes" while
+/// it runs, otherwise its state ("running" for Redis).
 ///
 /// * `view` - the instance.
 fn state_line(view: &InstanceView) -> String {
-    if view.status == InstanceStatus::Running && view.instance.engine.has_databases() {
-        return format::plural(view.databases.len() as u64, "database");
+    count_line(view).unwrap_or_else(|| view.status.word().to_lowercase())
+}
+
+/// Returns the database count ("3 databases") or, for Meilisearch, the index count ("3
+/// indexes") of a running instance; `None` for Redis and while the instance does not run.
+///
+/// * `view` - the instance.
+fn count_line(view: &InstanceView) -> Option<String> {
+    if view.status != InstanceStatus::Running {
+        return None;
     }
-    if view.status == InstanceStatus::Running && view.instance.engine == Engine::Meilisearch {
-        return search::index_count(view.indexes.len());
+    if view.instance.engine.has_databases() {
+        return Some(format::plural(view.databases.len() as u64, "database"));
     }
-    view.status.word().to_lowercase()
+    if view.instance.engine == Engine::Meilisearch {
+        return Some(search::index_count(view.indexes.len()));
+    }
+    None
 }
 
 /// Draws the right side when there is no instance yet.
@@ -459,6 +766,10 @@ fn instance_detail(
     );
     if let Some(bytes) = view.disk_bytes {
         line.push_str(&format!(" · {}", format::megabytes(bytes)));
+    }
+    if let Some(count) = count_line(view) {
+        // A no-break space keeps "3 databases" together when the line wraps.
+        line.push_str(&format!(" · {}", count.replace(' ', "\u{a0}")));
     }
     line.push_str(" · ");
     let folder_text = shown_folder.display().to_string();

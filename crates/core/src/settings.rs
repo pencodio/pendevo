@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::ComponentKind;
+use crate::databases::instance::Engine;
 use crate::ports::Port;
 use crate::project::Template;
 use crate::terminal_path::PathSlot;
@@ -63,6 +64,8 @@ pub struct Settings {
     pub close_action: CloseAction,
     /// The build each Terminal PATH slot points at (a build id); a slot that is not here is None.
     pub terminal_path: BTreeMap<PathSlot, String>,
+    /// The engine groups folded in the Databases list (design updates AP.2).
+    pub databases_folded: Vec<Engine>,
 }
 
 impl Default for Settings {
@@ -83,6 +86,7 @@ impl Default for Settings {
             projects_view: ProjectsView::default(),
             close_action: CloseAction::default(),
             terminal_path: BTreeMap::new(),
+            databases_folded: Vec::new(),
         }
     }
 }
@@ -457,6 +461,7 @@ mod tests {
         let mut settings = Settings::default();
         settings.ports.web = Port(8800);
         settings.php.date_timezone = "Asia/Ho_Chi_Minh".to_owned();
+        settings.databases_folded = vec![Engine::Mongodb, Engine::Redis];
         settings.save(&folder).unwrap();
         assert_eq!(Settings::load(&folder).unwrap(), settings);
         std::fs::remove_dir_all(&folder).unwrap();

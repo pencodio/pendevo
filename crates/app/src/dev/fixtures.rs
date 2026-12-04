@@ -789,6 +789,9 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if matches!(screen, "2.1s" | "2.1sb" | "2.2s" | "2.8s") {
         add_meilisearch(snapshot, screen, now);
     }
+    if matches!(screen, "2.1g" | "2.1gf") {
+        add_many_instances(snapshot, now);
+    }
     if screen == "2.2m" {
         // MongoDB 8.0 is installed, MongoDB Shell not yet: the first instance brings it.
         let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
@@ -1135,6 +1138,87 @@ fn add_mongodb(snapshot: &mut Snapshot, screen: &str, now: u64) {
     snapshot.instances.push(view);
 }
 
+/// Adds the instances of the many-instances screens (2.1g, 2.1gf): ten instances in six
+/// groups, MySQL 5.7 running with five databases, MariaDB 11.8 crashed, PostgreSQL 17
+/// stopped, Redis 8.10 running, a second Redis stopped and Meilisearch running, with the
+/// MONGODB group folded (design updates AP).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn add_many_instances(snapshot: &mut Snapshot, now: u64) {
+    let started = Some(now - 3_600_000);
+    add_postgresql(snapshot, now);
+    let mut installed = simple_builds(&[
+        (ComponentKind::Mysql, "5.7.44"),
+        (ComponentKind::Mariadb, "11.8.10"),
+        (ComponentKind::Postgresql, "17.6"),
+        (ComponentKind::Mongodb, "8.0.38"),
+        (ComponentKind::Redis, "7.4.7"),
+        (ComponentKind::Meilisearch, "1.59.0"),
+    ]);
+    snapshot.components.installed.append(&mut installed);
+    if let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "redis")
+    {
+        view.state = ProcessState::Running;
+        view.status = InstanceStatus::from_parts(None, &view.state);
+        view.started_ms = started;
+    }
+    let mut mysql = instance_view(
+        instance("mysql-5.7", Engine::Mysql, "5.7.44", 3310),
+        ProcessState::Running,
+        started,
+    );
+    mysql.databases = ["legacy", "forum", "wiki", "crm_old", "stats"]
+        .into_iter()
+        .map(|name| database(name, 4, None))
+        .collect();
+    let crashed = ProcessState::Crashed {
+        reason: "exited with code 1".to_owned(),
+        exit_code: Some(1),
+        will_restart: false,
+    };
+    let mariadb = instance_view(
+        instance("mariadb-11.8", Engine::Mariadb, "11.8.10", 3309),
+        crashed,
+        None,
+    );
+    let postgresql = instance_view(
+        instance("postgresql-17", Engine::Postgresql, "17.6", 5434),
+        ProcessState::Stopped,
+        None,
+    );
+    let mut mongodb = instance_view(
+        instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018),
+        ProcessState::Running,
+        started,
+    );
+    mongodb.databases = vec![database("shop", 18, None)];
+    let redis = instance_view(
+        instance("redis-7.4", Engine::Redis, "7.4.7", 6381),
+        ProcessState::Stopped,
+        None,
+    );
+    let mut search = instance_view(
+        instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701),
+        ProcessState::Running,
+        started,
+    );
+    search.indexes = ["posts", "users", "products"]
+        .into_iter()
+        .map(|name| IndexInfo {
+            name: name.to_owned(),
+            documents: 100,
+        })
+        .collect();
+    snapshot
+        .instances
+        .extend([mysql, mariadb, postgresql, mongodb, redis, search]);
+    snapshot.settings.databases_folded = vec![Engine::Mongodb];
+}
+
 /// Adds the Meilisearch screens' instances (2.1s, 2.1sb, 2.2s, 2.8s): Meilisearch 1.59 running
 /// with three indexes and three dumps, MongoDB 8.0 stopped, and no MySQL 8.0. In 2.1sb the
 /// master key is on; 2.2s has the newest build of the three newest lines installed, the two
@@ -1366,6 +1450,16 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 state.dialogs.instance_config = Some(form);
             }
             Some(Dialog::InstanceConfig("mongodb-8.0".to_owned()))
+        }
+        "2.1g" => {
+            // The pointer rests on MySQL 5.7: its line is hovered and shows its tooltip.
+            state.databases.preview_hover = Some("mysql-5.7".to_owned());
+            state.databases.preview_row_tip = Some("mysql-5.7".to_owned());
+            None
+        }
+        "2.1gf" => {
+            state.databases.filter = Some(Engine::Mysql);
+            None
         }
         "2.8b" => {
             state.databases.selected = Some("redis".to_owned());

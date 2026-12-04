@@ -988,6 +988,50 @@ fn screen_2_1sb_databases_meilisearch_key() {
 }
 
 #[test]
+fn screen_2_1g_databases_many() {
+    check("2.1g");
+}
+
+#[test]
+fn screen_2_1gf_databases_filtered() {
+    check("2.1gf");
+}
+
+/// A click on a group header folds the group and saves the folded groups; a click on an
+/// engine chip shows only that engine's group, and a second click goes back to All (design
+/// updates AP.2, AP.3).
+#[test]
+fn groups_fold_and_the_engine_filter_narrows_the_list() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+    use pendevo_core::databases::instance::Engine;
+
+    let (mut harness, receiver) = harness_with_commands("2.1g", fixtures::snapshot("2.1g"));
+    harness.run_steps(2);
+    harness.get_by_label("MySQL 8.0");
+    harness.get_by_label("MYSQL 3").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("MySQL 8.0").is_none());
+    let saved: Vec<Vec<Engine>> = receiver
+        .try_iter()
+        .filter_map(|command| match command {
+            Command::SaveSettings(settings) => Some(settings.databases_folded),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(saved, vec![vec![Engine::Mongodb, Engine::Mysql]]);
+
+    harness.get_by_label("Redis 2").click();
+    harness.run_steps(2);
+    assert!(harness.query_by_label("MYSQL 3").is_none());
+    harness.get_by_label("CACHE 2");
+    harness.get_by_label("Redis 7.4");
+    harness.get_by_label("Redis 2").click();
+    harness.run_steps(2);
+    harness.get_by_label("MYSQL 3");
+}
+
+#[test]
 fn screen_2_2s_add_instance_meilisearch() {
     check("2.2s");
 }
