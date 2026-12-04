@@ -1323,6 +1323,9 @@ pub struct InstalledComponent {
     /// Adminer runs now on this build: the Adminer build itself, or the PHP it runs on.
     /// It does not block Remove: removing the build stops Adminer first.
     pub used_by_adminer: bool,
+    /// A Terminal PATH slot points at this build. It does not block Remove: removing the build
+    /// takes it off the Terminal PATH first (design updates S).
+    pub on_terminal_path: bool,
 }
 
 impl InstalledComponent {
@@ -1971,6 +1974,7 @@ mod tests {
             used_by_instances: Vec::new(),
             used_by_proxy: false,
             used_by_adminer: false,
+            on_terminal_path: false,
         }
     }
 

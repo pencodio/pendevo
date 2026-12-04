@@ -2,7 +2,7 @@
 //! they are"; design updates D).
 //!
 //! An install goes download → verify SHA-256 (SHA-1 for old releases that publish only that)
-//! → unpack into `<data>\bin\<kind>\.tmp-<name>` → check that the program runs → write
+//! → unpack (zip, or tar.bz2 for Git for Windows) into `<data>\bin\<kind>\.tmp-<name>` → check that the program runs → write
 //! `pendevo.json` with a new build id → rename to `<data>\bin\<kind>\<name>`, where
 //! `<name>` is the download's file name ("php-8.4.15-nts-Win32-vs17-x64"). A failed or
 //! cancelled install leaves only the `.tmp-` folder, which is deleted at once or at the next
@@ -212,10 +212,7 @@ pub fn install_folder_name(release: &Release) -> String {
     };
     let path = url.split(['?', '#']).next().unwrap_or(url);
     let file_name = path.rsplit('/').next().unwrap_or(path);
-    let stem = match file_name.rsplit_once('.') {
-        Some((stem, extension)) if extension.eq_ignore_ascii_case("zip") => stem,
-        _ => file_name,
-    };
+    let stem = archive_stem(file_name);
     let safe = !stem.is_empty()
         && !stem.starts_with('.')
         && stem.chars().all(|character| {
@@ -525,6 +522,14 @@ fn fill_staging(
             progress,
             cancel,
         )?,
+        ArchiveKind::TarBz2 => unpack_tar_bz2(
+            archive,
+            release.root.as_deref(),
+            &release.skip,
+            staging,
+            progress,
+            cancel,
+        )?,
         ArchiveKind::File => {
             // validate() made sure a single-file release has a plain file name.
             let name = release.file_name.as_deref().unwrap_or("download");
@@ -702,6 +707,228 @@ pub fn unpack_zip(
     Ok(())
 }
 
+/// Returns a download's file name without its archive extension: ".zip" or ".tar.bz2"
+/// ("Git-2.56.1.2-64-bit.tar.bz2" gives "Git-2.56.1.2-64-bit"); other names are kept whole.
+///
+/// * `file_name` - the file name from the download address.
+fn archive_stem(file_name: &str) -> &str {
+    let lower = file_name.to_ascii_lowercase();
+    for extension in [".tar.bz2", ".zip"] {
+        if lower.ends_with(extension) {
+            return &file_name[..file_name.len() - extension.len()];
+        }
+    }
+    file_name
+}
+
+/// Counts the bytes read from the archive file, so the unpack progress can follow the
+/// compressed file (a tar has no list of its entries up front).
+struct CountingReader<'a> {
+    inner: std::fs::File,
+    read: &'a std::cell::Cell<u64>,
+}
+
+impl io::Read for CountingReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.read.set(self.read.get() + count as u64);
+        Ok(count)
+    }
+}
+
+/// Returns a tar entry's path as plain folder and file names, or `None` when it could leave
+/// the destination (an absolute path, a drive, "..").
+///
+/// * `path` - the path written in the archive.
+fn enclosed_tar_path(path: &Path) -> Option<PathBuf> {
+    let mut clean = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => clean.push(name),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(clean)
+}
+
+/// Returns an entry's path inside the installed root: `name` without `root`, or `None`
+/// when the entry lies outside `root` or is the root itself.
+///
+/// * `name` - the entry's path inside the archive.
+/// * `root` - the folder of the archive to install, if not all of it.
+fn inside_root(name: &Path, root: Option<&Path>) -> Option<PathBuf> {
+    let relative = match root {
+        Some(prefix) => name.strip_prefix(prefix).ok()?.to_path_buf(),
+        None => name.to_path_buf(),
+    };
+    if relative.as_os_str().is_empty() {
+        return None;
+    }
+    Some(relative)
+}
+
+/// Unpacks a `.tar.bz2` into `destination`, reading it once. Every entry name is checked
+/// before it is written, so nothing can land outside `destination`. Hard links become hard
+/// links to the file unpacked before (a copy where the drive has none); symbolic links are
+/// left out, as in zips (Git for Windows' `/dev/fd` and `/etc/mtab` links are made by its
+/// runtime anyway).
+///
+/// * `archive` - the `.tar.bz2` file.
+/// * `root` - the folder inside the archive to install; without it the whole archive is.
+/// * `skip` - the paths of the installed root to leave out (see [`Release::skip`]).
+/// * `destination` - an existing folder.
+/// * `progress` - told how much of the compressed file is read, in bytes.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns nothing on success.
+pub fn unpack_tar_bz2(
+    archive: &Path,
+    root: Option<&str>,
+    skip: &[String],
+    destination: &Path,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    let file = match std::fs::File::open(archive) {
+        Ok(file) => file,
+        Err(source) => return Err(io_error("open", archive, source)),
+    };
+    let total_bytes = file.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let total = usize::try_from(total_bytes).unwrap_or(usize::MAX);
+    let read = std::cell::Cell::new(0u64);
+    let counting = CountingReader {
+        inner: file,
+        read: &read,
+    };
+    let decoder = bzip2::read::MultiBzDecoder::new(io::BufReader::new(counting));
+    let mut tar = tar::Archive::new(decoder);
+    let entries = match tar.entries() {
+        Ok(entries) => entries,
+        Err(error) => return Err(tar_error(archive, &error)),
+    };
+    let root = root.map(PathBuf::from);
+    for entry in entries {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(InstallError::Cancelled);
+        }
+        let done = usize::try_from(read.get()).unwrap_or(usize::MAX).min(total);
+        progress(Step::Unpacking { done, total });
+        let mut entry = match entry {
+            Ok(entry) => entry,
+            Err(error) => return Err(tar_error(archive, &error)),
+        };
+        let raw_path = match entry.path() {
+            Ok(path) => path.into_owned(),
+            Err(error) => return Err(tar_error(archive, &error)),
+        };
+        let Some(name) = enclosed_tar_path(&raw_path) else {
+            return Err(InstallError::UnsafeEntry {
+                archive: archive.to_path_buf(),
+                entry: raw_path.display().to_string(),
+            });
+        };
+        let Some(relative) = inside_root(&name, root.as_deref()) else {
+            continue;
+        };
+        if is_skipped(&relative, skip) {
+            continue;
+        }
+        let output = destination.join(&relative);
+        let entry_type = entry.header().entry_type();
+        if entry_type.is_dir() {
+            create_dir(&output)?;
+            continue;
+        }
+        if let Some(parent) = output.parent() {
+            create_dir(parent)?;
+        }
+        if entry_type.is_hard_link() {
+            let target = match entry.link_name() {
+                Ok(Some(target)) => target.into_owned(),
+                Ok(None) => continue,
+                Err(error) => return Err(tar_error(archive, &error)),
+            };
+            let Some(target) = enclosed_tar_path(&target) else {
+                return Err(InstallError::UnsafeEntry {
+                    archive: archive.to_path_buf(),
+                    entry: format!("{} -> {}", raw_path.display(), target.display()),
+                });
+            };
+            let Some(target_relative) = inside_root(&target, root.as_deref()) else {
+                continue;
+            };
+            if is_skipped(&target_relative, skip) {
+                // The file it shares its content with is left out, so it is left out too.
+                continue;
+            }
+            link_or_copy(archive, &destination.join(&target_relative), &output)?;
+            continue;
+        }
+        if !entry_type.is_file() && !entry_type.is_contiguous() {
+            // Symbolic links, devices and the like: Windows builds do not need them.
+            continue;
+        }
+        // A file unpacked before under this name may be a hard link: writing into it would
+        // change the file it shares its content with.
+        remove_existing_file(&output)?;
+        let mut writer = match std::fs::File::create(&output) {
+            Ok(writer) => writer,
+            Err(source) => return Err(io_error("create", &output, source)),
+        };
+        match copy_unless_cancelled(&mut entry, &mut writer, cancel) {
+            Ok(true) => {}
+            Ok(false) => return Err(InstallError::Cancelled),
+            Err(source) => {
+                return Err(InstallError::Unpack {
+                    archive: archive.to_path_buf(),
+                    message: format!("{}: {source}", name.display()),
+                });
+            }
+        }
+    }
+    progress(Step::Unpacking { done: total, total });
+    Ok(())
+}
+
+/// Makes `link` a hard link to `target`, a file unpacked before; copies it where the drive
+/// has no hard links (FAT32, exFAT).
+///
+/// * `archive` - the archive, for the error message.
+/// * `target` - the file unpacked before.
+/// * `link` - the new file.
+fn link_or_copy(archive: &Path, target: &Path, link: &Path) -> Result<(), InstallError> {
+    if !target.is_file() {
+        return Err(InstallError::Unpack {
+            archive: archive.to_path_buf(),
+            message: format!(
+                "{} links to {}, which is not in the archive before it",
+                link.display(),
+                target.display()
+            ),
+        });
+    }
+    remove_existing_file(link)?;
+    if std::fs::hard_link(target, link).is_ok() {
+        return Ok(());
+    }
+    match std::fs::copy(target, link) {
+        Ok(_) => Ok(()),
+        Err(source) => Err(io_error("copy to", link, source)),
+    }
+}
+
+/// Deletes a file that may not exist.
+///
+/// * `path` - the file.
+fn remove_existing_file(path: &Path) -> Result<(), InstallError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(io_error("replace", path, source)),
+    }
+}
+
 /// Copies a single-file download into the staging folder in pieces, so a Cancel stops a
 /// large file too.
 ///
@@ -789,10 +1016,14 @@ fn skip_path_matches(names: &[String], path: &str) -> bool {
     let last = parts.len() - 1;
     for (index, part) in parts.iter().enumerate() {
         if index == last
-            && let Some(extension) = part.strip_prefix('*')
+            && let Some((start, end)) = part.split_once('*')
         {
             // "*.pdb" covers the files right in that folder, not deeper ones.
-            return names.len() == parts.len() && names[index].ends_with(extension);
+            let name = &names[index];
+            return names.len() == parts.len()
+                && name.len() >= start.len() + end.len()
+                && name.starts_with(start)
+                && name.ends_with(end);
         }
         if names[index] != *part {
             return false;
@@ -843,6 +1074,7 @@ fn check_command(kind: ComponentKind) -> Option<(&'static str, &'static [&'stati
         ComponentKind::MongodbTools => Some(("bin\\mongodump.exe", &["--version"])),
         ComponentKind::Mailpit => Some(("mailpit.exe", &["version"])),
         ComponentKind::Cloudflared => Some(("cloudflared.exe", &["--version"])),
+        ComponentKind::Git => Some(("cmd\\git.exe", &["--version"])),
         ComponentKind::Node => Some(("node.exe", &["--version"])),
         ComponentKind::Bun => Some(("bun.exe", &["--version"])),
         ComponentKind::Composer | ComponentKind::CaBundle | ComponentKind::Adminer => None,
@@ -876,6 +1108,8 @@ fn required_files(kind: ComponentKind) -> &'static [&'static str] {
         | ComponentKind::Mongodb
         | ComponentKind::Mongosh => &[],
         ComponentKind::MongodbTools => &["bin\\mongorestore.exe"],
+        // Git Bash, the pager and ssh: the parts of the full build MinGit does not have.
+        ComponentKind::Git => &["bin\\bash.exe", "usr\\bin\\less.exe", "usr\\bin\\ssh.exe"],
         ComponentKind::Node => &["npm.cmd"],
         ComponentKind::Composer => &["composer.phar"],
         ComponentKind::CaBundle => &["cacert.pem"],
@@ -1027,6 +1261,13 @@ fn already_installed(release: &Release, target: &Path) -> InstallError {
         kind: release.kind,
         version: release.version.clone(),
         path: target.to_path_buf(),
+    }
+}
+
+fn tar_error(archive: &Path, error: &io::Error) -> InstallError {
+    InstallError::Unpack {
+        archive: archive.to_path_buf(),
+        message: error.to_string(),
     }
 }
 
@@ -1344,5 +1585,150 @@ mod tests {
         assert_eq!(download_file_name(&release), "php-8.4.15-x64.download");
         release.arch = crate::builds::Arch::X86;
         assert_eq!(download_file_name(&release), "php-8.4.15-x86.download");
+    }
+
+    /// Writes a small `.tar.bz2` like Git for Windows': a program, a hard link to it, a
+    /// symbolic link, the HTML manual and a compiler library that are left out, and a hard link
+    /// into the left-out manual.
+    fn write_git_like_archive(path: &Path, unsafe_entry: bool) {
+        let file = std::fs::File::create(path).unwrap();
+        let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        let mut add_file = |name: &str, data: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(0o755);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder.append_data(&mut header, name, data).unwrap();
+        };
+        add_file("cmd/git.exe", b"MZ git");
+        add_file("ucrt64/share/doc/git-doc/git.html", b"<html>");
+        add_file("ucrt64/libexec/git-core/rustc_driver-c0d488bf.dll", b"big");
+        add_file("ucrt64/libexec/git-core/libgit2-1.9.dll", b"kept");
+        let mut link = |kind: tar::EntryType, name: &str, target: &str| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(0);
+            header.set_entry_type(kind);
+            header.set_cksum();
+            builder.append_link(&mut header, name, target).unwrap();
+        };
+        link(tar::EntryType::Link, "ucrt64/bin/git.exe", "cmd/git.exe");
+        link(
+            tar::EntryType::Link,
+            "ucrt64/share/doc/git-doc/index.html",
+            "ucrt64/share/doc/git-doc/git.html",
+        );
+        link(tar::EntryType::Symlink, "dev/fd", "/proc/self/fd");
+        if unsafe_entry {
+            let mut header = tar::Header::new_gnu();
+            let name = b"../outside.txt";
+            header.as_gnu_mut().unwrap().name[..name.len()].copy_from_slice(name);
+            header.set_size(1);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder.append(&header, &b"x"[..]).unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+    }
+
+    #[test]
+    fn a_tar_bz2_unpacks_with_hard_links_and_without_the_skipped_parts() {
+        let folder = std::env::temp_dir().join(format!("pendevo-tar-bz2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join("Git-2.56.1.2-64-bit.tar.bz2");
+        write_git_like_archive(&archive, false);
+        let destination = folder.join("out");
+        std::fs::create_dir_all(&destination).unwrap();
+        let skip = crate::catalog::refresh::git_skip();
+        let never = AtomicBool::new(false);
+        let mut steps = Vec::new();
+        unpack_tar_bz2(
+            &archive,
+            None,
+            &skip,
+            &destination,
+            &mut |step| steps.push(step),
+            &never,
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(destination.join("ucrt64\\bin\\git.exe")).unwrap(),
+            b"MZ git",
+            "the hard link has the content of the file it links to"
+        );
+        assert!(destination.join("cmd\\git.exe").is_file());
+        assert!(
+            destination
+                .join("ucrt64\\libexec\\git-core\\libgit2-1.9.dll")
+                .is_file()
+        );
+        assert!(!destination.join("ucrt64\\share\\doc\\git-doc").exists());
+        assert!(
+            !destination
+                .join("ucrt64\\libexec\\git-core\\rustc_driver-c0d488bf.dll")
+                .exists()
+        );
+        assert!(!destination.join("dev\\fd").exists(), "no symbolic links");
+        let total = usize::try_from(std::fs::metadata(&archive).unwrap().len()).unwrap();
+        assert_eq!(steps.last(), Some(&Step::Unpacking { done: total, total }));
+
+        let cancel = AtomicBool::new(true);
+        let again = folder.join("cancelled");
+        std::fs::create_dir_all(&again).unwrap();
+        let result = unpack_tar_bz2(&archive, None, &skip, &again, &mut |_| {}, &cancel);
+        assert!(matches!(result, Err(InstallError::Cancelled)));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_tar_bz2_entry_that_leaves_the_folder_is_refused() {
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-tar-unsafe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let archive = folder.join("evil.tar.bz2");
+        write_git_like_archive(&archive, true);
+        let destination = folder.join("out");
+        std::fs::create_dir_all(&destination).unwrap();
+        let never = AtomicBool::new(false);
+        let result = unpack_tar_bz2(&archive, None, &[], &destination, &mut |_| {}, &never);
+        assert!(
+            matches!(result, Err(InstallError::UnsafeEntry { .. })),
+            "{result:?}"
+        );
+        assert!(!folder.join("outside.txt").exists());
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_install_folder_drops_the_archive_extension() {
+        let mut release = Release {
+            kind: ComponentKind::Git,
+            version: "2.56.1.2".to_owned(),
+            build: "64-bit".to_owned(),
+            urls: vec![
+                "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2"
+                    .to_owned(),
+            ],
+            sha256: None,
+            sha256_source: None,
+            sha1: None,
+            archived: false,
+            arch: crate::builds::Arch::X64,
+            size: None,
+            archive: ArchiveKind::TarBz2,
+            root: None,
+            skip: Vec::new(),
+            file_name: None,
+            lts: false,
+            end_of_life: false,
+            note: None,
+        };
+        assert_eq!(install_folder_name(&release), "Git-2.56.1.2-64-bit");
+        release.urls = vec!["https://example.org/node-v24.11.1-win-x64.zip".to_owned()];
+        release.version = "24.11.1".to_owned();
+        assert_eq!(install_folder_name(&release), "node-v24.11.1-win-x64");
     }
 }

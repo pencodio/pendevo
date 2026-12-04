@@ -31,7 +31,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::cancel::{self, Cancelling};
 
 /// The components that have a tab, in the order of the tabs.
-const TABS: [ComponentKind; 14] = [
+const TABS: [ComponentKind; 15] = [
     ComponentKind::Php,
     ComponentKind::Apache,
     ComponentKind::Nginx,
@@ -46,6 +46,7 @@ const TABS: [ComponentKind; 14] = [
     ComponentKind::Composer,
     ComponentKind::Adminer,
     ComponentKind::Cloudflared,
+    ComponentKind::Git,
 ];
 
 /// Width of the tab list on the left.
@@ -986,6 +987,20 @@ fn is_newest_adminer(snapshot: &Snapshot, build: &InstalledComponent) -> bool {
     newest == Some(build.version.as_str())
 }
 
+/// Returns whether a build is the newest usable Git, the one project terminals get.
+///
+/// * `snapshot` - the installed builds.
+/// * `build` - a Git build.
+fn is_newest_git(snapshot: &Snapshot, build: &InstalledComponent) -> bool {
+    let newest = snapshot
+        .components
+        .installed
+        .iter()
+        .filter(|other| other.kind == ComponentKind::Git && other.is_usable())
+        .max_by(|first, second| compare_versions(&first.version, &second.version));
+    newest.is_some_and(|newest| newest.folder == build.folder)
+}
+
 /// Returns the catalog release of a build's version, for "end of life".
 ///
 /// * `snapshot` - the catalog.
@@ -1266,8 +1281,16 @@ fn used_by_cell(
             if build.used_by_adminer {
                 names.push("Adminer (open now)".to_owned());
             }
+            if build.on_terminal_path {
+                names.push("Terminal PATH".to_owned());
+            }
+            if build.kind == ComponentKind::Git && is_newest_git(snapshot, build) {
+                names.push("project terminals".to_owned());
+            }
             let text = if !names.is_empty() {
                 names.join(", ")
+            } else if build.kind == ComponentKind::Git {
+                "not used".to_owned()
             } else if build.kind == ComponentKind::Adminer {
                 if is_newest_adminer(snapshot, build) {
                     "opens from Databases".to_owned()
@@ -1510,6 +1533,7 @@ mod tests {
             used_by_instances: Vec::new(),
             used_by_proxy: false,
             used_by_adminer: false,
+            on_terminal_path: false,
         }
     }
 

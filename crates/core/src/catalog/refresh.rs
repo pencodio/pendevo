@@ -1,10 +1,10 @@
 //! Refreshing version lists from the official sources (spec: "Version lists for PHP, Node,
 //! Redis, Mailpit and Bun refresh from their official sources; Apache, Nginx and MySQL use a
 //! built-in list"). Composer (getcomposer.org), MariaDB (the downloads.mariadb.org REST API),
-//! MongoDB (downloads.mongodb.org), MongoDB Shell, MongoDB Database Tools, Adminer and
-//! cloudflared are refreshed too. Node.js, Bun, MariaDB and MongoDB offer the newest patch of
-//! some older lines as archived releases (design updates AB and AD); Composer, MongoDB Shell
-//! and MongoDB Database Tools offer only their newest release.
+//! MongoDB (downloads.mongodb.org), MongoDB Shell, MongoDB Database Tools, Adminer,
+//! cloudflared and Git for Windows are refreshed too. Node.js, Bun, MariaDB, MongoDB and Git
+//! offer the newest patch of some older lines as archived releases (design updates AB, AD and
+//! AN); Composer, MongoDB Shell and MongoDB Database Tools offer only their newest release.
 //!
 //! Runs only when the user presses Check for new versions. The parsers are plain functions,
 //! tested with saved samples; [`refresh`] does the network part.
@@ -108,9 +108,27 @@ const MONGODB_SKIP: [&str; 6] = [
     "bin/vcredist_x64.exe",
 ];
 
+/// How many Git minor lines are offered: the newest, which Git for Windows maintains, and two
+/// older ones marked end of life (roadmap milestone 31).
+const GIT_LINES: usize = 3;
+
+/// What the Git for Windows `.tar.bz2` holds that PenDevo leaves out: the HTML manual (about
+/// 22 MB; `git help` opens it, `git <command> -h` still works) and, in 2.56.1(2), the LLVM and
+/// Rust compiler libraries that came into `libexec/git-core` with the build tools (about
+/// 226 MB; no program of Git loads them). Builds up to 2.55 keep everything in `mingw64`,
+/// newer ones in `ucrt64`.
+const GIT_SKIP: [&str; 6] = [
+    "mingw64/share/doc/git-doc",
+    "ucrt64/share/doc/git-doc",
+    "mingw64/libexec/git-core/libLLVM-*.dll",
+    "ucrt64/libexec/git-core/libLLVM-*.dll",
+    "mingw64/libexec/git-core/rustc_driver-*.dll",
+    "ucrt64/libexec/git-core/rustc_driver-*.dll",
+];
+
 /// The components whose versions a refresh reads from official sources. The others come
 /// only from the built-in catalog and the user's extra file.
-pub const REFRESHED_KINDS: [ComponentKind; 12] = [
+pub const REFRESHED_KINDS: [ComponentKind; 13] = [
     ComponentKind::Php,
     ComponentKind::Node,
     ComponentKind::Mariadb,
@@ -123,6 +141,7 @@ pub const REFRESHED_KINDS: [ComponentKind; 12] = [
     ComponentKind::Composer,
     ComponentKind::Mongosh,
     ComponentKind::MongodbTools,
+    ComponentKind::Git,
 ];
 
 /// What a refresh found.
@@ -188,6 +207,18 @@ pub fn refresh(downloader: &Downloader, now_unix: u64, cancel: &AtomicBool) -> R
         if cancel.load(Ordering::SeqCst) {
             return cancelled;
         }
+    }
+
+    let git = downloader
+        .get_text_unless_cancelled(
+            "https://api.github.com/repos/git-for-windows/git/releases?per_page=100",
+            cancel,
+        )
+        .map_err(|error| error.to_string())
+        .and_then(|text| parse_git_releases(&text));
+    add(&mut report, ComponentKind::Git, git);
+    if cancel.load(Ordering::SeqCst) {
+        return cancelled;
     }
 
     add(
@@ -811,6 +842,7 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             | ComponentKind::Bun
             | ComponentKind::Composer
             | ComponentKind::CaBundle
+            | ComponentKind::Git
             | ComponentKind::MongodbTools => {
                 return Err(format!("{kind} is not refreshed from this list"));
             }
@@ -1280,6 +1312,115 @@ pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, S
         });
     }
     Ok(releases)
+}
+
+/// Returns the version of a Git for Windows release tag, written the way its downloads are
+/// named: "v2.56.1.windows.1" gives "2.56.1", "v2.56.1.windows.2" gives "2.56.1.2".
+///
+/// * `tag` - the release tag.
+///
+/// Returns `None` for a tag of another form, such as a release candidate.
+pub fn git_version_of_tag(tag: &str) -> Option<String> {
+    let rest = tag.strip_prefix('v')?;
+    let (git, release) = rest.split_once(".windows.")?;
+    if !is_plain_version(git)
+        || release.is_empty()
+        || !release.chars().all(|character| character.is_ascii_digit())
+    {
+        return None;
+    }
+    if release == "1" {
+        Some(git.to_owned())
+    } else {
+        Some(format!("{git}.{release}"))
+    }
+}
+
+/// Parses the GitHub release list of Git for Windows: the newest release of each of the three
+/// newest minor lines that has the 64-bit `.tar.bz2` with a published SHA-256. Pre-releases
+/// (release candidates and the MinGit-only security releases) are left out. The newest line is
+/// listed; the two older ones are marked end of life and archived, because Git for Windows
+/// maintains only its newest release.
+///
+/// * `json` - the API answer, newest first.
+///
+/// Returns the releases, newest first.
+pub fn parse_git_releases(json: &str) -> Result<Vec<Release>, String> {
+    let list: Vec<GithubRelease> =
+        serde_json::from_str(json).map_err(|error| format!("Git release list: {error}"))?;
+    let mut releases: Vec<Release> = Vec::new();
+    for item in list {
+        if item.draft || item.prerelease {
+            continue;
+        }
+        let Some(version) = git_version_of_tag(&item.tag_name) else {
+            continue;
+        };
+        let Some(line) = major_minor(&version) else {
+            continue;
+        };
+        if let Some(known) = releases
+            .iter_mut()
+            .find(|known| major_minor(&known.version) == Some(line))
+        {
+            // GitHub lists by date, so a fix release of an older line can come later in the
+            // list than a newer one; the highest version of the line wins.
+            if compare_versions(&version, &known.version) != std::cmp::Ordering::Greater {
+                continue;
+            }
+            if let Some(release) = git_release(&item, &version) {
+                *known = release;
+            }
+            continue;
+        }
+        if let Some(release) = git_release(&item, &version) {
+            releases.push(release);
+        }
+    }
+    releases.sort_by(|first, second| compare_versions(&second.version, &first.version));
+    releases.truncate(GIT_LINES);
+    for (index, release) in releases.iter_mut().enumerate() {
+        let older_line = index > 0;
+        release.end_of_life = older_line;
+        release.archived = older_line;
+    }
+    Ok(releases)
+}
+
+/// Builds the catalog entry of one Git for Windows release from its 64-bit `.tar.bz2`.
+///
+/// * `item` - the GitHub release.
+/// * `version` - its version, from [`git_version_of_tag`].
+///
+/// Returns the release, or `None` when it has no such file with a SHA-256.
+fn git_release(item: &GithubRelease, version: &str) -> Option<Release> {
+    let asset_name = format!("Git-{version}-64-bit.tar.bz2");
+    let asset = item.assets.iter().find(|asset| asset.name == asset_name)?;
+    let sha256 = asset.digest.as_deref()?.strip_prefix("sha256:")?;
+    Some(Release {
+        kind: ComponentKind::Git,
+        version: version.to_owned(),
+        build: "64-bit".to_owned(),
+        urls: vec![asset.browser_download_url.clone()],
+        sha256: Some(sha256.to_ascii_lowercase()),
+        sha256_source: None,
+        sha1: None,
+        archived: false,
+        arch: Default::default(),
+        size: asset.size,
+        archive: ArchiveKind::TarBz2,
+        root: None,
+        skip: git_skip(),
+        file_name: None,
+        lts: false,
+        end_of_life: false,
+        note: None,
+    })
+}
+
+/// Returns what PenDevo leaves out of a Git for Windows `.tar.bz2`, for [`Release::skip`].
+pub fn git_skip() -> Vec<String> {
+    GIT_SKIP.iter().map(|path| (*path).to_owned()).collect()
 }
 
 /// Returns what PenDevo leaves out of a MongoDB server zip, for [`Release::skip`].
@@ -2042,5 +2183,90 @@ mod tests {
         );
         assert_eq!(shell.size, Some(63_471_516));
         assert_eq!(validate(shell), Ok(()));
+    }
+
+    /// A trimmed copy of the git-for-windows/git release list of 2026-12-04: a release
+    /// candidate, two Windows releases of 2.56.1, MinGit-only security releases (pre-releases
+    /// without the full build), a release whose file has no digest, and four minor lines.
+    const GIT_SAMPLE: &str = r#"[
+      {"tag_name": "v2.98.0-rc0.windows.1", "prerelease": true, "draft": false, "assets": [
+        {"name": "Git-2.98.0-rc0-64-bit.tar.bz2", "size": 207805291,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.98.0-rc0.windows.1/Git-2.98.0-rc0-64-bit.tar.bz2",
+         "digest": "sha256:135661f0c96a622a25c598fc18b678422525d1908ecedd690eabafeaf18c1192"}]},
+      {"tag_name": "v2.56.1.windows.2", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.56.1.2-64-bit.exe", "size": 1, "browser_download_url": "https://github.com/x/Git-2.56.1.2-64-bit.exe", "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"},
+        {"name": "Git-2.56.1.2-64-bit.tar.bz2", "size": 207515373,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2",
+         "digest": "sha256:72AF905D9B890C0D3F9D5107DAD790CC9A6218D9FD66514556CB790E5EA91875"}]},
+      {"tag_name": "v2.56.1.windows.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.56.1-64-bit.tar.bz2", "size": 124091126,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.tar.bz2",
+         "digest": "sha256:d7d89e69855f00e73d957b513c49538a420c465c84b9d212cf1add400eecdf54"}]},
+      {"tag_name": "v2.55.0.windows.5", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.55.0.5-64-bit.tar.bz2", "size": 117482532,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.5/Git-2.55.0.5-64-bit.tar.bz2",
+         "digest": "sha256:58fdf5679db11901697d2257cd076c8cdc49d64fe641b3e64ad158f1c5bf9b8d"}]},
+      {"tag_name": "v2.53.0.windows.4", "prerelease": true, "draft": false, "assets": [
+        {"name": "MinGit-2.53.0.4-64-bit.zip", "size": 1, "browser_download_url": "https://github.com/x/MinGit-2.53.0.4-64-bit.zip", "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"}]},
+      {"tag_name": "v2.55.0.windows.4", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.55.0.4-64-bit.tar.bz2", "size": 122177105,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.55.0.windows.4/Git-2.55.0.4-64-bit.tar.bz2",
+         "digest": "sha256:5c22d52d59bc5d46a47ef5bd3d071723ee014eed219fb6337444acd0dcb8b910"}]},
+      {"tag_name": "v2.54.0.windows.3", "prerelease": true, "draft": false, "assets": []},
+      {"tag_name": "v2.54.1.windows.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.54.1-64-bit.tar.bz2", "size": 116824890,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.54.1.windows.1/Git-2.54.1-64-bit.tar.bz2"}]},
+      {"tag_name": "v2.54.0.windows.1", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.54.0-64-bit.tar.bz2", "size": 116824890,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.54.0.windows.1/Git-2.54.0-64-bit.tar.bz2",
+         "digest": "sha256:e1819cee60d09793dde322cdb1170e03663c41cd9265cf45246219fc5e6aeecd"}]},
+      {"tag_name": "v2.53.0.windows.3", "prerelease": false, "draft": false, "assets": [
+        {"name": "Git-2.53.0.3-64-bit.tar.bz2", "size": 120938800,
+         "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.3/Git-2.53.0.3-64-bit.tar.bz2",
+         "digest": "sha256:1661f02e85a7901ad7920e2a358ee3772ed9066b00d8590bf2d9046ef10aa8b2"}]}
+    ]"#;
+
+    #[test]
+    fn git_tags_become_the_versions_of_the_download_names() {
+        assert_eq!(
+            git_version_of_tag("v2.56.1.windows.1").as_deref(),
+            Some("2.56.1")
+        );
+        assert_eq!(
+            git_version_of_tag("v2.56.1.windows.2").as_deref(),
+            Some("2.56.1.2")
+        );
+        assert_eq!(git_version_of_tag("v2.98.0-rc0.windows.1"), None);
+        assert_eq!(git_version_of_tag("untagged-8231769e9b878a01c378"), None);
+        assert_eq!(git_version_of_tag("v2.56.1.windows."), None);
+    }
+
+    #[test]
+    fn git_offers_the_newest_release_of_three_lines_and_marks_the_older_two() {
+        let releases = parse_git_releases(GIT_SAMPLE).unwrap();
+        let versions: Vec<&str> = releases
+            .iter()
+            .map(|release| release.version.as_str())
+            .collect();
+        // 2.54.1 has no digest, so 2.54.0 stands for its line; 2.53 is a fourth line.
+        assert_eq!(versions, ["2.56.1.2", "2.55.0.5", "2.54.0"]);
+        let newest = &releases[0];
+        assert!(!newest.end_of_life && !newest.archived);
+        assert_eq!(
+            newest.sha256.as_deref(),
+            Some("72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875")
+        );
+        assert_eq!(newest.archive, ArchiveKind::TarBz2);
+        assert_eq!(newest.size, Some(207_515_373));
+        assert_eq!(newest.skip, git_skip());
+        assert!(newest.urls[0].ends_with("/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2"));
+        for older in &releases[1..] {
+            assert!(older.end_of_life && older.archived, "{}", older.version);
+        }
+        for release in &releases {
+            assert_eq!(release.kind, ComponentKind::Git);
+            assert!(validate(release).is_ok(), "{}", release.version);
+        }
+        assert!(parse_git_releases("{}").is_err());
     }
 }

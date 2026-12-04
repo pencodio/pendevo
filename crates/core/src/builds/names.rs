@@ -53,6 +53,10 @@ static MONGOSH: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^mongosh-(\d+\.\d+\.\d+)(?:-win32-(x64))?"));
 static MONGODB_TOOLS: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^mongodb-database-tools-windows-x86_64-(\d+\.\d+\.\d+)"));
+/// The Git for Windows downloads: "Git-2.56.1.2-64-bit" (the full build), "PortableGit-2.56.1-64-bit",
+/// "MinGit-2.56.1-64-bit". The fourth number is the Git for Windows release of that Git.
+static GIT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"(?i)^(?:Portable|Min)?Git-(\d+\.\d+\.\d+(?:\.\d+)?)-(64|32)-bit"));
 static TOOL: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"(?i)^(?:bun|mailpit|composer|adminer)-v?(\d+\.\d+\.\d+)"));
 static CA_BUNDLE: LazyLock<Option<Regex>> =
@@ -61,7 +65,7 @@ static CA_BUNDLE: LazyLock<Option<Regex>> =
 /// "apache-2.4.62". The first word must be the component's own name.
 static SHORT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     pattern(
-        r"(?i)^(php|node|mysql|mariadb|mongodb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
+        r"(?i)^(php|node|mysql|mariadb|mongodb|apache|httpd|nginx|redis|bun|mailpit|composer|adminer|git)[-_ ]?v?(\d+\.\d+\.\d+)(?:$|[-_ .])",
     )
 });
 /// A folder named after the bare version, as PenDevo installed before folder names were kept.
@@ -110,6 +114,7 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
         ComponentKind::Mongodb => MONGODB.as_ref()?,
         ComponentKind::Mongosh => MONGOSH.as_ref()?,
         ComponentKind::MongodbTools => MONGODB_TOOLS.as_ref()?,
+        ComponentKind::Git => GIT.as_ref()?,
         ComponentKind::Bun
         | ComponentKind::Mailpit
         | ComponentKind::Composer
@@ -142,6 +147,11 @@ pub fn guess_from_folder_name(kind: ComponentKind, name: &str) -> Option<NameGue
                 _ => None,
             }
         }
+        ComponentKind::Git => match captures.get(2).map(|word| word.as_str()) {
+            Some("64") => Some(Arch::X64),
+            Some("32") => Some(Arch::X86),
+            _ => None,
+        },
         _ => captures.get(2).and_then(|word| arch_word(word.as_str())),
     };
     Some(NameGuess {
@@ -189,6 +199,7 @@ fn guess_from_short_name(kind: ComponentKind, name: &str) -> Option<NameGuess> {
         ComponentKind::Composer => word == "composer",
         ComponentKind::Adminer => word == "adminer",
         ComponentKind::Cloudflared => word == "cloudflared",
+        ComponentKind::Git => word == "git",
         ComponentKind::CaBundle => false,
     };
     if !belongs {
@@ -253,6 +264,22 @@ mod tests {
 
         assert_eq!(guess(ComponentKind::Php, "php84-custom-pecl"), None);
         assert_eq!(guess(ComponentKind::Php, "xampp"), None);
+    }
+
+    #[test]
+    fn git_names_give_the_git_for_windows_release() {
+        let full = guess(ComponentKind::Git, "Git-2.56.1.2-64-bit").unwrap();
+        assert_eq!(
+            (full.version.as_str(), full.arch),
+            ("2.56.1.2", Some(Arch::X64))
+        );
+        let portable = guess(ComponentKind::Git, "PortableGit-2.55.0-64-bit").unwrap();
+        assert_eq!(portable.version, "2.55.0");
+        assert_eq!(
+            guess(ComponentKind::Git, "git-2.54.0").unwrap().version,
+            "2.54.0"
+        );
+        assert_eq!(guess(ComponentKind::Git, "git"), None);
     }
 
     #[test]

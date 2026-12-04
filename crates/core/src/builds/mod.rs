@@ -47,6 +47,7 @@ pub fn main_file(kind: ComponentKind) -> &'static str {
         ComponentKind::CaBundle => "cacert.pem",
         ComponentKind::Adminer => "adminer.php",
         ComponentKind::Cloudflared => "cloudflared.exe",
+        ComponentKind::Git => "cmd\\git.exe",
         ComponentKind::Mongosh => "bin\\mongosh.exe",
         ComponentKind::MongodbTools => "bin\\mongodump.exe",
     }

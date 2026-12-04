@@ -114,8 +114,10 @@ fn version_files(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Bun => &["bun.exe"],
         ComponentKind::Mailpit => &["mailpit.exe"],
         ComponentKind::Cloudflared => &["cloudflared.exe"],
-        // mongodump.exe has no version resource.
-        ComponentKind::Composer
+        // mongodump.exe has no version resource. The one of git.exe has four numbers
+        // ("2.56.1.1"), which do not say the Git for Windows release the way the catalog does.
+        ComponentKind::Git
+        | ComponentKind::Composer
         | ComponentKind::CaBundle
         | ComponentKind::Adminer
         | ComponentKind::MongodbTools => &[],
@@ -219,7 +221,7 @@ fn version_command(
         ComponentKind::Node => Some((folder.join(main_file(kind)), arguments(&["-v"]))),
         ComponentKind::Bun => Some((folder.join(main_file(kind)), arguments(&["--version"]))),
         ComponentKind::Mailpit => Some((folder.join(main_file(kind)), arguments(&["version"]))),
-        ComponentKind::Cloudflared => {
+        ComponentKind::Cloudflared | ComponentKind::Git => {
             Some((folder.join(main_file(kind)), arguments(&["--version"])))
         }
         ComponentKind::Composer => {

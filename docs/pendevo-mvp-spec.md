@@ -14,7 +14,7 @@ The MVP lets a developer on Windows download PHP, web servers, databases and Nod
 
 **Components screen**
 
-- Install and remove: PHP (all supported versions plus 7.4 and 8.0), Apache, Nginx, MySQL 8.4 and 8.0, Redis, Mailpit, Node.js, Bun, Composer, CA bundle (`cacert.pem`, installed with PHP).
+- Install and remove: PHP (all supported versions plus 7.4 and 8.0), Apache, Nginx, MySQL 8.4 and 8.0, Redis, Mailpit, Node.js, Bun, Composer, CA bundle (`cacert.pem`, installed with PHP). After the MVP: MariaDB, PostgreSQL, MongoDB, Adminer, cloudflared and Git for Windows (design updates AN).
 - Version lists for PHP, Node, Redis, Mailpit and Bun refresh from their official sources; Apache, Nginx and MySQL use a built-in list that `catalog.extra.json` can extend.
 - Download progress (bytes done and total) and clear errors when a download or unzip fails.
 

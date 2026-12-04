@@ -1,5 +1,5 @@
 //! The component catalog: which versions of PHP, Apache, Nginx, MySQL, MariaDB, PostgreSQL,
-//! MongoDB, Redis, Mailpit, Node.js, Bun, Composer, the CA bundle and the helpers PenDevo
+//! MongoDB, Redis, Mailpit, Node.js, Bun, Composer, Git, the CA bundle and the helpers PenDevo
 //! installs itself (Adminer, cloudflared, MongoDB Shell, MongoDB Database Tools) can be
 //! installed, where they come from and their SHA-256 (spec: "Components screen", "Downloads
 //! look like what they are").
@@ -53,6 +53,8 @@ pub enum ComponentKind {
     CaBundle,
     Adminer,
     Cloudflared,
+    /// Git for Windows (roadmap milestone 31): the full build, with Git Bash, for terminals.
+    Git,
     /// MongoDB Shell (`mongosh`): PenDevo installs the newest one with the first MongoDB
     /// instance and uses it for databases, users and the graceful stop.
     Mongosh,
@@ -63,7 +65,7 @@ pub enum ComponentKind {
 
 impl ComponentKind {
     /// Every kind, in the order the Components screen lists them.
-    pub const ALL: [ComponentKind; 17] = [
+    pub const ALL: [ComponentKind; 18] = [
         ComponentKind::Php,
         ComponentKind::Apache,
         ComponentKind::Nginx,
@@ -79,6 +81,7 @@ impl ComponentKind {
         ComponentKind::CaBundle,
         ComponentKind::Adminer,
         ComponentKind::Cloudflared,
+        ComponentKind::Git,
         ComponentKind::Mongosh,
         ComponentKind::MongodbTools,
     ];
@@ -101,6 +104,7 @@ impl ComponentKind {
             ComponentKind::CaBundle => "cacert",
             ComponentKind::Adminer => "adminer",
             ComponentKind::Cloudflared => "cloudflared",
+            ComponentKind::Git => "git",
             ComponentKind::Mongosh => "mongosh",
             ComponentKind::MongodbTools => "mongodb-tools",
         }
@@ -124,6 +128,7 @@ impl ComponentKind {
             ComponentKind::CaBundle => "CA bundle",
             ComponentKind::Adminer => "Adminer",
             ComponentKind::Cloudflared => "cloudflared",
+            ComponentKind::Git => "Git",
             ComponentKind::Mongosh => "MongoDB Shell",
             ComponentKind::MongodbTools => "MongoDB Database Tools",
         }
@@ -144,6 +149,10 @@ pub enum ArchiveKind {
     Zip,
     /// A single file (`composer.phar`, `cacert.pem`, `adminer.php`), copied into the version folder.
     File,
+    /// A tar archive compressed with bzip2 (Git for Windows), unpacked into the version folder.
+    /// Hard links in it become hard links, symbolic links are left out, and a single top-level
+    /// folder is not unwrapped (use `root` for that).
+    TarBz2,
 }
 
 fn default_archive() -> ArchiveKind {
@@ -181,12 +190,13 @@ pub struct Release {
     #[serde(default = "default_archive")]
     pub archive: ArchiveKind,
     /// The folder inside the zip to install (`Apache24`). Without it, a single top-level
-    /// folder is unpacked in place of the zip root.
+    /// folder of a zip is unpacked in place of the zip root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<String>,
-    /// What is left out when the zip is unpacked, as paths inside the installed root with `/`
-    /// between folders: a top-level folder ("pgAdmin 4" in the PostgreSQL zip), a file
-    /// ("bin/mongos.exe") or every file of one type in a folder ("bin/*.pdb").
+    /// What is left out when the archive is unpacked, as paths inside the installed root with
+    /// `/` between folders: a folder ("pgAdmin 4" in the PostgreSQL zip), a file
+    /// ("bin/mongos.exe"), or the files of a folder whose names match a pattern with one `*`
+    /// ("bin/*.pdb", "libexec/rustc_driver-*.dll").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skip: Vec<String>,
     /// The file name for a single-file download.
@@ -547,7 +557,7 @@ pub fn validate(release: &Release) -> Result<(), String> {
         }
     }
     match release.archive {
-        ArchiveKind::Zip => {}
+        ArchiveKind::Zip | ArchiveKind::TarBz2 => {}
         ArchiveKind::File => match &release.file_name {
             Some(name) if is_safe_name(name) => {}
             Some(name) => return Err(format!("file_name {name:?} must be one plain file name")),
@@ -577,19 +587,25 @@ fn is_plain_folder_name(name: &str) -> bool {
 }
 
 /// Returns `true` for a path that can only point inside a build: plain names joined by `/`,
-/// where the last name may be "*.<type>" for every file of that type ("bin/*.pdb").
+/// where the last name may hold one `*` that stands for any text ("bin/*.pdb",
+/// "libexec/rustc_driver-*.dll").
 ///
 /// * `path` - an entry of [`Release::skip`].
 fn is_skip_path(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let last = parts.len() - 1;
     for (index, part) in parts.iter().enumerate() {
-        let name = if index == last {
-            part.strip_prefix("*.").unwrap_or(part)
-        } else {
-            part
-        };
-        if !is_plain_folder_name(name) {
+        if index == last && part.matches('*').count() == 1 {
+            let without_star = part.replace('*', "");
+            if without_star.is_empty() || without_star == "." {
+                return false;
+            }
+            if !is_plain_folder_name(&without_star) {
+                return false;
+            }
+            continue;
+        }
+        if !is_plain_folder_name(part) {
             return false;
         }
     }
@@ -760,6 +776,18 @@ mod tests {
     }
 
     #[test]
+    fn the_built_in_catalog_has_only_the_newest_git() {
+        let catalog = Catalog::built_in().unwrap();
+        let git = catalog.releases(ComponentKind::Git);
+        assert_eq!(git.len(), 1);
+        let newest = git[0];
+        assert_eq!(newest.archive, ArchiveKind::TarBz2);
+        assert_eq!(newest.skip, refresh::git_skip());
+        assert!(!newest.end_of_life && !newest.archived);
+        assert!(newest.urls[0].ends_with(&format!("/Git-{}-64-bit.tar.bz2", newest.version)));
+    }
+
+    #[test]
     fn the_milestone_components_are_in_the_built_in_catalog() {
         let catalog = Catalog::built_in().unwrap();
         assert!(catalog.releases(ComponentKind::Php).len() >= 6);
@@ -810,6 +838,7 @@ mod tests {
             "doc".to_owned(),
             "bin/mongos.exe".to_owned(),
             "bin/*.pdb".to_owned(),
+            "ucrt64/libexec/git-core/rustc_driver-*.dll".to_owned(),
         ];
         assert_eq!(validate(&entry), Ok(()));
         for bad in [
@@ -823,6 +852,7 @@ mod tests {
             "bin/*",
             "*/mongod.pdb",
             "bin/*.p*b",
+            "bin/*.",
         ] {
             entry.skip = vec![bad.to_owned()];
             assert!(validate(&entry).is_err(), "{bad:?}");

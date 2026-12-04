@@ -1134,6 +1134,27 @@
       "end_of_life": false
     },
     {
+      "kind": "git",
+      "version": "2.56.1.2",
+      "build": "64-bit",
+      "urls": [
+        "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2"
+      ],
+      "sha256": "72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875",
+      "size": 207515373,
+      "archive": "tar_bz2",
+      "skip": [
+        "mingw64/share/doc/git-doc",
+        "ucrt64/share/doc/git-doc",
+        "mingw64/libexec/git-core/libLLVM-*.dll",
+        "ucrt64/libexec/git-core/libLLVM-*.dll",
+        "mingw64/libexec/git-core/rustc_driver-*.dll",
+        "ucrt64/libexec/git-core/rustc_driver-*.dll"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "adminer",
       "version": "6.3.1",
       "build": "All drivers, all languages",

@@ -43,6 +43,9 @@ static MONGODB: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"db version 
 static MONGODB_TOOLS: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"mongodump version: (\d+\.\d+\.\d+)"));
 static PLAIN: LazyLock<Option<Regex>> = LazyLock::new(|| pattern(r"v?(\d+\.\d+\.\d+)"));
+/// "git version 2.56.1.windows.2"; a Git that is not Git for Windows prints no ".windows.".
+static GIT: LazyLock<Option<Regex>> =
+    LazyLock::new(|| pattern(r"git version (\d+\.\d+\.\d+)(?:\.windows\.(\d+))?"));
 static COMPOSER: LazyLock<Option<Regex>> =
     LazyLock::new(|| pattern(r"Composer (?:version )?(\d+\.\d+\.\d+)"));
 
@@ -300,6 +303,24 @@ pub fn parse_mongodb_tools(text: &str) -> Option<RunInfo> {
     })
 }
 
+/// Reads `git --version`: "git version 2.56.1.windows.2". The version is written the way Git
+/// for Windows names its downloads: "2.56.1.2" for the second Windows release of Git 2.56.1, and
+/// "2.56.1" for the first.
+///
+/// * `text` - stdout and stderr.
+pub fn parse_git(text: &str) -> Option<RunInfo> {
+    let captures = GIT.as_ref()?.captures(text)?;
+    let git = captures.get(1)?.as_str();
+    let version = match captures.get(2).map(|release| release.as_str()) {
+        Some("1") | None => git.to_owned(),
+        Some(release) => format!("{git}.{release}"),
+    };
+    Some(RunInfo {
+        version,
+        ..RunInfo::default()
+    })
+}
+
 /// Reads the version output of any component.
 ///
 /// * `kind` - the component that printed it.
@@ -324,6 +345,7 @@ pub fn parse(kind: ComponentKind, text: &str) -> Option<RunInfo> {
         | ComponentKind::Cloudflared
         | ComponentKind::Mongosh => parse_plain(text),
         ComponentKind::Composer => parse_composer(text),
+        ComponentKind::Git => parse_git(text),
         ComponentKind::CaBundle | ComponentKind::Adminer => None,
     }
 }
@@ -447,6 +469,26 @@ mod tests {
             "100.20.1"
         );
         assert_eq!(parse_mongodb("mongod: not found"), None);
+    }
+
+    #[test]
+    fn git_versions_follow_the_download_names() {
+        assert_eq!(
+            parse(ComponentKind::Git, "git version 2.56.1.windows.2\n")
+                .unwrap()
+                .version,
+            "2.56.1.2"
+        );
+        assert_eq!(
+            parse_git("git version 2.56.1.windows.1").unwrap().version,
+            "2.56.1"
+        );
+        assert_eq!(
+            parse_git("git version 2.18.0.windows.1").unwrap().version,
+            "2.18.0"
+        );
+        assert_eq!(parse_git("git version 2.47.0").unwrap().version, "2.47.0");
+        assert_eq!(parse_git("'git' is not recognized"), None);
     }
 
     #[test]

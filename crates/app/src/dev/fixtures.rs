@@ -258,6 +258,11 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             install_releases(&mut snapshot, screen);
         }
+        "3.2g" => {
+            // Not a design screen: the Git tab (roadmap milestone 31).
+            components(&mut snapshot, now);
+            git_builds(&mut snapshot);
+        }
         "3.2a" => {
             // Not a design screen: the Adminer tab while Adminer is open.
             components(&mut snapshot, now);
@@ -274,7 +279,8 @@ pub fn snapshot(screen: &str) -> Snapshot {
             connect_cloudflare(&mut snapshot);
         }
         "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
-        "5.1" => terminal_path_page(&mut snapshot),
+        // "5.1g" is not a design screen: 5.1 in a taller window, down to the Git row.
+        "5.1" | "5.1g" => terminal_path_page(&mut snapshot),
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
         "https" => {
@@ -2055,7 +2061,31 @@ pub(crate) fn installed_build(
         used_by_instances: Vec::new(),
         used_by_proxy: false,
         used_by_adminer: false,
+        on_terminal_path: false,
     }
+}
+
+/// Adds two Git builds for the Git tab: the newest, on the Terminal PATH, and one of an older
+/// line that is past its end of life, with their catalog entries.
+///
+/// * `snapshot` - the snapshot to change.
+fn git_builds(snapshot: &mut Snapshot) {
+    let mut newest = installed_build(ComponentKind::Git, "2.56.1.2", "Git-2.56.1.2-64-bit", 347);
+    newest.on_terminal_path = true;
+    let older = installed_build(ComponentKind::Git, "2.55.0.5", "Git-2.55.0.5-64-bit", 318);
+    snapshot.components.installed.push(newest);
+    snapshot.components.installed.push(older);
+    let mut line = release(ComponentKind::Git, "2.55.0.5", "64-bit", 117, false);
+    line.end_of_life = true;
+    line.archived = true;
+    snapshot.components.catalog.push(release(
+        ComponentKind::Git,
+        "2.56.1.2",
+        "64-bit",
+        208,
+        false,
+    ));
+    snapshot.components.catalog.push(line);
 }
 
 /// Returns installed builds with the folder names their downloads unpack to, 30 MB each, for
@@ -2466,6 +2496,25 @@ fn terminal_path_page(snapshot: &mut Snapshot) {
             ),
             slot(PathSlot::Redis, None, Vec::new(), None),
             slot(PathSlot::Cloudflared, None, Vec::new(), None),
+            slot(
+                PathSlot::Git,
+                Some("git-2561a2b7"),
+                vec![
+                    choice(
+                        "git-2561a2b7",
+                        ComponentKind::Git,
+                        "2.56.1.2",
+                        "Git-2.56.1.2-64-bit",
+                    ),
+                    choice(
+                        "git-2550c5d1",
+                        ComponentKind::Git,
+                        "2.55.0.5",
+                        "Git-2.55.0.5-64-bit",
+                    ),
+                ],
+                pendevo(folder.join(r"git\git.exe")),
+            ),
         ],
         first_on_user_path: true,
         busy: false,
@@ -2486,6 +2535,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
     } else if screen == "2.1x" {
         // Down to the connection box with its Adminer download line.
         [1100.0, 760.0]
+    } else if screen == "5.1g" {
+        // Terminal PATH down to its last row, Git.
+        [1100.0, 900.0]
     } else if screen == "2.1mb" {
         [1100.0, 700.0]
     } else if screen == "2.1bk" {
@@ -2660,6 +2712,10 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Adminer);
         }
+        "3.2g" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Git);
+        }
         "4.1" => state.navigate(Page::Settings),
         "4.1b" => {
             // An unsaved edit on New projects: memory_limit 512M changed to 1G.
@@ -2683,7 +2739,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             form.https_port = form.proxy_port.clone();
             state.settings.form = Some(form);
         }
-        "5.1" => state.navigate(Page::TerminalPath),
+        "5.1" | "5.1g" => state.navigate(Page::TerminalPath),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
         "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),

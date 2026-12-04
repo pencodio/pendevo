@@ -1225,6 +1225,12 @@ fn screen_3_2_components() {
     check("3.2");
 }
 
+/// Not a design screen: the Git tab of Components (roadmap milestone 31).
+#[test]
+fn components_git_tab() {
+    check("3.2g");
+}
+
 #[test]
 fn screen_3_3_install_component() {
     check("3.3");
@@ -1279,6 +1285,12 @@ fn screen_4_1d_settings_ports_and_network() {
 #[test]
 fn screen_5_1_terminal_path() {
     check("5.1");
+}
+
+/// Not a design screen: 5.1 in a taller window, down to the Git row (roadmap milestone 31).
+#[test]
+fn terminal_path_down_to_git() {
+    check("5.1g");
 }
 
 #[test]

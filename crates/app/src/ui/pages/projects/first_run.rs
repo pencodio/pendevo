@@ -780,6 +780,7 @@ mod tests {
             used_by_instances: Vec::new(),
             used_by_proxy: false,
             used_by_adminer: false,
+            on_terminal_path: false,
         }
     }
 

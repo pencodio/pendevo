@@ -236,6 +236,15 @@ listed as end of life). Ports start at 27018, so a MongoDB already on 27017 is l
 - Laravel: Copy .env gives the lines for mongodb/laravel-mongodb (`DB_CONNECTION=mongodb`,
   `DB_URI`, `DB_DATABASE`).
 
+## Git
+
+Components › **Git** installs Git for Windows (the newest release; Check for new versions also
+offers the two lines before it). Pick it on **Terminal PATH** to make `git` the one new
+terminals run, ahead of another Git on your user PATH; only its `cmd` folder goes on PATH, not
+Git's Unix tools. Project terminals always get the newest installed Git. PenDevo leaves out
+Git's HTML manual, so use `git <command> -h` instead of `git help`, and it never touches your
+`~/.gitconfig` or stored credentials.
+
 ## Size and build time
 
 Measured on a 20-thread machine, at milestone 1 (empty window, no fonts yet) and at milestone 7 (every screen, fonts and icons embedded):

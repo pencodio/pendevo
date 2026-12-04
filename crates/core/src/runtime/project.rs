@@ -370,7 +370,8 @@ impl ProjectRunner {
 
     /// Returns the environment of a terminal opened for a project (Open terminal here and the
     /// activate scripts): the same as its processes get, plus a `composer` command for PHP
-    /// projects. Writes the project's `php.ini` and the Composer shim; starts nothing.
+    /// projects and the newest installed Git (its `cmd` folder; Git is not pinned per
+    /// project). Writes the project's `php.ini` and the Composer shim; starts nothing.
     ///
     /// * `paths` - the app folders.
     /// * `settings` - the app settings.
@@ -421,6 +422,9 @@ impl ProjectRunner {
                 }
             }
             Runtime::Js(js) => runner.js_environment(js)?,
+        }
+        if let Some(git) = newest(&paths.bin(), ComponentKind::Git) {
+            runner.environment.prepend_path(&[git.join("cmd")]);
         }
         Ok(runner.environment)
     }

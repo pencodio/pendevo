@@ -2,7 +2,7 @@
 //! PenDevo.
 //!
 //! `<data>\path\` holds one folder per slot. Each one is a directory junction to the chosen
-//! build (its `bin` folder for MySQL, MariaDB and PostgreSQL), so switching a version only
+//! build (its `bin` folder for MySQL, MariaDB and PostgreSQL, `cmd` for Git), so switching a version only
 //! points the junction somewhere else and the user's PATH is written once. Composer is a
 //! `composer.cmd` shim in `<data>\path\shims` that runs on the PHP of the PHP slot.
 
@@ -39,11 +39,16 @@ pub enum PathSlot {
     Postgresql,
     Redis,
     Cloudflared,
+    /// Git for Windows: its `cmd` folder, the one the official installer puts on PATH. It has
+    /// `git`, `gitk`, `git-gui` and `scalar` without the Unix tools of `usr\bin`, which
+    /// would hide Windows' own `find`, `sort` and others. Git Bash is not on PATH: Windows'
+    /// own `bash.exe` (WSL) is on the system PATH, which comes first anyway.
+    Git,
 }
 
 impl PathSlot {
     /// Every slot, in the order of the page.
-    pub const ALL: [PathSlot; 8] = [
+    pub const ALL: [PathSlot; 9] = [
         PathSlot::Php,
         PathSlot::Composer,
         PathSlot::Node,
@@ -52,6 +57,7 @@ impl PathSlot {
         PathSlot::Postgresql,
         PathSlot::Redis,
         PathSlot::Cloudflared,
+        PathSlot::Git,
     ];
 
     /// Returns the name shown on the page.
@@ -65,6 +71,7 @@ impl PathSlot {
             PathSlot::Postgresql => "PostgreSQL",
             PathSlot::Redis => "Redis",
             PathSlot::Cloudflared => "cloudflared",
+            PathSlot::Git => "Git",
         }
     }
 
@@ -79,6 +86,7 @@ impl PathSlot {
             PathSlot::Postgresql => &[ComponentKind::Postgresql],
             PathSlot::Redis => &[ComponentKind::Redis],
             PathSlot::Cloudflared => &[ComponentKind::Cloudflared],
+            PathSlot::Git => &[ComponentKind::Git],
         }
     }
 
@@ -103,6 +111,7 @@ impl PathSlot {
             PathSlot::Postgresql => &["psql", "pg_dump", "pg_restore"],
             PathSlot::Redis => &["redis-cli"],
             PathSlot::Cloudflared => &["cloudflared"],
+            PathSlot::Git => &["git", "gitk", "git-gui", "scalar"],
         }
     }
 
@@ -131,6 +140,7 @@ impl PathSlot {
             PathSlot::Postgresql => Some("postgresql"),
             PathSlot::Redis => Some("redis"),
             PathSlot::Cloudflared => Some("cloudflared"),
+            PathSlot::Git => Some("git"),
         }
     }
 
@@ -140,6 +150,7 @@ impl PathSlot {
     pub fn programs_folder(self, build: &Path) -> PathBuf {
         match self {
             PathSlot::Mysql | PathSlot::Postgresql => build.join("bin"),
+            PathSlot::Git => build.join("cmd"),
             _ => build.to_path_buf(),
         }
     }
@@ -514,7 +525,11 @@ mod tests {
             .position(|entry| entry.ends_with("\\node"))
             .expect("node");
         assert!(entries[node + 1].ends_with("\\node\\global"));
-        assert_eq!(entries.len(), 9);
+        assert_eq!(entries.len(), 10);
+        assert_eq!(
+            entries.last().map(String::as_str),
+            Some("D:\\PenDevo\\data\\path\\git")
+        );
     }
 
     #[test]
@@ -706,5 +721,54 @@ mod tests {
         );
         assert!(build.join("global").is_dir());
         let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn the_git_slot_points_at_the_cmd_folder_only() {
+        let paths = temp_paths("git");
+        let build = paths.bin().join("git").join("Git-2.56.1.2-64-bit");
+        for folder in ["cmd", "bin", "usr\\bin"] {
+            std::fs::create_dir_all(build.join(folder)).expect("folder");
+        }
+        std::fs::write(build.join("cmd").join("git.exe"), "x").expect("git");
+        std::fs::write(build.join("usr").join("bin").join("find.exe"), "x").expect("find");
+        point_slot(&paths, PathSlot::Git, Some(&build), &PhpSettings::default()).expect("point");
+        let folder = slot_folder(&paths, PathSlot::Git);
+        assert!(folder.join("git.exe").is_file());
+        assert!(
+            !folder.join("find.exe").exists(),
+            "the Unix tools of usr\\bin stay off PATH"
+        );
+        assert_eq!(
+            link_target(&paths, PathSlot::Git).as_deref(),
+            Some(build.join("cmd").as_path())
+        );
+        assert_eq!(PathSlot::of_kind(ComponentKind::Git), Some(PathSlot::Git));
+        assert_eq!(PathSlot::Git.commands()[0], "git");
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn pendevos_git_comes_before_another_git_on_the_user_path() {
+        let paths = Paths::at(Path::new("D:\\PenDevo"));
+        let entries: Vec<String> = path_entries(&paths)
+            .iter()
+            .map(|entry| entry.display().to_string())
+            .collect();
+        let current = PathValue {
+            text: "D:\\laragon\\bin\\git\\bin;D:\\laragon\\bin\\git\\cmd".to_owned(),
+            expandable: false,
+        };
+        let changed = user_path_change(Some(&current), &entries, true).expect("changed");
+        let folders = path_variable::split(&changed.text);
+        let ours = folders
+            .iter()
+            .position(|folder| folder == "D:\\PenDevo\\data\\path\\git")
+            .expect("our git");
+        let laragon = folders
+            .iter()
+            .position(|folder| folder == "D:\\laragon\\bin\\git\\cmd")
+            .expect("laragon git");
+        assert!(ours < laragon);
     }
 }

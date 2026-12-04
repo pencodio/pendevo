@@ -34,8 +34,8 @@ use pendevo_core::terminal_path::{PathSlot, path_entries, point_slot, user_path_
 use crate::common::{release, setup};
 
 /// Puts the user PATH back as it was when the test started, also after a failure.
-struct RestoreUserPath {
-    original: Option<PathValue>,
+pub struct RestoreUserPath {
+    pub original: Option<PathValue>,
 }
 
 impl Drop for RestoreUserPath {
@@ -67,7 +67,7 @@ fn entries(paths: &Paths) -> Vec<String> {
 /// * `any_slot_set` - whether a slot points at a build.
 ///
 /// Returns whether the user PATH was written.
-fn sync_user_path(paths: &Paths, any_slot_set: bool) -> bool {
+pub fn sync_user_path(paths: &Paths, any_slot_set: bool) -> bool {
     let current = read_path_value(PathScope::User).unwrap();
     match user_path_change(current.as_ref(), &entries(paths), any_slot_set) {
         Some(value) => {
@@ -97,7 +97,7 @@ fn new_terminal_path() -> String {
 /// * `work` - a folder for the output log.
 ///
 /// Returns the exit code and the output.
-fn in_new_terminal(command: &str, work: &Path) -> (u32, String) {
+pub fn in_new_terminal(command: &str, work: &Path) -> (u32, String) {
     let job = Job::new().unwrap();
     std::fs::create_dir_all(work).unwrap();
     let log = work.join("terminal.log");
@@ -153,7 +153,7 @@ fn in_new_terminal(command: &str, work: &Path) -> (u32, String) {
 /// * `paths` - the app folders.
 /// * `slot` - the slot.
 /// * `work` - a folder for the output log.
-fn assert_pendevo_wins(paths: &Paths, slot: PathSlot, work: &Path) {
+pub fn assert_pendevo_wins(paths: &Paths, slot: PathSlot, work: &Path) {
     let command = slot.commands()[0];
     let (code, output) = in_new_terminal(&format!("where {command}"), work);
     assert_eq!(code, 0, "{command} is not found in a new terminal");

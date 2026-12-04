@@ -1100,6 +1100,7 @@ impl Core {
                 kind: found.kind,
                 used_by_proxy: id.is_some() && id == proxy_build,
                 used_by_adminer: false,
+                on_terminal_path: false,
                 id,
                 folder_name: found.folder_name.clone(),
                 folder: found.folder.clone(),
@@ -1257,6 +1258,12 @@ impl Core {
         let mut installed = self.installed.clone();
         for row in &mut installed {
             row.used_by_adminer = self.adminer_runs_on(row);
+            row.on_terminal_path = row.id.as_ref().is_some_and(|id| {
+                self.settings
+                    .terminal_path
+                    .values()
+                    .any(|chosen| chosen == id)
+            });
         }
         Components {
             installed,

@@ -54,6 +54,10 @@ serde_json = "1.0.154"
 thiserror = "2.0.21"
 # gzip for database backups (spec: Stack, Data).
 flate2 = "1.1.11"
+# Git for Windows comes as a .tar.bz2 (roadmap milestone 31). The default bzip2 backend is
+# libbz2-rs-sys, a pure Rust port of libbzip2, so no C build step; tar without xattr (Unix only).
+bzip2 = "0.6.1"
+tar = { version = "0.4.46", default-features = false }
 
 # Components found in bin (design updates D–F): PE header, version info and imports; folder names.
 pelite = { version = "0.10.0", default-features = false, features = ["std", "derive_pod"] }
@@ -160,6 +164,9 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.libbz2-rs-sys]
 opt-level = 3
 
 [profile.release.package.ring]
