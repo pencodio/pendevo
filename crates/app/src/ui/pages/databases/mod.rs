@@ -102,7 +102,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         Rect::from_min_max(full.min, Pos2::new(full.left() + LIST_WIDTH, full.bottom()));
     let detail_rect = Rect::from_min_max(Pos2::new(list_rect.right(), full.top()), full.max);
     ui.painter()
-        .rect_filled(list_rect, CornerRadius::ZERO, theme.sidebar);
+        .rect_filled(list_rect, CornerRadius::ZERO, theme.surface);
     ui.painter().line_segment(
         [
             Pos2::new(list_rect.right() - 0.5, list_rect.top()),
@@ -173,8 +173,14 @@ const GROUPS: [(Engine, &str, &str); 6] = [
 /// The engine filter shows from this many instances up (design updates AP.3).
 const FILTER_FROM: usize = 6;
 
-/// Height of one instance line (design updates AP.1).
-const ROW_HEIGHT: f32 = 28.0;
+/// Height of one instance line (design updates AP.1, AP.8).
+const ROW_HEIGHT: f32 = 26.0;
+
+/// How far the instance lines start in from the group header band (design updates AP.8).
+const ROW_INDENT: f32 = 12.0;
+
+/// Space between two groups (design updates AP.8).
+const GROUP_GAP: f32 = 10.0;
 
 /// Height of a group header (design updates AP.2).
 const HEADER_HEIGHT: f32 = 22.0;
@@ -229,6 +235,8 @@ fn instance_list(
     }
     let mut top = rect.top() + 66.0;
     if show_filter {
+        // The title has less room under it when the filter row shows (design updates AP.8).
+        top = rect.top() + 62.0;
         let chips_rect = Rect::from_min_max(
             Pos2::new(inner.left(), top),
             Pos2::new(inner.right(), rect.bottom()),
@@ -238,7 +246,7 @@ fn instance_list(
                 .max_rect(chips_rect)
                 .layout(Layout::left_to_right(Align::Min).with_main_wrap(true)),
         );
-        chips.spacing_mut().item_spacing = Vec2::splat(4.0);
+        chips.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
         let all = state.databases.filter.is_none();
         if filter_chip(&mut chips, "All", snapshot.instances.len(), all).clicked() {
             state.databases.filter = None;
@@ -254,7 +262,7 @@ fn instance_list(
                 state.databases.filter = if on { None } else { Some(engine) };
             }
         }
-        top = chips.min_rect().bottom() + 8.0;
+        top = chips.min_rect().bottom() + 6.0;
     }
     let button_top = rect.bottom() - 20.0 - 32.0;
     let list_rect = Rect::from_min_max(
@@ -290,7 +298,7 @@ fn instance_list(
                     continue;
                 }
                 if !first {
-                    ui.add_space(4.0);
+                    ui.add_space(GROUP_GAP);
                 }
                 first = false;
                 let folded = state.databases.folded.contains(&engine);
@@ -379,7 +387,7 @@ fn filter_chip(ui: &mut Ui, label: &str, count: usize, selected: bool) -> egui::
 }
 
 /// Draws the header of an engine group: the chevron, "MYSQL · 3" and at the right what runs
-/// and what crashed (design updates AP.2).
+/// and what crashed, on a band (design updates AP.2, AP.8).
 ///
 /// * `ui` - the list.
 /// * `label` - the group label, "MYSQL".
@@ -393,6 +401,7 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, HEADER_HEIGHT), Sense::click());
     let response = response.accessible_name(format!("{label} {}", views.len()));
     let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(4), theme.subtle);
     let middle = rect.center().y;
     // The chevron: down while open, right while folded.
     let chevron = Pos2::new(rect.left() + 6.0 + 5.0, middle);
@@ -411,7 +420,7 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
     };
     painter.add(egui::Shape::line(
         points,
-        egui::Stroke::new(1.25, theme.muted),
+        egui::Stroke::new(1.25, theme.ink2),
     ));
     let mut job = egui::text::LayoutJob::default();
     job.append(
@@ -419,7 +428,7 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
         0.0,
         egui::TextFormat {
             font_id: theme.bold(11.0),
-            color: theme.muted,
+            color: theme.ink2,
             extra_letter_spacing: 0.44,
             ..Default::default()
         },
@@ -428,7 +437,7 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
     painter.galley(
         Pos2::new(rect.left() + 22.0, middle - galley.size().y / 2.0),
         galley,
-        theme.muted,
+        theme.ink2,
     );
     let running = views
         .iter()
@@ -454,7 +463,7 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
                 Align2::RIGHT_CENTER,
                 " · ",
                 theme.body(11.0),
-                theme.muted,
+                theme.ink2,
             );
             right = joiner.left();
         }
@@ -465,14 +474,14 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
             Align2::RIGHT_CENTER,
             format!("{running} running"),
             theme.body(11.0),
-            theme.muted,
+            theme.ink2,
         );
     }
     response
 }
 
 /// Draws one instance line in the list: status dot, label and port, with the address and the
-/// database count in its tooltip (design updates AP.1).
+/// database count in its tooltip, indented under its group header (design updates AP.1, AP.8).
 ///
 /// * `ui` - the list.
 /// * `state` - the UI state, for the line drawn as hovered and the tooltip shown without a
@@ -492,14 +501,22 @@ fn instance_item(
     let theme = theme();
     let width = ui.available_width();
     let name = format::instance_label(&view.instance, components);
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::click());
-    let response = response.accessible_name(&name);
+    let (line, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
+    let rect = line.with_min_x(line.left() + ROW_INDENT);
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("instance-line", &view.instance.name)),
+            Sense::click(),
+        )
+        .accessible_name(&name);
     let preview_hover =
         state.databases.preview_hover.as_deref() == Some(view.instance.name.as_str());
     let fill = if selected {
         Some(theme.chip)
     } else if response.hovered() || preview_hover {
-        Some(theme.subtle)
+        // One step lighter than the group header band (design updates AP.8).
+        Some(theme.sidebar)
     } else {
         None
     };
@@ -510,19 +527,19 @@ fn instance_item(
     let middle = rect.center().y;
     pen::paint_dot(
         painter,
-        Pos2::new(rect.left() + 14.0, middle),
+        Pos2::new(rect.left() + 12.0, middle),
         8.0,
         dot_color(view.status),
         DotStyle::Filled,
     );
     let port_rect = painter.text(
-        Pos2::new(rect.right() - 10.0, middle),
+        Pos2::new(rect.right() - 6.0, middle),
         Align2::RIGHT_CENTER,
         format!(":{}", view.instance.port.0),
         theme.mono(12.0),
         theme.muted,
     );
-    let label_left = rect.left() + 26.0;
+    let label_left = rect.left() + 22.0;
     let font = if selected {
         theme.bold(13.0)
     } else {
@@ -532,7 +549,7 @@ fn instance_item(
         name.clone(),
         font,
         theme.ink,
-        (port_rect.left() - 8.0 - label_left).max(10.0),
+        (port_rect.left() - 6.0 - label_left).max(10.0),
     );
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
