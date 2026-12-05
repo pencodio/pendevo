@@ -312,11 +312,14 @@ fn without_a_running_app_the_command_says_what_to_do() {
             .any(|command| command["command"] == "db restore")
     );
     assert!(
-        document["result"]["ai_rules"]
+        document["result"]["more"]
             .as_str()
             .unwrap()
-            .contains("pendevo")
+            .contains("pendevo help ai")
     );
+    // Printed on one line, and short enough for an AI tool to read in one call.
+    assert_eq!(map.out.trim_end().lines().count(), 1);
+    assert!(map.out.len() < 20_000, "{} bytes", map.out.len());
     let one = run_with("help db create --json", &setup).json();
     assert_eq!(one["result"]["command"], "db create");
     assert!(

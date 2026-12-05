@@ -1126,8 +1126,8 @@ Commands:
   ext enable|disable N  ext disable NAME turn one on or off, as its PHP tab does
   version               This command's version, and the running PenDevo's
   help [command]        This text, or one command's; help --json gives every
-                        command's arguments, options, examples and --json
-                        result as one JSON document
+                        command's usage, options and result fields as one
+                        short JSON document
   help ai               A short block of rules for an AI tool's instructions
                         (paste it into CLAUDE.md, AGENTS.md or the like)
 
@@ -2131,19 +2131,22 @@ Usage: pendevo help [command] [--json]
        pendevo <command> --help
        pendevo help ai
   command          a command, or a db or components command: help db create
-  --json           print the help as JSON: without a command, every command in
-                   one document
+  --json           print the help as JSON on one line: without a command, a
+                   short map of every command; with one, its full help
   help ai prints rules for an AI tool's instructions, to paste where the tool
   reads them (PenDevo writes no file).
 
---json result: {\"program\", \"version\", \"summary\", \"usage\", \"json_envelope\",
-  \"exit_codes\": {\"codes\": [{\"code\", \"meaning\"}], \"note\"}, \"options\",
-  \"commands\": [{\"command\", \"summary\", \"usage\", \"arguments\": [{\"name\",
-  \"required\", \"repeated\", \"meaning\"}], \"options\": [{\"name\", \"aliases\",
-  \"value\", \"default\", \"meaning\", \"needs_yes\"}], \"needs_yes\", \"result\",
-  \"result_fields\", \"notes\", \"next\", \"ai_tools\", \"examples\",
-  \"subcommands\"}], \"ai_rules\"}
-With a command: that command's part, with its help as \"text\".
+--json result: {\"program\", \"version\", \"usage\", \"json_envelope\",
+  \"exit_codes\": [{\"code\", \"meaning\"}], \"options\", \"commands\": [{\"command\"
+  (the tools: \"commands\", their names), \"summary\", \"usage\", \"needs_yes\",
+  \"options\": [{\"name\", \"aliases\", \"value\", \"default\", \"meaning\",
+  \"needs_yes\"}], \"result_fields\", \"subcommands\"}], \"more\"}
+Meanings are cut short; a shared option (--timeout, --instance, ...) has its
+meaning only in the top \"options\"; fields with nothing to say are left out.
+With a command: {\"command\", \"summary\", \"usage\", \"arguments\": [{\"name\",
+  \"required\", \"repeated\", \"meaning\"}], \"options\", \"needs_yes\", \"result\",
+  \"result_fields\", \"notes\", \"next\", \"ai_tools\", \"examples\", \"subcommands\",
+  \"text\"}: the full help, with the help text as \"text\".
 
 Examples:
   pendevo help --json

@@ -35,9 +35,9 @@ This PC runs its web projects, databases and services with PenDevo. Use the
 Node.js by other means.
 
 - In a project folder, start with `pendevo describe --json`: URLs, ports,
-  builds, database logins and log files. `pendevo help --json` lists every
-  command with its arguments, options, examples and --json result in one
-  document; `pendevo help <command>` explains one command.
+  builds, database logins and log files. `pendevo help --json` is a short
+  map of every command (usage, options, result fields);
+  `pendevo help <command> --json` gives one command's full help and examples.
 - Add --json to pendevo commands and read \"ok\", \"result\" and \"error\".
   Exit codes: 0 done; 1 it did not work (the message says why and what to do
   next); 2 wrong command line; 3 PenDevo cannot be reached; 4 not found.

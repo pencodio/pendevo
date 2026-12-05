@@ -75,27 +75,170 @@ pub struct OptionDoc {
     pub needs_yes: bool,
 }
 
-/// Returns the whole command map: the program, the JSON envelope, the exit codes, the options
-/// shared by the commands, every command, and the rules of `pendevo help ai`.
+/// The tools, which share one help text and one entry of the map.
+pub const TOOLS: [&str; 7] = ["php", "composer", "npm", "npx", "node", "bun", "bunx"];
+
+/// What the map says about the rest of the help.
+const MORE: &str = "pendevo help <command> --json gives one command's full help: its \
+     arguments, the whole meaning of each option, the --json result shape, notes, the next \
+     step, rules for AI tools and examples. pendevo help ai gives the rules for an AI tool's \
+     instructions.";
+
+/// Returns the whole command map, kept short so an AI tool reads it in one call: the
+/// program, the JSON envelope, the exit codes, the options shared by the commands, and each
+/// command's usage, summary, `--yes` need, options and result fields. The long help of a
+/// command is in [`topic_document`].
 pub fn document() -> Value {
-    let commands: Vec<CommandDoc> = TOPICS
-        .iter()
-        .filter(|topic| **topic != "ai")
-        .map(|topic| command_doc(topic))
-        .collect();
     let general = general_doc();
+    let shared: Vec<String> = general
+        .options
+        .iter()
+        .map(|option| option.name.clone())
+        .collect();
+    let commands: Vec<Value> = TOPICS
+        .iter()
+        .filter(|topic| **topic != "ai" && (!TOOLS.contains(topic) || **topic == TOOLS[0]))
+        .map(|topic| compact_entry(topic, &shared))
+        .collect();
+    let envelope: Vec<String> = lines_after(HELP, "JSON (--json):")
+        .take(2)
+        .map(|line| line.trim().to_owned())
+        .collect();
+    let codes = exit_codes();
+    let codes: Vec<Value> = codes["codes"]
+        .as_array()
+        .map(|codes| {
+            codes
+                .iter()
+                .map(|code| {
+                    json!({
+                        "code": code["code"],
+                        "meaning": short(code["meaning"].as_str().unwrap_or("")),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let options: Vec<Value> = general
+        .options
+        .iter()
+        .map(|option| compact_option(option, Meaning::Whole))
+        .collect();
     json!({
         "program": "pendevo",
         "version": env!("CARGO_PKG_VERSION"),
-        "summary": general.summary,
         "usage": general.usage,
-        "notes": general.notes,
-        "json_envelope": block_after(HELP, "JSON (--json):"),
-        "exit_codes": exit_codes(),
-        "options": general.options,
+        "json_envelope": envelope,
+        "exit_codes": codes,
+        "options": options,
         "commands": commands,
-        "ai_rules": AI_HELP,
+        "more": MORE,
     })
+}
+
+/// Returns one command's short entry of the map; the tools' entry names all seven.
+///
+/// * `topic` - the command's word.
+/// * `shared` - the names of the shared options, whose meaning the map gives once.
+fn compact_entry(topic: &str, shared: &[String]) -> Value {
+    let doc = command_doc(topic);
+    let mut entry = serde_json::Map::new();
+    if TOOLS.contains(&topic) {
+        entry.insert("commands".to_owned(), json!(TOOLS));
+    } else {
+        entry.insert("command".to_owned(), json!(doc.command));
+    }
+    entry.insert("summary".to_owned(), json!(short(&doc.summary)));
+    // Every command takes --json (the shared options say so), so the map leaves it out.
+    let usage: Vec<String> = doc
+        .usage
+        .iter()
+        .map(|form| form.replace(" [--json]", ""))
+        .collect();
+    entry.insert("usage".to_owned(), json!(usage));
+    entry.insert("needs_yes".to_owned(), json!(doc.needs_yes));
+    if !doc.options.is_empty() {
+        let options: Vec<Value> = doc
+            .options
+            .iter()
+            // --json is shared and --yes is the command's needs_yes (or an option's).
+            .filter(|option| option.name != "--json" && option.name != "--yes")
+            .map(|option| {
+                let meaning = if shared.contains(&option.name) {
+                    Meaning::Left
+                } else {
+                    Meaning::Short
+                };
+                compact_option(option, meaning)
+            })
+            .collect();
+        if !options.is_empty() {
+            entry.insert("options".to_owned(), json!(options));
+        }
+    }
+    if !doc.result_fields.is_empty() {
+        entry.insert("result_fields".to_owned(), json!(doc.result_fields));
+    }
+    if !doc.subcommands.is_empty() {
+        entry.insert("subcommands".to_owned(), json!(doc.subcommands));
+    }
+    Value::Object(entry)
+}
+
+/// How much of an option's meaning the map gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Meaning {
+    /// All of it: the shared options, given once.
+    Whole,
+    /// The start, up to the first sentence end, semicolon, bracket or colon.
+    Short,
+    /// None: a shared option in a command, whose meaning the shared options give.
+    Left,
+}
+
+/// Returns an option as the map gives it: its name, value, default and short meaning, with
+/// its aliases and `--yes` need only when it has them.
+///
+/// * `option` - the option as read from the help.
+/// * `meaning` - how much of its meaning to give.
+fn compact_option(option: &OptionDoc, meaning: Meaning) -> Value {
+    let mut value = serde_json::Map::new();
+    value.insert("name".to_owned(), json!(option.name));
+    if !option.aliases.is_empty() {
+        value.insert("aliases".to_owned(), json!(option.aliases));
+    }
+    if let Some(text) = &option.value {
+        value.insert("value".to_owned(), json!(text));
+    }
+    if let Some(default) = &option.default {
+        value.insert("default".to_owned(), json!(short(default)));
+    }
+    match meaning {
+        Meaning::Whole => {
+            value.insert("meaning".to_owned(), json!(option.meaning));
+        }
+        Meaning::Short => {
+            value.insert("meaning".to_owned(), json!(short(&option.meaning)));
+        }
+        Meaning::Left => {}
+    }
+    if option.needs_yes {
+        value.insert("needs_yes".to_owned(), json!(true));
+    }
+    Value::Object(value)
+}
+
+/// Returns the start of a text up to its first sentence end, semicolon, bracket or colon: the
+/// short meaning the map gives.
+///
+/// * `text` - the whole meaning.
+fn short(text: &str) -> String {
+    let end = [". ", "; ", " (", ": ", ", as "]
+        .iter()
+        .filter_map(|stop| text.find(stop))
+        .min()
+        .unwrap_or(text.len());
+    text[..end].trim_end_matches(['.', ',', ':']).to_owned()
 }
 
 /// Returns one command's part of the map, with its help text.
@@ -182,18 +325,6 @@ fn exit_codes() -> Value {
 /// * `title` - the title line.
 fn lines_after<'a>(text: &'a str, title: &str) -> impl Iterator<Item = &'a str> {
     text.lines().skip_while(move |line| *line != title).skip(1)
-}
-
-/// Returns the lines after a title up to the next empty line, each trimmed, joined by spaces.
-///
-/// * `text` - the help text.
-/// * `title` - the title line.
-fn block_after(text: &str, title: &str) -> String {
-    let lines: Vec<&str> = lines_after(text, title)
-        .take_while(|line| !line.trim().is_empty())
-        .map(str::trim)
-        .collect();
-    lines.join(" ")
 }
 
 /// Reads a help text: its first paragraph, its Usage block with the option lines, its
@@ -672,17 +803,20 @@ mod tests {
         arguments
     }
 
-    /// The tools share one help text, so their examples are shared too.
-    const TOOLS: [&str; 7] = ["php", "composer", "npm", "npx", "node", "bun", "bunx"];
-
     #[test]
     fn every_topic_is_a_command_of_the_map_with_its_usage() {
         let document = document();
         let commands = document["commands"].as_array().expect("commands");
-        let words: Vec<&str> = commands
-            .iter()
-            .map(|command| command["command"].as_str().expect("command word"))
-            .collect();
+        let mut words: Vec<&str> = Vec::new();
+        for command in commands {
+            match command["command"].as_str() {
+                Some(word) => words.push(word),
+                None => {
+                    let tools = command["commands"].as_array().expect("command or commands");
+                    words.extend(tools.iter().filter_map(Value::as_str));
+                }
+            }
+        }
         for topic in TOPICS {
             assert_eq!(help_topic(topic), Some(topic), "{topic}");
             if topic == "ai" {
@@ -712,11 +846,9 @@ mod tests {
             }
         }
         assert_eq!(words.len(), TOPICS.len() - 1);
-        assert_eq!(document["ai_rules"], AI_HELP);
-        assert_eq!(
-            document["exit_codes"]["codes"].as_array().map(Vec::len),
-            Some(5)
-        );
+        assert_eq!(commands.len(), TOPICS.len() - TOOLS.len());
+        assert_eq!(document["exit_codes"].as_array().map(Vec::len), Some(5));
+        assert_eq!(exit_codes()["codes"].as_array().map(Vec::len), Some(5));
         assert_eq!(
             command_doc("db").subcommands,
             [
@@ -868,6 +1000,29 @@ mod tests {
         assert_eq!(
             describe.notes.as_deref(),
             Some("Without a project: the project of the current folder.")
+        );
+    }
+
+    #[test]
+    fn the_map_is_short_enough_for_one_call() {
+        let text = document().to_string();
+        assert!(
+            text.len() < 20_000,
+            "pendevo help --json is {} bytes; keep it under 20 KB",
+            text.len()
+        );
+        let document = document();
+        let logs = document["commands"]
+            .as_array()
+            .and_then(|commands| commands.iter().find(|command| command["command"] == "logs"))
+            .expect("logs");
+        assert_eq!(logs["options"][0]["name"], "--tail");
+        assert_eq!(logs["options"][0]["default"], "100");
+        assert!(logs.get("examples").is_none());
+        assert_eq!(logs["result_fields"][0], "lines");
+        assert_eq!(
+            short("the instance; without it, the only one"),
+            "the instance"
         );
     }
 

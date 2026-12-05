@@ -176,7 +176,10 @@ pub fn run(arguments: &[String], setup: &Setup, out: &mut dyn Write, err: &mut d
         _ => {}
     }
     let outcome = execute(&invocation, setup, err);
-    report(Some(word), invocation.json, false, outcome, out, err)
+    // The help's JSON is printed on one line, so an AI tool reads the command map in fewer
+    // tokens (roadmap 22.14).
+    let one_line = matches!(invocation.command, Command::Help { .. });
+    report(Some(word), invocation.json, one_line, outcome, out, err)
 }
 
 /// Prints what a command produced and returns its exit code.
