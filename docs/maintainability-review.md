@@ -77,6 +77,13 @@ help text (1,150–2,308). Split: `output.rs` (~1,150) and a new `help.rs` (`HEL
 `help_topic`, `command_help`, `control_help`, the help constants, ~1,160). The help text stays
 byte for byte the same (`help_json.rs` reads it).
 
+**Done (35.4):** `output.rs` 1,667 with its tests, and the help in a `help/` folder instead of
+one `help.rs`: `mod.rs` 421 (`HELP`, `TOPICS`, `help_topic`, `AI_HELP`, `command_help` and the
+help tests), `projects.rs` 389, `exec.rs` 68, `db.rs` 257, `components.rs` 161 (with `ext`),
+`app.rs` 101 (version, update, help, ai). The output of `help`, `help <command>`, `help ai`,
+`help --json`, `help <command> --json` and the usage errors was compared before and after each
+CLI commit: byte for byte the same.
+
 **`core/src/command_pipe/projects.rs`: 2,852 (code 2,795).** Jobs: version picking, service
 planning, the create plan, running a create, config, save/delete. Split into
 `command_pipe/projects/`: `mod.rs` (constants, `refused`/`failed`, word helpers,
@@ -95,6 +102,10 @@ reverted alone), `create.rs` 727, `config.rs` 313.
 `db.rs` (`parse_db`, `DbOptions`, ~360), `components.rs` (`parse_components`, `parse_ext`,
 `group_options`, ~280), `project.rs` (`parse_project_command`, ~300), `exec.rs` (~145),
 `share.rs` (~130), `update.rs` (~90).
+
+**Done (35.4):** split as proposed, with each parser's tests: `mod.rs` 781, `db.rs` 646,
+`components.rs` 375, `project.rs` 464, `exec.rs` 326, `share.rs` 208, `update.rs` 137, and
+`test_support.rs` (22) for the `read` and `strings` test helpers.
 
 **`core/src/catalog/refresh.rs`: 2,739 (code 1,784).** A refresh driver plus one parser per
 download source. Split into `catalog/refresh/`: `mod.rs` (driver, `TextSource`, `SourceError`,
@@ -139,6 +150,9 @@ checks, `SettingsState`, ~420 + tests), `layout.rs` (`group`, `setting_row`, `fi
   update and app-launch code. Proposed: `lib.rs` (`run`, `report`, `execute`, exit codes, ~550),
   `run_db.rs` (~255), `run_components.rs` (~185), `logs.rs` (logs and exec, ~180), `launch.rs`
   (pipe, `ask`, `ensure_app`, failures, ~290), `update.rs` (~185). Fits step 35.4.
+  **Done (35.4):** `lib.rs` 319, `run_db.rs` 313, `run_components.rs` 243 (with `ext`),
+  `logs.rs` 230, `launch.rs` 280, `update.rs` 229 (with `version`), and `run_projects.rs` 363
+  for the bodies of the project commands that `execute` held.
 - **`app/src/ui/pages/databases/tables.rs`: 1,626.** Databases, users, backups, Redis and
   connection cards. Proposed: move `backups_card`/`backup_row` and helpers to `backups.rs` (~450)
   and `connection_box` to `connection.rs` (which exists, ~200 added). This also lets the copies in
@@ -163,14 +177,14 @@ tests (left as they are). The longest, with an idea for each:
 
 | Lines | Function | Idea |
 |---|---|---|
-| 666 | `cli/src/output.rs:1517 command_help` | One constant per topic in `help.rs`; `command_help` becomes a lookup table |
+| 666 | `cli/src/output.rs:1517 command_help` | One constant per topic in `help.rs`; `command_help` becomes a lookup table. **Done (35.4)**: one function per area in `help/`, `command_help` asks each in turn |
 | 586 | `core/src/command_pipe/projects.rs:1016 plan_create` | Split along its own comments: folder and name, what the folder holds, repo needs, runtime, builds, domain/port/Start with, on start and web root (cognitive complexity 55, the highest). **Done (35.2)** |
-| 333 | `cli/src/args.rs:746 parse_db` | One function per db sub-command, shared option reader |
+| 333 | `cli/src/args.rs:746 parse_db` | One function per db sub-command, shared option reader. **Done (35.4)**: `read_list` … `read_export`, `DbLine`, `check_options` |
 | 294 | `cli/src/args.rs:1597 parse_project_command` | Table of options (name, takes value, field), one loop |
 | 286 | `app/src/dev/fixtures.rs:57 snapshot` | Base snapshot builder + table of screen → fixture function |
 | 273 | `core/src/command_pipe/server.rs:290 answer_with_progress` | One function per request group (projects, db, components, update) |
 | 269 | `app/src/ui/pages/project/runtime.rs:522 js_runtime` | Named rows: engine, version, port, Start with, commands |
-| 267 | `cli/src/lib.rs:273 execute` | Dispatcher only; each command body to its own `run_*` |
+| 267 | `cli/src/lib.rs:273 execute` | Dispatcher only; each command body to its own `run_*`. **Done (35.4)** |
 | 250 | `app/src/ui/pages/project/runtime.rs:219 php_runtime` | Named rows, as `js_runtime` |
 | 243 | `app/src/dev/fixtures.rs:3198 set_up` | Table of screen → UI state set-up, grouped by page |
 | 230 | `app/src/ui/pages/projects/row.rs:43 show` | Split into cells: name, status, runtime, domain, actions |
@@ -189,7 +203,7 @@ tests (left as they are). The longest, with an idea for each:
 | 182 | `core/src/engine/mod.rs:734 load_reporting` | One function per load stage (`StartStage`) |
 | 176 | `app/src/ui/dialogs/add_instance.rs:219 body` | Engine, version, port, options parts |
 | 171 | `core/src/command_pipe/databases.rs:656 database_task` | One function per task kind |
-| 171 | `cli/src/lib.rs:736 run_db` | One function per db sub-command |
+| 171 | `cli/src/lib.rs:736 run_db` | One function per db sub-command. **Done (35.4)**: `db_request` builds the requests, with `create_target` and `backups_request` for the two longer ones |
 | 170 | `app/src/ui/pages/databases/tables.rs:763 backup_row` | Cells and actions as named parts |
 | 165 | `app/src/dev/fixtures.rs:2942 terminal_path_page` | Per-screen variants |
 | 163 | `app/src/ui/dialogs/share_project.rs:170 body` | Per share state |
@@ -252,7 +266,7 @@ Identical copies (same body). In 35.2 the runtime helpers went to a new
 `now_ms` to a new `core/src/clock.rs`:
 | What | Copies | One place |
 |---|---|---|
-| `size_text` (bytes as "12.3 MB") | `cli/src/output.rs:277`, `core/src/databases/safety.rs:399` | core (`databases::safety` or a small `core::format`), CLI calls it |
+| **Done (35.4):** `size_text` (bytes as "12.3 MB") | `cli/src/output.rs:277`, `core/src/databases/safety.rs:399` | core (`databases::safety` or a small `core::format`), CLI calls it |
 | **Done (35.2):** `now_ms` (clock in ms) | `core/src/engine/mod.rs:530`, `command_pipe/server.rs:571`, `logs/tail.rs:269` | one `pub fn` in core (for example `core::clock`) |
 | **Done (35.2):** `to_hex` | `core/src/databases/secret.rs:72`, `catalog/verify.rs:47` | `catalog/verify.rs`, used by both |
 | **Done (35.2):** `refused`, `failed`, `newest_notice` | `core/src/command_pipe/share.rs`, `projects.rs`, `databases.rs` (`failed` also `components.rs`) | `command_pipe/mod.rs` |
@@ -293,7 +307,9 @@ Near-duplicate blocks (same shape, small differences):
   `create_database.rs:131` → `db_form.rs`.
 - **Busy spinner**: `app/src/ui/pen.rs:542` / `pages/databases/tables.rs:559` → use `pen`'s.
 - **Engine projects**: `core/src/engine/projects.rs:849` / `:877` (find runner) → one lookup helper.
-- **CLI option loop**: `cli/src/args.rs:1480` / `:1617` → shared option reader (section 2).
+- **Done (35.4):** **CLI option loop**: `cli/src/args.rs:1480` / `:1617` → shared option reader (section 2)
+  (`split_option`, `option_value`, `timeout_seconds` in `args/mod.rs`, used by db, components,
+  project, share and update).
 - **Days to date**: `app/src/ui/format.rs:253` and `core/src/catalog/refresh.rs:1768`
   (`date_from_unix`) use the same calendar formula → the app calls core's.
 - **Same name, different job** (kept, but worth a clearer name): `same_folder` in four files with
@@ -363,7 +379,7 @@ is rewritten in steps.
 |  | docblocks for the 72 functions. **Done** for `core`; the 4 `app` files go with 35.5 | low |
 | 35.3 | `platform/windows.rs` split (with `pub use`, no path changes), attribute list and registry read helpers, elevated cmd helper. **Done** | medium (`unsafe` code moves) |
 |  | `catalog/refresh.rs` split per source; archive unpack helper in `catalog/install.rs`. **Done** | low (pure parsers with tests) |
-| 35.4 | `output.rs` → `output.rs` + `help.rs` (text unchanged), `args.rs` split, `lib.rs` split (added), `size_text` from core | low–medium |
+| 35.4 | `output.rs` → `output.rs` + `help.rs` (text unchanged), `args.rs` split, `lib.rs` split (added), `size_text` from core. **Done** (`help/` folder; `parse_project_command`, `parse`, `parse_exec`, `parse_share` and the 100–125 line `output.rs` functions kept as they are) | low–medium |
 | 35.5 | `settings.rs`, `new_project.rs` splits; `fixtures.rs` split; shared backups card / connection box (`tables.rs` + `search.rs`), list header, running-projects helper, long `show`/`body` functions into parts | medium: snapshots catch any visual change |
 | 35.6 | full suite and real tests; repeated helpers of the real tests into `tests/all/common.rs` (below); summary | low |
 
