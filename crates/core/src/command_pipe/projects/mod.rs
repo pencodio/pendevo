@@ -25,12 +25,11 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::api::{Command, CoreHandle, NoticeLevel, ProjectStatus, Snapshot};
-use crate::catalog::ComponentKind;
 use crate::command_pipe::answers::find_project;
 use crate::command_pipe::protocol::{Failure, Progress};
 use crate::command_pipe::server::closing_failure;
 use crate::command_pipe::{failed, refused};
-use crate::project::{Commands, InstallStep, JsEngine, Project, ProjectId};
+use crate::project::{Commands, InstallStep, Project, ProjectId};
 use crate::settings::WebServerKind;
 use crate::templates::detect::PackageManager;
 
@@ -48,26 +47,6 @@ const SCAN_WAIT: Duration = Duration::from_secs(30);
 
 /// The process name a `--command` gets when the project has no app process yet.
 const COMMAND_NAME: &str = "dev";
-
-/// Returns the component of a web server.
-///
-/// * `kind` - Apache or Nginx.
-fn server_component(kind: WebServerKind) -> ComponentKind {
-    match kind {
-        WebServerKind::Apache => ComponentKind::Apache,
-        WebServerKind::Nginx => ComponentKind::Nginx,
-    }
-}
-
-/// Returns the component of a Node.js or Bun runtime.
-///
-/// * `engine` - Node.js or Bun.
-fn engine_component(engine: JsEngine) -> ComponentKind {
-    match engine {
-        JsEngine::Node => ComponentKind::Node,
-        JsEngine::Bun => ComponentKind::Bun,
-    }
-}
 
 /// Returns the word of a web server: `apache` or `nginx`.
 ///

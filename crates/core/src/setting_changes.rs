@@ -129,14 +129,6 @@ fn server_word(kind: WebServerKind) -> &'static str {
     }
 }
 
-/// Returns the component of a web server.
-fn server_component(kind: WebServerKind) -> ComponentKind {
-    match kind {
-        WebServerKind::Apache => ComponentKind::Apache,
-        WebServerKind::Nginx => ComponentKind::Nginx,
-    }
-}
-
 /// Lists the differences between two versions of a project, in the order of the project
 /// page's tabs. Xdebug (switched at once, never through Save) and PenDevo's own marks are
 /// left out.
@@ -176,17 +168,15 @@ pub fn project_changes(
                     "{} {}",
                     server_word(before.web_server.kind),
                     components.version_of(
-                        server_component(before.web_server.kind),
+                        before.web_server.kind.component(),
                         &before.web_server.version
                     )
                 ),
                 format!(
                     "{} {}",
                     server_word(after.web_server.kind),
-                    components.version_of(
-                        server_component(after.web_server.kind),
-                        &after.web_server.version
-                    )
+                    components
+                        .version_of(after.web_server.kind.component(), &after.web_server.version)
                 ),
             );
             list.add(

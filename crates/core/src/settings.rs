@@ -25,6 +25,18 @@ pub enum WebServerKind {
     Nginx,
 }
 
+impl WebServerKind {
+    /// Returns the component that provides this web server.
+    ///
+    /// Returns Apache or Nginx.
+    pub fn component(self) -> ComponentKind {
+        match self {
+            WebServerKind::Apache => ComponentKind::Apache,
+            WebServerKind::Nginx => ComponentKind::Nginx,
+        }
+    }
+}
+
 /// How terminals are opened (Settings → General → Terminal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]

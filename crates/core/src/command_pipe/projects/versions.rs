@@ -1,7 +1,7 @@
 //! Picking the build versions of a create or a config change: from the typed value, the
 //! repo's own rules or the default build, and the choices `pendevo create --list` prints.
 
-use super::{parse_web_server, server_component};
+use super::parse_web_server;
 use crate::api::Snapshot;
 use crate::catalog::{ComponentKind, Release};
 use crate::command_pipe::components::missing_version;
@@ -198,7 +198,7 @@ pub(super) fn create_versions(request: &CreateRequest) -> Vec<(ComponentKind, St
     if let Some(typed) = &request.web_server
         && let Ok((kind, Some(version))) = parse_web_server(typed)
     {
-        versions.push((server_component(kind), version));
+        versions.push((kind.component(), version));
     }
     versions
 }
@@ -223,7 +223,7 @@ pub(super) fn config_versions(changes: &ConfigChanges) -> Vec<(ComponentKind, St
     if let Some(typed) = &changes.web_server
         && let Ok((kind, Some(version))) = parse_web_server(typed)
     {
-        versions.push((server_component(kind), version));
+        versions.push((kind.component(), version));
     }
     versions
 }

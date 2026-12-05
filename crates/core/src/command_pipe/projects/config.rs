@@ -6,8 +6,7 @@ use super::create::install_release;
 use super::plan::known_instances;
 use super::versions::{Picked, config_versions, pick_default, pick_typed};
 use super::{
-    COMMAND_NAME, install_words, parse_web_server, process_lines, save_project, server_component,
-    server_word,
+    COMMAND_NAME, install_words, parse_web_server, process_lines, save_project, server_word,
 };
 use crate::api::{CoreHandle, ProjectStatus, ProjectView, Snapshot};
 use crate::catalog::ComponentKind;
@@ -170,21 +169,19 @@ pub(in crate::command_pipe) fn project_config(
         let (kind, version) = parse_web_server(typed).map_err(refused)?;
         server_kind = Some(kind);
         let picked = match version {
-            Some(version) => {
-                pick_typed(snapshot, server_component(kind), &version, "--web-server")?
-            }
+            Some(version) => pick_typed(snapshot, kind.component(), &version, "--web-server")?,
             None if kind == php.web_server.kind => Picked {
                 pin: php.web_server.version.clone(),
                 version: snapshot
                     .components
-                    .version_of(server_component(kind), &php.web_server.version),
+                    .version_of(kind.component(), &php.web_server.version),
                 download: None,
                 from: "kept".to_owned(),
             },
-            None => pick_default(snapshot, server_component(kind), None, "default")?,
+            None => pick_default(snapshot, kind.component(), None, "default")?,
         };
         wanted.push(Wanted {
-            kind: server_component(kind),
+            kind: kind.component(),
             picked,
         });
     }

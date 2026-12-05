@@ -223,6 +223,18 @@ pub enum JsEngine {
     Bun,
 }
 
+impl JsEngine {
+    /// Returns the component that provides this runtime.
+    ///
+    /// Returns Node.js or Bun.
+    pub fn component(self) -> ComponentKind {
+        match self {
+            JsEngine::Node => ComponentKind::Node,
+            JsEngine::Bun => ComponentKind::Bun,
+        }
+    }
+}
+
 /// The runtime of a Node.js or Bun project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JsRuntime {

@@ -194,7 +194,7 @@ fn server_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<WebServ
         return Vec::new();
     };
     let components = &snapshot.components;
-    let own_kind = server_component(php.web_server.kind);
+    let own_kind = php.web_server.kind.component();
     let own = components.build(own_kind, &php.web_server.version);
     let own_build = own.and_then(|build| build.id.clone());
     let same_as = format!("same as {}", view.name());
@@ -212,7 +212,7 @@ fn server_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<WebServ
         label: own_label,
     }];
     for kind in [WebServerKind::Nginx, WebServerKind::Apache] {
-        let component = server_component(kind);
+        let component = kind.component();
         for build in components.usable_builds(component) {
             let Some(id) = &build.id else {
                 continue;
@@ -230,16 +230,6 @@ fn server_choices(view: &ProjectView, snapshot: &Snapshot) -> Vec<Choice<WebServ
         }
     }
     choices
-}
-
-/// Returns the component of a web server.
-///
-/// * `kind` - Apache or Nginx.
-fn server_component(kind: WebServerKind) -> ComponentKind {
-    match kind {
-        WebServerKind::Apache => ComponentKind::Apache,
-        WebServerKind::Nginx => ComponentKind::Nginx,
-    }
 }
 
 /// Returns the On start commands of the source, all off, each with why running it twice on
@@ -534,7 +524,7 @@ fn source_box(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot) {
     let components = &snapshot.components;
     let versions = match &view.project.runtime {
         Runtime::Php(php) => {
-            let server = server_component(php.web_server.kind);
+            let server = php.web_server.kind.component();
             format!(
                 "PHP {} · {} {}",
                 components.version_of(ComponentKind::Php, &php.php),

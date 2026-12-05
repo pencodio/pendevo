@@ -302,7 +302,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                         210.0,
                     );
                 });
-                let server_component = format::server_component(runtime.web_server.kind);
+                let server_component = runtime.web_server.kind.component();
                 if missing_note(ui, snapshot, server_component, &runtime.web_server.version) {
                 } else if runtime.web_server != old.web_server {
                     form::note(
@@ -311,7 +311,7 @@ fn php_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &
                             "Was {} {}. Same backend port; the proxy route does not change.",
                             format::web_server_name(old.web_server.kind),
                             snapshot.components.version_of(
-                                format::server_component(old.web_server.kind),
+                                old.web_server.kind.component(),
                                 &old.web_server.version
                             )
                         ),
@@ -485,18 +485,6 @@ fn default_server_version(snapshot: &Snapshot, kind: WebServerKind) -> String {
     default_pin(snapshot, component, setting)
 }
 
-/// Returns the component of a JavaScript engine.
-///
-/// * `engine` - Node.js or Bun.
-///
-/// Returns the component.
-fn engine_component(engine: JsEngine) -> ComponentKind {
-    match engine {
-        JsEngine::Node => ComponentKind::Node,
-        JsEngine::Bun => ComponentKind::Bun,
-    }
-}
-
 /// Returns the pin of the build a project gets when it switches to a component: the one
 /// Settings names when it is installed, else the newest one.
 ///
@@ -597,12 +585,7 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                         210.0,
                     );
                 });
-                missing_note(
-                    ui,
-                    snapshot,
-                    engine_component(runtime.engine),
-                    &runtime.version,
-                );
+                missing_note(ui, snapshot, runtime.engine.component(), &runtime.version);
                 let mut parts: Vec<(String, bool)> = Vec::new();
                 if runtime.engine != old.engine || runtime.version != old.version {
                     parts.push((
@@ -611,7 +594,7 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
                             format::engine_full_name(old.engine),
                             snapshot
                                 .components
-                                .version_of(engine_component(old.engine), &old.version)
+                                .version_of(old.engine.component(), &old.version)
                         ),
                         false,
                     ));
@@ -756,9 +739,8 @@ fn js_runtime(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &S
     }
     let engine_changed = runtime.engine != old.engine;
     let components = &snapshot.components;
-    let old_major = major(&components.version_of(engine_component(old.engine), &old.version));
-    let new_major =
-        major(&components.version_of(engine_component(runtime.engine), &runtime.version));
+    let old_major = major(&components.version_of(old.engine.component(), &old.version));
+    let new_major = major(&components.version_of(runtime.engine.component(), &runtime.version));
     if engine_changed || old_major != new_major {
         let title = if engine_changed {
             format!(

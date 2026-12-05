@@ -376,10 +376,7 @@ pub fn save_note(
             "saving stops {} and starts {} {} on :{} for this project only (about 2 seconds)",
             format::web_server_name(old.web_server.kind),
             format::web_server_name(new.web_server.kind),
-            components.version_of(
-                format::server_component(new.web_server.kind),
-                &new.web_server.version
-            ),
+            components.version_of(new.web_server.kind.component(), &new.web_server.version),
             new.backend_port,
         )
     } else if is_changed(changes, "run_in") {

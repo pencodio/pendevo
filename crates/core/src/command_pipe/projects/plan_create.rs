@@ -7,8 +7,7 @@ use std::path::{Path, PathBuf};
 use super::plan::{CreateWork, ServicesPlan, env_keys, plan_extensions, plan_services};
 use super::versions::{Picked, check_node_minimum, pick_by_rules, pick_default, pick_typed};
 use super::{
-    COMMAND_NAME, engine_component, install_words, manager_word, parse_web_server, process_lines,
-    same_folder, server_component,
+    COMMAND_NAME, install_words, manager_word, parse_web_server, process_lines, same_folder,
 };
 use crate::api::{CreateProject, RuntimeRequest, Snapshot};
 use crate::catalog::{ComponentKind, Release};
@@ -641,8 +640,8 @@ fn plan_php_builds(
         },
     };
     let server = match typed_version {
-        Some(version) => pick_typed(snapshot, server_component(kind), &version, "--web-server")?,
-        None => pick_default(snapshot, server_component(kind), None, kind_from)?,
+        Some(version) => pick_typed(snapshot, kind.component(), &version, "--web-server")?,
+        None => pick_default(snapshot, kind.component(), None, kind_from)?,
     };
     let node = pick_php_node(snapshot, request, template, needs, contents, warnings)?;
     if let Some(node) = &node {
@@ -650,7 +649,7 @@ fn plan_php_builds(
     }
     let mut list = BuildList::default();
     list.add(ComponentKind::Php, &php);
-    list.add(server_component(kind), &server);
+    list.add(kind.component(), &server);
     if let Some(node) = &node {
         list.add(ComponentKind::Node, node);
     }
@@ -775,7 +774,7 @@ fn plan_js_builds(
             .map(|version| (version, "--js"))
             .or_else(|| request.bun.clone().map(|version| (version, "--bun"))),
     };
-    let kind = engine_component(engine);
+    let kind = engine.component();
     let picked = match typed {
         Some((version, option)) => pick_typed(snapshot, kind, &version, option)?,
         None => {

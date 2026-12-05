@@ -45,16 +45,6 @@ pub fn runtime_label(runtime: &Runtime, components: &Components) -> String {
     }
 }
 
-/// Returns the component of a web server.
-///
-/// * `kind` - Apache or Nginx.
-pub fn server_component(kind: WebServerKind) -> ComponentKind {
-    match kind {
-        WebServerKind::Apache => ComponentKind::Apache,
-        WebServerKind::Nginx => ComponentKind::Nginx,
-    }
-}
-
 /// Returns the value a version dropdown saves for a build: its id, or its version when it
 /// has none.
 ///
