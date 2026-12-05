@@ -15,6 +15,7 @@ mod install;
 mod real_cert_store;
 mod real_config;
 mod real_dns_rule;
+mod real_exec;
 mod real_git;
 mod real_https;
 mod real_instance_config;

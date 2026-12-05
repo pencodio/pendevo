@@ -33,7 +33,7 @@ struct Engine {
 
 /// What one run of the command printed and returned.
 struct Ran {
-    code: u8,
+    code: u32,
     out: String,
     err: String,
 }
@@ -56,6 +56,7 @@ impl Engine {
             folder: Some(folder),
             command_exe: None,
             ready_wait: Duration::from_secs(30),
+            app_paths: Some(Paths::at(&self.root)),
         };
         run_with(line, &setup)
     }
@@ -240,6 +241,7 @@ fn without_a_running_app_the_command_says_what_to_do() {
         folder: None,
         command_exe: None,
         ready_wait: Duration::from_secs(1),
+        app_paths: None,
     };
     let list = run_with("list", &setup);
     assert_eq!(list.code, exit::UNREACHABLE);
@@ -276,4 +278,82 @@ fn without_a_running_app_the_command_says_what_to_do() {
     let wrong = run_with("dance", &setup);
     assert_eq!(wrong.code, exit::USAGE);
     assert!(wrong.err.contains("Unknown command"), "{}", wrong.err);
+}
+
+#[test]
+fn logs_print_the_last_lines_of_a_name_or_the_current_project() {
+    let engine = start("logs");
+    let logs = engine.run_in("logs --tail 5", engine.shop());
+    assert_eq!(logs.code, exit::OK, "{}{}", logs.out, logs.err);
+    assert!(logs.out.is_empty(), "{}", logs.out);
+    assert!(logs.err.contains("No log lines yet"), "{}", logs.err);
+
+    let logs = engine.run_in("logs proxy --json", engine.root.clone());
+    assert_eq!(logs.code, exit::OK, "{}", logs.out);
+    let document = logs.json();
+    assert_eq!(document["command"], "logs");
+    assert!(document["result"]["lines"].is_array(), "{}", logs.out);
+
+    let unknown = engine.run_in("logs blog", engine.root.clone());
+    assert_eq!(unknown.code, exit::NOT_FOUND);
+    assert!(unknown.err.contains("pendevo list"), "{}", unknown.err);
+
+    // A follow prints JSON lines, so even its error is one line.
+    let followed = engine.run_in("logs blog -f --json", engine.root.clone());
+    assert_eq!(followed.code, exit::NOT_FOUND);
+    assert_eq!(
+        followed.out.trim_end().lines().count(),
+        1,
+        "{}",
+        followed.out
+    );
+    assert_eq!(followed.json()["error"]["kind"], "not_found");
+}
+
+#[test]
+fn exec_names_a_missing_build_and_how_to_get_it() {
+    let engine = start("exec");
+    let npm = engine.run_in("npm -v", engine.shop().join("public"));
+    assert_eq!(npm.code, exit::FAILED, "{}{}", npm.out, npm.err);
+    assert!(
+        npm.err.starts_with("Error: shop has no Node.js"),
+        "{}",
+        npm.err
+    );
+    assert!(npm.err.contains("Runtime tab"), "{}", npm.err);
+
+    let composer = engine.run_in("--json composer --version", engine.shop());
+    assert_eq!(composer.code, exit::FAILED);
+    let document = composer.json();
+    assert_eq!(document["command"], "composer");
+    assert_eq!(document["error"]["kind"], "no_build");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("Components page"),
+        "{}",
+        composer.out
+    );
+
+    // The project's PHP build is not installed: the terminal's own message.
+    let php = engine.run_in("php -v", engine.shop());
+    assert_eq!(php.code, exit::FAILED, "{}{}", php.out, php.err);
+    assert!(
+        php.err.contains("Cannot prepare the environment of shop"),
+        "{}",
+        php.err
+    );
+
+    let outside = engine.run_in("exec -- git status", engine.root.clone());
+    assert_eq!(outside.code, exit::NOT_FOUND);
+    assert!(outside.err.contains("--project"), "{}", outside.err);
+
+    let unknown = engine.run_in("exec --project blog -- git status", engine.shop());
+    assert_eq!(unknown.code, exit::NOT_FOUND);
+    assert!(
+        unknown.err.contains("no project named blog"),
+        "{}",
+        unknown.err
+    );
 }

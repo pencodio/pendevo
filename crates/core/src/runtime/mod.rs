@@ -3,6 +3,7 @@
 
 pub mod cloudflare;
 pub mod env;
+pub mod exec;
 pub mod external;
 pub mod meilisearch;
 pub mod mongodb;

@@ -550,6 +550,263 @@ fn spawn_with_stdin(
     })
 }
 
+/// Where the input and output of a program run in this process's console go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConsoleOutput<'a> {
+    /// This process's own stdin, stdout and stderr: the console the command was typed in, or
+    /// the pipes of the tool that started the command.
+    Inherit,
+    /// No input, and stdout and stderr appended to this file (tests).
+    File(&'a Path),
+}
+
+/// Everything needed to run one program in this process's console.
+#[derive(Debug)]
+pub struct ConsoleRequest<'a> {
+    /// Full path of the executable. It is never searched for on `PATH`.
+    pub program: PathBuf,
+    /// Arguments after the program.
+    pub command_line: CommandLine,
+    /// Working directory of the child.
+    pub working_dir: PathBuf,
+    /// The child's complete environment. Nothing from this process's environment is added.
+    pub environment: Vec<(OsString, OsString)>,
+    /// Where its input and output go.
+    pub output: ConsoleOutput<'a>,
+}
+
+/// Runs a program in this process's console and waits for it to end (`pendevo exec`,
+/// roadmap 22.3). The program reads and writes this process's own stdin, stdout and stderr,
+/// so interactive tools work, and Ctrl+C reaches it: this process ignores Ctrl+C until the
+/// program has ended. The program runs in a Job Object of its own, so it ends with this
+/// process when the console is closed.
+///
+/// * `request` - the program, its arguments, environment, working directory and output.
+///
+/// Returns the program's exit code, or the OS error that stopped it from starting.
+pub fn run_in_console(request: &ConsoleRequest) -> io::Result<u32> {
+    use windows_sys::Win32::System::Console::{
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+    };
+
+    // The handles the child gets as stdin, stdout and stderr, all inheritable; `owned` closes
+    // them when this function returns.
+    let mut owned: Vec<OwnedHandle> = Vec::new();
+    let mut standard: [HANDLE; 3] = [null_mut(); 3];
+    match request.output {
+        ConsoleOutput::Inherit => {
+            for (slot, which) in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(copy) = inheritable_std_handle(which)? {
+                    standard[slot] = copy.raw();
+                    owned.push(copy);
+                }
+            }
+        }
+        ConsoleOutput::File(path) => {
+            let input = open_null_device()?;
+            let log = open_log_for_append(path)?;
+            make_inheritable(&input)?;
+            make_inheritable(&log)?;
+            standard = [input.raw(), log.raw(), log.raw()];
+            owned.push(input);
+            owned.push(log);
+        }
+    }
+    let mut inherited: Vec<HANDLE> = Vec::new();
+    for handle in standard {
+        if !handle.is_null() && !inherited.contains(&handle) {
+            inherited.push(handle);
+        }
+    }
+
+    let job = Job::new()?;
+    let jobs: [HANDLE; 1] = [job.handle.raw()];
+    let attribute_count = if inherited.is_empty() { 1 } else { 2 };
+    let mut attributes = AttributeList::new(attribute_count)?;
+    attributes.set(
+        PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+        jobs.as_ptr().cast::<c_void>(),
+        size_of::<HANDLE>() * jobs.len(),
+    )?;
+    if !inherited.is_empty() {
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+            inherited.as_ptr().cast::<c_void>(),
+            size_of::<HANDLE>() * inherited.len(),
+        )?;
+    }
+
+    // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+    let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
+    startup.StartupInfo.cb = size_of_u32::<STARTUPINFOEXW>();
+    startup.lpAttributeList = attributes.as_raw();
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = standard[0];
+    startup.StartupInfo.hStdOutput = standard[1];
+    startup.StartupInfo.hStdError = standard[2];
+
+    let mut flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT;
+    // Without a console of this process's own (or for a file), a console program would
+    // otherwise open a window of its own.
+    if request.output != ConsoleOutput::Inherit || !has_console() {
+        flags |= CREATE_NO_WINDOW;
+    }
+    let inherit_handles: i32 = if inherited.is_empty() { 0 } else { 1 };
+
+    let application = to_wide_null(request.program.as_os_str());
+    let mut command_line =
+        to_wide_null(&build_command_line(&request.program, &request.command_line));
+    let environment = build_environment_block(&request.environment);
+    let working_dir = to_wide_null(request.working_dir.as_os_str());
+
+    // Ctrl+C goes to every process of the console; this one keeps waiting and lets the
+    // program decide. The handler is installed before the program starts, so no Ctrl+C in
+    // between ends this process alone.
+    // SAFETY: `ignore_ctrl_c` is a valid handler for the whole life of the process.
+    let handler_set = unsafe { SetConsoleCtrlHandler(Some(ignore_ctrl_c), 1) } != 0;
+
+    // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+    let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: every pointer refers to a buffer owned by this function that outlives the call:
+    // null-terminated UTF-16 strings, a writable command line (CreateProcessW may modify it),
+    // a double-null-terminated UTF-16 environment block (CREATE_UNICODE_ENVIRONMENT), and a
+    // STARTUPINFOEXW whose attribute list and the arrays it points to are still alive.
+    let ok = unsafe {
+        CreateProcessW(
+            application.as_ptr(),
+            command_line.as_mut_ptr(),
+            null(),
+            null(),
+            inherit_handles,
+            flags,
+            environment.as_ptr().cast::<c_void>(),
+            working_dir.as_ptr(),
+            (&raw const startup).cast(),
+            &raw mut info,
+        )
+    };
+    let outcome = if ok == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        // The thread handle is never used; close it right away so it cannot leak.
+        let thread = OwnedHandle::from_raw(info.hThread);
+        let process = OwnedHandle::from_raw(info.hProcess);
+        drop(thread);
+        process.and_then(|process| {
+            let child = ChildProcess {
+                process,
+                pid: info.dwProcessId,
+            };
+            child
+                .wait(None)?
+                .ok_or_else(|| io::Error::other("the program did not end"))
+        })
+    };
+    if handler_set {
+        // SAFETY: removes the handler added above; the routine stays valid.
+        unsafe {
+            SetConsoleCtrlHandler(Some(ignore_ctrl_c), 0);
+        }
+    }
+    drop(owned);
+    outcome
+}
+
+/// Returns an inheritable copy of one of this process's standard handles.
+///
+/// * `which` - `STD_INPUT_HANDLE`, `STD_OUTPUT_HANDLE` or `STD_ERROR_HANDLE`.
+///
+/// Returns the copy, `None` when this process has no such handle, or the OS error.
+fn inheritable_std_handle(
+    which: windows_sys::Win32::System::Console::STD_HANDLE,
+) -> io::Result<Option<OwnedHandle>> {
+    use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};
+    use windows_sys::Win32::System::Console::GetStdHandle;
+
+    // SAFETY: plain call; the handle it returns stays owned by this process.
+    let raw = unsafe { GetStdHandle(which) };
+    if raw.is_null() || raw == INVALID_HANDLE_VALUE {
+        return Ok(None);
+    }
+    let mut copy: HANDLE = null_mut();
+    // SAFETY: plain call; the pseudo handle it returns needs no closing.
+    let this_process = unsafe { GetCurrentProcess() };
+    // SAFETY: `raw` is a valid handle of this process, `copy` a valid place for the new
+    // handle; both processes are this one.
+    let ok = unsafe {
+        DuplicateHandle(
+            this_process,
+            raw,
+            this_process,
+            &raw mut copy,
+            0,
+            1,
+            DUPLICATE_SAME_ACCESS,
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    OwnedHandle::from_raw(copy).map(Some)
+}
+
+/// Returns whether this process has a console (with or without a window).
+fn has_console() -> bool {
+    use windows_sys::Win32::System::Console::GetConsoleCP;
+    // SAFETY: plain call without arguments; it returns 0 when there is no console.
+    unsafe { GetConsoleCP() != 0 }
+}
+
+/// The console handler of [`run_in_console`]: Ctrl+C and Ctrl+Break are left to the program
+/// that runs, so this process keeps waiting for it.
+///
+/// * `event` - the console event.
+///
+/// Returns TRUE for Ctrl+C and Ctrl+Break (handled), FALSE for the rest (closing the console,
+/// logging off), which end this process as usual.
+unsafe extern "system" fn ignore_ctrl_c(event: u32) -> BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    BOOL::from(event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+}
+
+/// The exit code [`exit_on_ctrl_c`] ends this process with.
+static CTRL_C_EXIT_CODE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
+/// Makes Ctrl+C and Ctrl+Break end this process with an exit code of its choice instead of
+/// Windows' "terminated by Ctrl+C", for a command that follows output until the user stops it
+/// (`pendevo logs -f`).
+///
+/// * `code` - the exit code, such as 0.
+///
+/// Returns the OS error when the handler cannot be installed.
+pub fn exit_on_ctrl_c(code: i32) -> io::Result<()> {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    CTRL_C_EXIT_CODE.store(code, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: `exit_after_ctrl_c` is a valid handler for the whole life of the process.
+    let ok = unsafe { SetConsoleCtrlHandler(Some(exit_after_ctrl_c), 1) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// The console handler of [`exit_on_ctrl_c`].
+///
+/// * `event` - the console event.
+///
+/// Ends the process on Ctrl+C and Ctrl+Break; returns FALSE for the rest, which end it as
+/// usual.
+unsafe extern "system" fn exit_after_ctrl_c(event: u32) -> BOOL {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+        std::process::exit(CTRL_C_EXIT_CODE.load(std::sync::atomic::Ordering::SeqCst));
+    }
+    0
+}
+
 /// Starts a program on its own, the way Explorer starts it: with the user's own environment
 /// (not the caller's), no console window and no inherited handles, and outside the caller's
 /// Job Object when Windows allows it, so it keeps running after the caller has ended. The

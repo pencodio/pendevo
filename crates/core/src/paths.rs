@@ -27,7 +27,21 @@ impl Paths {
             return Ok(Paths::at(Path::new(&home)));
         }
         let exe = std::env::current_exe()?;
-        if let Some(folder) = exe.parent()
+        Paths::resolve_for(exe.parent())
+    }
+
+    /// Finds `<root>` the way the app does, for an app in a given folder: `PENDEVO_HOME`, else
+    /// that folder if writable, else `%LOCALAPPDATA%\PenDevo`. The `pendevo` command uses it
+    /// to read the data folder of the app next to it without the app running.
+    ///
+    /// * `app_folder` - the folder that holds `pendevo.exe`, when known.
+    ///
+    /// Returns the paths, or an error when no usable folder was found.
+    pub fn resolve_for(app_folder: Option<&Path>) -> io::Result<Paths> {
+        if let Some(home) = std::env::var_os("PENDEVO_HOME") {
+            return Ok(Paths::at(Path::new(&home)));
+        }
+        if let Some(folder) = app_folder
             && is_writable(folder)
         {
             return Ok(Paths::at(folder));
@@ -251,6 +265,27 @@ impl Paths {
         }
         Ok(())
     }
+}
+
+/// Returns a folder path in a form that compares like Windows compares paths: lowercase,
+/// backslashes, without the `\\?\` prefix and a trailing backslash.
+///
+/// * `path` - the folder.
+pub fn comparable(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('/', "\\");
+    let text = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+    text.trim_end_matches('\\').to_lowercase()
+}
+
+/// Returns whether a folder is another folder or lies below it, compared as Windows compares
+/// paths.
+///
+/// * `folder` - the folder to check, such as the current folder of a terminal.
+/// * `root` - the folder that may hold it, such as a project folder.
+pub fn is_inside(folder: &Path, root: &Path) -> bool {
+    let wanted = comparable(folder);
+    let own = comparable(root);
+    !own.is_empty() && (wanted == own || wanted.starts_with(&format!("{own}\\")))
 }
 
 /// Checks whether files can be created in a folder by writing and deleting a test file.

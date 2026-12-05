@@ -3,9 +3,13 @@
 //! app over the command pipe. This crate only reads the command line and prints; every
 //! Windows call and process is in `pendevo-core`.
 //!
+//! `exec` and the `php`, `composer`, `npm` and `node` shortcuts need no running app: they read
+//! the project from the data folder and run the command in this console with the project's
+//! environment, and the command's exit code becomes this command's exit code.
+//!
 //! Rules for AI use: a command never asks a question, the exit code says whether it worked
 //! (see [`exit`]), every error says what to do next, and `--json` prints one JSON document on
-//! stdout.
+//! stdout (`logs -f --json` prints one JSON object per line).
 
 pub mod args;
 pub mod output;
@@ -16,27 +20,32 @@ use std::time::Duration;
 
 use pendevo_core::command_pipe::client::{ClientError, connect_to};
 use pendevo_core::command_pipe::launcher::{
-    ReadyError, app_candidates, app_log, find_app, last_lines_of, open_in_tray, wait_until_ready,
+    ReadyError, app_candidates, app_log, app_paths, find_app, last_lines_of, open_in_tray,
+    wait_until_ready,
 };
 use pendevo_core::command_pipe::protocol::{
-    Answer, FailureKind, Hello, PROTOCOL, Request, Target, TargetKind,
+    Answer, FailureKind, Hello, LogEntry, PROTOCOL, Request, Target, TargetKind,
 };
+use pendevo_core::paths::Paths;
+use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
+use pendevo_core::runtime::exec::{self, ExecCommand, ExecError};
 use serde_json::{Value, json};
 
 use crate::args::{Command, Invocation};
 
-/// The exit codes, as `pendevo help` lists them.
+/// The exit codes, as `pendevo help` lists them. `exec` and the shortcuts end with the exit
+/// code of the command they ran once it has started.
 pub mod exit {
     /// Done.
-    pub const OK: u8 = 0;
+    pub const OK: u32 = 0;
     /// It did not work: a target did not reach the state asked for, or PenDevo refused.
-    pub const FAILED: u8 = 1;
+    pub const FAILED: u32 = 1;
     /// The command line is wrong.
-    pub const USAGE: u8 = 2;
+    pub const USAGE: u32 = 2;
     /// PenDevo cannot be reached: not opened, still loading, closing or another version.
-    pub const UNREACHABLE: u8 = 3;
+    pub const UNREACHABLE: u32 = 3;
     /// No project, instance or service has the name, or the folder is not in a project.
-    pub const NOT_FOUND: u8 = 4;
+    pub const NOT_FOUND: u32 = 4;
 }
 
 /// How long the command waits for an app it opened to load.
@@ -58,6 +67,9 @@ pub struct Setup {
     pub command_exe: Option<PathBuf>,
     /// How long to wait for an opened app to load.
     pub ready_wait: Duration,
+    /// PenDevo's folders, for `exec`, which reads the data folder without the app; `None`
+    /// finds them as the app next to `command_exe` does.
+    pub app_paths: Option<Paths>,
 }
 
 impl Setup {
@@ -70,6 +82,7 @@ impl Setup {
             folder: std::env::current_dir().ok(),
             command_exe: std::env::current_exe().ok(),
             ready_wait: READY_WAIT,
+            app_paths: None,
         }
     }
 }
@@ -87,7 +100,7 @@ struct Done {
 #[derive(Debug)]
 struct Failed {
     /// The exit code.
-    code: u8,
+    code: u32,
     /// A short word for `--json`: `usage`, `not_running`, `not_found`, `failed`, ...
     kind: &'static str,
     /// What went wrong and what to do next.
@@ -105,7 +118,7 @@ impl Failed {
     /// * `code` - the exit code.
     /// * `kind` - the short word for `--json`.
     /// * `message` - what went wrong and what to do next.
-    fn new(code: u8, kind: &'static str, message: impl Into<String>) -> Failed {
+    fn new(code: u32, kind: &'static str, message: impl Into<String>) -> Failed {
         Failed {
             code,
             kind,
@@ -124,38 +137,61 @@ impl Failed {
 /// * `err` - stderr: errors and progress for people.
 ///
 /// Returns the exit code.
-pub fn run(arguments: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+pub fn run(arguments: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Write) -> u32 {
     let invocation = match args::parse(arguments) {
         Ok(invocation) => invocation,
         Err(usage) => {
             let failed = Failed::new(exit::USAGE, "usage", usage.message);
-            return report(None, usage.json, Err(failed), out, err);
+            return report(None, usage.json, false, Err(failed), out, err);
         }
     };
+    let word = invocation.command.word();
+    match &invocation.command {
+        Command::Exec { project, command } => {
+            return match run_exec(setup, project.as_deref(), command) {
+                Ok(code) => code,
+                Err(failed) => report(Some(word), invocation.json, false, Err(failed), out, err),
+            };
+        }
+        Command::Logs {
+            name,
+            follow: true,
+            tail,
+        } => {
+            return match follow_logs(&invocation, name.as_deref(), *tail, setup, out, err) {
+                Ok(()) => exit::OK,
+                Err(failed) => report(Some(word), invocation.json, true, Err(failed), out, err),
+            };
+        }
+        _ => {}
+    }
     let outcome = execute(&invocation, setup, err);
-    report(
-        Some(invocation.command.word()),
-        invocation.json,
-        outcome,
-        out,
-        err,
-    )
+    report(Some(word), invocation.json, false, outcome, out, err)
 }
 
 /// Prints what a command produced and returns its exit code.
 ///
 /// * `command` - the command's word, when the command line was read.
 /// * `json` - print one JSON document.
+/// * `one_line` - print the JSON document on one line (`logs -f`, which prints JSON lines).
 /// * `outcome` - what the command produced.
 /// * `out` - stdout.
 /// * `err` - stderr.
 fn report(
     command: Option<&str>,
     json: bool,
+    one_line: bool,
     outcome: Result<Done, Failed>,
     out: &mut dyn Write,
     err: &mut dyn Write,
-) -> u8 {
+) -> u32 {
+    let pretty = |value: &Value| {
+        if one_line {
+            value.to_string()
+        } else {
+            pretty(value)
+        }
+    };
     // Write errors (a closed pipe after `| head`) cannot be reported anywhere.
     match outcome {
         Ok(done) => {
@@ -302,6 +338,26 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             };
             control_answer(ask(setup, &request)?)
         }
+        Command::Logs { name, tail, .. } => {
+            ensure_app(setup, json, err)?;
+            let request = logs_request(setup, name.as_deref(), *tail, false)?;
+            let Answer::Logs(lines) = ask(setup, &request)? else {
+                return Err(unexpected());
+            };
+            if lines.lines.is_empty() && !json {
+                let _ = writeln!(err, "No log lines yet.");
+            }
+            Ok(Done {
+                text: output::log_text(&lines.lines),
+                result: to_json(&lines),
+            })
+        }
+        // `run` carries these out itself: their output does not go through `report`.
+        Command::Exec { .. } => Err(Failed::new(
+            exit::FAILED,
+            "failed",
+            "exec runs in `run`; this is a bug in the pendevo command.",
+        )),
         Command::Poweroff => {
             ensure_app(setup, json, err)?;
             if !json {
@@ -317,6 +373,177 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             control_answer(ask(setup, &request)?)
         }
     }
+}
+
+/// Builds the log request of `pendevo logs`.
+///
+/// * `setup` - the setup.
+/// * `name` - the project, instance or service named, or `None` for the project of the
+///   current folder.
+/// * `tail` - how many of the last lines to send first.
+/// * `follow` - send every new line after them.
+///
+/// Returns the request, or the failure of a folder outside every project.
+fn logs_request(
+    setup: &Setup,
+    name: Option<&str>,
+    tail: usize,
+    follow: bool,
+) -> Result<Request, Failed> {
+    let (name, kind) = match name {
+        Some(name) => (name.to_owned(), None),
+        None => (project_or_folder(setup, None)?, Some(TargetKind::Project)),
+    };
+    Ok(Request::Logs {
+        name,
+        kind,
+        tail,
+        follow,
+    })
+}
+
+/// Carries out `pendevo logs -f`: prints the last lines, then each new line as it comes,
+/// until PenDevo ends the follow or the user presses Ctrl+C (exit code 0). With `--json`
+/// each line is one JSON object on a line of its own.
+///
+/// * `invocation` - the command line.
+/// * `name` - the project, instance or service named, if any.
+/// * `tail` - how many of the last lines to print first.
+/// * `setup` - the setup.
+/// * `out` - stdout, for the log lines.
+/// * `err` - stderr, for progress lines.
+///
+/// Returns when the follow has ended, or the failure.
+fn follow_logs(
+    invocation: &Invocation,
+    name: Option<&str>,
+    tail: usize,
+    setup: &Setup,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<(), Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    let request = logs_request(setup, name, tail, true)?;
+    let mut connection = connect_to(pipe(setup)?).map_err(client_failure)?;
+    let Answer::Logs(first) = connection.send(&request).map_err(client_failure)? else {
+        return Err(unexpected());
+    };
+    // Ctrl+C is how a follow ends: it is not a failure.
+    let _ = exit_on_ctrl_c(0);
+    let target = match &request {
+        Request::Logs { name, .. } => name.clone(),
+        _ => String::new(),
+    };
+    if !json {
+        let _ = writeln!(err, "Following the logs of {target}. Press Ctrl+C to stop.");
+    }
+    let mut width = 0;
+    for line in &first.lines {
+        if !print_followed(out, line, json, &mut width) {
+            return Ok(());
+        }
+    }
+    loop {
+        match connection.next_log_line() {
+            Ok(Some(line)) => {
+                if !print_followed(out, &line, json, &mut width) {
+                    return Ok(());
+                }
+            }
+            Ok(None) => {
+                if !json {
+                    let _ = writeln!(
+                        err,
+                        "PenDevo ended the follow: it is closing, or {target} was removed."
+                    );
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(client_failure(error)),
+        }
+    }
+}
+
+/// Prints one followed log line at once: as text aligned after the widest log name so far,
+/// or as one JSON object on its own line.
+///
+/// * `out` - stdout.
+/// * `line` - the line.
+/// * `json` - print JSON.
+/// * `width` - the widest log name so far; updated.
+///
+/// Returns `false` when stdout is closed (the reader has gone), so the follow ends.
+fn print_followed(out: &mut dyn Write, line: &LogEntry, json: bool, width: &mut usize) -> bool {
+    let text = if json {
+        format!("{}\n", to_json(line))
+    } else {
+        *width = (*width).max(line.source.chars().count());
+        output::log_line(line, *width)
+    };
+    out.write_all(text.as_bytes())
+        .and_then(|()| out.flush())
+        .is_ok()
+}
+
+/// Carries out `pendevo exec` and the tool shortcuts: finds the project in the data folder,
+/// prepares the command with the project's environment and runs it in this console.
+///
+/// * `setup` - the setup.
+/// * `project` - the project named with `--project`, if any.
+/// * `command` - what to run.
+///
+/// Returns the command's exit code, or the failure that kept it from running.
+fn run_exec(setup: &Setup, project: Option<&str>, command: &ExecCommand) -> Result<u32, Failed> {
+    let paths = match &setup.app_paths {
+        Some(paths) => paths.clone(),
+        None => {
+            let Some(command_exe) = &setup.command_exe else {
+                return Err(Failed::new(
+                    exit::FAILED,
+                    "failed",
+                    "Cannot find PenDevo's data folder. Run the pendevo command that came with \
+                     PenDevo.",
+                ));
+            };
+            app_paths(command_exe).map_err(|error| {
+                Failed::new(
+                    exit::FAILED,
+                    "failed",
+                    format!(
+                        "Cannot find PenDevo's data folder: {error}. Run the pendevo command \
+                         that came with PenDevo."
+                    ),
+                )
+            })?
+        }
+    };
+    let prepared = exec::prepare_from_data(&paths, project, setup.folder.as_deref(), command)
+        .map_err(exec_failure)?;
+    exec::run(&prepared, ConsoleOutput::Inherit).map_err(|error| {
+        Failed::new(
+            exit::FAILED,
+            "failed",
+            format!(
+                "Cannot start {}: {error}. Check that the build is complete, or run Rescan on \
+                 PenDevo's Components page.",
+                prepared.program.display()
+            ),
+        )
+    })
+}
+
+/// Turns an exec error into a failure with its exit code.
+///
+/// * `error` - the error.
+fn exec_failure(error: ExecError) -> Failed {
+    let (code, kind) = match &error {
+        ExecError::ProjectNotFound(_) => (exit::NOT_FOUND, "not_found"),
+        ExecError::NoBuild(_) => (exit::FAILED, "no_build"),
+        ExecError::ProgramNotFound(_) => (exit::FAILED, "program_not_found"),
+        ExecError::Failed(_) => (exit::FAILED, "failed"),
+    };
+    Failed::new(code, kind, error.to_string())
 }
 
 /// Turns the answer of a start, stop, restart or poweroff into the command's outcome: a

@@ -44,6 +44,22 @@ pub fn find_app(command: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
+/// Returns PenDevo's folders as the app next to the command finds them, so a command that
+/// needs no running app (`pendevo exec`) reads the same data folder: `PENDEVO_HOME`, else the
+/// app's folder when writable, else `%LOCALAPPDATA%\PenDevo`. When no app is found, the
+/// command's own folder stands in for it.
+///
+/// * `command` - the running command's own exe.
+///
+/// Returns the folders, or an error when no usable folder was found.
+pub fn app_paths(command: &Path) -> std::io::Result<crate::paths::Paths> {
+    let app_folder = match find_app(command) {
+        Some(app) => app.parent().map(Path::to_path_buf),
+        None => command.parent().map(Path::to_path_buf),
+    };
+    crate::paths::Paths::resolve_for(app_folder.as_deref())
+}
+
 /// Returns whether two paths name the same file, compared as Windows compares paths.
 ///
 /// * `first` - one path.

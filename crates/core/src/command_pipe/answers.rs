@@ -385,16 +385,6 @@ fn linked_database(snapshot: &Snapshot, name: &str) -> LinkedDatabase {
     }
 }
 
-/// Returns a folder path in a form that compares like Windows compares paths: lowercase,
-/// backslashes, without the `\\?\` prefix and a trailing backslash.
-///
-/// * `path` - the folder.
-fn comparable(path: &Path) -> String {
-    let text = path.to_string_lossy().replace('/', "\\");
-    let text = text.strip_prefix("\\\\?\\").unwrap_or(&text);
-    text.trim_end_matches('\\').to_lowercase()
-}
-
 /// Finds the project whose folder holds a folder: the folder itself or one below it. When
 /// project folders lie inside each other, the innermost one wins.
 ///
@@ -403,20 +393,12 @@ fn comparable(path: &Path) -> String {
 ///
 /// Returns the project's name, or a not-found failure that says what to do.
 pub fn project_for_folder(snapshot: &Snapshot, folder: &Path) -> Result<String, Failure> {
-    let wanted = comparable(folder);
-    let mut best: Option<(usize, &ProjectView)> = None;
-    for view in &snapshot.projects {
-        let own = comparable(&view.project.folder);
-        if own.is_empty() {
-            continue;
-        }
-        let inside = wanted == own || wanted.starts_with(&format!("{own}\\"));
-        if inside && best.is_none_or(|(length, _)| own.len() > length) {
-            best = Some((own.len(), view));
-        }
-    }
-    match best {
-        Some((_, view)) => Ok(view.name().to_owned()),
+    let folders = snapshot
+        .projects
+        .iter()
+        .map(|view| (view.project.folder.as_path(), view));
+    match innermost_holder(folders, folder) {
+        Some(view) => Ok(view.name().to_owned()),
         None => Err(Failure::new(
             FailureKind::NotFound,
             format!(
@@ -426,6 +408,31 @@ pub fn project_for_folder(snapshot: &Snapshot, folder: &Path) -> Result<String, 
             ),
         )),
     }
+}
+
+/// Finds which of several folders holds a folder: the folder itself or one below it. When
+/// the folders lie inside each other, the innermost one wins. The `pendevo` command uses it
+/// to find the project of the current folder, also without the app (`pendevo exec`).
+///
+/// * `candidates` - each folder with what it stands for, such as a project.
+/// * `folder` - the folder to look for.
+///
+/// Returns what the innermost holding folder stands for, or `None`.
+pub fn innermost_holder<'a, T>(
+    candidates: impl IntoIterator<Item = (&'a Path, T)>,
+    folder: &Path,
+) -> Option<T> {
+    let mut best: Option<(usize, T)> = None;
+    for (own, item) in candidates {
+        if !crate::paths::is_inside(folder, own) {
+            continue;
+        }
+        let length = crate::paths::comparable(own).len();
+        if best.as_ref().is_none_or(|(longest, _)| length > *longest) {
+            best = Some((length, item));
+        }
+    }
+    best.map(|(_, item)| item)
 }
 
 /// Finds what a name stands for: a project, an instance, or `proxy` and `mailpit`.

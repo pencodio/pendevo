@@ -1,11 +1,10 @@
 //! pendevo-cli.exe, the `pendevo` command (roadmap milestone 22): a console program that
-//! reads its command line, talks to the running PenDevo and prints the outcome.
+//! reads its command line, talks to the running PenDevo and prints the outcome, or runs a
+//! command in a project's environment (`exec`).
 
 #![forbid(unsafe_code)]
 
-use std::process::ExitCode;
-
-fn main() -> ExitCode {
+fn main() {
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())
@@ -17,5 +16,6 @@ fn main() -> ExitCode {
         &mut std::io::stdout().lock(),
         &mut std::io::stderr().lock(),
     );
-    ExitCode::from(code)
+    // Windows exit codes are 32 bits; the command passes on `exec`'s exit code unchanged.
+    std::process::exit(code.cast_signed());
 }

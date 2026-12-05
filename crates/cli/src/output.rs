@@ -1,5 +1,5 @@
-//! What the `pendevo` command prints for people (roadmap 22.2): short aligned tables and plain
-//! text, no colours.
+//! What the `pendevo` command prints for people (roadmap 22.2, 22.3): short aligned tables and
+//! plain text, no colours.
 
 use pendevo_core::command_pipe::protocol::{
     ControlOutcome, Hello, List, LogEntry, ProjectDetails, TargetKind,
@@ -321,6 +321,28 @@ pub fn log_lines(lines: &[LogEntry]) -> String {
     text
 }
 
+/// Returns one line of `pendevo logs`: the log it came from, padded to a width, then the text.
+///
+/// * `line` - the log line.
+/// * `width` - the width of the log name column.
+pub fn log_line(line: &LogEntry, width: usize) -> String {
+    let padding = " ".repeat(width.saturating_sub(line.source.chars().count()));
+    format!("{}{padding}  {}\n", line.source, line.text)
+}
+
+/// Returns the text of `pendevo logs` without `-f`: each line led by the log it came from,
+/// aligned after the widest log name.
+///
+/// * `lines` - the lines, oldest first.
+pub fn log_text(lines: &[LogEntry]) -> String {
+    let width = lines
+        .iter()
+        .map(|line| line.source.chars().count())
+        .max()
+        .unwrap_or(0);
+    lines.iter().map(|line| log_line(line, width)).collect()
+}
+
 /// Returns the text of `pendevo version`.
 ///
 /// * `app` - the running app's hello, or `None` when it does not run.
@@ -358,6 +380,12 @@ Commands:
   restart [name]        Restart it and wait until it runs again
   poweroff              Stop every project, database and service; PenDevo stays open
   launch [project]      Open a project in the browser
+  logs [name]           The last log lines of a project, a database or a service
+  exec -- <command>     Run a command in the project's environment, as in its terminal
+  php ...               Run the project's PHP, Composer, npm or Node.js; everything
+  composer ...          after the tool goes to it unchanged (pendevo php -v,
+  npm ...               pendevo composer install, pendevo npm run build)
+  node ...
   version               This command's version, and the running PenDevo's
   help                  This text
 
@@ -367,11 +395,23 @@ Commands:
 Options:
   --all                 start, stop, restart: every project
   --timeout SECS        start, stop, restart, poweroff: how long to wait (default 120)
-  --json                Print one JSON document on stdout instead of text
+  -f, --follow          logs: keep printing new lines until Ctrl+C
+  --tail N              logs: how many of the last lines to print first (default 100)
+  --project NAME        exec, php, composer, npm, node: the project to run in, put
+                        before the tool (pendevo --project shop php -v) or after exec
+  --json                Print one JSON document on stdout instead of text.
+                        logs -f --json prints one JSON object per line
+                        (time_ms, source, text). exec and the tools print the
+                        command's own output; --json only changes pendevo's own errors
 
 When PenDevo is not running, the command opens it in the tray and waits until it
 has loaded. Projects keep running after the command ends. No command ever asks
 a question.
+
+exec and the tools need no running PenDevo. They get the same PATH, PHPRC and
+other variables as the project's terminal, run in the current folder when it is
+inside the project (otherwise in the project folder), read the console's input,
+stop on Ctrl+C, and end with the command's own exit code.
 
 Exit codes:
   0  Done
@@ -382,6 +422,9 @@ Exit codes:
      is closing, or is another version
   4  Not found: no project, database or service has that name, or the
      current folder is not inside a project
+  exec and the tools end with the command's own exit code once it has
+  started; before that, pendevo's own codes above apply and it prints
+  Error: and what went wrong
 ";
 
 #[cfg(test)]
@@ -620,6 +663,15 @@ mod tests {
             "--json",
             "--all",
             "--timeout",
+            "logs",
+            "--tail",
+            "--follow",
+            "exec",
+            "--project",
+            "php",
+            "composer",
+            "npm",
+            "node",
         ] {
             assert!(HELP.contains(word), "{word}");
         }

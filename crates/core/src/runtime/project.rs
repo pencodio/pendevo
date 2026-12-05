@@ -6,6 +6,7 @@
 //! whose port must answer. Dependency installs run before any of them.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -403,16 +404,15 @@ impl ProjectRunner {
                 let installed = Installed::scan(paths, project)?;
                 write_php_project(paths, project, settings, &installed)?;
                 runner.php_environment(php, &installed)?;
-                if let Some(composer) = newest(&paths.bin(), ComponentKind::Composer) {
+                if let Some((php_exe, composer_arguments)) = composer_command(paths, project) {
                     let shim_folder = runner.folders.run.join("bin");
                     create_folder(&shim_folder)?;
                     let shim = shim_folder.join("composer.cmd");
-                    let text = format!(
-                        "@\"{}\" -c \"{}\" \"{}\" %*\r\n",
-                        installed.php_dir.join("php.exe").display(),
-                        runner.folders.etc.join("php.ini").display(),
-                        composer.join("composer.phar").display()
-                    );
+                    let mut text = format!("@\"{}\"", php_exe.display());
+                    for argument in &composer_arguments {
+                        text.push_str(&format!(" \"{}\"", argument.to_string_lossy()));
+                    }
+                    text.push_str(" %*\r\n");
                     std::fs::write(&shim, text).map_err(|source| RunError::Io {
                         action: "write",
                         path: shim.clone(),
@@ -1219,6 +1219,30 @@ fn files_in(folder: &Path, except: &Path) -> Vec<PathBuf> {
     }
     files.sort();
     files
+}
+
+/// Returns how a PHP project's terminal runs Composer: the project's `php.exe` with its
+/// `php.ini` and the newest installed `composer.phar` (its `composer` command and
+/// `pendevo composer`).
+///
+/// * `paths` - the app folders.
+/// * `project` - the project.
+///
+/// Returns the program and the arguments that come before Composer's own, or `None` for a
+/// project without PHP or when no Composer is installed.
+pub fn composer_command(paths: &Paths, project: &Project) -> Option<(PathBuf, Vec<OsString>)> {
+    let Runtime::Php(php) = &project.runtime else {
+        return None;
+    };
+    let composer = newest(&paths.bin(), ComponentKind::Composer)?;
+    let php_exe = component_dir(&paths.bin(), ComponentKind::Php, &php.php).join("php.exe");
+    let php_ini = ProjectFolders::of(paths, &project.name).etc.join("php.ini");
+    let arguments = vec![
+        OsString::from("-c"),
+        php_ini.into_os_string(),
+        composer.join("composer.phar").into_os_string(),
+    ];
+    Some((php_exe, arguments))
 }
 
 /// Returns the folder of the newest usable build of a component.
