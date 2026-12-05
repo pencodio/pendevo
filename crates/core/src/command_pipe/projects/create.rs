@@ -4,7 +4,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::plan::{CreateWork, InstanceStep, ServiceWork, plan_create};
+use super::plan::{CreateWork, InstanceStep, ServiceWork};
+use super::plan_create::plan_create;
 use super::versions::{create_versions, first_rule_fits};
 use super::{POLL, ProgressSender, SCAN_WAIT, failed, newest_notice, refused};
 use crate::api::{Command, CoreHandle, InstanceStatus, NoticeLevel, Snapshot, TaskKind, TaskState};
