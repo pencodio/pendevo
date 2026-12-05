@@ -160,6 +160,9 @@ pub fn describe(details: &ProjectDetails) -> String {
     overview.push(("Runtime", details.runtime.clone()));
     overview.push(("URLs", details.urls.join("\n")));
     overview.push(("Direct URL", details.direct_url.clone()));
+    if let Some(note) = &details.url_note {
+        overview.push(("Note", note.clone()));
+    }
     if let Some(local) = &details.local_url {
         overview.push(("Local URL", local.clone()));
     }
@@ -291,6 +294,11 @@ pub fn outcome(outcome: &ControlOutcome) -> String {
     let mut text = table(&["NAME", "KIND", "STATUS", "URL"], &rows);
     for target in &outcome.targets {
         if target.ok {
+            if let Some(note) = &target.url_note {
+                text.push('\n');
+                text.push_str(note);
+                text.push('\n');
+            }
             continue;
         }
         text.push('\n');
@@ -472,7 +480,8 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
 /// The --json result of start, stop, restart and poweroff, and what a failure holds.
 const CONTROL_RESULT: &str = "\
 --json result: {\"action\", \"targets\": [{\"name\", \"kind\" (project, instance, service),
-  \"ok\", \"status\", \"message\", \"url\", \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
+  \"ok\", \"status\", \"message\", \"url\", \"direct_url\", \"url_note\",
+  \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
 Exit code 1 when a target did not get there: its message says why and what to do,
 and log_lines holds the last lines of a crash.
 ";
@@ -511,11 +520,14 @@ Usage: pendevo describe [project] [--json]
   Without a project: the project of the current folder.
 
 --json result: {\"name\", \"status\", \"error\", \"folder\", \"web_root\", \"runtime\",
-  \"urls\", \"direct_url\", \"local_url\", \"share_url\", \"ports\": [{\"role\", \"port\"}],
+  \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
+  \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
   \"databases\": [{\"instance\", \"engine\", \"version\", \"status\", \"host\", \"port\",
   \"user\", \"password\", \"databases\", \"url\"}], \"log_folder\",
   \"logs\": [{\"process\", \"label\", \"path\"}]}
+url_note says why the urls do not answer and what to open instead, when the Web
+proxy is not installed or not running; otherwise it is null.
 
 Examples:
   pendevo describe
@@ -626,7 +638,7 @@ fn control_help(word: &str) -> String {
     let (what, note) = match word {
         "start" => (
             "start a project, a database instance or a service, and wait until it\nruns or fails",
-            "A project starts the instances in its Start with first.\n",
+            "A project starts the instances in its Start with first, and the Web proxy\nwhen it is installed but stopped. Without the Web proxy the project still runs\non its own port: the output names that address (direct_url, url_note).\n",
         ),
         "stop" => (
             "stop a project, a database instance or a service, and wait until it\nhas stopped",
@@ -757,6 +769,7 @@ mod tests {
                 "http://admin.shop.localhost/".to_owned(),
             ],
             direct_url: "http://127.0.0.1:18080/".to_owned(),
+            url_note: None,
             local_url: None,
             share_url: None,
             ports: vec![
@@ -848,6 +861,8 @@ mod tests {
                 status: "crashed".to_owned(),
                 message: "shop crashed. Fix it and run `pendevo start shop` again.".to_owned(),
                 url: None,
+                direct_url: None,
+                url_note: None,
                 log_lines: vec![
                     LogEntry {
                         time_ms: 1,
@@ -877,6 +892,36 @@ mod tests {
             targets: Vec::new(),
         };
         assert_eq!(outcome(&nothing), "Nothing was running.\n");
+    }
+
+    #[test]
+    fn a_started_project_without_the_proxy_says_which_address_answers() {
+        let note = "http://shop.localhost/ needs the Web proxy, which is not installed; open \
+                    http://127.0.0.1:18080/ instead, or install the Web proxy on PenDevo's \
+                    Components page.";
+        let started = ControlOutcome {
+            action: "start".to_owned(),
+            targets: vec![TargetOutcome {
+                name: "shop".to_owned(),
+                kind: TargetKind::Project,
+                ok: true,
+                status: "running".to_owned(),
+                message: "shop is running.".to_owned(),
+                url: Some("http://shop.localhost/".to_owned()),
+                direct_url: Some("http://127.0.0.1:18080/".to_owned()),
+                url_note: Some(note.to_owned()),
+                log_lines: Vec::new(),
+            }],
+        };
+        assert_eq!(
+            outcome(&started),
+            format!(
+                "NAME  KIND     STATUS   URL\n\
+                 shop  project  running  http://shop.localhost/\n\
+                 \n\
+                 {note}\n"
+            )
+        );
     }
 
     #[test]

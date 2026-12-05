@@ -14,7 +14,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// The version of this protocol. Raise it whenever a request or an answer changes shape.
+/// The version of this protocol. Raise it when a request or an answer changes in a way the
+/// other side would misread. New optional fields read with a default need no raise, and
+/// neither do new requests: an older app answers a request it does not know with a bad
+/// request that says to use the command that came with it.
 pub const PROTOCOL: u32 = 1;
 
 /// The one line a client sends.
@@ -232,6 +235,10 @@ pub struct ProjectDetails {
     pub urls: Vec<String>,
     /// The project's own web server or dev server, without the proxy.
     pub direct_url: String,
+    /// Why the addresses in `urls` do not answer now and what to open instead: the Web proxy
+    /// is not installed, or it is not running. `None` while the proxy runs or starts.
+    #[serde(default)]
+    pub url_note: Option<String>,
     /// The address the dev server printed, while it runs.
     pub local_url: Option<String>,
     /// The public address while the project is shared.
@@ -324,6 +331,13 @@ pub struct TargetOutcome {
     pub message: String,
     /// The project's address, once it runs.
     pub url: Option<String>,
+    /// The project's own web server or dev server, without the proxy, once it runs.
+    #[serde(default)]
+    pub direct_url: Option<String>,
+    /// Why `url` does not answer and what to open instead, when the Web proxy is not
+    /// installed or not running (design updates AR).
+    #[serde(default)]
+    pub url_note: Option<String>,
     /// The last log lines of a crash or a failed start.
     pub log_lines: Vec<LogEntry>,
 }

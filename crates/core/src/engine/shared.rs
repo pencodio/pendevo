@@ -69,6 +69,25 @@ impl ProxyEntry {
         self.running_server().is_some()
     }
 
+    /// Returns whether a start or stop of the proxy runs (tests).
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Returns whether the proxy crashed and its supervisor starts it again by itself.
+    pub fn restarts_by_itself(&self) -> bool {
+        self.server.as_ref().is_some_and(|server| {
+            matches!(
+                server.status().state,
+                crate::process::state::ServiceState::Crashed {
+                    will_restart: true,
+                    ..
+                }
+            )
+        })
+    }
+
     /// A short text that changes when the proxy's state changes.
     pub fn signature(&self) -> String {
         match &self.server {
@@ -351,6 +370,22 @@ impl Core {
             let result = service_result(server.start(&projects));
             let _ = events.send(Event::ProxyDone { result });
         });
+    }
+
+    /// Starts the Web proxy with a project that starts, when the proxy is installed but
+    /// stopped, so the project's address answers (design updates AR). A proxy that fails to
+    /// start shows the usual toast and never stops the project.
+    pub(super) fn start_proxy_with_project(&mut self) {
+        let installed = self.proxy_nginx().is_some();
+        if !installed
+            || self.closing.is_some()
+            || self.proxy.busy
+            || self.proxy.is_up()
+            || self.proxy.restarts_by_itself()
+        {
+            return;
+        }
+        self.start_proxy();
     }
 
     /// Starts the proxy after the Nginx install of Install the Web proxy (0.1) is done, unless

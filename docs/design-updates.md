@@ -829,3 +829,11 @@ The decisions are in the roadmap (milestone 22, decision 2); these screens show 
 6. **Spec rule 11** (no executables outside PenDevo's own folders): the copy lives in `<data>`, one of PenDevo's own folders, so the rule holds. Like the slot folders it is written only when the user turns the row on.
 7. **Release**: `pendevo-cli.exe` ships next to `pendevo.exe` in the release folder; `cargo build --release` builds both.
 
+## AR. Starting a project starts the Web proxy (1.1, 1.3, 3.1, tray; roadmap 22.6)
+
+Owner, 2026-12-05 (roadmap milestone 22, decision 5). No new screen.
+
+1. **The proxy starts with a project.** When a project starts (Start on its row or page, Restart, Start in the tray, Start when PenDevo opens, "Restart projects that were running", or `pendevo start`) and the Web proxy is installed (an Nginx build it can run on) but does not run, the proxy starts too, alongside the project and the instances of its Start with, so the project's address answers. The proxy's own "Start when PenDevo opens" (3.1) still decides whether it starts when PenDevo opens without a project to start.
+2. **What is left alone.** A proxy that runs, starts or stops already, or that crashed and is being restarted by itself, is not started again. Stop on a project leaves the proxy running (other projects and shares go through it); Stop on the Services page stops it until the next project start.
+3. **A proxy that fails** shows the usual error toast ("The Web proxy did not start. …"). The project goes on starting and stays reachable on its own port.
+4. **Without the Web proxy** nothing changes: the project runs on its own port, and nothing asks for the proxy. `pendevo start` and `pendevo describe` then say that the address needs the Web proxy and give the project's own address, `http://127.0.0.1:<port>/` (`url_note` and `direct_url` in `--json`); they say the same when the proxy is installed but stopped or crashed, with `pendevo start proxy` as the next step.

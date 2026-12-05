@@ -507,6 +507,8 @@ impl Core {
             self.notify(NoticeLevel::Warning, text);
             return;
         }
+        // The project's address goes through the Web proxy (design updates AR).
+        self.start_proxy_with_project();
         if self.wait_for_links(index) {
             return;
         }

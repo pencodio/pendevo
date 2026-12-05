@@ -108,6 +108,39 @@ pub fn proxy_url(snapshot: &Snapshot, domain: &str) -> String {
     snapshot.https.url(domain, snapshot.settings.proxy.port)
 }
 
+/// Returns the address of a project's own web server or dev server, without the Web proxy.
+///
+/// * `project` - the project.
+pub fn direct_url(project: &crate::project::Project) -> String {
+    format!("http://127.0.0.1:{}/", project.backend_port())
+}
+
+/// Returns why a project's address through the Web proxy does not answer and what to open
+/// instead (design updates AR): the proxy is not installed, or it does not run. Starting a
+/// project starts an installed proxy, so this shows only when the proxy is missing, failed to
+/// start or was stopped since.
+///
+/// * `snapshot` - the Web proxy's state.
+/// * `project` - the project.
+///
+/// Returns the note, or `None` while the proxy runs or starts.
+pub fn url_note(snapshot: &Snapshot, project: &crate::project::Project) -> Option<String> {
+    let url = proxy_url(snapshot, &project.domain);
+    let direct = direct_url(project);
+    match service_status_word(&snapshot.proxy) {
+        "running" | "starting" => None,
+        "not_installed" => Some(format!(
+            "{url} needs the Web proxy, which is not installed; open {direct} instead, or \
+             install the Web proxy on PenDevo's Components page."
+        )),
+        status => Some(format!(
+            "{url} needs the Web proxy, which is {}; open {direct} instead, or run \
+             `pendevo start proxy` (`pendevo logs proxy` shows why it stopped).",
+            status.replace('_', " ")
+        )),
+    }
+}
+
 /// Returns the version of the build an instance pins.
 ///
 /// * `snapshot` - the installed builds.
@@ -330,7 +363,8 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         web_root: project.web_root_path(),
         runtime: runtime_word(&project.runtime).to_owned(),
         urls,
-        direct_url: format!("http://127.0.0.1:{}/", project.backend_port()),
+        direct_url: direct_url(project),
+        url_note: url_note(snapshot, project),
         local_url: view.local_url.clone(),
         share_url: view.share.as_ref().and_then(|share| share.url.clone()),
         ports,
@@ -822,6 +856,12 @@ mod tests {
             ["http://shop.localhost/", "http://shop.test.localhost/"]
         );
         assert_eq!(details.direct_url, "http://127.0.0.1:8080/");
+        let note = details.url_note.as_deref().unwrap();
+        assert!(
+            note.starts_with("http://shop.localhost/ needs the Web proxy, which is not installed")
+                && note.contains("open http://127.0.0.1:8080/ instead"),
+            "{note}"
+        );
         assert_eq!(details.ports[0].role, "web server");
         assert_eq!(details.ports[0].port, 8080);
         assert_eq!(details.ports.len(), 5, "web server and 4 php-cgi workers");
@@ -846,6 +886,24 @@ mod tests {
             "{}",
             missing.message
         );
+    }
+
+    #[test]
+    fn the_url_note_follows_the_web_proxy() {
+        let mut snapshot = snapshot();
+        let shop = snapshot.projects[0].project.clone();
+        snapshot.proxy.version = Some("1.30.8".to_owned());
+        snapshot.proxy.state = ProcessState::Running;
+        assert_eq!(url_note(&snapshot, &shop), None);
+        snapshot.proxy.state = ProcessState::Starting;
+        assert_eq!(url_note(&snapshot, &shop), None);
+        snapshot.proxy.state = ProcessState::Stopped;
+        let note = url_note(&snapshot, &shop).unwrap();
+        assert!(note.contains("which is stopped"), "{note}");
+        assert!(note.contains("`pendevo start proxy`"), "{note}");
+        snapshot.proxy.version = None;
+        let note = url_note(&snapshot, &shop).unwrap();
+        assert!(note.contains("not installed"), "{note}");
     }
 
     #[test]

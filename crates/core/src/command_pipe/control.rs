@@ -5,9 +5,11 @@
 use std::time::{Duration, Instant};
 
 use crate::api::{Command, CoreHandle, Snapshot};
+use std::sync::Arc;
+
 use crate::command_pipe::answers::{
-    MAILPIT, Observation, PROXY, Phase, Resolved, failure_log_files, last_lines, observe, resolve,
-    target_url,
+    MAILPIT, Observation, PROXY, Phase, Resolved, direct_url, failure_log_files, find_project,
+    last_lines, observe, resolve, target_url, url_note,
 };
 use crate::command_pipe::protocol::{
     Action, ControlOutcome, Failure, Target, TargetKind, TargetOutcome,
@@ -225,7 +227,49 @@ fn outcome(target: &Resolved, ok: bool, status: &str, message: String) -> Target
         status: status.to_owned(),
         message,
         url: None,
+        direct_url: None,
+        url_note: None,
         log_lines: Vec::new(),
+    }
+}
+
+/// Fills in the addresses of a target that runs: the address through the Web proxy, and
+/// for a project its own address and why the proxy's does not answer, if it does not.
+///
+/// * `snapshot` - the snapshot that shows it running.
+/// * `target` - the target.
+/// * `done` - its outcome.
+fn add_addresses(snapshot: &Snapshot, target: &Resolved, done: &mut TargetOutcome) {
+    done.url = target_url(snapshot, target);
+    if target.kind == TargetKind::Project
+        && let Ok(view) = find_project(snapshot, &target.name)
+    {
+        done.direct_url = Some(direct_url(&view.project));
+        done.url_note = url_note(snapshot, &view.project);
+    }
+}
+
+/// Waits while the Web proxy starts or stops, so a project that runs is reported with the
+/// proxy's outcome: the proxy starts with a project (design updates AR) and may still be
+/// starting when the project runs.
+///
+/// * `core` - the handle to the engine.
+/// * `deadline` - when the wait ends.
+///
+/// Returns the latest snapshot.
+fn wait_for_proxy(core: &CoreHandle, deadline: Instant) -> Arc<Snapshot> {
+    loop {
+        let snapshot = core.snapshot();
+        let proxy = Resolved {
+            kind: TargetKind::Service,
+            name: PROXY.to_owned(),
+        };
+        let moving = observe(&snapshot, &proxy)
+            .is_some_and(|observation| observation.phase == Phase::Moving);
+        if !moving || Instant::now() >= deadline {
+            return snapshot;
+        }
+        std::thread::sleep(POLL);
     }
 }
 
@@ -420,7 +464,8 @@ fn control_one(
                 &before.status,
                 format!("{} was already running.", target.name),
             );
-            done.url = target_url(&core.snapshot(), target);
+            let snapshot = wait_for_proxy(core, deadline);
+            add_addresses(&snapshot, target, &mut done);
             return done;
         }
         (Action::Stop, Phase::Down) => {
@@ -489,7 +534,14 @@ fn control_one(
         changed = changed || now != before || noticed;
         seen_moving = seen_moving || now.phase == Phase::Moving;
         match decide(action, &before, &now, changed, seen_moving) {
-            Decision::Reached => return reached(&snapshot, target, action, &now),
+            Decision::Reached => {
+                let snapshot = if target.kind == TargetKind::Project {
+                    wait_for_proxy(core, deadline)
+                } else {
+                    snapshot
+                };
+                return reached(&snapshot, target, action, &now);
+            }
             Decision::Failed => return failed(core, target, &now),
             Decision::Wait => {}
         }
@@ -518,7 +570,7 @@ fn reached(
     };
     let mut done = outcome(target, true, &now.status, message);
     if action != Action::Stop {
-        done.url = target_url(snapshot, target);
+        add_addresses(snapshot, target, &mut done);
     }
     done
 }

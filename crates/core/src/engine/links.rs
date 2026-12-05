@@ -894,4 +894,93 @@ mod engine_tests {
         assert_eq!(projects[0].start_with, vec!["redis-a".to_owned()]);
         finish(core);
     }
+
+    /// Adds a fake Nginx build, so the Web proxy counts as installed.
+    fn install_proxy(core: &Core) {
+        fake_build(
+            &core.paths.bin(),
+            ComponentKind::Nginx,
+            "nginx-1.30.8",
+            "1.30.8",
+        );
+    }
+
+    /// Starting a project starts the Web proxy when it is installed but stopped (design
+    /// updates AR), from Start and from Start when PenDevo opens alike.
+    #[test]
+    fn a_project_start_starts_the_installed_proxy() {
+        let (mut core, build) = engine("proxy-starts");
+        install_proxy(&core);
+        add_instance(&mut core, &build, "redis-a", 16_383);
+        let shop = add_project(&mut core, "shop", &["redis-a"], 18_083);
+        assert!(!core.proxy.is_up());
+
+        core.start_project(&shop);
+        assert!(
+            core.proxy.is_busy(),
+            "the proxy did not start with the project"
+        );
+        assert!(core.projects[project_index(&core, &shop)].is_waiting_for_links());
+        finish(core);
+
+        let (mut core, build) = engine("proxy-starts-on-open");
+        install_proxy(&core);
+        add_instance(&mut core, &build, "redis-a", 16_384);
+        let shop = add_project(&mut core, "shop", &["redis-a"], 18_084);
+        let index = project_index(&core, &shop);
+        core.projects[index].project.behaviour.start_on_open = true;
+        core.settings.proxy.start_on_open = false;
+        core.start_on_open();
+        assert!(
+            core.proxy.is_busy(),
+            "Start when PenDevo opens left the proxy stopped"
+        );
+        finish(core);
+    }
+
+    /// Without the Web proxy a project starts on its own port as before, and nothing says the
+    /// proxy is missing.
+    #[test]
+    fn without_the_proxy_a_project_starts_alone() {
+        let (mut core, build) = engine("no-proxy");
+        add_instance(&mut core, &build, "redis-a", 16_385);
+        let shop = add_project(&mut core, "shop", &["redis-a"], 18_085);
+        let notices = core.notices.len();
+
+        core.start_project(&shop);
+        assert!(!core.proxy.is_busy());
+        assert!(core.projects[project_index(&core, &shop)].is_waiting_for_links());
+        let about_the_proxy = core.notices[notices..]
+            .iter()
+            .any(|notice| notice.text.contains("Web proxy") || notice.text.contains("Nginx"));
+        assert!(!about_the_proxy, "{:?}", core.notices);
+        finish(core);
+    }
+
+    /// A proxy that does not start shows the usual toast; the project goes on starting.
+    #[test]
+    fn a_proxy_that_fails_does_not_fail_the_project() {
+        let (mut core, build) = engine("proxy-fails");
+        install_proxy(&core);
+        add_instance(&mut core, &build, "redis-a", 16_386);
+        let shop = add_project(&mut core, "shop", &["redis-a"], 18_086);
+
+        core.start_project(&shop);
+        core.on_proxy_done(Err("Port 80 is in use by another program.".to_owned()));
+        let notice = core.notices.last().unwrap();
+        assert_eq!(notice.level, crate::api::NoticeLevel::Error);
+        assert_eq!(
+            notice.text,
+            "The Web proxy did not start. Port 80 is in use by another program."
+        );
+        let index = project_index(&core, &shop);
+        assert!(core.projects[index].is_waiting_for_links());
+        assert!(core.project_view(index).error.is_none());
+
+        // The next project start tries the proxy again.
+        core.stop_project(&shop, false);
+        core.start_project(&shop);
+        assert!(core.proxy.is_busy(), "the proxy was not tried again");
+        finish(core);
+    }
 }
