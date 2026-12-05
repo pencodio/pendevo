@@ -34,7 +34,7 @@ How work is done here:
 | 29 | PHP projects with Node.js: New project offers an optional Node.js version for every PHP template (None by default; Laravel requires one; Existing folder with package.json suggests one); npm install on start when package.json exists; Laravel runs npm install and npm run build once at creation and no longer runs Vite (the owner runs npm run dev in a terminal); a terminal icon next to Share on running rows opens a terminal with the project's PHP, Composer and Node; a warning with Remove when public/hot is left by a stopped Vite. Bun is not offered for PHP projects (owner, 2026-12-03). No Laravel version choice: Composer picks the newest Laravel the PHP runs | ✅ Done |
 | 30 | Databases linked to projects: a multi-select "Start with" of database instances in New project and on the project page; starting a project starts its linked instances first and waits for them; Start when PenDevo opens covers them. Agreed on 2026-12-03; after 28, before 27 | ✅ Done |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
-| 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; before 27 (self-update). Asked on 2026-12-05 | Scope only |
+| 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 27 (self-update), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -130,7 +130,7 @@ design screens) agreed with the owner before work starts; the notes below are on
 Order of the work left (owner, 2026-12-04): the PostgreSQL follow-up of 28.5 first (EDB's
 official hashes for the other PostgreSQL entries, 18.7 build 2), then milestone 22 (CLI), then
 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Nothing started yet;
-milestone 22 needs its plan agreed first. Update (2026-12-05): the PostgreSQL follow-up is done (8b77d00) and the milestone 22 plan is agreed. New order (2026-12-05): 22, then 34 (security review), then 33 (MCP server), then 27 (self-update), then 23 (user guide) last.
+milestone 22 needs its plan agreed first. Update (2026-12-05): the PostgreSQL follow-up is done (8b77d00) and the milestone 22 plan is agreed. New order (2026-12-05): 22, then 34 (security review), then 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Changed by the owner later on 2026-12-05: 22 is done; next 27 (self-update), then 34 (security review), then 23 (user guide) last; 33 (MCP server) is on hold while the owner decides whether the CLI is enough.
 
 ### Milestone 12: local HTTPS
 
