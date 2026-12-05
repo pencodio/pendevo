@@ -1321,7 +1321,7 @@ Decisions:
 
 | Step | What | Status |
 |---|---|---|
-| 27.1 | `scripts/make-release.ps1`: release build, the zip, a manifest (version, SHA-256), the minisign signature made by the owner's `minisign` (path to the secret key as a parameter, default `D:\setup\sshkey\pendevo_sign\pendevo.key`), and the release notes text to paste; the owner uploads to GitHub Releases. In core: the public key and a verify function (zip + .minisig), with tests using a test key | |
+| 27.1 | `scripts/make-release.ps1`: release build, the zip, a manifest (version, SHA-256), the minisign signature made by the owner's `minisign` (path to the secret key as a parameter, default `D:\setup\sshkey\pendevo_sign\pendevo.key`), and the release notes text to paste; the owner uploads to GitHub Releases. In core: the public key and a verify function (zip + .minisig), with tests using a test key | ✅ Done: `scripts/make-release.ps1` (also `-SkipSign`, `-SkipBuild`; writes a `.sha256.txt` as the README expects), `update::signature` in core (minisign-verify; the trusted comment `version:<v> file:<zip>` must match, so an older signed zip cannot pass as a newer one), `docs/releasing.md` |
 | 27.2 | Update check (daily and on demand) against GitHub Releases, version compare, skip-this-version; design screens for the owner's approval | |
 | 27.3 | Download, verify, replace in place, restart; CLI `pendevo version` shows a newer release, `pendevo update --yes` | |
 | 27.4 | Real test of a full update from a local test release signed with a test key; milestone summary | |

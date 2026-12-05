@@ -38,4 +38,5 @@ pub mod sync;
 pub mod templates;
 pub mod terminal_path;
 pub mod tray;
+pub mod update;
 pub mod wordpress;
