@@ -344,6 +344,9 @@ impl Core {
         if let Some(commands) = &request.commands {
             project.commands = commands.clone();
         }
+        if let Some(web_root) = &request.web_root {
+            project.web_root = web_root.clone();
+        }
         project.start_with = self.known_instances(&request.start_with);
         check_conflicts(&project, &reservations).map_err(|error| error.to_string())?;
         Ok(project)
@@ -1060,6 +1063,7 @@ mod tests {
             vite: crate::templates::ViteFlavour::React,
             port: None,
             open_terminal: false,
+            web_root: None,
         }
     }
 

@@ -377,6 +377,17 @@ fn write_php_ini(paths: &Paths, php_dir: &Path, php: &PhpSettings) -> Result<Php
     {
         return Ok(PhpIni::OwnFileKept);
     }
+    write_file(&file, &cli_php_ini_for(paths, php_dir, php))?;
+    Ok(PhpIni::Written)
+}
+
+/// Returns the terminal `php.ini` of a PHP build, with its extensions and the CA bundle
+/// PenDevo has; `pendevo php` outside a project uses it too (roadmap 22.8).
+///
+/// * `paths` - the app folders.
+/// * `php_dir` - the PHP build folder.
+/// * `php` - the PHP defaults.
+pub fn cli_php_ini_for(paths: &Paths, php_dir: &Path, php: &PhpSettings) -> String {
     let version = read_manifest(php_dir)
         .map(|manifest| manifest.version)
         .unwrap_or_default();
@@ -384,9 +395,7 @@ fn write_php_ini(paths: &Paths, php_dir: &Path, php: &PhpSettings) -> Result<Php
     let bundle = crate::builds::resolve::newest_build(&paths.bin(), ComponentKind::CaBundle)
         .map(|build| build.folder.join("cacert.pem"));
     let ca_bundle = crate::certs::php_trust_file(paths, bundle.as_deref());
-    let text = cli_php_ini(php_dir, &version, &extensions, ca_bundle.as_deref(), php);
-    write_file(&file, &text)?;
-    Ok(PhpIni::Written)
+    cli_php_ini(php_dir, &version, &extensions, ca_bundle.as_deref(), php)
 }
 
 /// Sends global npm packages of a Node.js build to its own `global` folder, as in projects,

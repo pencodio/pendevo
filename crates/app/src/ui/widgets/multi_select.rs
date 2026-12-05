@@ -624,18 +624,11 @@ fn empty_state(ui: &mut Ui, width: f32, outcome: &mut Outcome) {
 /// * `template` - the template.
 /// * `choices` - every instance.
 pub fn suggested(template: Template, choices: &[Choice]) -> Vec<String> {
-    if !matches!(
-        template,
-        Template::Joomla | Template::WordPress | Template::Laravel
-    ) {
-        return Vec::new();
-    }
-    for engine in [Engine::Mysql, Engine::Mariadb] {
-        if let Some(choice) = choices.iter().find(|choice| choice.engine == engine) {
-            return vec![choice.name.clone()];
-        }
-    }
-    Vec::new()
+    let instances: Vec<(String, Engine)> = choices
+        .iter()
+        .map(|choice| (choice.name.clone(), choice.engine))
+        .collect();
+    pendevo_core::templates::choices::suggested_start_with(template, &instances)
 }
 
 #[cfg(test)]

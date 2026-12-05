@@ -361,9 +361,14 @@ fn exec_names_a_missing_build_and_how_to_get_it() {
         php.err
     );
 
-    let outside = engine.run_in("exec -- git status", engine.root.clone());
-    assert_eq!(outside.code, exit::NOT_FOUND);
-    assert!(outside.err.contains("--project"), "{}", outside.err);
+    // Outside every project: the Settings › Defaults builds, and none is installed here.
+    let outside = engine.run_in("php -v", engine.root.clone());
+    assert_eq!(outside.code, exit::FAILED, "{}{}", outside.out, outside.err);
+    assert!(
+        outside.err.contains("No PHP is installed"),
+        "{}",
+        outside.err
+    );
 
     let unknown = engine.run_in("exec --project blog -- git status", engine.shop());
     assert_eq!(unknown.code, exit::NOT_FOUND);
@@ -506,4 +511,115 @@ fn db_commands_name_the_instance_and_say_how_to_start_it() {
     assert_eq!(deleted.code, exit::OK, "{}{}", deleted.out, deleted.err);
     assert_eq!(deleted.out, format!("Deleted the backup {manual}.\n"));
     assert!(!folder.join(manual).exists());
+}
+
+/// Makes a folder with files in the engine's root, for create.
+///
+/// * `engine` - the engine.
+/// * `name` - the folder name.
+/// * `files` - the file names and their text.
+fn fixture(engine: &Engine, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let folder = engine.root.join("code").join(name);
+    std::fs::create_dir_all(&folder).unwrap();
+    for (file, text) in files {
+        std::fs::write(folder.join(file), text).unwrap();
+    }
+    folder
+}
+
+#[test]
+fn create_dry_run_reads_php_node_and_static_folders() {
+    let engine = start("create-plan");
+    let php = fixture(&engine, "blog", &[("index.php", "<?php echo 1;")]);
+    let ran = engine.run_in("create --dry-run --json", php.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let plan = &ran.json()["result"];
+    assert_eq!(plan["created"], false);
+    assert_eq!(plan["name"]["value"], "blog");
+    assert_eq!(plan["folder_kind"], "php");
+    assert_eq!(plan["template"]["value"], "existing");
+    assert!(engine.root.join("data").join("projects").read_dir().is_ok());
+    let text = engine.run_in("create --dry-run --web-server nginx", php);
+    assert_eq!(text.code, exit::OK, "{}{}", text.out, text.err);
+    assert!(text.out.contains("Dry run"), "{}", text.out);
+    assert!(text.out.contains("(--web-server, download"), "{}", text.out);
+    assert!(
+        text.out.contains("Dry run: nothing was created."),
+        "{}",
+        text.out
+    );
+
+    let node = fixture(
+        &engine,
+        "web",
+        &[(
+            "package.json",
+            r#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"^7"}}"#,
+        )],
+    );
+    let ran = engine.run_in("create --dry-run --json", node);
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["folder_kind"], "node");
+
+    let site = fixture(&engine, "site", &[("index.html", "<h1>hi</h1>")]);
+    let ran = engine.run_in("create --dry-run --json", site);
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["folder_kind"], "static");
+
+    let list = engine.run_in("create --list", engine.root.clone());
+    assert_eq!(list.code, exit::OK, "{}{}", list.out, list.err);
+    assert!(list.out.contains("laravel"), "{}", list.out);
+    assert!(list.out.contains("Projects folder"), "{}", list.out);
+
+    // The project's own folder is a project already.
+    let taken = engine.run_in("create --dry-run", engine.shop());
+    assert_eq!(taken.code, exit::FAILED, "{}{}", taken.out, taken.err);
+}
+
+#[test]
+fn create_refuses_foreign_folders_and_a_node_app_without_a_script() {
+    let engine = start("create-refuse");
+    let python = fixture(&engine, "py", &[("requirements.txt", "flask\n")]);
+    let ran = engine.run_in("create --dry-run", python);
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("Python"), "{}", ran.err);
+
+    let bare = fixture(&engine, "bare", &[("package.json", r#"{"name":"bare"}"#)]);
+    let ran = engine.run_in("create --dry-run", bare.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("--command"), "{}", ran.err);
+    let ran = engine.run_in("create --dry-run --command node --json", bare);
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+}
+
+#[test]
+fn config_prints_changes_and_refuses_unknown_versions() {
+    let engine = start("config");
+    let ran = engine.run_in("config", engine.shop());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert!(ran.out.starts_with("Project"), "{}", ran.out);
+    assert!(ran.out.contains("shop.localhost"), "{}", ran.out);
+
+    let ran = engine.run_in("config shop --start-on-open on --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["start_on_open"], true);
+    let again = engine.run_in("config shop --json", engine.root.clone());
+    assert_eq!(again.json()["result"]["start_on_open"], true);
+
+    let ran = engine.run_in("config shop --php 99.1", engine.root.clone());
+    assert_eq!(ran.code, exit::NOT_FOUND, "{}{}", ran.out, ran.err);
+    assert!(ran.err.contains("99.1"), "{}", ran.err);
+}
+
+#[test]
+fn delete_needs_yes_and_keeps_the_folder() {
+    let engine = start("delete");
+    let ran = engine.run_in("delete shop", engine.root.clone());
+    assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
+    let ran = engine.run_in("delete shop --yes", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert!(ran.out.contains("deleted"), "{}", ran.out);
+    assert!(engine.shop().is_dir());
+    let list = engine.run_in("list --json", engine.root.clone());
+    assert_eq!(list.json()["result"]["projects"], serde_json::json!([]));
 }

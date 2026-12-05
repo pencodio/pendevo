@@ -30,20 +30,36 @@ pub enum Tool {
     Php,
     Composer,
     Npm,
+    Npx,
     Node,
+    Bun,
+    /// `bun x`.
+    Bunx,
 }
 
 impl Tool {
     /// Every tool, in the order `pendevo help` lists them.
-    pub const ALL: [Tool; 4] = [Tool::Php, Tool::Composer, Tool::Npm, Tool::Node];
+    pub const ALL: [Tool; 7] = [
+        Tool::Php,
+        Tool::Composer,
+        Tool::Npm,
+        Tool::Npx,
+        Tool::Node,
+        Tool::Bun,
+        Tool::Bunx,
+    ];
 
-    /// Returns the tool's command word: `php`, `composer`, `npm` or `node`.
+    /// Returns the tool's command word: `php`, `composer`, `npm`, `npx`, `node`, `bun` or
+    /// `bunx`.
     pub fn word(self) -> &'static str {
         match self {
             Tool::Php => "php",
             Tool::Composer => "composer",
             Tool::Npm => "npm",
+            Tool::Npx => "npx",
             Tool::Node => "node",
+            Tool::Bun => "bun",
+            Tool::Bunx => "bunx",
         }
     }
 
@@ -94,7 +110,7 @@ pub enum ExecError {
 /// A command ready to run: the full program path, its arguments, folder and environment.
 #[derive(Debug, Clone)]
 pub struct Prepared {
-    /// The project it runs for.
+    /// The project it runs for; empty outside a project.
     pub project: String,
     /// Full path of the program; `cmd.exe` for a batch file.
     pub program: PathBuf,
@@ -291,7 +307,27 @@ pub fn tool_program(
                 )
             })
         }
-        Tool::Node | Tool::Npm => {
+        Tool::Bun | Tool::Bunx => {
+            let version = match &project.runtime {
+                Runtime::Js(js) if js.engine == JsEngine::Bun => js.version.clone(),
+                _ => {
+                    return Err(ExecError::NoBuild(format!(
+                        "{name} runs on {} and has no Bun. Switch it to Bun with pendevo config \
+                         {name} --bun VERSION, or run outside a project with --bun VERSION.",
+                        engine_name(project)
+                    )));
+                }
+            };
+            let folder = component_dir(&paths.bin(), ComponentKind::Bun, &version);
+            bun_program(&folder, tool).ok_or_else(|| {
+                ExecError::NoBuild(format!(
+                    "The Bun build of {name} ({}) has no bun.exe. Install that Bun again on \
+                     PenDevo's Components page, or pick another one in the project's Runtime tab.",
+                    folder.display()
+                ))
+            })
+        }
+        Tool::Node | Tool::Npm | Tool::Npx => {
             let version = match &project.runtime {
                 Runtime::Php(php) => php.node.clone().ok_or_else(|| {
                     ExecError::NoBuild(format!(
@@ -322,6 +358,280 @@ pub fn tool_program(
             Ok((program, Vec::new()))
         }
     }
+}
+
+/// Returns `bun.exe` of a Bun build and the arguments before the user's own: `x` for `bunx`.
+///
+/// * `folder` - the Bun build folder.
+/// * `tool` - `bun` or `bunx`.
+///
+/// Returns the program and leading arguments, or `None` when the build has no `bun.exe`.
+fn bun_program(folder: &Path, tool: Tool) -> Option<(PathBuf, Vec<OsString>)> {
+    let program = folder.join("bun.exe");
+    if !program.is_file() {
+        return None;
+    }
+    let leading = if tool == Tool::Bunx {
+        vec![OsString::from("x")]
+    } else {
+        Vec::new()
+    };
+    Some((program, leading))
+}
+
+/// The builds `exec` and the tool shortcuts use outside a project (roadmap 22.8): the
+/// versions typed with `--php`, `--node` and `--bun`, else the Settings › Defaults builds,
+/// else the newest installed ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LooseBuilds {
+    pub php: Option<String>,
+    pub node: Option<String>,
+    pub bun: Option<String>,
+}
+
+impl LooseBuilds {
+    /// Returns whether no build was typed.
+    pub fn is_empty(&self) -> bool {
+        self.php.is_none() && self.node.is_none() && self.bun.is_none()
+    }
+}
+
+/// Finds the build a command outside a project runs on.
+///
+/// * `bin` - `<data>\\bin`.
+/// * `kind` - the component.
+/// * `typed` - the version typed (`8.3` is the newest 8.3.x) or a build id, if any.
+/// * `setting` - the build Settings › Defaults names, if any.
+///
+/// Returns the build (`None` when none is installed and none was typed), or a not-found
+/// error naming the installed versions.
+fn loose_build(
+    bin: &Path,
+    kind: ComponentKind,
+    typed: Option<&str>,
+    setting: Option<&str>,
+) -> Result<Option<crate::builds::Build>, ExecError> {
+    let usable: Vec<crate::builds::Build> = crate::builds::list_builds(bin, kind)
+        .into_iter()
+        .filter(crate::builds::Build::main_file_exists)
+        .collect();
+    let Some(typed) = typed else {
+        let from_setting = setting
+            .and_then(|pin| crate::builds::resolve::resolve(bin, kind, pin))
+            .filter(crate::builds::Build::main_file_exists);
+        return Ok(from_setting.or_else(|| crate::builds::resolve::newest_build(bin, kind)));
+    };
+    let typed = typed.trim().trim_start_matches(['v', 'V']);
+    let found = usable
+        .iter()
+        .filter(|build| {
+            build.manifest.id == typed
+                || crate::templates::choices::version_matches(&build.manifest.version, typed)
+        })
+        .max_by(|first, second| {
+            crate::catalog::compare_versions(&first.manifest.version, &second.manifest.version)
+        });
+    match found {
+        Some(build) => Ok(Some(build.clone())),
+        None => {
+            let mut versions: Vec<String> = usable
+                .iter()
+                .map(|build| build.manifest.version.clone())
+                .collect();
+            versions.sort_by(|first, second| crate::catalog::compare_versions(second, first));
+            versions.dedup();
+            let installed = if versions.is_empty() {
+                format!("No {} is installed.", kind.display_name())
+            } else {
+                format!("Installed: {}.", versions.join(", "))
+            };
+            Err(ExecError::NoBuild(format!(
+                "{} {typed} is not installed. {installed} Install it on PenDevo's Components \
+                 page (pendevo config --php/--node/--bun downloads one for a project), or name \
+                 an installed one.",
+                kind.display_name()
+            )))
+        }
+    }
+}
+
+/// Reads the settings from the data folder and prepares a command that runs outside a
+/// project: in the current folder, with the PHP, Node.js and Bun builds asked for or the
+/// Settings › Defaults ones first on `PATH` (roadmap 22.8).
+///
+/// * `paths` - the app folders, as the app finds them.
+/// * `wanted` - the builds typed with `--php`, `--node` and `--bun`.
+/// * `current` - the current folder.
+/// * `command` - what to run.
+///
+/// Returns the prepared command, or why it cannot run.
+pub fn prepare_outside_from_data(
+    paths: &Paths,
+    wanted: &LooseBuilds,
+    current: Option<&Path>,
+    command: &ExecCommand,
+) -> Result<Prepared, ExecError> {
+    let settings = Settings::load(paths.data()).map_err(|error| {
+        ExecError::Failed(format!(
+            "Cannot read PenDevo's settings in {}: {error}. Open PenDevo to fix them.",
+            paths.data().display()
+        ))
+    })?;
+    prepare_outside(paths, &settings, wanted, command, current)
+}
+
+/// Prepares a command that runs outside a project (see [`prepare_outside_from_data`]).
+/// The PHP gets PenDevo's terminal `php.ini` (written to `<data>\\run\\cli`), Node.js its own
+/// global folder, and Composer a `composer` command, as on the Terminal PATH.
+///
+/// * `paths` - the app folders.
+/// * `settings` - the app settings.
+/// * `wanted` - the builds typed.
+/// * `command` - what to run.
+/// * `current` - the current folder.
+///
+/// Returns the prepared command, or why it cannot run.
+pub fn prepare_outside(
+    paths: &Paths,
+    settings: &Settings,
+    wanted: &LooseBuilds,
+    command: &ExecCommand,
+    current: Option<&Path>,
+) -> Result<Prepared, ExecError> {
+    let bin = paths.bin();
+    let defaults = &settings.defaults;
+    let php = loose_build(
+        &bin,
+        ComponentKind::Php,
+        wanted.php.as_deref(),
+        defaults.php.as_deref(),
+    )?;
+    let node = loose_build(
+        &bin,
+        ComponentKind::Node,
+        wanted.node.as_deref(),
+        defaults.node.as_deref(),
+    )?;
+    let bun = loose_build(
+        &bin,
+        ComponentKind::Bun,
+        wanted.bun.as_deref(),
+        defaults.bun.as_deref(),
+    )?;
+    let Some(working_dir) = current
+        .filter(|folder| folder.is_dir())
+        .map(Path::to_path_buf)
+    else {
+        return Err(ExecError::Failed(
+            "Cannot read the current folder. Run the command in an existing folder.".to_owned(),
+        ));
+    };
+    let io = |action: &'static str, path: &Path, error: std::io::Error| {
+        ExecError::Failed(format!("Cannot {action} {}: {error}.", path.display()))
+    };
+    let mut environment = Environment::from_system();
+    if let Some(git) = crate::builds::resolve::newest_build(&bin, ComponentKind::Git) {
+        environment.prepend_path(&[git.folder.join("cmd")]);
+    }
+    if let Some(bun) = &bun {
+        environment.prepend_path(std::slice::from_ref(&bun.folder));
+    }
+    if let Some(node) = &node {
+        let global = node.folder.join("global");
+        std::fs::create_dir_all(&global).map_err(|error| io("create", &global, error))?;
+        environment.set("NPM_CONFIG_PREFIX", global.as_os_str());
+        environment.prepend_path(&[node.folder.clone(), global]);
+    }
+    let run = paths.run().join("cli");
+    let composer = crate::builds::resolve::newest_build(&bin, ComponentKind::Composer)
+        .map(|build| build.folder.join("composer.phar"))
+        .filter(|phar| phar.is_file());
+    if let Some(php) = &php {
+        std::fs::create_dir_all(&run).map_err(|error| io("create", &run, error))?;
+        let ini = run.join("php.ini");
+        let text = crate::terminal_path::cli_php_ini_for(paths, &php.folder, &settings.php);
+        std::fs::write(&ini, text).map_err(|error| io("write", &ini, error))?;
+        environment.set("PHPRC", run.as_os_str());
+        let mut folders = vec![php.folder.clone()];
+        if let Some(phar) = &composer {
+            let shims = run.join("bin");
+            std::fs::create_dir_all(&shims).map_err(|error| io("create", &shims, error))?;
+            let shim = shims.join("composer.cmd");
+            let text = format!(
+                "@\"{}\" \"{}\" %*\r\n",
+                php.folder.join("php.exe").display(),
+                phar.display()
+            );
+            std::fs::write(&shim, text).map_err(|error| io("write", &shim, error))?;
+            folders.push(shims);
+        }
+        environment.prepend_path(&folders);
+    }
+    let missing = |what: &str, option: &str| {
+        ExecError::NoBuild(format!(
+            "No {what} is installed, and this folder is not in a project. Install one on \
+             PenDevo's Components page, or run the command in a project folder (pendevo list \
+             shows them). {option} picks an installed version."
+        ))
+    };
+    let (program, arguments) = match command {
+        ExecCommand::Tool { tool, arguments } => {
+            let (program, mut leading) = match tool {
+                Tool::Php => {
+                    let php = php.as_ref().ok_or_else(|| missing("PHP", "--php"))?;
+                    (php.folder.join("php.exe"), Vec::new())
+                }
+                Tool::Composer => {
+                    let php = php.as_ref().ok_or_else(|| missing("PHP", "--php"))?;
+                    let phar = composer.ok_or_else(|| missing("Composer", "--php"))?;
+                    (php.folder.join("php.exe"), vec![phar.into_os_string()])
+                }
+                Tool::Node | Tool::Npm | Tool::Npx => {
+                    let node = node.as_ref().ok_or_else(|| missing("Node.js", "--node"))?;
+                    let found =
+                        program_in(&node.folder, OsStr::new(tool.word()), &default_extensions());
+                    let program = found.ok_or_else(|| {
+                        ExecError::NoBuild(format!(
+                            "The Node.js build {} has no {}. Install it again on PenDevo's \
+                             Components page.",
+                            node.folder.display(),
+                            tool.word()
+                        ))
+                    })?;
+                    (program, Vec::new())
+                }
+                Tool::Bun | Tool::Bunx => {
+                    let bun = bun.as_ref().ok_or_else(|| missing("Bun", "--bun"))?;
+                    bun_program(&bun.folder, *tool).ok_or_else(|| {
+                        ExecError::NoBuild(format!(
+                            "The Bun build {} has no bun.exe. Install it again on PenDevo's \
+                             Components page.",
+                            bun.folder.display()
+                        ))
+                    })?
+                }
+            };
+            leading.extend(arguments.iter().cloned());
+            (program, leading)
+        }
+        ExecCommand::Program { program, arguments } => {
+            let found = find_program(program, &environment, &working_dir).ok_or_else(|| {
+                ExecError::ProgramNotFound(format!(
+                    "{} was not found on the PATH. Install it, or give its full path.",
+                    program.to_string_lossy()
+                ))
+            })?;
+            (found, arguments.clone())
+        }
+    };
+    let (program, command_line) = command_for(program, &arguments)?;
+    Ok(Prepared {
+        project: String::new(),
+        program,
+        command_line,
+        working_dir,
+        environment,
+    })
 }
 
 /// Returns the name of a project's runtime for messages: PHP, Node.js or Bun.
@@ -805,6 +1115,114 @@ mod tests {
             prepare(&paths, &settings, &project, &missing, None),
             Err(ExecError::ProgramNotFound(_))
         ));
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn outside_a_project_the_typed_or_default_builds_run() {
+        let paths = fresh_paths("outside");
+        let bin = paths.bin();
+        let old = fake_build(
+            &bin,
+            ComponentKind::Php,
+            "php-8.3.20-nts-Win32-vs16-x64",
+            "8.3.20",
+        );
+        std::fs::write(old.folder.join("php.exe"), "fake").unwrap();
+        let new = fake_build(
+            &bin,
+            ComponentKind::Php,
+            "php-8.4.28-nts-Win32-vs17-x64",
+            "8.4.28",
+        );
+        std::fs::write(new.folder.join("php.exe"), "fake").unwrap();
+        let bun = fake_build(&bin, ComponentKind::Bun, "bun-1.3.4", "1.3.4");
+        std::fs::write(bun.folder.join("bun.exe"), "fake").unwrap();
+        let current = paths.root().to_path_buf();
+        let tool = |tool: Tool| ExecCommand::Tool {
+            tool,
+            arguments: os(&["-v"]),
+        };
+        let mut settings = Settings::default();
+
+        // No version typed and no default: the newest build.
+        let prepared = prepare_outside(
+            &paths,
+            &settings,
+            &LooseBuilds::default(),
+            &tool(Tool::Php),
+            Some(&current),
+        )
+        .unwrap();
+        assert_eq!(prepared.program, new.folder.join("php.exe"));
+        assert_eq!(prepared.working_dir, current);
+        assert_eq!(
+            prepared.environment.get("PHPRC"),
+            Some(paths.run().join("cli").as_os_str())
+        );
+        assert!(paths.run().join("cli").join("php.ini").is_file());
+
+        // Settings › Defaults, then a typed line.
+        settings.defaults.php = Some(old.manifest.id.clone());
+        let prepared = prepare_outside(
+            &paths,
+            &settings,
+            &LooseBuilds::default(),
+            &tool(Tool::Php),
+            Some(&current),
+        )
+        .unwrap();
+        assert_eq!(prepared.program, old.folder.join("php.exe"));
+        let typed = LooseBuilds {
+            php: Some("8.4".to_owned()),
+            ..LooseBuilds::default()
+        };
+        let prepared =
+            prepare_outside(&paths, &settings, &typed, &tool(Tool::Php), Some(&current)).unwrap();
+        assert_eq!(prepared.program, new.folder.join("php.exe"));
+
+        let missing = LooseBuilds {
+            php: Some("8.2".to_owned()),
+            ..LooseBuilds::default()
+        };
+        let error = prepare_outside(
+            &paths,
+            &settings,
+            &missing,
+            &tool(Tool::Php),
+            Some(&current),
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("Installed: 8.4.28, 8.3.20."),
+            "{error}"
+        );
+
+        let prepared = prepare_outside(
+            &paths,
+            &settings,
+            &LooseBuilds::default(),
+            &tool(Tool::Bunx),
+            Some(&current),
+        )
+        .unwrap();
+        assert_eq!(prepared.program, bun.folder.join("bun.exe"));
+        assert_eq!(
+            prepared.command_line,
+            CommandLine::Arguments(os(&["x", "-v"]))
+        );
+        let no_node = prepare_outside(
+            &paths,
+            &settings,
+            &LooseBuilds::default(),
+            &tool(Tool::Npx),
+            Some(&current),
+        )
+        .unwrap_err();
+        assert!(
+            no_node.to_string().contains("No Node.js is installed"),
+            "{no_node}"
+        );
         let _ = std::fs::remove_dir_all(paths.root());
     }
 }

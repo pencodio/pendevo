@@ -24,12 +24,12 @@ use pendevo_core::command_pipe::launcher::{
     wait_until_ready,
 };
 use pendevo_core::command_pipe::protocol::{
-    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Request, RestoreSource, Target,
-    TargetKind,
+    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Progress, Request,
+    RestoreSource, Target, TargetKind,
 };
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
-use pendevo_core::runtime::exec::{self, ExecCommand, ExecError};
+use pendevo_core::runtime::exec::{self, ExecCommand, ExecError, LooseBuilds};
 use serde_json::{Value, json};
 
 use crate::args::{Command, DbCommand, Invocation};
@@ -148,8 +148,12 @@ pub fn run(arguments: &[String], setup: &Setup, out: &mut dyn Write, err: &mut d
     };
     let word = invocation.command.word();
     match &invocation.command {
-        Command::Exec { project, command } => {
-            return match run_exec(setup, project.as_deref(), command) {
+        Command::Exec {
+            project,
+            builds,
+            command,
+        } => {
+            return match run_exec(setup, project.as_deref(), builds, command) {
                 Ok(code) => code,
                 Err(failed) => report(Some(word), invocation.json, false, Err(failed), out, err),
             };
@@ -360,6 +364,71 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             })
         }
         Command::Db(db) => run_db(invocation, db, setup, err),
+        Command::Create(create) => {
+            ensure_app(setup, json, err)?;
+            if create.list {
+                let Answer::CreateChoices(choices) = ask(setup, &Request::CreateChoices)? else {
+                    return Err(unexpected());
+                };
+                return Ok(Done {
+                    text: output::create_choices(&choices),
+                    result: to_json(&choices),
+                });
+            }
+            let mut request = create.request.clone();
+            request.current = setup.folder.clone();
+            if let Some(folder) = &request.folder {
+                request.folder = Some(full_path(setup, folder)?);
+            }
+            request.timeout_secs = invocation.timeout_secs;
+            if !json && !request.dry_run {
+                let _ = writeln!(
+                    err,
+                    "Creating the project (waiting up to {} s)...",
+                    invocation.timeout_secs
+                );
+            }
+            let answer =
+                ask_with_progress(setup, &Request::CreateProject(Box::new(request)), json, err)?;
+            let Answer::Created(plan) = answer else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::created(&plan),
+                result: to_json(&plan),
+            })
+        }
+        Command::Config { project, changes } => {
+            ensure_app(setup, json, err)?;
+            let project = project_or_folder(setup, project.as_deref())?;
+            let request = Request::ProjectConfig {
+                project,
+                changes: changes.clone(),
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::Config(config) = ask_with_progress(setup, &request, json, err)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::config(&config),
+                result: to_json(&config),
+            })
+        }
+        Command::Delete { project } => {
+            ensure_app(setup, json, err)?;
+            let project = project_or_folder(setup, project.as_deref())?;
+            let request = Request::DeleteProject {
+                project,
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::ProjectDeleted { project, message } = ask(setup, &request)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: format!("{message}\n"),
+                result: json!({ "project": project, "message": message }),
+            })
+        }
         // `run` carries these out itself: their output does not go through `report`.
         Command::Exec { .. } => Err(Failed::new(
             exit::FAILED,
@@ -734,7 +803,12 @@ fn print_followed(out: &mut dyn Write, line: &LogEntry, json: bool, width: &mut 
 /// * `command` - what to run.
 ///
 /// Returns the command's exit code, or the failure that kept it from running.
-fn run_exec(setup: &Setup, project: Option<&str>, command: &ExecCommand) -> Result<u32, Failed> {
+fn run_exec(
+    setup: &Setup,
+    project: Option<&str>,
+    builds: &LooseBuilds,
+    command: &ExecCommand,
+) -> Result<u32, Failed> {
     let paths = match &setup.app_paths {
         Some(paths) => paths.clone(),
         None => {
@@ -758,8 +832,19 @@ fn run_exec(setup: &Setup, project: Option<&str>, command: &ExecCommand) -> Resu
             })?
         }
     };
-    let prepared = exec::prepare_from_data(&paths, project, setup.folder.as_deref(), command)
-        .map_err(exec_failure)?;
+    let folder = setup.folder.as_deref();
+    let prepared = if builds.is_empty() {
+        match exec::prepare_from_data(&paths, project, folder, command) {
+            // Outside every project: the Settings › Defaults builds (roadmap 22.8).
+            Err(ExecError::ProjectNotFound(_)) if project.is_none() => {
+                exec::prepare_outside_from_data(&paths, builds, folder, command)
+            }
+            other => other,
+        }
+    } else {
+        exec::prepare_outside_from_data(&paths, builds, folder, command)
+    }
+    .map_err(exec_failure)?;
     exec::run(&prepared, ConsoleOutput::Inherit).map_err(|error| {
         Failed::new(
             exit::FAILED,
@@ -843,6 +928,42 @@ fn pipe(setup: &Setup) -> Result<&str, Failed> {
 fn ask(setup: &Setup, request: &Request) -> Result<Answer, Failed> {
     connect_to(pipe(setup)?)
         .and_then(|mut connection| connection.send(request))
+        .map_err(client_failure)
+}
+
+/// Sends one request to the running app and prints its progress lines (downloads) on stderr
+/// while waiting for the answer.
+///
+/// * `setup` - the setup.
+/// * `request` - the request.
+/// * `json` - `--json` was given, so no progress lines are printed.
+/// * `err` - stderr, for progress lines.
+///
+/// Returns the answer, or the failure with its exit code.
+fn ask_with_progress(
+    setup: &Setup,
+    request: &Request,
+    json: bool,
+    err: &mut dyn Write,
+) -> Result<Answer, Failed> {
+    let mut print = |progress: &Progress| {
+        if json {
+            return;
+        }
+        let amount = match (progress.done_bytes, progress.total_bytes) {
+            (0, _) => String::new(),
+            (done, Some(total)) if total > 0 => format!(
+                ": {} of {} ({}%)",
+                output::size_text(done),
+                output::size_text(total),
+                done.saturating_mul(100) / total
+            ),
+            (done, _) => format!(": {}", output::size_text(done)),
+        };
+        let _ = writeln!(err, "  {}{amount}", progress.step);
+    };
+    connect_to(pipe(setup)?)
+        .and_then(|mut connection| connection.send_with_progress(request, &mut print))
         .map_err(client_failure)
 }
 

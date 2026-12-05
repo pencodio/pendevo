@@ -2,8 +2,8 @@
 //! plain text, no colours.
 
 use pendevo_core::command_pipe::protocol::{
-    BackupList, ControlOutcome, DatabaseList, DatabaseTaskOutcome, Hello, List, LogEntry,
-    NewDatabase, ProjectDetails, TargetKind,
+    BackupList, ControlOutcome, CreateChoices, CreatePlan, DatabaseList, DatabaseTaskOutcome,
+    Hello, List, LogEntry, NewDatabase, ProjectConfig, ProjectDetails, TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -537,6 +537,238 @@ pub fn version(app: Option<&Hello>) -> String {
 
 /// The help text: every command, the options, the JSON shape, the exit codes and examples.
 /// `pendevo help <command>` shows [`command_help`].
+/// Returns a choice with where it came from: `8.4.15  (--php)`.
+///
+/// * `value` - the value as shown.
+/// * `from` - where it came from.
+fn with_from(value: &str, from: &str) -> String {
+    let value = if value.is_empty() { "-" } else { value };
+    format!("{value}  ({from})")
+}
+
+/// Returns the text of `pendevo create`: each choice with where it came from, the
+/// warnings, what was done and what to run next.
+///
+/// * `plan` - the answer.
+pub fn created(plan: &CreatePlan) -> String {
+    let mut rows: Vec<(&str, String)> = vec![
+        ("Name", with_from(&plan.name.value, &plan.name.from)),
+        (
+            "Folder",
+            with_from(&plan.folder.value.display().to_string(), &plan.folder.from),
+        ),
+        (
+            "Template",
+            with_from(&plan.template.value, &plan.template.from),
+        ),
+    ];
+    let holds = match plan.folder_kind.as_str() {
+        "php" => "PHP code".to_owned(),
+        "node" | "bun" => match &plan.framework {
+            Some(framework) => format!("a {framework} app"),
+            None => "a JavaScript app".to_owned(),
+        },
+        "static" => "static HTML".to_owned(),
+        _ => "nothing yet (the template creates the files)".to_owned(),
+    };
+    rows.push(("Folder has", holds));
+    rows.push((
+        "Runtime",
+        with_from(&plan.runtime.value, &plan.runtime.from),
+    ));
+    let mut build_rows: Vec<(String, String)> = Vec::new();
+    for build in &plan.builds {
+        let mut from = build.from.clone();
+        if build.download {
+            match build.size_bytes {
+                Some(size) => from.push_str(&format!(", download {}", size_text(size))),
+                None => from.push_str(", download"),
+            }
+        }
+        build_rows.push((build.component.clone(), with_from(&build.version, &from)));
+    }
+    for (component, text) in &build_rows {
+        rows.push((component.as_str(), text.clone()));
+    }
+    rows.push(("Domain", with_from(&plan.domain.value, &plan.domain.from)));
+    rows.push(("URL", plan.url.clone()));
+    let port = match plan.port.value {
+        Some(port) => port.to_string(),
+        None => "auto".to_owned(),
+    };
+    rows.push(("Port", with_from(&port, &plan.port.from)));
+    let root = if plan.web_root.value.is_empty() {
+        "the folder itself".to_owned()
+    } else {
+        plan.web_root.value.clone()
+    };
+    rows.push(("Web root", with_from(&root, &plan.web_root.from)));
+    rows.push((
+        "Install",
+        if plan.install.is_empty() {
+            "-".to_owned()
+        } else {
+            plan.install.join("\n")
+        },
+    ));
+    rows.push((
+        "Processes",
+        with_from(&plan.processes.value.join("\n"), &plan.processes.from),
+    ));
+    rows.push((
+        "Start with",
+        with_from(&plan.start_with.value.join(", "), &plan.start_with.from),
+    ));
+    let mut text = pairs(&rows);
+    for warning in &plan.warnings {
+        text.push_str(&format!("Warning: {warning}\n"));
+    }
+    text.push('\n');
+    text.push_str(&plan.message);
+    text.push('\n');
+    if !plan.next.is_empty() {
+        text.push_str(&format!("Next: {}\n", plan.next.join(", then ")));
+    }
+    text
+}
+
+/// Returns the text of `pendevo create --list`.
+///
+/// * `choices` - the answer.
+pub fn create_choices(choices: &CreateChoices) -> String {
+    let templates: Vec<Vec<String>> = choices
+        .templates
+        .iter()
+        .map(|template| {
+            vec![
+                template.word.clone(),
+                template.label.clone(),
+                match template.runtime.as_str() {
+                    "php" => "PHP".to_owned(),
+                    "js" => "Node.js or Bun".to_owned(),
+                    _ => "PHP, Node.js or Bun".to_owned(),
+                },
+            ]
+        })
+        .collect();
+    let mut text = String::from("Templates (--template)\n");
+    text.push_str(&table(&["WORD", "TEMPLATE", "RUNS ON"], &templates));
+    text.push_str("\nBuilds\n");
+    let builds: Vec<Vec<String>> = choices
+        .builds
+        .iter()
+        .map(|build| {
+            let list = |versions: &[String]| {
+                if versions.is_empty() {
+                    "-".to_owned()
+                } else {
+                    versions.join(", ")
+                }
+            };
+            vec![
+                build.component.clone(),
+                build.default.clone().unwrap_or_else(|| "-".to_owned()),
+                list(&build.installed),
+                list(&build.downloadable),
+            ]
+        })
+        .collect();
+    text.push_str(&table(
+        &["COMPONENT", "DEFAULT", "INSTALLED", "DOWNLOAD"],
+        &builds,
+    ));
+    text.push_str(&format!(
+        "\nProjects folder  {}\n",
+        choices.projects_folder.display()
+    ));
+    text.push_str(&format!(
+        "Instances        {}\n",
+        if choices.instances.is_empty() {
+            "-".to_owned()
+        } else {
+            choices.instances.join(", ")
+        }
+    ));
+    text
+}
+
+/// Returns the text of `pendevo config`.
+///
+/// * `config` - the answer.
+pub fn config(config: &ProjectConfig) -> String {
+    let mut text = String::new();
+    if let Some(message) = &config.message {
+        text.push_str(message);
+        text.push_str("\n\n");
+    }
+    let mut rows: Vec<(&str, String)> = vec![
+        ("Project", config.name.clone()),
+        ("Status", status_text(&config.status)),
+        ("Folder", config.folder.display().to_string()),
+        (
+            "Web root",
+            if config.web_root.is_empty() {
+                "the folder itself".to_owned()
+            } else {
+                config.web_root.clone()
+            },
+        ),
+        ("Runtime", config.runtime.clone()),
+    ];
+    let builds: Vec<String> = config
+        .builds
+        .iter()
+        .map(|build| {
+            let missing = if build.folder.is_none() {
+                " (not installed)"
+            } else {
+                ""
+            };
+            format!("{} {}{missing}", build.component, build.version)
+        })
+        .collect();
+    rows.push(("Builds", builds.join("\n")));
+    if let Some(server) = &config.web_server {
+        rows.push(("Web server", server.clone()));
+    }
+    rows.push(("Domain", config.domain.clone()));
+    if !config.aliases.is_empty() {
+        rows.push(("Aliases", config.aliases.join(", ")));
+    }
+    rows.push(("URL", config.url.clone()));
+    rows.push(("Port", config.port.to_string()));
+    rows.push((
+        "Start with",
+        if config.start_with.is_empty() {
+            "-".to_owned()
+        } else {
+            config.start_with.join(", ")
+        },
+    ));
+    rows.push((
+        "Start on open",
+        if config.start_on_open { "on" } else { "off" }.to_owned(),
+    ));
+    rows.push((
+        "Install",
+        if config.install.is_empty() {
+            "-".to_owned()
+        } else {
+            config.install.join("\n")
+        },
+    ));
+    rows.push((
+        "Processes",
+        if config.processes.is_empty() {
+            "-".to_owned()
+        } else {
+            config.processes.join("\n")
+        },
+    ));
+    text.push_str(&pairs(&rows));
+    text
+}
+
 pub const HELP: &str = "\
 pendevo: manage PenDevo's projects from a terminal or an AI tool.
 
@@ -553,11 +785,18 @@ Commands:
   poweroff              Stop every project, database and service; PenDevo stays open
   launch [project]      Open a project in the browser
   logs [name]           The last log lines of a project, a database or a service
+  create                Add the current folder as a project, or create one from a
+                        template (--template); --dry-run shows the choices first
+  config [project]      Print a project's settings, or change its PHP, Node.js,
+                        Bun, web server, domain, port, Start with or command
+  delete [project]      Delete a project from PenDevo (--yes); its code folder and
+                        databases are kept
   exec -- <command>     Run a command in the project's environment, as in its terminal
-  php ...               Run the project's PHP, Composer, npm or Node.js; everything
-  composer ...          after the tool goes to it unchanged (pendevo php -v,
-  npm ...               pendevo composer install, pendevo npm run build)
-  node ...
+  php ...               Run the project's PHP, Composer, npm, npx, Node.js, Bun or
+  composer ...          bunx; everything after the tool goes to it unchanged
+  npm ... npx ...       (pendevo php -v, pendevo composer install, pendevo npm run
+  node ...              build). Outside a project: the Settings > Defaults builds,
+  bun ... bunx ...      or --php, --node, --bun VERSION
   db <command>          Databases: list, create, drop, backup, backups, restore,
                         import and export on the MySQL, MariaDB, PostgreSQL and
                         MongoDB instances
@@ -573,12 +812,15 @@ Options:
   --timeout SECS        start, stop, restart, poweroff: how long to wait (default 120)
   -f, --follow          logs: keep printing new lines until Ctrl+C
   --tail N              logs: how many of the last lines to print first (default 100)
-  --project NAME        exec, php, composer, npm, node: the project to run in, put
-                        before the tool (pendevo --project shop php -v) or after exec
+  --project NAME        exec and the tools: the project to run in, put before the
+                        tool (pendevo --project shop php -v) or after exec
+  --php, --node, --bun VERSION
+                        exec and the tools: run outside a project on these builds
+                        (8.3 is the newest installed 8.3.x)
   --instance NAME       db: the database instance (default: the only one in the
                         Start with of the current folder's project)
-  --yes                 db drop, db restore, db import --drop-tables, db backups
-                        --delete: do it (nothing is changed without it)
+  --yes                 delete, db drop, db restore, db import --drop-tables,
+                        db backups --delete: do it (nothing is changed without it)
   --json                Print one JSON document on stdout instead of text
 
 JSON (--json):
@@ -596,7 +838,15 @@ a question.
 exec and the tools need no running PenDevo. They get the same PATH, PHPRC and
 other variables as the project's terminal, run in the current folder when it is
 inside the project (otherwise in the project folder), read the console's input,
-stop on Ctrl+C, and end with the command's own exit code.
+stop on Ctrl+C, and end with the command's own exit code. Outside every project
+they run in the current folder on the Settings > Defaults builds.
+
+A framework without a template (Astro, SvelteKit, Remix, Symfony, ...):
+scaffold it with its own tool, then add the folder:
+  pendevo npm create astro@latest blog     (or pendevo composer create-project
+  cd blog                                   symfony/skeleton shop)
+  pendevo create --dry-run                 check the choices, then
+  pendevo create
 
 Exit codes:
   0  Done
@@ -605,8 +855,9 @@ Exit codes:
   2  The command line is wrong
   3  PenDevo cannot be reached: it could not be opened, is still loading,
      is closing, or is another version
-  4  Not found: no project, database or service has that name, or the
-     current folder is not inside a project
+  4  Not found: no project, database or service has that name, the
+     current folder is not inside a project, or a version is neither
+     installed nor in PenDevo's catalog (the output names the nearest)
   exec and the tools end with the command's own exit code once it has
   started; before that, pendevo's own codes above apply and it prints
   Error: and what went wrong
@@ -617,7 +868,10 @@ Examples (in a project folder):
   pendevo logs --tail 50         Its last 50 log lines
   pendevo php artisan migrate    Run artisan on the project's PHP
   pendevo db create shop --user shop   A database and a user, with .env lines
+  pendevo config --php 8.3       Switch this project to the newest PHP 8.3
   pendevo stop --all             Stop every project
+  pendevo create --dry-run       (in a folder that is not a project yet) what
+                                 adding it would choose
 ";
 
 /// Returns the help topic a word names: a command word as `help` takes it, with the short
@@ -640,7 +894,13 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "php" => "php",
         "composer" => "composer",
         "npm" => "npm",
+        "npx" => "npx",
         "node" => "node",
+        "bun" => "bun",
+        "bunx" => "bunx",
+        "create" | "new" => "create",
+        "config" => "config",
+        "delete" => "delete",
         "version" => "version",
         "help" => "help",
         "db" | "database" | "databases" => "db",
@@ -655,6 +915,15 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         _ => return None,
     };
     Some(topic)
+}
+
+/// Returns the template words `--template` takes, for the create help.
+fn template_words() -> String {
+    let words: Vec<&str> = pendevo_core::templates::choices::TEMPLATES
+        .iter()
+        .map(|template| pendevo_core::templates::choices::template_word(*template))
+        .collect();
+    words.join(", ")
 }
 
 /// The --json result of start, stop, restart and poweroff, and what a failure holds.
@@ -723,6 +992,11 @@ Commands:
 
   AI tools: restore, drop, or import with --drop-tables only when the user
   asked for it. Each needs --yes, and PenDevo backs the database up first.
+
+  Database versions: an instance moves to a newer build of the same version
+  line (MySQL 8.4.3 to 8.4.6) in its Config on PenDevo's Databases page. To
+  another line (8.0 to 8.4), add a new instance of that version, then export
+  each database from the old one and import it into the new one.
 
 Examples (in a project folder):
   pendevo db create shop --user shop
@@ -832,35 +1106,172 @@ Examples:
   pendevo logs mysql-8.4 -f
 "
         .to_owned(),
+        "create" => format!(
+            "\
+pendevo create: add a folder as a project (Existing folder), or create a new
+project from a template, with the choices of PenDevo's New project. The command
+is the user's action: builds it needs that are not installed are downloaded
+first, as in New project.
+
+Usage: pendevo create [--dry-run] [options]
+       pendevo create --list [--json]
+  Without --template: the current folder (or --folder) as it is. PHP code
+  (composer.json or .php files) runs on PHP; a package.json app on Node.js (Bun
+  with a Bun lockfile) with its dev or start script; HTML files are served as
+  static files. A Python, Go, Ruby, Rust, Java or .NET folder is refused (exit 1),
+  and so is a package.json without a dev or start script unless --command is
+  given. An unknown framework is created with a warning: the app must listen on
+  the port in the PORT variable.
+  --template T      {templates}; the folder
+                    (default <projects folder>\\<name>) must be empty or new
+  --name N          the project name (default: from the folder's name)
+  --folder F        the project folder, full or from the current folder
+  --php V           PHP version: 8.3 is the newest 8.3.x installed, else the
+                    newest 8.3.x in the catalog (downloaded); default: Settings
+                    > Defaults, else the newest
+  --web-server K    apache (default) or nginx, with a version: nginx@1.28
+  --node V          Node.js: of a PHP project (none for none), or of a Node.js
+                    project
+  --js node|bun [V] run on Node.js or Bun, with a version: --js bun 1.3
+  --bun V           run on Bun of this version
+  --domain D        the domain (default <name>.<suffix>)
+  --port P          the backend or app port (default: a free one)
+  --start-with A,B  database instances started with it (none for none);
+                    Joomla, WordPress and Laravel get the first MySQL or MariaDB
+  --command C       the app's start command; {{port}} is replaced with its port
+  --web-root R      the served folder inside the project folder (public)
+  --vite react|vue  the Vite template's framework (default react)
+  --dry-run         print the choices and where each came from; create nothing
+  --list            the templates, the builds (installed, to download, default)
+                    and the projects folder
+  --timeout SECS    how long to wait for downloads and the template (default
+                    {create_timeout})
+
+A version that is neither installed nor in the catalog is refused (exit 4) with
+the nearest versions PenDevo has. AI tools: use an installed build the repo
+allows first, then one to download; adding a build by hand (the steps are in
+the message) needs the user's yes.
+
+A framework without a template (Astro, SvelteKit, Remix, Symfony, ...):
+scaffold it with its own tool in a new folder, then run pendevo create in it:
+  pendevo npm create astro@latest blog
+  pendevo npx sv create app
+  pendevo composer create-project symfony/skeleton shop
+
+--json result: {{\"created\", \"name\", \"folder\", \"template\", \"runtime\",
+  \"domain\", \"port\", \"web_root\", \"processes\", \"start_with\" (each {{\"value\",
+  \"from\"}}: from is --php, default, folder, template, ...), \"folder_kind\" (php,
+  node, bun, static, new), \"framework\", \"builds\": [{{\"component\", \"version\",
+  \"download\", \"size_bytes\", \"from\"}}], \"url\", \"install\", \"warnings\",
+  \"message\", \"next\"}}
+With --list: {{\"templates\": [{{\"word\", \"label\", \"runtime\"}}], \"projects_folder\",
+  \"builds\": [{{\"component\", \"installed\", \"downloadable\", \"default\"}}],
+  \"instances\"}}
+
+Examples:
+  pendevo create --dry-run
+  pendevo create --php 8.3 --web-server nginx
+  pendevo create --template laravel --name shop --start-with mariadb-11.8
+  pendevo create --command \"node server.js\"
+",
+            templates = template_words(),
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
+        "config" => format!(
+            "\
+pendevo config: print a project's settings, or change them as Save in PenDevo
+does. An installed build switches at once and a running project restarts only
+what changed; a build in the catalog is downloaded first; a version that is
+neither installed nor in the catalog is refused (exit 4) with the nearest ones.
+
+Usage: pendevo config [project] [options] [--json]
+  Without a project: the project of the current folder. Without options: print.
+  --php V              PHP version (8.3 is the newest 8.3.x)
+  --node V             Node.js: of a PHP project (none for none), or switch a
+                       Node.js or Bun project to Node.js
+  --bun V              switch a Node.js or Bun project to Bun
+  --web-server K[@V]   apache or nginx, with a version: nginx@1.28
+  --domain D           the domain
+  --port P             the backend or app port
+  --start-with A,B     the database instances it starts with (none for none)
+  --start-on-open on|off  start it when PenDevo opens
+  --command C          the app's start command ({{port}} is its port; empty
+                       removes it)
+  --timeout SECS       how long to wait for downloads and the restart (default
+                       {create_timeout})
+
+Database versions: a database instance moves to a newer build of the same
+version line (MySQL 8.4.3 to 8.4.6) in its Config on PenDevo's Databases page.
+To another line (8.0 to 8.4), add a new instance of that version, then
+pendevo db export from the old one and pendevo db import into the new one.
+
+--json result: {{\"name\", \"status\", \"folder\", \"web_root\", \"runtime\",
+  \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
+  \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\", \"install\",
+  \"processes\", \"changed\", \"message\"}}
+
+Examples:
+  pendevo config
+  pendevo config --php 8.3
+  pendevo config shop --web-server nginx --port 8085 --json
+",
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
+        "delete" => "\
+pendevo delete: delete a project as Delete in PenDevo does: a running project is
+stopped first, then its settings, generated config, logs and proxy route are
+removed. Its code folder and its databases are kept.
+
+Usage: pendevo delete [project] --yes [--timeout SECS] [--json]
+  Without a project: the project of the current folder.
+  --yes            needed: without it nothing is deleted and the exit code is 2
+  AI tools: delete only when the user asked for it.
+
+--json result: {\"project\", \"message\"}
+
+Example:
+  pendevo delete shop --yes
+"
+        .to_owned(),
         "exec" => "\
 pendevo exec: run a command in a project's environment, as in its terminal: its
 PHP, Node.js and Composer first on PATH, PHPRC, and the variables of its
 Environment tab. Needs no running PenDevo.
 
-Usage: pendevo exec [--project NAME] [--] <command> [arguments]
+Usage: pendevo exec [--project NAME | --php V --node V --bun V] [--] <command>
+                    [arguments]
   Without --project: the project of the current folder. The command runs in the
   current folder when it is inside the project, otherwise in the project folder.
+  Outside every project, or with --php, --node or --bun (8.3 is the newest
+  installed 8.3.x), it runs in the current folder on those builds or the
+  Settings > Defaults ones, with PenDevo's terminal php.ini.
   It reads the console's input, stops on Ctrl+C, and pendevo ends with its exit
   code. --json only changes pendevo's own errors.
 
 Examples:
   pendevo exec -- php artisan migrate --force
   pendevo exec --project shop -- composer install
+  pendevo exec --php 8.3 -- php -v
   pendevo exec -- git status
 "
         .to_owned(),
-        "php" | "composer" | "npm" | "node" => "\
-pendevo php, composer, npm, node: run the project's PHP, Composer, npm or
-Node.js. Everything after the tool goes to it unchanged, so pendevo php --help
-shows PHP's own help. Works like exec: the project of the current folder, its
-environment, and the tool's own exit code. Needs no running PenDevo.
+        "php" | "composer" | "npm" | "npx" | "node" | "bun" | "bunx" => "\
+pendevo php, composer, npm, npx, node, bun, bunx: run the project's PHP,
+Composer, npm, npx, Node.js or Bun (bunx is bun x). Everything after the tool
+goes to it unchanged, so pendevo php --help shows PHP's own help. Works like
+exec: the project of the current folder, its environment, and the tool's own
+exit code. Outside every project, or with --php, --node or --bun before the
+tool, it runs on those builds or the Settings > Defaults ones, in the current
+folder. Needs no running PenDevo.
 
-Usage: pendevo [--project NAME] php|composer|npm|node [arguments]
+Usage: pendevo [--project NAME | --php V | --node V | --bun V] <tool> [arguments]
 
 Examples:
   pendevo php -v
   pendevo composer require laravel/sanctum
   pendevo --project shop npm run build
+  pendevo --node 22 npx create-next-app@latest web
+  pendevo npm create astro@latest blog
 "
         .to_owned(),
         "db" => DB_HELP.to_owned(),

@@ -2,6 +2,7 @@
 //! folder"; milestone 6): the default On start commands of each template, the project record,
 //! and creating the folder (download, scaffolder or nothing) before the project is saved.
 
+pub mod choices;
 pub mod cms;
 pub mod detect;
 

@@ -18,9 +18,12 @@ use crate::command_pipe::databases::{
     NewDatabaseRequest, TaskRequest, create_database, database_backups, database_list,
     database_task, delete_backup, restore_database,
 };
+use crate::command_pipe::projects::{
+    create_choices, create_project, delete_project, project_config,
+};
 use crate::command_pipe::protocol::{
-    Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Reply, ReplyLine, Request,
-    RequestLine, TargetKind,
+    Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Progress, Reply, ReplyLine,
+    Request, RequestLine, TargetKind,
 };
 use crate::logs::tail::MAX_LINES;
 use crate::platform::windows::{listen_pipe, open_pipe, pipe_closed};
@@ -131,7 +134,10 @@ fn serve_connection(pipe: File, core: &CoreHandle) {
             follow: true,
         }) => follow_logs(&mut writer, core, &name, kind, tail),
         Ok(request) => {
-            let reply = match answer(core, request) {
+            let mut send_progress = |progress: Progress| {
+                let _ = write_reply(&mut writer, Reply::Progress(progress));
+            };
+            let reply = match answer_with_progress(core, request, &mut send_progress) {
                 Ok(answer) => Reply::Answer(answer),
                 Err(failure) => Reply::Failure(failure),
             };
@@ -268,13 +274,19 @@ pub(super) fn closing_failure() -> Failure {
     )
 }
 
-/// Carries out a request that gets one answer.
+/// Carries out a request that gets one answer, handing the steps of long work (downloads)
+/// to `progress` before the answer.
 ///
 /// * `core` - the handle to the engine.
 /// * `request` - the request.
+/// * `progress` - where progress lines go.
 ///
 /// Returns the answer, or why it was not carried out.
-pub(super) fn answer(core: &CoreHandle, request: Request) -> Result<Answer, Failure> {
+pub(super) fn answer_with_progress(
+    core: &CoreHandle,
+    request: Request,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Answer, Failure> {
     if request == Request::Hello {
         return Ok(Answer::Hello(hello(&core.snapshot())));
     }
@@ -430,6 +442,27 @@ pub(super) fn answer(core: &CoreHandle, request: Request) -> Result<Answer, Fail
             Duration::from_secs(timeout_secs),
         )
         .map(Answer::DatabaseTask),
+        Request::CreateChoices => Ok(Answer::CreateChoices(create_choices(&snapshot))),
+        Request::CreateProject(request) => create_project(core, &snapshot, &request, progress)
+            .map(|plan| Answer::Created(Box::new(plan))),
+        Request::ProjectConfig {
+            project,
+            changes,
+            timeout_secs,
+        } => project_config(
+            core,
+            &snapshot,
+            &project,
+            &changes,
+            Duration::from_secs(timeout_secs),
+            progress,
+        )
+        .map(|config| Answer::Config(Box::new(config))),
+        Request::DeleteProject {
+            project,
+            timeout_secs,
+        } => delete_project(core, &snapshot, &project, Duration::from_secs(timeout_secs))
+            .map(|(project, message)| Answer::ProjectDeleted { project, message }),
         Request::Launch { project } => {
             let view = find_project(&snapshot, &project)?;
             let url = proxy_url(&snapshot, &view.project.domain);

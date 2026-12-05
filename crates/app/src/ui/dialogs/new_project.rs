@@ -17,7 +17,6 @@ use pendevo_core::api::{
     Command, CoreHandle, CreateProject, FolderInfo, RuntimeRequest, Snapshot, Task, TaskKind,
     TaskState,
 };
-use pendevo_core::builds::resolve::is_build_id;
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::ports::{Port, allocate};
 use pendevo_core::project::{
@@ -25,8 +24,8 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::WebServerKind;
 use pendevo_core::templates::{
-    NodeMinimum, ViteFlavour, default_commands, needs_php, node_minimum, php_folder_wants_node,
-    scaffold_line,
+    NodeMinimum, ViteFlavour, choices, default_commands, needs_php, node_minimum,
+    php_folder_wants_node, scaffold_line,
 };
 
 use crate::app::{Page, UiState};
@@ -422,6 +421,7 @@ impl Form {
             port,
             open_terminal: self.is_blank() && open_terminal,
             start_with: self.start_with.clone(),
+            web_root: None,
         })
     }
 }
@@ -1468,19 +1468,8 @@ fn default_version(
     setting: &Option<String>,
     minimum: Option<NodeMinimum>,
 ) -> String {
-    let (values, _) = version_choices(snapshot, kind, minimum);
-    if let Some(saved) = setting {
-        if let Some(build) = snapshot.components.build(kind, saved)
-            && build.is_usable()
-            && values.contains(&format::build_pin(build))
-        {
-            return format::build_pin(build);
-        }
-        if !is_build_id(kind, saved) && values.contains(saved) {
-            return saved.clone();
-        }
-    }
-    values.into_iter().next().unwrap_or_default()
+    choices::default_pin(&snapshot.components, kind, setting.as_deref(), minimum)
+        .unwrap_or_default()
 }
 
 /// Returns whether a picked Node.js build or version is new enough for the template.
@@ -1829,31 +1818,14 @@ fn browse(form: &mut Form, snapshot: &Snapshot) {
 ///
 /// * `text` - the folder name.
 fn name_from(text: &str) -> String {
-    let mut name = String::new();
-    for character in text.to_lowercase().chars() {
-        if character.is_ascii_lowercase() || character.is_ascii_digit() {
-            name.push(character);
-        } else if !name.ends_with('-') {
-            name.push('-');
-        }
-    }
-    name.trim_matches('-').to_owned()
+    choices::name_from(text)
 }
 
 /// Returns the name a template suggests.
 ///
 /// * `template` - the template.
 fn suggested_name(template: Template) -> &'static str {
-    match template {
-        Template::Blank => "site",
-        Template::Joomla => "joomla",
-        Template::WordPress => "wordpress",
-        Template::Laravel => "laravel",
-        Template::NextJs => "next-app",
-        Template::Nuxt => "nuxt-app",
-        Template::Vite => "vite-app",
-        Template::Existing => "project",
-    }
+    choices::suggested_name(template)
 }
 
 /// Returns `base`, or `base-2`, `base-3`… when a project already has that name.
@@ -1862,17 +1834,7 @@ fn suggested_name(template: Template) -> &'static str {
 /// * `base` - the name to start from.
 fn free_name(snapshot: &Snapshot, base: &str) -> String {
     let taken = |name: &str| snapshot.projects.iter().any(|view| view.name() == name);
-    if !taken(base) {
-        return base.to_owned();
-    }
-    let mut number = 2;
-    loop {
-        let name = format!("{base}-{number}");
-        if !taken(&name) {
-            return name;
-        }
-        number += 1;
-    }
+    choices::free_name(&taken, base)
 }
 
 /// Returns the full domain, or why the typed one is not allowed.
@@ -1881,28 +1843,7 @@ fn free_name(snapshot: &Snapshot, base: &str) -> String {
 ///   a name typed with `.localhost` keeps it (the proxy answers both).
 /// * `suffix` - the suffix set in Settings, without its dot.
 fn full_domain(typed: &str, suffix: &str) -> Result<String, String> {
-    let typed = typed.trim().to_lowercase();
-    let own_ending = format!(".{suffix}");
-    let (name, ending) = if let Some(name) = typed.strip_suffix(&own_ending) {
-        (name, suffix)
-    } else if let Some(name) = typed.strip_suffix(".localhost") {
-        (name, "localhost")
-    } else {
-        (typed.as_str(), suffix)
-    };
-    let allowed = !name.is_empty()
-        && !name.starts_with('-')
-        && !name.ends_with('-')
-        && name.split('.').all(|label| {
-            !label.is_empty()
-                && label.chars().all(|character| {
-                    character.is_ascii_lowercase() || character.is_ascii_digit() || character == '-'
-                })
-        });
-    if !allowed {
-        return Err("The domain may use a-z, 0-9 and -.".to_owned());
-    }
-    Ok(format!("{name}.{ending}"))
+    choices::full_domain(typed, suffix)
 }
 
 /// Reads the aliases: separated by commas or spaces, each ending in the suffix (added when
@@ -1911,16 +1852,7 @@ fn full_domain(typed: &str, suffix: &str) -> Result<String, String> {
 /// * `typed` - the field's text.
 /// * `suffix` - the suffix set in Settings, without its dot.
 fn parse_aliases(typed: &str, suffix: &str) -> Result<Vec<String>, String> {
-    let mut aliases = Vec::new();
-    for alias in typed.split([',', ' ']) {
-        if alias.trim().is_empty() {
-            continue;
-        }
-        let alias = full_domain(alias, suffix)
-            .map_err(|_| format!("The alias {} is not a valid name.", alias.trim()))?;
-        aliases.push(alias);
-    }
-    Ok(aliases)
+    choices::parse_aliases(typed, suffix)
 }
 
 #[cfg(test)]

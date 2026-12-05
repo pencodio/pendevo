@@ -671,21 +671,42 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
         ("Drop all tables first", "Drop all tables in ")
     };
     let database = form.database.clone();
-    option_line(
-        ui,
-        &mut form.backup_first,
-        "Back up first",
-        &[
-            ("Back up ", Part::Plain),
-            (database.as_str(), Part::Code),
-            (" first ", Part::Plain),
-            (backup_path.as_str(), Part::Plain),
-        ],
-    );
+    // A restore from one of the instance's backups always backs the database up first (roadmap
+    // 22.7a, design updates AS): the box shows ticked and cannot be changed.
+    if form.from_backup {
+        let mut always = true;
+        option_line(
+            ui,
+            &mut always,
+            false,
+            "Back up first",
+            &[
+                ("Back up ", Part::Plain),
+                (database.as_str(), Part::Code),
+                (" first ", Part::Plain),
+                (backup_path.as_str(), Part::Plain),
+                (" · always for a restore", Part::Plain),
+            ],
+        );
+    } else {
+        option_line(
+            ui,
+            &mut form.backup_first,
+            true,
+            "Back up first",
+            &[
+                ("Back up ", Part::Plain),
+                (database.as_str(), Part::Code),
+                (" first ", Part::Plain),
+                (backup_path.as_str(), Part::Plain),
+            ],
+        );
+    }
     ui.add_space(8.0);
     option_line(
         ui,
         &mut form.drop_tables,
+        true,
         drop_name,
         &[
             (drop_lead, Part::Plain),
@@ -742,25 +763,27 @@ fn drop_warning(ui: &mut Ui, form: &Form, is_mongodb: bool) -> egui::Response {
 ///
 /// * `ui` - the dialog body.
 /// * `checked` - the checkbox.
+/// * `enabled` - whether it can be changed; a disabled one is drawn greyed out.
 /// * `name` - the name for screen readers.
 /// * `parts` - the label.
-fn option_line(ui: &mut Ui, checked: &mut bool, name: &str, parts: &[(&str, Part)]) {
+fn option_line(ui: &mut Ui, checked: &mut bool, enabled: bool, name: &str, parts: &[(&str, Part)]) {
     let theme = theme();
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
         let response = response.accessible_name(name);
-        if response.clicked() {
+        if enabled && response.clicked() {
             *checked = !*checked;
         }
-        pen::paint_checkbox(ui.painter(), rect.shrink(1.0), *checked, true);
-        let label = dialogs::paragraph(ui, parts, 13.0, theme.ink, theme.ink);
+        pen::paint_checkbox(ui.painter(), rect.shrink(1.0), *checked, enabled);
+        let ink = if enabled { theme.ink } else { theme.muted };
+        let label = dialogs::paragraph(ui, parts, 13.0, ink, ink);
         let label = ui.interact(
             label.rect,
             ui.scope_id().with(("option", name)),
             Sense::click(),
         );
-        if label.clicked() {
+        if enabled && label.clicked() {
             *checked = !*checked;
         }
     });

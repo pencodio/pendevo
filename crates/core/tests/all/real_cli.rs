@@ -14,6 +14,10 @@
 //! with a user, backup, export, import and drop, checked with MariaDB's own client. The two
 //! tests take turns, as they share the test's PenDevo.
 //!
+//! A third test (roadmap 22.8) adds a PHP folder and a Node folder with `pendevo create`
+//! (after a `--dry-run`), switches the PHP project between two installed PHP builds with
+//! `pendevo config --php` while it runs, and deletes it with `pendevo delete --yes`.
+//!
 //! Build both programs first, then run:
 //! `cargo build -p pendevo -p pendevo-cli`,
 //! `cargo test -p pendevo-core --test all real_cli:: -- --ignored --nocapture`.
@@ -236,10 +240,15 @@ fn instance_on(name: &str, engine: &str, build: &Build, port: u16) -> Instance {
 ///
 /// * `builds_bin` - the shared builds folder.
 /// * `php`, `nginx` - the builds the project runs.
-/// * `instance` - the instance the project starts with.
+/// * `instance` - the instance the project starts with, if any.
 ///
 /// Returns the app's folders.
-fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, instance: Instance) -> Paths {
+fn make_test_copy(
+    builds_bin: &Path,
+    php: &Build,
+    nginx: &Build,
+    instance: Option<Instance>,
+) -> Paths {
     let root = app_root();
     let paths = Paths::at(&root);
     // The junction first, so removing the old copy never reaches the shared builds.
@@ -266,8 +275,12 @@ fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, instance: Insta
     settings.close_action = CloseAction::Quit;
     settings.save(paths.data()).unwrap();
 
-    let linked = instance.name.clone();
-    save_instances(paths.data(), &[instance]).unwrap();
+    let linked: Vec<String> = instance
+        .iter()
+        .map(|instance| instance.name.clone())
+        .collect();
+    let instances: Vec<Instance> = instance.into_iter().collect();
+    save_instances(paths.data(), &instances).unwrap();
 
     let folder = paths.www().join(PROJECT);
     std::fs::create_dir_all(folder.join("src")).unwrap();
@@ -290,7 +303,7 @@ fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, instance: Insta
             "fastcgi_port": FASTCGI_PORT,
             "workers": 1
         },
-        "start_with": [linked]
+        "start_with": linked
     }))
     .unwrap();
     pendevo_core::project::save(paths.data(), &project).unwrap();
@@ -348,7 +361,7 @@ fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
     );
 
     let redis_instance = instance_on(INSTANCE, "redis", &redis, REDIS_PORT);
-    let paths = make_test_copy(&builds_bin, &php, &nginx, redis_instance);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, Some(redis_instance));
     let folder = paths.www().join(PROJECT);
     let inside = folder.join("src");
     let mut cli = Cli {
@@ -567,6 +580,205 @@ fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
     );
 }
 
+/// The Nginx port of the project `pendevo create` adds.
+const CREATED_PORT: u16 = 18992;
+
+#[test]
+#[ignore = "opens a real PenDevo in the tray and runs a real PHP project: run with --ignored"]
+fn create_config_and_delete_work_on_installed_builds() {
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
+    let builds_bin = Paths::at(&builds_root()).bin();
+    // Two PHP builds of different versions: the config switch goes from one to the other.
+    let mut phps: Vec<Build> = list_builds(&builds_bin, ComponentKind::Php)
+        .into_iter()
+        .filter(Build::main_file_exists)
+        .collect();
+    phps.sort_by(|first, second| {
+        pendevo_core::catalog::compare_versions(&second.manifest.version, &first.manifest.version)
+    });
+    phps.dedup_by(|first, second| first.manifest.version == second.manifest.version);
+    let nginx = newest_build(&builds_bin, ComponentKind::Nginx);
+    let (Some(nginx), [newer, older, ..]) = (nginx, phps.as_slice()) else {
+        println!(
+            "SKIPPED: this test needs Nginx and two PHP versions in {}. Run real_services:: \
+             and real_php_versions:: first to install them.",
+            builds_bin.display()
+        );
+        return;
+    };
+    let node = newest_build(&builds_bin, ComponentKind::Node);
+    println!(
+        "PHP {} and {}, Nginx {}",
+        older.manifest.version, newer.manifest.version, nginx.manifest.version
+    );
+    assert!(
+        is_free(Port(CREATED_PORT)),
+        "port {CREATED_PORT} is in use; free it first"
+    );
+    let paths = make_test_copy(&builds_bin, older, &nginx, None);
+    let mut cli = Cli {
+        exe: app_root().join("pendevo-cli.exe"),
+        job: Job::new().unwrap(),
+        app_pid: None,
+        runs: AtomicU32::new(0),
+    };
+
+    // A fixture PHP folder: --dry-run names every choice and creates nothing.
+    let site = app_root().join("code").join("clisite");
+    std::fs::create_dir_all(&site).unwrap();
+    std::fs::write(
+        site.join("index.php"),
+        "<?php echo 'clisite on PHP ' . PHP_VERSION;\n",
+    )
+    .unwrap();
+    let web_server = format!("nginx@{}", nginx.manifest.version);
+    let php_line = |build: &Build| {
+        let mut parts = build.manifest.version.split('.');
+        format!(
+            "{}.{}",
+            parts.next().unwrap_or_default(),
+            parts.next().unwrap_or_default()
+        )
+    };
+    let port = CREATED_PORT.to_string();
+    let create_site = [
+        "create",
+        "--php",
+        older.manifest.version.as_str(),
+        "--web-server",
+        web_server.as_str(),
+        "--port",
+        port.as_str(),
+    ];
+    let mut dry_run: Vec<&str> = create_site.to_vec();
+    dry_run.push("--dry-run");
+    let ran = cli.run(&dry_run, &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    cli.app_pid = running_app().map(|hello| hello.pid);
+    assert!(
+        ran.output.contains("Dry run: nothing was created."),
+        "{}",
+        ran.output
+    );
+    assert!(ran.output.contains("(--php)"), "{}", ran.output);
+    assert!(!ran.output.contains("download"), "{}", ran.output);
+    assert!(!paths.data().join("projects").join("clisite.json").exists());
+
+    let mut create: Vec<&str> = create_site.to_vec();
+    create.push("--json");
+    let ran = cli.run(&create, &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["created"], true, "{plan}");
+    assert_eq!(plan["name"]["value"], "clisite", "{plan}");
+    let ran = cli.run(&["create", "--dry-run"], &site);
+    assert_eq!(ran.code, 1, "the folder is a project now: {}", ran.output);
+
+    // config prints the settings; --php switches a running project at once.
+    let ran = cli.run(&["start", "clisite", "--timeout", "300"], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let page = |expected: &str| {
+        let response = http_get(Port(CREATED_PORT), "clisite.localhost", "/")
+            .unwrap_or_else(|| panic!("no answer on port {CREATED_PORT}"));
+        assert_eq!(response.status, 200, "{}", response.text);
+        assert!(
+            response
+                .text
+                .contains(&format!("clisite on PHP {expected}")),
+            "{}",
+            response.text
+        );
+    };
+    page(&older.manifest.version);
+    let ran = cli.run(&["config"], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(
+        ran.output.contains(&older.manifest.version),
+        "{}",
+        ran.output
+    );
+    let newer_line = php_line(newer);
+    let ran = cli.run(&["config", "--php", newer_line.as_str(), "--json"], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let config = ran.json()["result"].clone();
+    assert_eq!(config["status"], "running", "{config}");
+    assert!(
+        config["builds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|build| build["version"] == newer.manifest.version.as_str()),
+        "{config}"
+    );
+    page(&newer.manifest.version);
+    let ran = cli.run(&["config", "--php", older.manifest.version.as_str()], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    page(&older.manifest.version);
+    let ran = cli.run(&["config", "--php", "99.1"], &site);
+    assert_eq!(ran.code, 4, "{}", ran.output);
+
+    // A fixture Node folder, on the installed Node.js.
+    if let Some(node) = &node {
+        let app = app_root().join("code").join("cliapp");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(
+            app.join("package.json"),
+            r#"{"name":"cliapp","scripts":{"dev":"node server.js"}}"#,
+        )
+        .unwrap();
+        std::fs::write(app.join("server.js"), "console.log(process.env.PORT);\n").unwrap();
+        let js = format!("node@{}", node.manifest.version);
+        let ran = cli.run(
+            &["create", "--js", js.as_str(), "--dry-run", "--json"],
+            &app,
+        );
+        assert_eq!(ran.code, 0, "{}", ran.output);
+        assert_eq!(
+            ran.json()["result"]["folder_kind"],
+            "node",
+            "{}",
+            ran.output
+        );
+        let ran = cli.run(&["create", "--js", js.as_str(), "--json"], &app);
+        assert_eq!(ran.code, 0, "{}", ran.output);
+        assert_eq!(ran.json()["result"]["created"], true, "{}", ran.output);
+        let ran = cli.run(&["delete", "cliapp", "--yes"], &app_root());
+        assert_eq!(ran.code, 0, "{}", ran.output);
+        assert!(
+            app.join("server.js").is_file(),
+            "delete keeps the code folder"
+        );
+    } else {
+        println!("No Node.js build: the Node folder part is left out.");
+    }
+
+    // delete stops the running project, then removes it; the code stays.
+    let ran = cli.run(&["delete", "clisite", "--yes"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(site.join("index.php").is_file());
+    assert!(
+        http_get(Port(CREATED_PORT), "clisite.localhost", "/").is_none(),
+        "the deleted project still answers"
+    );
+    let ran = cli.run(&["list", "--json"], &app_root());
+    let names: Vec<String> = ran.json()["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(names, vec![PROJECT.to_owned()], "{}", ran.output);
+
+    let ran = cli.run(&["poweroff"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    drop(cli);
+    assert!(
+        wait_until(Duration::from_secs(10), &|| running_app().is_none()),
+        "the test's PenDevo did not close"
+    );
+}
+
 /// Stops the test when it would meet the owner's PenDevo or data: `PENDEVO_HOME` is set, a
 /// PenDevo runs, or the debug programs are not built.
 fn refuse_a_running_pendevo() {
@@ -689,7 +901,7 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     );
     println!("MariaDB {}", mariadb.manifest.version);
     let instance = instance_on(MARIADB, "mariadb", &mariadb, MARIADB_PORT);
-    let paths = make_test_copy(&builds_bin, &php, &nginx, instance);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, Some(instance));
     let folder = paths.www().join(PROJECT);
     let mut cli = Cli {
         exe: app_root().join("pendevo-cli.exe"),

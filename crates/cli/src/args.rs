@@ -8,8 +8,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use pendevo_core::command_pipe::protocol::Action;
-use pendevo_core::runtime::exec::{ExecCommand, Tool};
+use pendevo_core::command_pipe::protocol::{Action, ConfigChanges, CreateRequest, JsChoice};
+use pendevo_core::runtime::exec::{ExecCommand, LooseBuilds, Tool};
 
 /// How long start, stop, restart and poweroff wait for the outcome when `--timeout` is not
 /// given, in seconds.
@@ -18,11 +18,13 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 /// How many of the last log lines `pendevo logs` prints when `--tail` is not given.
 pub const DEFAULT_TAIL: usize = 100;
 
-/// The options that take a value, so the value is not read as the command word.
-const VALUE_OPTIONS: [&str; 9] = [
+/// How long create and config wait for downloads and a template's scaffolder when
+/// `--timeout` is not given, in seconds (as long as New project lets a scaffolder run).
+pub const DEFAULT_CREATE_TIMEOUT_SECS: u64 = 1200;
+
+/// The options of `pendevo db` that take a value.
+const DB_VALUE_OPTIONS: [&str; 7] = [
     "--timeout",
-    "--project",
-    "--tail",
     "--instance",
     "--user",
     "--password",
@@ -30,6 +32,39 @@ const VALUE_OPTIONS: [&str; 9] = [
     "--collation",
     "--delete",
 ];
+
+/// The options of `create`, `config` and `delete` that take a value.
+const PROJECT_VALUE_OPTIONS: [&str; 16] = [
+    "--timeout",
+    "--template",
+    "--name",
+    "--folder",
+    "--php",
+    "--web-server",
+    "--node",
+    "--js",
+    "--bun",
+    "--domain",
+    "--port",
+    "--start-with",
+    "--start-on-open",
+    "--command",
+    "--web-root",
+    "--vite",
+];
+
+/// The options of `exec` and the tool shortcuts that take a value.
+const EXEC_VALUE_OPTIONS: [&str; 4] = ["--project", "--php", "--node", "--bun"];
+
+/// Returns whether an option takes a value, so the value is not read as the command word.
+///
+/// * `option` - the option as typed, without a value.
+fn takes_value(option: &str) -> bool {
+    option == "--tail"
+        || DB_VALUE_OPTIONS.contains(&option)
+        || PROJECT_VALUE_OPTIONS.contains(&option)
+        || EXEC_VALUE_OPTIONS.contains(&option)
+}
 
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,11 +91,23 @@ pub enum Command {
         tail: usize,
     },
     /// Run a command in a project's environment; `project: None` is the project of the
-    /// current folder.
+    /// current folder, or no project (the Settings › Defaults builds) outside every project.
     Exec {
         project: Option<String>,
+        /// `--php`, `--node`, `--bun`: run outside a project on these builds.
+        builds: LooseBuilds,
         command: ExecCommand,
     },
+    /// Add a folder or create a project from a template, or list the choices.
+    Create(Box<CreateArgs>),
+    /// Print a project's settings, or change them; `project: None` is the project of the
+    /// current folder.
+    Config {
+        project: Option<String>,
+        changes: ConfigChanges,
+    },
+    /// Delete a project from PenDevo (its code folder and databases stay).
+    Delete { project: Option<String> },
     /// A `pendevo db` command.
     Db(DbCommand),
     /// The command's version, and the running app's.
@@ -84,6 +131,9 @@ impl Command {
                 ExecCommand::Program { .. } => "exec",
             },
             Command::Db(db) => db.word(),
+            Command::Create(_) => "create",
+            Command::Config { .. } => "config",
+            Command::Delete { .. } => "delete",
             Command::Version => "version",
             Command::Help { .. } => "help",
         }
@@ -166,6 +216,16 @@ impl DbCommand {
     }
 }
 
+/// What `pendevo create` was asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreateArgs {
+    /// `--list`: print the templates, builds and projects folder instead.
+    pub list: bool,
+    /// The choices; `folder` is as typed (read from the current folder), `current` is left
+    /// for the command to fill in.
+    pub request: CreateRequest,
+}
+
 /// A read command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Invocation {
@@ -203,6 +263,9 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
         }
         if word == "db" {
             return parse_db(arguments, index);
+        }
+        if matches!(word.as_str(), "create" | "config" | "delete") {
+            return parse_project_command(arguments, index);
         }
     }
     let json = arguments.iter().any(|argument| argument == "--json");
@@ -395,7 +458,7 @@ fn command_word_index(arguments: &[String]) -> Option<usize> {
     let mut index = 0;
     while index < arguments.len() {
         let argument = arguments[index].as_str();
-        if VALUE_OPTIONS.contains(&argument) {
+        if takes_value(argument) {
             index += 2;
             continue;
         }
@@ -429,7 +492,7 @@ fn parse_exec(arguments: &[String], word_index: usize) -> Result<Invocation, Usa
                 command_start = index + 1;
                 break;
             }
-            if argument == "--project" {
+            if EXEC_VALUE_OPTIONS.contains(&argument) {
                 index += 2;
                 continue;
             }
@@ -457,33 +520,43 @@ fn parse_exec(arguments: &[String], word_index: usize) -> Result<Invocation, Usa
     };
 
     let mut project: Option<String> = None;
+    let mut builds = LooseBuilds::default();
     let mut help = false;
     let mut index = 0;
     while index < own.len() {
         let argument = own[index].as_str();
         index += 1;
-        let value = if argument == "--project" {
-            match own.get(index) {
-                Some(value) => {
-                    index += 1;
-                    Some(value.as_str())
-                }
-                None => {
-                    return Err(usage(
-                        "--project needs a project name, such as --project shop.".to_owned(),
-                    ));
-                }
-            }
-        } else {
-            argument.strip_prefix("--project=")
+        let (name, inline) = match argument.split_once('=') {
+            Some((name, value)) if EXEC_VALUE_OPTIONS.contains(&name) => (name, Some(value)),
+            _ => (argument, None),
         };
-        if let Some(name) = value {
-            if name.is_empty() {
-                return Err(usage(
-                    "--project needs a project name, such as --project shop.".to_owned(),
-                ));
-            }
-            project = Some(name.to_owned());
+        if EXEC_VALUE_OPTIONS.contains(&name) {
+            let value = match inline {
+                Some(value) => Some(value),
+                None => {
+                    let next = own.get(index).map(|value| value.as_str());
+                    if next.is_some() {
+                        index += 1;
+                    }
+                    next
+                }
+            };
+            let example = match name {
+                "--project" => "a project name, such as --project shop",
+                "--php" => "a PHP version, such as --php 8.3",
+                "--node" => "a Node.js version, such as --node 22",
+                _ => "a Bun version, such as --bun 1.3",
+            };
+            let Some(value) = value.filter(|value| !value.is_empty()) else {
+                return Err(usage(format!("{name} needs {example}.")));
+            };
+            let slot = match name {
+                "--project" => &mut project,
+                "--php" => &mut builds.php,
+                "--node" => &mut builds.node,
+                _ => &mut builds.bun,
+            };
+            *slot = Some(value.to_owned());
             continue;
         }
         match argument {
@@ -529,8 +602,19 @@ fn parse_exec(arguments: &[String], word_index: usize) -> Result<Invocation, Usa
             }
         }
     };
+    if project.is_some() && !builds.is_empty() {
+        return Err(usage(
+            "--php, --node and --bun run the command outside a project, so they do not go with \
+             --project. Leave out one or the other."
+                .to_owned(),
+        ));
+    }
     Ok(Invocation {
-        command: Command::Exec { project, command },
+        command: Command::Exec {
+            project,
+            builds,
+            command,
+        },
         json,
         timeout_secs: DEFAULT_TIMEOUT_SECS,
     })
@@ -580,8 +664,7 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
             Some((name, value)) if name.starts_with("--") => (name, Some(value)),
             _ => (argument, None),
         };
-        let takes_value = VALUE_OPTIONS.contains(&name) && name != "--project" && name != "--tail";
-        if takes_value {
+        if DB_VALUE_OPTIONS.contains(&name) {
             let value = match inline {
                 Some(value) => value.to_owned(),
                 None => match arguments.get(index) {
@@ -915,6 +998,308 @@ fn control(
     Ok(Command::Control { action, name, all })
 }
 
+/// Reads `pendevo create`, `pendevo config` and `pendevo delete`. Options may come before or after the
+/// command word.
+///
+/// * `arguments` - the arguments after the program name.
+/// * `word_index` - where the command word is.
+///
+/// Returns the command, its help, or what is wrong with the command line.
+fn parse_project_command(
+    arguments: &[String],
+    word_index: usize,
+) -> Result<Invocation, UsageError> {
+    let word: &'static str = match arguments[word_index].to_lowercase().as_str() {
+        "create" => "create",
+        "config" => "config",
+        _ => "delete",
+    };
+    let json = arguments.iter().any(|argument| argument == "--json");
+    let usage = |message: String| UsageError {
+        message: format!("{message} Run `pendevo help {word}` to see its options."),
+        json,
+    };
+    let mut values: Vec<(&'static str, String)> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    let mut yes = false;
+    let mut dry_run = false;
+    let mut list = false;
+    let mut help = false;
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
+        index += 1;
+        if index - 1 == word_index {
+            continue;
+        }
+        let (name, inline) = match argument.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (argument, None),
+        };
+        if let Some(option) = PROJECT_VALUE_OPTIONS.iter().find(|option| **option == name) {
+            let mut value = match inline {
+                Some(value) => value.to_owned(),
+                None => match arguments.get(index) {
+                    Some(value) => {
+                        index += 1;
+                        value.clone()
+                    }
+                    None => return Err(usage(format!("{option} needs a value."))),
+                },
+            };
+            // `--js bun 1.3`: the version may follow as its own word.
+            if *option == "--js"
+                && inline.is_none()
+                && !value.contains('@')
+                && let Some(next) = arguments.get(index)
+                && next.starts_with(|character: char| character.is_ascii_digit())
+            {
+                value = format!("{value}@{next}");
+                index += 1;
+            }
+            if values.iter().any(|(given, _)| given == option) {
+                return Err(usage(format!("{option} is given twice.")));
+            }
+            values.push((option, value));
+            continue;
+        }
+        match argument {
+            "--json" => {}
+            "--yes" | "-y" => yes = true,
+            "--dry-run" => dry_run = true,
+            "--list" => list = true,
+            "-h" | "--help" | "/?" => help = true,
+            _ if argument.starts_with('-') => {
+                return Err(usage(format!("Unknown option {argument} for {word}.")));
+            }
+            _ => words.push(argument),
+        }
+    }
+    if help {
+        return Ok(Invocation {
+            command: Command::Help { topic: Some(word) },
+            json,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        });
+    }
+    let allowed: &[&str] = match word {
+        "create" => &PROJECT_VALUE_OPTIONS,
+        "config" => &[
+            "--timeout",
+            "--php",
+            "--node",
+            "--bun",
+            "--web-server",
+            "--domain",
+            "--port",
+            "--start-with",
+            "--start-on-open",
+            "--command",
+        ],
+        _ => &["--timeout"],
+    };
+    for (option, _) in &values {
+        if !allowed.contains(option) {
+            return Err(usage(format!(
+                "{option} does not go with `pendevo {word}`."
+            )));
+        }
+    }
+    let flag_owner = [
+        ("--yes", yes, "delete"),
+        ("--dry-run", dry_run, "create"),
+        ("--list", list, "create"),
+    ];
+    for (flag, given, owner) in flag_owner {
+        if given && owner != word {
+            return Err(usage(format!("{flag} does not go with `pendevo {word}`.")));
+        }
+    }
+    let value = |option: &str| {
+        values
+            .iter()
+            .find(|(given, _)| *given == option)
+            .map(|(_, value)| value.clone())
+    };
+    let timeout = match value("--timeout") {
+        Some(text) => match text.parse::<u64>() {
+            Ok(seconds) if seconds > 0 => Some(seconds),
+            _ => {
+                return Err(usage(format!(
+                    "--timeout needs a whole number of seconds above 0, not \"{text}\"."
+                )));
+            }
+        },
+        None => None,
+    };
+    let port = match value("--port") {
+        Some(text) => match text.parse::<u16>() {
+            Ok(port) if port > 0 => Some(port),
+            _ => {
+                return Err(usage(format!(
+                    "--port needs a port from 1 to 65535, not \"{text}\"."
+                )));
+            }
+        },
+        None => None,
+    };
+    let start_with = value("--start-with").map(|text| {
+        if text.trim().is_empty() || text.trim().eq_ignore_ascii_case("none") {
+            Vec::new()
+        } else {
+            text.split(',')
+                .map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+                .collect()
+        }
+    });
+    if let Some(typed) = value("--web-server") {
+        pendevo_core::command_pipe::projects::parse_web_server(&typed).map_err(usage)?;
+    }
+    for option in ["--php", "--node", "--bun", "--domain", "--name", "--folder"] {
+        if value(option).is_some_and(|text| text.trim().is_empty()) {
+            return Err(usage(format!("{option} needs a value.")));
+        }
+    }
+    let project = match words.as_slice() {
+        [] => None,
+        [name] if word != "create" => Some((*name).to_owned()),
+        [name] => {
+            return Err(usage(format!(
+                "`pendevo create` takes no name word; give the name with --name {name}."
+            )));
+        }
+        [_, extra, ..] => {
+            return Err(usage(format!(
+                "`pendevo {word}` takes at most one project; \"{extra}\" is one too many."
+            )));
+        }
+    };
+    let command = match word {
+        "create" => {
+            if list && (values.iter().any(|(option, _)| *option != "--timeout") || dry_run) {
+                return Err(usage(
+                    "--list prints the choices only; leave out the other options.".to_owned(),
+                ));
+            }
+            let template = value("--template");
+            if let Some(typed) = &template
+                && pendevo_core::templates::choices::template_from_word(typed).is_none()
+            {
+                let words: Vec<&str> = pendevo_core::templates::choices::TEMPLATES
+                    .iter()
+                    .map(|template| pendevo_core::templates::choices::template_word(*template))
+                    .collect();
+                return Err(usage(format!(
+                    "There is no template \"{typed}\". The templates are {}.",
+                    words.join(", ")
+                )));
+            }
+            let js = match value("--js") {
+                Some(typed) => {
+                    let (engine, version) = match typed.split_once('@') {
+                        Some((engine, version)) => (engine.to_owned(), Some(version.to_owned())),
+                        None => (typed.clone(), None),
+                    };
+                    let engine = engine.trim().to_lowercase();
+                    if engine != "node" && engine != "bun" {
+                        return Err(usage(format!(
+                            "--js takes node or bun, with a version if you like: --js bun 1.3, \
+                             not \"{typed}\"."
+                        )));
+                    }
+                    Some(JsChoice {
+                        engine,
+                        version: version.filter(|version| !version.trim().is_empty()),
+                    })
+                }
+                None => None,
+            };
+            if let Some(vite) = value("--vite")
+                && !matches!(vite.to_lowercase().as_str(), "react" | "vue")
+            {
+                return Err(usage(format!("--vite takes react or vue, not \"{vite}\".")));
+            }
+            Command::Create(Box::new(CreateArgs {
+                list,
+                request: CreateRequest {
+                    current: None,
+                    folder: value("--folder").map(PathBuf::from),
+                    template,
+                    name: value("--name"),
+                    php: value("--php"),
+                    web_server: value("--web-server"),
+                    node: value("--node"),
+                    js,
+                    bun: value("--bun"),
+                    domain: value("--domain"),
+                    port,
+                    start_with,
+                    command: value("--command"),
+                    web_root: value("--web-root"),
+                    vite: value("--vite"),
+                    dry_run,
+                    timeout_secs: timeout.unwrap_or(DEFAULT_CREATE_TIMEOUT_SECS),
+                },
+            }))
+        }
+        "config" => {
+            let start_on_open = match value("--start-on-open") {
+                Some(text) => match text.to_lowercase().as_str() {
+                    "on" | "true" | "yes" | "1" => Some(true),
+                    "off" | "false" | "no" | "0" => Some(false),
+                    _ => {
+                        return Err(usage(format!(
+                            "--start-on-open takes on or off, not \"{text}\"."
+                        )));
+                    }
+                },
+                None => None,
+            };
+            Command::Config {
+                project,
+                changes: ConfigChanges {
+                    php: value("--php"),
+                    node: value("--node"),
+                    bun: value("--bun"),
+                    web_server: value("--web-server"),
+                    domain: value("--domain"),
+                    port,
+                    start_with,
+                    start_on_open,
+                    command: value("--command"),
+                },
+            }
+        }
+        _ => {
+            if !yes {
+                let shown = project.unwrap_or_default();
+                let named = if shown.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {shown}")
+                };
+                return Err(usage(format!(
+                    "`pendevo delete{named}` removes the project from PenDevo: its settings, \
+                     generated config, logs and proxy route (its code folder and databases are \
+                     kept). Add --yes to do it: `pendevo delete{named} --yes`."
+                )));
+            }
+            Command::Delete { project }
+        }
+    };
+    let default_timeout = if word == "delete" {
+        DEFAULT_TIMEOUT_SECS
+    } else {
+        DEFAULT_CREATE_TIMEOUT_SECS
+    };
+    Ok(Invocation {
+        command,
+        json,
+        timeout_secs: timeout.unwrap_or(default_timeout),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1033,6 +1418,7 @@ mod tests {
             invocation.command,
             Command::Exec {
                 project: None,
+                builds: LooseBuilds::default(),
                 command: ExecCommand::Tool {
                     tool: Tool::Php,
                     arguments: strings(&["-v", "--json", "--help", "--project", "x"]),
@@ -1051,6 +1437,7 @@ mod tests {
             invocation.command,
             Command::Exec {
                 project: Some("shop".to_owned()),
+                builds: LooseBuilds::default(),
                 command: ExecCommand::Tool {
                     tool: Tool::Composer,
                     arguments: strings(&["install", "--", "--no-dev"]),
@@ -1061,6 +1448,7 @@ mod tests {
             read("--project=blog npm").unwrap().command,
             Command::Exec {
                 project: Some("blog".to_owned()),
+                builds: LooseBuilds::default(),
                 command: ExecCommand::Tool {
                     tool: Tool::Npm,
                     arguments: Vec::new(),
@@ -1079,6 +1467,7 @@ mod tests {
             read("exec -- php artisan migrate --force").unwrap().command,
             Command::Exec {
                 project: None,
+                builds: LooseBuilds::default(),
                 command: program(&["php", "artisan", "migrate", "--force"]),
             }
         );
@@ -1088,6 +1477,7 @@ mod tests {
             invocation.command,
             Command::Exec {
                 project: Some("shop".to_owned()),
+                builds: LooseBuilds::default(),
                 command: program(&["git", "status", "--", "-s"]),
             }
         );
@@ -1097,6 +1487,7 @@ mod tests {
             read("exec -- -weird").unwrap().command,
             Command::Exec {
                 project: None,
+                builds: LooseBuilds::default(),
                 command: program(&["-weird"]),
             }
         );
@@ -1365,5 +1756,210 @@ mod tests {
             );
         }
         assert!(read("db drop shop --json").unwrap_err().json);
+    }
+
+    #[test]
+    fn create_reads_the_new_project_choices() {
+        let Command::Create(create) = read(
+            "create --template laravel --name shop --php 8.3 --web-server nginx@1.28 \
+             --start-with mariadb,redis --port 8085 --dry-run",
+        )
+        .unwrap()
+        .command
+        else {
+            panic!("not create");
+        };
+        let request = &create.request;
+        assert!(!create.list);
+        assert_eq!(request.template.as_deref(), Some("laravel"));
+        assert_eq!(request.name.as_deref(), Some("shop"));
+        assert_eq!(request.php.as_deref(), Some("8.3"));
+        assert_eq!(request.web_server.as_deref(), Some("nginx@1.28"));
+        assert_eq!(
+            request.start_with,
+            Some(vec!["mariadb".to_owned(), "redis".to_owned()])
+        );
+        assert_eq!(request.port, Some(8085));
+        assert!(request.dry_run);
+        assert_eq!(request.timeout_secs, DEFAULT_CREATE_TIMEOUT_SECS);
+
+        // --js with the version as its own word, or after @; --start-with none.
+        for line in [
+            "create --js bun 1.3 --start-with none",
+            "create --js=bun@1.3 --start-with=none",
+        ] {
+            let Command::Create(create) = read(line).unwrap().command else {
+                panic!("not create");
+            };
+            assert_eq!(
+                create.request.js,
+                Some(JsChoice {
+                    engine: "bun".to_owned(),
+                    version: Some("1.3".to_owned()),
+                }),
+                "{line}"
+            );
+            assert_eq!(create.request.start_with, Some(Vec::new()), "{line}");
+        }
+        let Command::Create(create) = read("create --list --json").unwrap().command else {
+            panic!("not create");
+        };
+        assert!(create.list);
+        let Command::Create(create) = read("--folder site create").unwrap().command else {
+            panic!("not create");
+        };
+        assert_eq!(create.request.folder, Some(PathBuf::from("site")));
+        assert_eq!(
+            read("create --help").unwrap().command,
+            Command::Help {
+                topic: Some("create")
+            }
+        );
+    }
+
+    #[test]
+    fn config_and_delete_read_a_project_and_changes() {
+        assert_eq!(
+            read("config").unwrap().command,
+            Command::Config {
+                project: None,
+                changes: ConfigChanges::default(),
+            }
+        );
+        let Command::Config { project, changes } =
+            read("config shop --php 8.4 --start-on-open off --node none --timeout 60")
+                .unwrap()
+                .command
+        else {
+            panic!("not config");
+        };
+        assert_eq!(project.as_deref(), Some("shop"));
+        assert_eq!(changes.php.as_deref(), Some("8.4"));
+        assert_eq!(changes.node.as_deref(), Some("none"));
+        assert_eq!(changes.start_on_open, Some(false));
+        assert_eq!(
+            read("config shop --php 8.4 --timeout 60")
+                .unwrap()
+                .timeout_secs,
+            60
+        );
+        assert_eq!(
+            read("delete shop --yes").unwrap().command,
+            Command::Delete {
+                project: Some("shop".to_owned())
+            }
+        );
+        assert_eq!(
+            read("delete -y").unwrap().command,
+            Command::Delete { project: None }
+        );
+    }
+
+    #[test]
+    fn tools_read_loose_builds_and_new_shortcuts() {
+        let Command::Exec {
+            project,
+            builds,
+            command,
+        } = read("--php 8.3 --node=22 npx -y cowsay hi")
+            .unwrap()
+            .command
+        else {
+            panic!("not exec");
+        };
+        assert_eq!(project, None);
+        assert_eq!(builds.php.as_deref(), Some("8.3"));
+        assert_eq!(builds.node.as_deref(), Some("22"));
+        assert_eq!(
+            command,
+            ExecCommand::Tool {
+                tool: Tool::Npx,
+                arguments: strings(&["-y", "cowsay", "hi"]),
+            }
+        );
+        let Command::Exec {
+            builds, command, ..
+        } = read("exec --bun 1.3 -- bunx --version").unwrap().command
+        else {
+            panic!("not exec");
+        };
+        assert_eq!(builds.bun.as_deref(), Some("1.3"));
+        assert_eq!(
+            command,
+            ExecCommand::Program {
+                program: "bunx".into(),
+                arguments: strings(&["--version"]),
+            }
+        );
+        let Command::Exec { command, .. } = read("bun run dev").unwrap().command else {
+            panic!("not exec");
+        };
+        assert_eq!(
+            command,
+            ExecCommand::Tool {
+                tool: Tool::Bun,
+                arguments: strings(&["run", "dev"]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_wrong_create_config_or_delete_line_says_what_is_wrong() {
+        let cases = [
+            (
+                "delete shop",
+                "Add --yes to do it: `pendevo delete shop --yes`",
+            ),
+            (
+                "create --template drupal",
+                "There is no template \"drupal\"",
+            ),
+            ("create --js deno", "--js takes node or bun"),
+            ("create --vite svelte", "--vite takes react or vue"),
+            ("create shop", "give the name with --name shop"),
+            ("create --list --php 8.3", "--list prints the choices only"),
+            ("create --yes", "--yes does not go with `pendevo create`"),
+            (
+                "config --template laravel",
+                "--template does not go with `pendevo config`",
+            ),
+            (
+                "config --dry-run",
+                "--dry-run does not go with `pendevo config`",
+            ),
+            (
+                "config --start-on-open maybe",
+                "--start-on-open takes on or off",
+            ),
+            ("config --port 0", "--port needs a port from 1 to 65535"),
+            ("config --web-server iis", "iis"),
+            ("config a b", "\"b\" is one too many"),
+            ("config --php", "--php needs a value"),
+            ("config --php 8.3 --php 8.4", "--php is given twice"),
+            (
+                "delete --php 8.3 --yes",
+                "--php does not go with `pendevo delete`",
+            ),
+            ("create --force", "Unknown option --force for create"),
+        ];
+        for (line, expected) in cases {
+            let error = read(line).unwrap_err();
+            assert!(
+                error.message.contains(expected),
+                "{line}: {}",
+                error.message
+            );
+            assert!(
+                error.message.contains("pendevo help"),
+                "{line}: {}",
+                error.message
+            );
+        }
+        let error = read("--project shop --php 8.3 php -v").unwrap_err();
+        assert!(
+            error.message.contains("do not go with"),
+            "{}",
+            error.message
+        );
     }
 }

@@ -209,6 +209,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
         port: Some(Port(18295)),
         open_terminal: false,
         start_with: vec![INSTANCE.to_owned()],
+        web_root: None,
     }));
     let snapshot = wait_for(
         &core,

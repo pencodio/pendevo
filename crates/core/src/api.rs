@@ -1573,6 +1573,9 @@ pub struct CreateProject {
     pub open_terminal: bool,
     /// The database instances started before the project (Start with), by name.
     pub start_with: Vec<String>,
+    /// The served folder inside the project folder (`pendevo create --web-root`); `None`
+    /// keeps the template's or the folder's own.
+    pub web_root: Option<String>,
 }
 
 /// The runtime chosen in New project. Versions that are not installed are downloaded first.

@@ -1147,6 +1147,7 @@ fn the_engine_runs_mongodb_through_commands() {
         port: Some(Port(18297)),
         open_terminal: false,
         start_with: vec![ENGINE_INSTANCE.to_owned()],
+        web_root: None,
     }));
     let snapshot =
         wait_for_engine(

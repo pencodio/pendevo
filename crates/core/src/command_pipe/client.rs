@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, Instant};
 
 use crate::command_pipe::protocol::{
-    Answer, Failure, LogEntry, PROTOCOL, Reply, ReplyLine, Request, RequestLine,
+    Answer, Failure, LogEntry, PROTOCOL, Progress, Reply, ReplyLine, Request, RequestLine,
 };
 use crate::platform::windows::open_pipe;
 
@@ -109,6 +109,21 @@ impl Connection {
     ///
     /// Returns the answer, or why there is none.
     pub fn send(&mut self, request: &Request) -> Result<Answer, ClientError> {
+        self.send_with_progress(request, &mut |_| {})
+    }
+
+    /// Sends a request and reads its answer, handing each progress line that comes first to
+    /// `on_progress` (the downloads of `pendevo create` and `pendevo config`).
+    ///
+    /// * `request` - the request.
+    /// * `on_progress` - called with each progress line.
+    ///
+    /// Returns the answer, or why there is none.
+    pub fn send_with_progress(
+        &mut self,
+        request: &Request,
+        on_progress: &mut dyn FnMut(&Progress),
+    ) -> Result<Answer, ClientError> {
         let line = RequestLine {
             protocol: PROTOCOL,
             request: request.clone(),
@@ -117,19 +132,11 @@ impl Connection {
             .map_err(|error| ClientError::Protocol(error.to_string()))?;
         text.push('\n');
         self.writer.write_all(text.as_bytes())?;
-        match self.read_reply()? {
-            Some(Reply::Answer(answer)) => Ok(answer),
-            Some(Reply::Failure(failure)) => Err(ClientError::Failure(failure)),
-            Some(Reply::Log(_)) => Err(ClientError::Protocol(
-                "PenDevo sent a log line instead of an answer. Run the command again; if it \
-                 keeps failing, restart PenDevo."
-                    .to_owned(),
-            )),
-            None => Err(ClientError::Protocol(
-                "PenDevo closed the connection without an answer. Run the command again; if \
-                 it keeps failing, restart PenDevo."
-                    .to_owned(),
-            )),
+        loop {
+            match self.read_reply()? {
+                Some(Reply::Progress(progress)) => on_progress(&progress),
+                other => return answer_of(other),
+            }
         }
     }
 
@@ -141,7 +148,7 @@ impl Connection {
         match self.read_reply()? {
             Some(Reply::Log(line)) => Ok(Some(line)),
             Some(Reply::Failure(failure)) => Err(ClientError::Failure(failure)),
-            Some(Reply::Answer(_)) => Err(ClientError::Protocol(
+            Some(Reply::Answer(_) | Reply::Progress(_)) => Err(ClientError::Protocol(
                 "PenDevo sent an answer instead of a log line. Run the command again; if it \
                  keeps failing, restart PenDevo."
                     .to_owned(),
@@ -159,6 +166,26 @@ impl Connection {
             return Ok(None);
         }
         read_reply_line(&line).map(Some)
+    }
+}
+
+/// Returns the answer a reply carries, or why it carries none.
+///
+/// * `reply` - the reply after any progress lines; `None` when PenDevo closed the connection.
+fn answer_of(reply: Option<Reply>) -> Result<Answer, ClientError> {
+    match reply {
+        Some(Reply::Answer(answer)) => Ok(answer),
+        Some(Reply::Failure(failure)) => Err(ClientError::Failure(failure)),
+        Some(Reply::Log(_) | Reply::Progress(_)) => Err(ClientError::Protocol(
+            "PenDevo sent a log line instead of an answer. Run the command again; if it \
+                 keeps failing, restart PenDevo."
+                .to_owned(),
+        )),
+        None => Err(ClientError::Protocol(
+            "PenDevo closed the connection without an answer. Run the command again; if \
+                 it keeps failing, restart PenDevo."
+                .to_owned(),
+        )),
     }
 }
 

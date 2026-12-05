@@ -422,6 +422,7 @@ mod tests {
     fn add_project(core: &mut Core, root: &Path, name: &str) -> ProjectId {
         core.create_project(CreateProject {
             start_with: Vec::new(),
+            web_root: None,
             name: name.to_owned(),
             folder: root.join("www").join(name),
             domain: format!("{name}.localhost"),

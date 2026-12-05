@@ -135,6 +135,95 @@ pub enum Request {
         file: PathBuf,
         timeout_secs: u64,
     },
+    /// The templates, the builds New project offers and the default projects folder
+    /// (`pendevo create --list`).
+    CreateChoices,
+    /// Work out a new project as New project does and, unless it is a dry run, create it and
+    /// wait for the end. Downloads are reported as [`Reply::Progress`] lines.
+    CreateProject(Box<CreateRequest>),
+    /// A project's settings, or a change of them saved as Save in the app does
+    /// (`pendevo config`). Downloads are reported as [`Reply::Progress`] lines.
+    ProjectConfig {
+        project: String,
+        /// The changes; none prints the settings.
+        #[serde(default)]
+        changes: ConfigChanges,
+        timeout_secs: u64,
+    },
+    /// Delete a project as Delete in the app does (stopped first when it runs) and wait until
+    /// it is gone.
+    DeleteProject { project: String, timeout_secs: u64 },
+}
+
+/// What `pendevo create` asks for. Every choice left out is made as New project makes it;
+/// 22.9 adds choices read from the folder's own files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateRequest {
+    /// The command's current folder: the Existing folder when `folder` is not given.
+    pub current: Option<PathBuf>,
+    /// `--folder`, a full path.
+    pub folder: Option<PathBuf>,
+    /// `--template`: a template word (`laravel`, `nextjs`); `None` is Existing folder.
+    pub template: Option<String>,
+    pub name: Option<String>,
+    /// `--php`: a version, a version line (`8.3`) or a build id.
+    pub php: Option<String>,
+    /// `--web-server`: `apache`, `nginx`, or `KIND@VERSION`.
+    pub web_server: Option<String>,
+    /// `--node`: the Node.js of a PHP project (`none` for none), or the version of a
+    /// Node.js project.
+    pub node: Option<String>,
+    /// `--js node|bun [VERSION]`: run on Node.js or Bun.
+    pub js: Option<JsChoice>,
+    /// `--bun`: run on Bun of this version.
+    pub bun: Option<String>,
+    pub domain: Option<String>,
+    pub port: Option<u16>,
+    /// `--start-with`: instance names; an empty list starts with none.
+    pub start_with: Option<Vec<String>>,
+    /// `--command`: the start command of the app process.
+    pub command: Option<String>,
+    /// `--web-root`: the served folder inside the project folder.
+    pub web_root: Option<String>,
+    /// `--vite react|vue`.
+    pub vite: Option<String>,
+    /// Print the choices and create nothing.
+    pub dry_run: bool,
+    pub timeout_secs: u64,
+}
+
+/// `--js node|bun [VERSION]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsChoice {
+    /// `node` or `bun`.
+    pub engine: String,
+    pub version: Option<String>,
+}
+
+/// What `pendevo config` changes; `None` leaves a setting as it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigChanges {
+    pub php: Option<String>,
+    /// The Node.js of a PHP project (`none` for none), or the version of a Node.js or Bun
+    /// project, which then runs on Node.js.
+    pub node: Option<String>,
+    /// The Bun version of a Node.js or Bun project, which then runs on Bun.
+    pub bun: Option<String>,
+    /// `KIND` or `KIND@VERSION`.
+    pub web_server: Option<String>,
+    pub domain: Option<String>,
+    pub port: Option<u16>,
+    pub start_with: Option<Vec<String>>,
+    pub start_on_open: Option<bool>,
+    /// The start command of the app process; empty removes it.
+    pub command: Option<String>,
+}
+
+impl ConfigChanges {
+    /// Returns whether nothing is to change, so the settings are printed.
+    pub fn is_empty(&self) -> bool {
+        *self == ConfigChanges::default()
+    }
 }
 
 /// Which file a restore loads.
@@ -224,6 +313,8 @@ pub enum Reply {
     Failure(Failure),
     /// A new log line of a followed log.
     Log(LogEntry),
+    /// A step of long work (a download) before the answer.
+    Progress(Progress),
 }
 
 /// The answer to a request that was carried out.
@@ -255,6 +346,161 @@ pub enum Answer {
     Backups(BackupList),
     /// A backup that was deleted.
     BackupDeleted(DeletedBackup),
+    /// The templates, builds and projects folder for `pendevo create`.
+    CreateChoices(CreateChoices),
+    /// The choices of `pendevo create`, and whether the project was created.
+    Created(Box<CreatePlan>),
+    /// A project's settings after `pendevo config`.
+    Config(Box<ProjectConfig>),
+    /// A project that was deleted.
+    ProjectDeleted {
+        project: String,
+        /// What was done and what was kept.
+        message: String,
+    },
+}
+
+/// One choice of `pendevo create` and where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choice<T> {
+    pub value: T,
+    /// `--php` (typed), `default` (Settings › Defaults or the newest build), `folder` (what the
+    /// folder holds), `template` (the template's default); roadmap 22.9 adds the repo's own
+    /// files, such as `composer.json require ^8.2`.
+    pub from: String,
+}
+
+impl<T> Choice<T> {
+    /// Makes a choice.
+    ///
+    /// * `value` - the value.
+    /// * `from` - where it came from.
+    pub fn new(value: T, from: impl Into<String>) -> Choice<T> {
+        Choice {
+            value,
+            from: from.into(),
+        }
+    }
+}
+
+/// A build a new or changed project runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedBuild {
+    /// `PHP`, `Apache`, `Nginx`, `Node.js` or `Bun`.
+    pub component: String,
+    pub version: String,
+    /// It is downloaded first (it is in the catalog, not installed).
+    pub download: bool,
+    /// The download's size, when known.
+    pub size_bytes: Option<u64>,
+    pub from: String,
+}
+
+/// What `pendevo create` worked out, and did unless it was a dry run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatePlan {
+    /// The project was created; `false` for `--dry-run`.
+    pub created: bool,
+    pub name: Choice<String>,
+    pub folder: Choice<PathBuf>,
+    /// The template word (`existing`, `laravel`).
+    pub template: Choice<String>,
+    /// What the folder holds: `php`, `node`, `bun`, `static`, or `new` for a template.
+    pub folder_kind: String,
+    /// The framework the folder uses, such as `Astro`, when known.
+    pub framework: Option<String>,
+    /// `php`, `node` or `bun`.
+    pub runtime: Choice<String>,
+    pub builds: Vec<PlannedBuild>,
+    pub domain: Choice<String>,
+    /// The address through the Web proxy.
+    pub url: String,
+    /// The backend or app port; `None` picks a free one.
+    pub port: Choice<Option<u16>>,
+    /// The served folder inside the project folder; empty for the folder itself.
+    pub web_root: Choice<String>,
+    /// The install steps of On start (`composer install`, `npm install`).
+    pub install: Vec<String>,
+    /// The app processes of On start, as `name: command`.
+    pub processes: Choice<Vec<String>>,
+    pub start_with: Choice<Vec<String>>,
+    /// Things to know, such as the PORT warning of an unknown framework.
+    pub warnings: Vec<String>,
+    /// What was done, or what would be done.
+    pub message: String,
+    /// Commands to run next.
+    pub next: Vec<String>,
+}
+
+/// The templates, builds and projects folder, for `pendevo create --list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateChoices {
+    pub templates: Vec<TemplateChoice>,
+    /// Where new projects go when `--folder` is not given.
+    pub projects_folder: PathBuf,
+    /// The builds New project offers, per component.
+    pub builds: Vec<BuildChoices>,
+    /// The database instances `--start-with` takes.
+    pub instances: Vec<String>,
+}
+
+/// One template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TemplateChoice {
+    /// The word `--template` takes.
+    pub word: String,
+    pub label: String,
+    /// `php`, `js`, or `any`.
+    pub runtime: String,
+}
+
+/// The builds of one component New project offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildChoices {
+    pub component: String,
+    /// Installed builds first, newest first.
+    pub installed: Vec<String>,
+    /// Versions to download.
+    pub downloadable: Vec<String>,
+    /// What a new project gets when no version is given.
+    pub default: Option<String>,
+}
+
+/// A project's settings, as `pendevo config` prints and changes them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectConfig {
+    pub name: String,
+    pub status: String,
+    pub folder: PathBuf,
+    pub web_root: String,
+    /// `php`, `node` or `bun`.
+    pub runtime: String,
+    pub builds: Vec<BuildUse>,
+    /// `apache` or `nginx`, for a PHP project.
+    pub web_server: Option<String>,
+    pub domain: String,
+    pub aliases: Vec<String>,
+    pub url: String,
+    /// The backend port of a PHP project, or the app port of a Node.js or Bun project.
+    pub port: u16,
+    pub start_with: Vec<String>,
+    pub start_on_open: bool,
+    pub install: Vec<String>,
+    /// The app processes, as `name: command`.
+    pub processes: Vec<String>,
+    /// What `pendevo config` changed; empty when it only printed.
+    pub changed: Vec<String>,
+    /// What was done.
+    pub message: Option<String>,
+}
+
+/// A step of long work, sent before the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Progress {
+    /// What it does now: `Downloading PHP 8.4.15`.
+    pub step: String,
+    pub done_bytes: u64,
+    pub total_bytes: Option<u64>,
 }
 
 /// The backups of an instance, for `pendevo db backups`.
