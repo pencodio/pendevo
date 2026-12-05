@@ -153,6 +153,11 @@ impl Form {
             || self.max_indexing_threads != other.max_indexing_threads
     }
 
+    /// Returns whether the draft differs from the dialog's starting copy, which lights Save.
+    pub fn is_dirty(&self) -> bool {
+        self.differs_from(&Form::from_instance(&self.baseline))
+    }
+
     /// Compares the real instance with the dialog's starting copy: with no unsaved edits the
     /// dialog simply takes the new values; with unsaved edits the band lists what changed
     /// elsewhere (roadmap 22.12).
@@ -164,7 +169,7 @@ impl Form {
         if changes.is_empty() {
             self.baseline = real.clone();
             self.outside_changes.clear();
-        } else if self.differs_from(&Form::from_instance(&self.baseline)) {
+        } else if self.is_dirty() {
             self.outside_changes = changes;
         } else {
             *self = Form::from_instance(real);
@@ -307,6 +312,7 @@ pub fn show(
     };
     form.follow(&view.instance, &snapshot.components);
     let request = form.request();
+    let dirty = form.is_dirty();
     let running = matches!(view.state, ProcessState::Running | ProcessState::Starting);
     let busy = view.busy.is_some();
     let builds = builds(snapshot, view, running || busy);
@@ -340,7 +346,7 @@ pub fn show(
         |ui, _| {
             let label = if running { "Save and restart" } else { "Save" };
             if ui
-                .add(PenButton::primary(label).enabled(request.is_ok() && !busy))
+                .add(PenButton::primary(label).enabled(request.is_ok() && dirty && !busy))
                 .clicked()
             {
                 save = true;
@@ -1227,5 +1233,29 @@ mod outside_change_tests {
         assert!(form.outside_changes.is_empty());
         assert_eq!(form.max_connections, "500");
         assert_eq!(form.max_allowed_packet, instance.config.max_allowed_packet);
+    }
+
+    #[test]
+    fn save_is_lit_only_by_edits_against_the_starting_copy() {
+        let (instance, components) = mysql();
+        let mut form = Form::from_instance(&instance);
+        assert!(!form.is_dirty(), "a dialog just opened");
+        form.max_connections = "500".to_owned();
+        assert!(form.is_dirty());
+
+        let mut real = instance;
+        real.config.max_allowed_packet = "256M".to_owned();
+        form.follow(&real, &components);
+        form.keep_my_edits(&real);
+        assert!(
+            form.is_dirty(),
+            "the kept edit still differs from what is saved"
+        );
+
+        let loaded = Form::from_instance(&real);
+        assert!(
+            !loaded.is_dirty(),
+            "Load the new values leaves nothing to save"
+        );
     }
 }

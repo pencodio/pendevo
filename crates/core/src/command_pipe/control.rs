@@ -22,6 +22,9 @@ use crate::project::ProjectId;
 /// How often the snapshot is checked while waiting.
 const POLL: Duration = Duration::from_millis(100);
 
+/// How long a project that answered may take to show as running in the engine.
+const ENGINE_SETTLE: Duration = Duration::from_secs(5);
+
 /// How many log lines a failed start sends along.
 const FAILURE_LOG_LINES: usize = 20;
 
@@ -646,9 +649,23 @@ fn wait_until_answering(
             return not_answering(&snapshot, target, done, message);
         }
     }
-    // The app shows the project as Starting until its own check gets the same answer.
-    if done.status == project_status_word(ProjectStatus::Starting) {
-        done.status = project_status_word(ProjectStatus::Running).to_owned();
+    // The engine's own check may not have its answer yet: this answer ends it, and the
+    // command returns once the engine shows the project as running.
+    if let Ok(id) = ProjectId::new(&target.name) {
+        core.send(Command::HttpAnswered(id));
+    }
+    let settle = Instant::now() + ENGINE_SETTLE;
+    loop {
+        if let Some(now) = observe(&core.snapshot(), target)
+            && now.status != project_status_word(ProjectStatus::Starting)
+        {
+            done.status = now.status;
+            break;
+        }
+        if Instant::now() >= settle {
+            break;
+        }
+        std::thread::sleep(POLL);
     }
     done
 }

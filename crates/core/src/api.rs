@@ -1770,6 +1770,10 @@ pub enum Command {
     /// The domain of the connected account, typed when Cloudflare did not say which it is.
     SetCloudflareDomain(String),
     RestartProject(ProjectId),
+    /// The project's address gave an HTTP answer to `pendevo start` or `restart`, which made
+    /// its own check: the engine's wait for the first answer ends, so the project shows
+    /// Running at once (roadmap 22.13). Ignored unless that wait still runs.
+    HttpAnswered(ProjectId),
     /// Restart one process of a running project.
     RestartProcess {
         project: ProjectId,

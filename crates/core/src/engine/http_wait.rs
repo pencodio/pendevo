@@ -175,6 +175,22 @@ impl Core {
         });
     }
 
+    /// Ends the wait for a project's first answer when `pendevo start` got that answer first,
+    /// so the app and the command agree that the project runs.
+    ///
+    /// * `name` - the project.
+    pub(super) fn on_http_answered_elsewhere(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        if !self.projects[index].http.is_waiting() {
+            return;
+        }
+        let generation = self.projects[index].http.generation;
+        self.on_http_checked(name, generation, true);
+        self.projects[index].http.end();
+    }
+
     /// Applies a report of a project's check.
     ///
     /// * `name` - the project.
@@ -439,6 +455,15 @@ mod tests {
             "{text}"
         );
         assert!(lines[2].contains(&format!("{url} answers now.")), "{text}");
+
+        // An answer that `pendevo start` got first ends the wait and the thread at once.
+        core.begin_http_wait(index);
+        assert!(core.projects[index].http.is_waiting());
+        core.on_http_answered_elsewhere(&name);
+        assert_eq!(core.projects[index].http.state, HttpCheck::Done);
+        assert!(core.projects[index].http.stop.load(Ordering::SeqCst));
+        core.on_http_answered_elsewhere(&name);
+        assert_eq!(core.projects[index].http.state, HttpCheck::Done);
         core.projects[index].http.end();
         drop(core);
         let _ = std::fs::remove_dir_all(root);

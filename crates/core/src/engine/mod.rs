@@ -905,6 +905,7 @@ impl Core {
             Command::StartProject(name) => self.start_project(&name),
             Command::StopProject(name) => self.stop_project(&name, false),
             Command::RestartProject(name) => self.restart_project(&name),
+            Command::HttpAnswered(name) => self.on_http_answered_elsewhere(&name),
             Command::RestartProcess { project, process } => {
                 self.restart_process(&project, &process);
             }
