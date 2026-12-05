@@ -961,6 +961,26 @@ pub fn local_time_now() -> LocalTime {
     }
 }
 
+/// Returns the bytes the current user may still write on the drive that holds a folder, for
+/// the free space check before a restore, an import that drops tables, or a drop.
+///
+/// * `folder` - an existing folder on the drive.
+///
+/// Returns the free bytes, or the error Windows gave.
+pub fn free_disk_bytes(folder: &Path) -> io::Result<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide = to_wide_null(folder.as_os_str());
+    let mut available: u64 = 0;
+    // SAFETY: `wide` is a null-terminated UTF-16 path that outlives the call; `available` is
+    // a valid, writable u64, and the two totals the function may skip are passed as null.
+    let done =
+        unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &raw mut available, null_mut(), null_mut()) };
+    if done == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(available)
+}
+
 /// Keeps a crashed PenDevo from waiting on the Windows Error Reporting dialog, which would
 /// keep its Job Objects (and so every service) alive. Call once at startup.
 ///

@@ -13,5 +13,6 @@ pub mod import;
 pub mod instance;
 pub mod mongodb;
 pub mod postgres;
+pub mod safety;
 pub mod secret;
 pub mod tools;

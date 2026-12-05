@@ -448,4 +448,62 @@ fn db_commands_name_the_instance_and_say_how_to_start_it() {
     assert_eq!(drop.code, exit::USAGE);
     let message = drop.json()["error"]["message"].as_str().unwrap().to_owned();
     assert!(message.contains("--yes"), "{message}");
+
+    // Backups are listed from the instance's folder, also while it is stopped.
+    let folder = Paths::at(&engine.root).instance_backups("mysql-8.4");
+    std::fs::create_dir_all(&folder).unwrap();
+    let manual = "shop-2026-12-01-0900-manual.sql.gz";
+    std::fs::write(folder.join(manual), b"x").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(
+        folder.join("shop-2026-12-05-0930-before-restore.sql.gz"),
+        b"xy",
+    )
+    .unwrap();
+    let backups = engine.run_in("db backups shop", engine.shop());
+    assert_eq!(backups.code, exit::OK, "{}{}", backups.out, backups.err);
+    assert!(
+        backups
+            .out
+            .contains("2026-12-05 09:30  Before restore  2 B"),
+        "{}",
+        backups.out
+    );
+    let backups = engine.run_in("db backups --json", engine.shop()).json();
+    assert_eq!(
+        backups["result"]["backups"][1]["kind"], "manual",
+        "{backups}"
+    );
+    assert_eq!(backups["result"]["backups"][1]["file"], manual, "{backups}");
+
+    // A restore needs --yes and a backup; the stopped instance is refused before anything.
+    let restore = engine.run_in("db restore shop --latest", engine.shop());
+    assert_eq!(restore.code, exit::USAGE, "{}", restore.err);
+    let restore = engine.run_in("db restore blog --latest --yes", engine.shop());
+    assert_eq!(restore.code, exit::NOT_FOUND, "{}", restore.err);
+    assert!(restore.err.contains("no backup of blog"), "{}", restore.err);
+    let restore = engine.run_in("db restore shop --latest --yes", engine.shop());
+    assert_eq!(restore.code, exit::FAILED, "{}", restore.err);
+    assert!(
+        restore.err.contains("mysql-8.4 is stopped"),
+        "{}",
+        restore.err
+    );
+
+    // --delete removes one backup of the instance, and nothing outside its folder.
+    let outside = engine.root.join("other.sql.gz");
+    std::fs::write(&outside, b"x").unwrap();
+    let refused = engine.run_in(
+        "db backups --delete ..\\..\\other.sql.gz --yes",
+        engine.shop(),
+    );
+    assert_eq!(refused.code, exit::FAILED, "{}", refused.err);
+    assert!(outside.is_file());
+    let deleted = engine.run_in(
+        &format!("db backups --delete {manual} --yes"),
+        engine.shop(),
+    );
+    assert_eq!(deleted.code, exit::OK, "{}{}", deleted.out, deleted.err);
+    assert_eq!(deleted.out, format!("Deleted the backup {manual}.\n"));
+    assert!(!folder.join(manual).exists());
 }

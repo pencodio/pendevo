@@ -1404,6 +1404,10 @@ pub const GETTING_DATABASE_TOOLS_STEP: &str = "Getting MongoDB Database Tools";
 /// the point of no return, so the task shows no Cancel during it.
 pub const DROPPING_STEP: &str = "Dropping… cannot be cancelled";
 
+/// The step of an Import task while a failed load puts the backup made first back (roadmap
+/// 22.7a). It must finish, so the task shows no Cancel during it.
+pub const PUTTING_BACK_STEP: &str = "Putting the backup back… cannot be cancelled";
+
 /// The step of a Meilisearch Backup task: Meilisearch makes the dump, and a dump cannot be
 /// cancelled (design updates AO.6).
 pub const DUMPING_STEP: &str = "Dumping… cannot be cancelled";
@@ -1412,7 +1416,10 @@ impl Task {
     /// Returns whether Cancel can be offered: the task runs and is not at a step that cannot
     /// be stopped, such as [`DROPPING_STEP`].
     pub fn can_cancel(&self) -> bool {
-        self.state == TaskState::Running && self.step != DROPPING_STEP && self.step != DUMPING_STEP
+        self.state == TaskState::Running
+            && self.step != DROPPING_STEP
+            && self.step != DUMPING_STEP
+            && self.step != PUTTING_BACK_STEP
     }
 
     /// Returns the progress from 0 to 1, when the total is known.
@@ -1755,12 +1762,17 @@ pub enum Command {
         instance: String,
         path: PathBuf,
     },
+    /// Imports a file, or restores one of PenDevo's backups (`ImportSource::Backup`, which
+    /// always backs the database up first). A restore and an import with `drop_tables` get
+    /// the safety layers of roadmap 22.7a; `trial_load` loads the file into a temporary
+    /// database first (`pendevo db restore --quick` turns it off).
     ImportDatabase {
         instance: String,
         database: String,
         source: ImportSource,
         backup_first: bool,
         drop_tables: bool,
+        trial_load: bool,
     },
     CreateUser {
         instance: String,

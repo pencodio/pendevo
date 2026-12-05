@@ -1081,6 +1081,7 @@ fn the_engine_runs_mongodb_through_commands() {
         source: ImportSource::Backup(backup.clone()),
         backup_first: true,
         drop_tables: true,
+        trial_load: true,
     });
     let snapshot = wait_for_engine(&core, "the import", Duration::from_secs(120), &|snapshot| {
         snapshot.ended_imports.iter().any(|task| {

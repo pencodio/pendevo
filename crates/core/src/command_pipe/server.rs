@@ -15,7 +15,8 @@ use crate::command_pipe::answers::{
 };
 use crate::command_pipe::control::{control, poweroff};
 use crate::command_pipe::databases::{
-    NewDatabaseRequest, TaskRequest, create_database, database_list, database_task,
+    NewDatabaseRequest, TaskRequest, create_database, database_backups, database_list,
+    database_task, delete_backup, restore_database,
 };
 use crate::command_pipe::protocol::{
     Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Reply, ReplyLine, Request,
@@ -361,6 +362,7 @@ pub(super) fn answer(core: &CoreHandle, request: Request) -> Result<Answer, Fail
             file,
             backup_first,
             drop_tables,
+            quick,
             timeout_secs,
         } => database_task(
             core,
@@ -370,10 +372,52 @@ pub(super) fn answer(core: &CoreHandle, request: Request) -> Result<Answer, Fail
                 file,
                 backup_first,
                 drop_tables,
+                quick,
             },
             Duration::from_secs(timeout_secs),
         )
         .map(Answer::DatabaseTask),
+        Request::RestoreDatabase {
+            target,
+            source,
+            quick,
+            timeout_secs,
+        } => restore_database(
+            core,
+            &snapshot,
+            &target,
+            &source,
+            quick,
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::DatabaseTask),
+        Request::DatabaseBackups {
+            instance,
+            project,
+            database,
+        } => database_backups(
+            &snapshot,
+            instance.as_deref(),
+            project.as_deref(),
+            database.as_deref(),
+        )
+        .map(Answer::Backups),
+        Request::DeleteBackup {
+            instance,
+            project,
+            file,
+            path,
+            timeout_secs,
+        } => delete_backup(
+            core,
+            &snapshot,
+            instance.as_deref(),
+            project.as_deref(),
+            &file,
+            &path,
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::BackupDeleted),
         Request::ExportDatabase {
             target,
             file,

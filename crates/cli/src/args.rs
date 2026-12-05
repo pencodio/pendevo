@@ -19,7 +19,7 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
 pub const DEFAULT_TAIL: usize = 100;
 
 /// The options that take a value, so the value is not read as the command word.
-const VALUE_OPTIONS: [&str; 8] = [
+const VALUE_OPTIONS: [&str; 9] = [
     "--timeout",
     "--project",
     "--tail",
@@ -28,6 +28,7 @@ const VALUE_OPTIONS: [&str; 8] = [
     "--password",
     "--charset",
     "--collation",
+    "--delete",
 ];
 
 /// What the user asked for.
@@ -122,6 +123,24 @@ pub enum DbCommand {
         instance: Option<String>,
         backup_first: bool,
         drop_tables: bool,
+        /// Skip the trial load of an import with `drop_tables`.
+        quick: bool,
+    },
+    /// List the backups of an instance, or of one database; or delete one backup file.
+    Backups {
+        database: Option<String>,
+        instance: Option<String>,
+        /// The backup to delete (`--delete FILE --yes`): a file name or a path.
+        delete: Option<String>,
+    },
+    /// Restore a backup into a database.
+    Restore {
+        database: String,
+        /// `None` is `--latest`; otherwise a file name of `db backups` or a path.
+        file: Option<String>,
+        instance: Option<String>,
+        /// Skip the trial load.
+        quick: bool,
     },
     /// Back a database up and copy the backup to a file.
     Export {
@@ -141,6 +160,8 @@ impl DbCommand {
             DbCommand::Backup { .. } => "db backup",
             DbCommand::Import { .. } => "db import",
             DbCommand::Export { .. } => "db export",
+            DbCommand::Backups { .. } => "db backups",
+            DbCommand::Restore { .. } => "db restore",
         }
     }
 }
@@ -526,6 +547,9 @@ struct DbOptions {
     yes: bool,
     no_backup: bool,
     drop_tables: bool,
+    latest: bool,
+    quick: bool,
+    delete: Option<String>,
     help: bool,
     timeout: Option<u64>,
 }
@@ -590,6 +614,7 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
                 "--user" => options.user = Some(value),
                 "--password" => options.password = Some(value),
                 "--charset" => options.charset = Some(value),
+                "--delete" => options.delete = Some(value),
                 _ => options.collation = Some(value),
             }
             continue;
@@ -599,6 +624,8 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
             "--yes" | "-y" => options.yes = true,
             "--no-backup" => options.no_backup = true,
             "--drop-tables" => options.drop_tables = true,
+            "--latest" => options.latest = true,
+            "--quick" => options.quick = true,
             "-h" | "--help" | "/?" => options.help = true,
             _ if argument.starts_with('-') => {
                 return Err(usage(format!("Unknown option {argument} for db."), "db"));
@@ -706,12 +733,122 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
         "db import" => {
             let words = names(2, "a database name and a file")?;
             allowed.extend(["--no-backup", "--drop-tables"]);
+            if options.drop_tables {
+                allowed.extend(["--yes", "--quick"]);
+                if !options.yes {
+                    return Err(usage(
+                        format!(
+                            "`pendevo db import {0} {1} --drop-tables` deletes every table in \
+                             {0} before the import. Add --yes to do it: `pendevo db import {0} \
+                             {1} --drop-tables --yes`.",
+                            words[0], words[1]
+                        ),
+                        topic,
+                    ));
+                }
+            } else if options.quick {
+                return Err(usage(
+                    "--quick goes with --drop-tables: it skips the trial load of an import that \
+                     empties the database first."
+                        .to_owned(),
+                    topic,
+                ));
+            }
             DbCommand::Import {
                 database: words[0].clone(),
                 file: PathBuf::from(&words[1]),
                 instance: options.instance.clone(),
                 backup_first: !options.no_backup,
                 drop_tables: options.drop_tables,
+                quick: options.quick,
+            }
+        }
+        "db backups" => {
+            let database = match rest {
+                [] => None,
+                [name] => Some((*name).to_owned()),
+                [_, extra, ..] => {
+                    return Err(usage(
+                        format!(
+                            "`pendevo db backups` takes one database; \"{extra}\" is one too many."
+                        ),
+                        topic,
+                    ));
+                }
+            };
+            allowed.push("--delete");
+            if let Some(file) = &options.delete {
+                allowed.push("--yes");
+                if !options.yes {
+                    return Err(usage(
+                        format!(
+                            "`pendevo db backups --delete {file}` deletes the backup file. Add \
+                             --yes to do it: `pendevo db backups --delete {file} --yes`."
+                        ),
+                        topic,
+                    ));
+                }
+            } else {
+                allowed.retain(|option| *option != "--timeout");
+            }
+            DbCommand::Backups {
+                database,
+                instance: options.instance.clone(),
+                delete: options.delete.clone(),
+            }
+        }
+        "db restore" => {
+            let (database, file) = match (rest, options.latest) {
+                ([name], true) => ((*name).to_owned(), None),
+                ([name, file], false) => ((*name).to_owned(), Some((*file).to_owned())),
+                ([_, _], true) => {
+                    return Err(usage(
+                        "Give a backup file or --latest, not both.".to_owned(),
+                        topic,
+                    ));
+                }
+                ([_], false) => {
+                    return Err(usage(
+                        "Say which backup to restore: a file name of `pendevo db backups`, a \
+                         path, or --latest."
+                            .to_owned(),
+                        topic,
+                    ));
+                }
+                ([], _) => {
+                    return Err(usage(
+                        "`pendevo db restore` needs a database name and a backup (or --latest)."
+                            .to_owned(),
+                        topic,
+                    ));
+                }
+                ([_, _, extra, ..], _) => {
+                    return Err(usage(
+                        format!(
+                            "`pendevo db restore` takes a database and a backup; \"{extra}\" is \
+                             one too many."
+                        ),
+                        topic,
+                    ));
+                }
+            };
+            allowed.extend(["--yes", "--quick", "--latest"]);
+            if !options.yes {
+                let which = file.as_deref().unwrap_or("--latest");
+                return Err(usage(
+                    format!(
+                        "`pendevo db restore {database} {which}` replaces everything in \
+                         {database} (PenDevo backs it up first). Add --yes to do it: \
+                         `pendevo db restore {database} {which} --yes`."
+                    ),
+                    topic,
+                ));
+            }
+            DbCommand::Restore {
+                database,
+                file,
+                instance: options.instance.clone(),
+                quick: options.quick,
             }
         }
         _ => {
@@ -733,6 +870,9 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
         ("--yes", options.yes),
         ("--no-backup", options.no_backup),
         ("--drop-tables", options.drop_tables),
+        ("--latest", options.latest),
+        ("--quick", options.quick),
+        ("--delete", options.delete.is_some()),
     ];
     for (option, is_given) in given {
         if is_given && !allowed.contains(&option) {
@@ -1069,7 +1209,7 @@ mod tests {
             })
         );
         assert_eq!(
-            read("db import shop dumps\\shop.sql.gz --no-backup --drop-tables")
+            read("db import shop dumps\\shop.sql.gz --no-backup --drop-tables --yes --quick")
                 .unwrap()
                 .command,
             Command::Db(DbCommand::Import {
@@ -1078,6 +1218,7 @@ mod tests {
                 instance: None,
                 backup_first: false,
                 drop_tables: true,
+                quick: true,
             })
         );
         assert_eq!(
@@ -1088,8 +1229,51 @@ mod tests {
                 instance: None,
                 backup_first: true,
                 drop_tables: false,
+                quick: false,
             })
         );
+        assert_eq!(
+            read("db backups shop --instance mysql-8.4 --json")
+                .unwrap()
+                .command,
+            Command::Db(DbCommand::Backups {
+                database: Some("shop".to_owned()),
+                instance: Some("mysql-8.4".to_owned()),
+                delete: None,
+            })
+        );
+        assert_eq!(
+            read("db backups --delete shop-2026-12-05-0930-manual.sql.gz --yes")
+                .unwrap()
+                .command,
+            Command::Db(DbCommand::Backups {
+                database: None,
+                instance: None,
+                delete: Some("shop-2026-12-05-0930-manual.sql.gz".to_owned()),
+            })
+        );
+        assert_eq!(
+            read("db restore shop --latest --yes --quick")
+                .unwrap()
+                .command,
+            Command::Db(DbCommand::Restore {
+                database: "shop".to_owned(),
+                file: None,
+                instance: None,
+                quick: true,
+            })
+        );
+        let invocation = read("db restore shop D:\\dumps\\shop.sql.gz -y --timeout 600").unwrap();
+        assert_eq!(
+            invocation.command,
+            Command::Db(DbCommand::Restore {
+                database: "shop".to_owned(),
+                file: Some("D:\\dumps\\shop.sql.gz".to_owned()),
+                instance: None,
+                quick: false,
+            })
+        );
+        assert_eq!(invocation.timeout_secs, 600);
         assert_eq!(
             read("db export shop D:\\shop.sql.gz -y --instance pg")
                 .unwrap_err()
@@ -1130,6 +1314,29 @@ mod tests {
                 "db drop shop",
                 "Add --yes to do it: `pendevo db drop shop --yes`",
             ),
+            (
+                "db restore shop --latest",
+                "Add --yes to do it: `pendevo db restore shop --latest --yes`",
+            ),
+            ("db restore shop --yes", "Say which backup to restore"),
+            ("db restore shop a.sql.gz --latest --yes", "not both"),
+            (
+                "db import shop a.sql --drop-tables",
+                "Add --yes to do it: `pendevo db import shop a.sql --drop-tables --yes`",
+            ),
+            (
+                "db import shop a.sql --quick",
+                "--quick goes with --drop-tables",
+            ),
+            (
+                "db backups --delete a.sql.gz",
+                "Add --yes to do it: `pendevo db backups --delete a.sql.gz --yes`",
+            ),
+            (
+                "db backups shop --yes",
+                "--yes does not go with `pendevo db backups`",
+            ),
+            ("db backups a b", "\"b\" is one too many"),
             ("db create shop --password x", "--password goes with --user"),
             (
                 "db backup shop --user x",

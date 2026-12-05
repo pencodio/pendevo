@@ -128,6 +128,22 @@ pub fn parse_backup_name(file_name: &str) -> Option<(String, Option<BackupReason
     None
 }
 
+/// Returns when a backup was made, local time, as its file name says: `2026-12-01 09:30`.
+///
+/// * `file_name` - the backup's file name.
+///
+/// Returns the time, or `None` when the name is not one of PenDevo's backup names.
+pub fn backup_time(file_name: &str) -> Option<String> {
+    let (database, _) = parse_backup_name(file_name)?;
+    let date = file_name.get(database.len() + 1..database.len() + 16)?;
+    Some(format!(
+        "{} {}:{}",
+        &date[..10],
+        &date[11..13],
+        &date[13..15]
+    ))
+}
+
 /// Reads the part after the database name: `yyyy-mm-dd-hhmm`, maybe followed by
 /// `-<reason>`, maybe followed by `-<number>`.
 ///
@@ -378,6 +394,15 @@ mod tests {
             parse_backup_name("shop-2026-12-01-0905-manual-.sql.gz"),
             None
         );
+    }
+
+    #[test]
+    fn the_time_is_read_back_from_a_backup_name() {
+        assert_eq!(
+            backup_time("my-shop-2026-12-01-0905-before-import-2.sql.gz").as_deref(),
+            Some("2026-12-01 09:05")
+        );
+        assert_eq!(backup_time("notes.sql.gz"), None);
     }
 
     #[test]

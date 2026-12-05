@@ -5,7 +5,7 @@
 //! takes `mongosh` scripts in place of SQL, and backs up and imports with MongoDB Database
 //! Tools, which its first Backup or Import downloads.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -13,7 +13,7 @@ use std::sync::mpsc::Sender;
 use super::{Core, Event};
 use crate::api::{
     BackupInfo, BackupReason, DROPPING_STEP, GETTING_DATABASE_TOOLS_STEP, ImportSource,
-    NoticeAction, NoticeLevel, TaskKind, TaskState,
+    NoticeAction, NoticeLevel, PUTTING_BACK_STEP, TaskKind, TaskState,
 };
 use crate::catalog::download::Downloader;
 use crate::catalog::install::{Step, install};
@@ -27,9 +27,13 @@ use crate::databases::import::{SourceKind, unzip_single_sql};
 use crate::databases::instance::{DbUser, Engine, Instance};
 use crate::databases::mongodb::{self, NEW_PASSWORD_VARIABLE};
 use crate::databases::postgres;
+use crate::databases::safety::{
+    CheckFailure, check_backup, check_database_name, check_dump, check_free_space, drive_of,
+    is_safety_backup, prune_safety_backups,
+};
 use crate::databases::secret::Secret;
 use crate::paths::Paths;
-use crate::platform::windows::local_time_now;
+use crate::platform::windows::{free_disk_bytes, local_time_now};
 use crate::runtime::RunError;
 use crate::runtime::mongodb::{DumpKind, installed_client};
 use crate::runtime::mysql::{
@@ -1240,7 +1244,20 @@ impl Core {
         } else {
             BackupReason::Manual
         };
+        let database_bytes = self.database_size(&instance.name, &database);
         std::thread::spawn(move || {
+            // A drop checks the free space for its backup first (roadmap 22.7a).
+            if then_drop.is_some()
+                && let Err(message) = check_space_for(&paths, &instance.name, database_bytes, 0)
+            {
+                let _ = events.send(Event::TaskFinished {
+                    id,
+                    state: TaskState::Failed {
+                        message: format!("{message} {database} was not dropped."),
+                    },
+                });
+                return;
+            }
             let made = make_backup(
                 &paths,
                 &instance,
@@ -1252,6 +1269,7 @@ impl Core {
                     compress_step: "Compressing",
                     tools: &tools,
                     reason,
+                    spare: None,
                 },
             );
             let mut run =
@@ -1263,6 +1281,9 @@ impl Core {
                 events: &events,
             };
             end_backup(&task, made, then_drop, &cancel, &mut run);
+            let _ = events.send(Event::BackupMade {
+                instance: instance.name.clone(),
+            });
         });
         Some(id)
     }
@@ -1285,12 +1306,18 @@ impl Core {
     }
 
     /// Imports a dump or one of PenDevo's backups into a database, as a task (dialog 2.7).
+    /// A restore (one of PenDevo's backups, or `pendevo db restore`) and an import that drops
+    /// all tables first get the safety layers of roadmap 22.7a: the free space and the file
+    /// are checked, a backup is made first and read back whole (a restore always makes one),
+    /// the file is loaded into a temporary database first when `trial_load` is set, and a
+    /// failed load puts the backup back.
     ///
     /// * `name` - the instance.
     /// * `database` - the target database.
     /// * `source` - the file or backup.
     /// * `backup_first` - back the database up before the import.
     /// * `drop_tables` - empty the database before the import.
+    /// * `trial_load` - load the file into a temporary database first.
     pub(super) fn import_database(
         &mut self,
         name: &str,
@@ -1298,12 +1325,21 @@ impl Core {
         source: ImportSource,
         backup_first: bool,
         drop_tables: bool,
+        trial_load: bool,
     ) {
+        let restore = matches!(source, ImportSource::Backup(_));
+        let plan = ImportPlan {
+            backup_first: backup_first || restore,
+            drop_tables,
+            restore,
+            trial_load,
+        };
         let path = match source {
             ImportSource::File(path) | ImportSource::Backup(path) => path,
         };
         let checked = self.check_import(name, database, &path, drop_tables);
         let tools = self.tools_source();
+        let database_bytes = self.database_size(name, database);
         let file = path
             .file_name()
             .map(|file| file.to_string_lossy().into_owned())
@@ -1314,7 +1350,9 @@ impl Core {
             file,
             collation_changes: Vec::new(),
         };
-        let first_step = if backup_first {
+        let first_step = if plan.guarded() {
+            CHECKING_FILE_STEP
+        } else if plan.backup_first {
             "Backing up first"
         } else {
             "Starting"
@@ -1339,6 +1377,8 @@ impl Core {
             cancel,
             events: self.events.clone(),
             tools,
+            restore,
+            database_bytes,
         };
         std::thread::spawn(move || {
             let events = job.events.clone();
@@ -1353,13 +1393,32 @@ impl Core {
                 });
                 return;
             }
-            let result = run_import(&mut job, &cancel, backup_first, drop_tables);
+            let result = run_import(&mut job, &cancel, plan);
             let (state, notice) = import_outcome(&database, result);
             let _ = events.send(Event::TaskFinished { id, state });
             if let Some((level, text)) = notice {
                 let _ = events.send(Event::Notice { level, text });
             }
+            let _ = events.send(Event::BackupMade {
+                instance: job.instance.name.clone(),
+            });
         });
+    }
+
+    /// Returns a database's size as last read from its server, or 0 when it is not known.
+    ///
+    /// * `name` - the instance.
+    /// * `database` - the database.
+    fn database_size(&self, name: &str, database: &str) -> u64 {
+        self.instance_index(name)
+            .and_then(|index| {
+                self.instances[index]
+                    .databases
+                    .iter()
+                    .find(|known| known.name == database)
+                    .map(|known| known.size_bytes)
+            })
+            .unwrap_or(0)
     }
 
     /// Checks an import request before its task starts.
@@ -1461,6 +1520,48 @@ struct ImportJob {
     events: Sender<Event>,
     /// Where MongoDB Database Tools come from when they are missing.
     tools: ToolsSource,
+    /// The source is one of PenDevo's backups (a restore): the backup made first is named
+    /// "before restore", and the file must be the engine's own dump.
+    restore: bool,
+    /// The database's size as last read, for the free space check.
+    database_bytes: u64,
+}
+
+/// What an import was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImportPlan {
+    /// Back the database up first; always set for a restore.
+    backup_first: bool,
+    /// Empty the database before the load.
+    drop_tables: bool,
+    /// The source is one of PenDevo's backups.
+    restore: bool,
+    /// Load the file into a temporary database first.
+    trial_load: bool,
+}
+
+impl ImportPlan {
+    /// Returns whether the safety layers apply: a restore, or an import that drops all
+    /// tables first (roadmap 22.7a).
+    fn guarded(self) -> bool {
+        self.restore || self.drop_tables
+    }
+}
+
+/// The step of an Import task while the free space and the file to load are checked.
+const CHECKING_FILE_STEP: &str = "Checking the file";
+
+/// The step of a Backup or Import task while the backup made first is read back.
+const CHECKING_BACKUP_STEP: &str = "Checking the backup";
+
+/// The step of an Import task while the file is loaded into the temporary database.
+const TRIAL_STEP: &str = "Trial load";
+
+/// How an import ended well: the success message and the backup made first, if any.
+#[derive(Debug, PartialEq, Eq)]
+struct ImportDone {
+    text: String,
+    backup: Option<String>,
 }
 
 /// Why an import did not finish, with the backup made before it, if any.
@@ -1485,6 +1586,8 @@ struct Prepared {
     total: Option<u64>,
     /// Every collation the server knows, in lower case (empty on PostgreSQL).
     known_collations: std::collections::HashSet<String>,
+    /// What the file holds.
+    format: ImportFormat,
     /// The `.sql` unpacked from a `.zip`, deleted when the import ends.
     _unpacked: Option<TempFile>,
 }
@@ -1492,38 +1595,65 @@ struct Prepared {
 /// The parts of an import that talk to the server or the disk. [`run_import`] calls them in
 /// order and reads Cancel between them.
 trait ImportSteps {
-    /// Backs the database up. Returns the backup's file name.
+    /// Checks the free disk space for the backup made first and the load.
+    fn check_space(&mut self) -> Result<(), String>;
+    /// Checks the file to load: a whole gzip or zip, and the engine's dump (only the engine's
+    /// own dump program when `strict`).
+    fn check_file(&mut self, strict: bool) -> Result<(), StepFailure>;
+    /// Backs the database up and reads the backup back whole. Returns the backup's file name.
     fn back_up(&mut self) -> Result<String, StepFailure>;
     /// Reads what the feed needs from the server and unpacks a `.zip`.
     fn prepare(&mut self) -> Result<Prepared, StepFailure>;
+    /// Loads the source into a temporary database, dropped again afterwards.
+    fn trial(&mut self, prepared: &Prepared) -> Result<(), StepFailure>;
     /// Returns the statements that empty the database.
     fn emptying_statements(&mut self) -> Result<Vec<String>, String>;
     /// Runs the statements that empty the database.
     fn empty(&mut self, statements: &[String]) -> Result<(), String>;
     /// Streams the source into the database. Returns the success message.
-    fn feed(&mut self, prepared: Prepared) -> Result<String, String>;
+    fn feed(&mut self, prepared: &Prepared) -> Result<String, String>;
+    /// Empties the database and loads the backup made first back into it.
+    fn put_back(&mut self, backup: &str) -> Result<(), String>;
 }
 
-/// Runs an import: backup, reading and unpacking, emptying, then the feed. Until the database
-/// is emptied (or, without "Drop all tables", until the feed begins) a Cancel leaves the
-/// database as it was; emptying it is the point of no return, and after it Cancel only stops
-/// the feed.
+/// Runs an import. A restore or an import that drops all tables first checks the free space
+/// and the file, backs up (and reads the backup back), unpacks, loads the file into a
+/// temporary database, empties the database and feeds it; a failure after the database was
+/// emptied puts the backup back. A plain import backs up when asked, unpacks and feeds. Until
+/// the database is emptied (or, without "Drop all tables", until the feed begins) a Cancel
+/// leaves the database as it was; emptying it is the point of no return, and after it Cancel
+/// only stops the feed.
 ///
 /// * `steps` - the parts that do the work.
 /// * `cancel` - the task's cancel flag.
-/// * `backup_first` - back the database up first.
-/// * `drop_tables` - empty the database before the feed.
+/// * `plan` - what was asked for.
 ///
-/// Returns the success message.
+/// Returns the success message and the backup made first.
 fn run_import(
     steps: &mut dyn ImportSteps,
     cancel: &AtomicBool,
-    backup_first: bool,
-    drop_tables: bool,
-) -> Result<String, ImportFailure> {
+    plan: ImportPlan,
+) -> Result<ImportDone, ImportFailure> {
     let cancelled = || cancel.load(Ordering::SeqCst);
+    let untouched = |message: String| ImportFailure::Failed {
+        message: format!("{message} Nothing was changed."),
+        backup: None,
+    };
+    if plan.guarded() {
+        steps.check_space().map_err(untouched)?;
+        match steps.check_file(plan.restore) {
+            Ok(()) => {}
+            Err(StepFailure::Cancelled) => {
+                return Err(ImportFailure::Cancelled {
+                    backup: None,
+                    changed: false,
+                });
+            }
+            Err(StepFailure::Failed(message)) => return Err(untouched(message)),
+        }
+    }
     let mut backup = None;
-    if backup_first {
+    if plan.backup_first {
         match steps.back_up() {
             Ok(file) => backup = Some(file),
             Err(StepFailure::Cancelled) => {
@@ -1561,16 +1691,31 @@ fn run_import(
     if cancelled() {
         return Err(unchanged(&backup));
     }
-    if drop_tables {
+    if plan.guarded() && plan.trial_load {
+        match steps.trial(&prepared) {
+            Ok(()) => {}
+            Err(StepFailure::Cancelled) => return Err(unchanged(&backup)),
+            Err(StepFailure::Failed(message)) => {
+                return Err(fail(
+                    format!("The trial load failed, so nothing was changed. {message}"),
+                    &backup,
+                ));
+            }
+        }
+        if cancelled() {
+            return Err(unchanged(&backup));
+        }
+    }
+    if plan.drop_tables {
         let statements = steps
             .emptying_statements()
             .map_err(|message| fail(message, &backup))?;
         if cancelled() {
             return Err(unchanged(&backup));
         }
-        steps
-            .empty(&statements)
-            .map_err(|message| fail(message, &backup))?;
+        if let Err(message) = steps.empty(&statements) {
+            return Err(roll_back(steps, message, backup, plan.guarded()));
+        }
         if cancelled() {
             return Err(ImportFailure::Cancelled {
                 backup,
@@ -1578,14 +1723,41 @@ fn run_import(
             });
         }
     }
-    match steps.feed(prepared) {
-        Ok(text) => Ok(text),
+    match steps.feed(&prepared) {
+        Ok(text) => Ok(ImportDone { text, backup }),
         Err(_) if cancelled() => Err(ImportFailure::Cancelled {
             backup,
             changed: true,
         }),
-        Err(message) => Err(fail(message, &backup)),
+        Err(message) => Err(roll_back(steps, message, backup, plan.guarded())),
     }
+}
+
+/// Ends a load that failed after the database was changed: a restore or an import that
+/// dropped all tables puts the backup made first back, and the message says so.
+///
+/// * `steps` - the parts that do the work.
+/// * `message` - why the load failed.
+/// * `backup` - the backup made first, if any.
+/// * `guarded` - the safety layers apply.
+fn roll_back(
+    steps: &mut dyn ImportSteps,
+    message: String,
+    backup: Option<String>,
+    guarded: bool,
+) -> ImportFailure {
+    let Some(file) = backup.as_deref().filter(|_| guarded) else {
+        return ImportFailure::Failed { message, backup };
+    };
+    let message = match steps.put_back(file) {
+        Ok(()) => format!(
+            "{message} PenDevo put the backup made first back, so the database is as it was before."
+        ),
+        Err(error) => format!(
+            "{message} Putting the backup made first back failed too: {error} Restore it by hand."
+        ),
+    };
+    ImportFailure::Failed { message, backup }
 }
 
 /// Turns the end of an import into the task's state and the notice shown after it.
@@ -1594,10 +1766,18 @@ fn run_import(
 /// * `result` - what [`run_import`] returned.
 fn import_outcome(
     database: &str,
-    result: Result<String, ImportFailure>,
+    result: Result<ImportDone, ImportFailure>,
 ) -> (TaskState, Option<(NoticeLevel, String)>) {
     match result {
-        Ok(text) => (TaskState::Done, Some((NoticeLevel::Success, text))),
+        Ok(ImportDone { text, backup }) => {
+            let text = match backup {
+                Some(file) => {
+                    format!("{text} Backup made first: {file}; restoring it undoes the import.")
+                }
+                None => text,
+            };
+            (TaskState::Done, Some((NoticeLevel::Success, text)))
+        }
         Err(ImportFailure::Cancelled { backup, changed }) => {
             let text = match (changed, backup) {
                 (false, Some(file)) => format!(
@@ -1617,10 +1797,38 @@ fn import_outcome(
         }
         Err(ImportFailure::Failed { message, backup }) => {
             let message = match backup {
-                Some(file) => format!("{message} Backup made before the import: {file}."),
+                Some(file) => format!("{message} Backup made first: {file}."),
                 None => message,
             };
             (TaskState::Failed { message }, None)
+        }
+    }
+}
+
+/// Checks the free disk space on the drive of an instance's backup folder (PenDevo's data
+/// folder) before a restore, an import that drops tables, or a drop. A drive whose free
+/// space cannot be read is let through.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
+/// * `database_bytes` - the database's size.
+/// * `file_bytes` - the size of the file to load; 0 for a drop.
+fn check_space_for(
+    paths: &Paths,
+    instance: &str,
+    database_bytes: u64,
+    file_bytes: u64,
+) -> Result<(), String> {
+    let folder = paths.instance_backups(instance);
+    let _ = std::fs::create_dir_all(&folder);
+    match free_disk_bytes(&folder) {
+        Ok(free) => check_free_space(database_bytes, file_bytes, free, &drive_of(&folder)),
+        Err(error) => {
+            tracing::warn!(
+                "Cannot read the free space of {}: {error}",
+                folder.display()
+            );
+            Ok(())
         }
     }
 }
@@ -1635,10 +1843,47 @@ impl ImportJob {
             total,
         });
     }
+
+    /// Returns the collations the server knows; empty on PostgreSQL and MongoDB.
+    fn collations(&self) -> Result<std::collections::HashSet<String>, String> {
+        match self.format {
+            ImportFormat::Sql(_) if self.instance.engine != Engine::Postgresql => {
+                known_collations_of(&self.paths, &self.instance).map_err(|error| error.to_string())
+            }
+            _ => Ok(std::collections::HashSet::new()),
+        }
+    }
 }
 
 impl ImportSteps for ImportJob {
+    fn check_space(&mut self) -> Result<(), String> {
+        let file_bytes = std::fs::metadata(&self.path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0);
+        check_space_for(
+            &self.paths,
+            &self.instance.name,
+            self.database_bytes,
+            file_bytes,
+        )
+    }
+
+    fn check_file(&mut self, strict: bool) -> Result<(), StepFailure> {
+        self.progress(CHECKING_FILE_STEP, 0, None);
+        match check_dump(&self.path, self.instance.engine, strict, &self.cancel) {
+            Ok(()) => Ok(()),
+            Err(CheckFailure::Cancelled) => Err(StepFailure::Cancelled),
+            Err(CheckFailure::Refused(message)) => Err(StepFailure::Failed(message)),
+        }
+    }
+
     fn back_up(&mut self) -> Result<String, StepFailure> {
+        self.progress("Backing up first", 0, None);
+        let reason = if self.restore {
+            BackupReason::BeforeRestore
+        } else {
+            BackupReason::BeforeImport
+        };
         let path = make_backup(
             &self.paths,
             &self.instance,
@@ -1649,7 +1894,8 @@ impl ImportSteps for ImportJob {
                 events: &self.events,
                 compress_step: "Compressing the backup",
                 tools: &self.tools,
-                reason: BackupReason::BeforeImport,
+                reason,
+                spare: Some(&self.path),
             },
         )?;
         let _ = self.events.send(Event::BackupMade {
@@ -1662,7 +1908,6 @@ impl ImportSteps for ImportJob {
     }
 
     fn prepare(&mut self) -> Result<Prepared, StepFailure> {
-        let mut known_collations = std::collections::HashSet::new();
         let kind = match self.format {
             ImportFormat::Sql(kind) => kind,
             ImportFormat::Mongodb(_) => {
@@ -1681,15 +1926,13 @@ impl ImportSteps for ImportJob {
                     file: self.path.clone(),
                     gzip: false,
                     total,
-                    known_collations,
+                    known_collations: std::collections::HashSet::new(),
+                    format: self.format,
                     _unpacked: None,
                 });
             }
         };
-        if self.instance.engine != Engine::Postgresql {
-            known_collations = known_collations_of(&self.paths, &self.instance)
-                .map_err(|error| StepFailure::Failed(error.to_string()))?;
-        }
+        let known_collations = self.collations().map_err(StepFailure::Failed)?;
         let (file, gzip, unpacked) = match kind {
             SourceKind::Sql => (self.path.clone(), false, None),
             SourceKind::Gzip => (self.path.clone(), true, None),
@@ -1729,31 +1972,61 @@ impl ImportSteps for ImportJob {
             gzip,
             total,
             known_collations,
+            format: self.format,
             _unpacked: unpacked,
         })
     }
 
-    fn emptying_statements(&mut self) -> Result<Vec<String>, String> {
-        if self.instance.engine == Engine::Mongodb {
-            return mongodb::clear_database_script(&self.database)
-                .map(|script| vec![script])
-                .map_err(|error| error.0);
+    fn trial(&mut self, prepared: &Prepared) -> Result<(), StepFailure> {
+        let engine = self.instance.engine;
+        let check = check_database_name(&self.database, engine);
+        self.progress(TRIAL_STEP, 0, prepared.total);
+        let failed = |error: String| StepFailure::Failed(error);
+        let existing = list_databases(&self.paths, &self.instance)
+            .map_err(|error| failed(error.to_string()))?;
+        if existing.iter().any(|known| known.name == check) {
+            return Err(failed(format!(
+                "{check} exists already, perhaps left from an earlier check. Drop it on the Databases page (or with `pendevo db drop {check} --yes`), then try again."
+            )));
         }
-        if self.instance.engine == Engine::Postgresql {
-            let users = self.users_of_database();
-            let names: Vec<&str> = users.iter().map(String::as_str).collect();
-            postgres::recreate_database(&self.database, &names).map_err(|error| error.0)
-        } else {
-            // Nothing is dropped while another connection uses the database; see
-            // [`refuse_if_in_use`].
-            if let Ok(connections) = run_sql(&self.paths, &self.instance, PROCESS_LIST) {
-                refuse_if_in_use(&self.database, &connections)?;
-            }
-            let (charset, collation) =
+        let create = match engine {
+            Engine::Mongodb => None,
+            Engine::Postgresql => Some(postgres::create_database(&check).map_err(|error| error.0)),
+            _ => Some(
                 database_defaults(&self.paths, &self.instance, &self.database)
-                    .map_err(|error| error.to_string())?;
-            mysql_emptying_statements(&self.database, &charset, &collation)
+                    .map_err(|error| error.to_string())
+                    .and_then(|(charset, collation)| {
+                        admin::create_database(&check, &charset, &collation)
+                            .map_err(|error| error.0)
+                    }),
+            ),
+        };
+        if let Some(create) = create {
+            let statement = create.map_err(failed)?;
+            run_sql(&self.paths, &self.instance, &statement)
+                .map_err(|error| failed(error.to_string()))?;
         }
+        let cancel = Arc::clone(&self.cancel);
+        let loaded = self.load(&check, prepared, false, &cancel, TRIAL_STEP);
+        let dropped = drop_statement(engine, &check)
+            .map_err(|error| error.0)
+            .and_then(|statement| {
+                run_sql(&self.paths, &self.instance, &statement).map_err(|error| error.to_string())
+            });
+        if let Err(error) = dropped {
+            tracing::warn!("Cannot drop the trial database {check}: {error}");
+        }
+        match loaded {
+            Ok(_) => Ok(()),
+            Err(_) if self.cancel.load(Ordering::SeqCst) => Err(StepFailure::Cancelled),
+            Err(message) => Err(failed(format!(
+                "Loading the file into the temporary database {check} stopped: {message}"
+            ))),
+        }
+    }
+
+    fn emptying_statements(&mut self) -> Result<Vec<String>, String> {
+        self.emptying(true)
     }
 
     fn empty(&mut self, statements: &[String]) -> Result<(), String> {
@@ -1763,52 +2036,43 @@ impl ImportSteps for ImportJob {
             .map_err(|error| explain_drop_error(&self.database, &error.to_string()))
     }
 
-    fn feed(&mut self, prepared: Prepared) -> Result<String, String> {
-        let total = prepared.total;
-        self.progress("Importing", 0, total);
-        if let ImportFormat::Mongodb(kind) = self.format {
-            return self
-                .import_mongodb(prepared.file, kind, total)
-                .map_err(|error| error.to_string());
-        }
-        if self.instance.engine == Engine::Postgresql {
-            return self
-                .import_postgres(prepared.file.clone(), prepared.gzip, total)
-                .map_err(|error| error.to_string());
-        }
-        let changes_events = self.events.clone();
-        let progress_events = self.events.clone();
-        let id = self.id;
-        let input = ImportInput {
-            file: prepared.file,
-            gzip: prepared.gzip,
-            known_collations: prepared.known_collations,
-            read_bytes: Arc::new(AtomicU64::new(0)),
-            on_changes: Box::new(move |changes| {
-                let _ = changes_events.send(Event::ImportChanges { id, changes });
-            }),
-            on_progress: Box::new(move |done| {
-                let _ = progress_events.send(Event::TaskProgress {
-                    id,
-                    step: "Importing".to_owned(),
-                    done,
-                    total,
-                });
-            }),
+    fn feed(&mut self, prepared: &Prepared) -> Result<String, String> {
+        let database = self.database.clone();
+        let cancel = Arc::clone(&self.cancel);
+        self.load(&database, prepared, true, &cancel, "Importing")
+    }
+
+    fn put_back(&mut self, backup: &str) -> Result<(), String> {
+        let path = self
+            .paths
+            .instance_backups(&self.instance.name)
+            .join(backup);
+        tracing::info!(
+            "Putting the backup {} back into {} after a failed load",
+            path.display(),
+            self.database
+        );
+        self.progress(PUTTING_BACK_STEP, 0, None);
+        let statements = self.emptying(false)?;
+        run_sql(&self.paths, &self.instance, &statements.join("\n"))
+            .map_err(|error| explain_drop_error(&self.database, &error.to_string()))?;
+        let format = match self.format {
+            ImportFormat::Mongodb(_) => ImportFormat::Mongodb(DumpKind::Archive { gzip: true }),
+            ImportFormat::Sql(_) => ImportFormat::Sql(SourceKind::Gzip),
         };
-        let changes = import_sql(
-            &self.paths,
-            &self.instance,
-            &self.database,
-            input,
-            &self.cancel,
-        )
-        .map_err(|error| error.to_string())?;
-        let mut text = format!("Imported into {}.", self.database);
-        if !changes.is_empty() {
-            text.push_str(&format!(" Collations changed: {}.", changes.join(", ")));
-        }
-        Ok(text)
+        let prepared = Prepared {
+            total: std::fs::metadata(&path).map(|metadata| metadata.len()).ok(),
+            file: path,
+            gzip: true,
+            known_collations: self.collations()?,
+            format,
+            _unpacked: None,
+        };
+        // The put back cannot be cancelled: it runs with a flag of its own.
+        let never = Arc::new(AtomicBool::new(false));
+        let database = self.database.clone();
+        self.load(&database, &prepared, true, &never, PUTTING_BACK_STEP)
+            .map(|_| ())
     }
 }
 
@@ -1826,22 +2090,123 @@ impl ImportJob {
         names
     }
 
+    /// Returns the statements that empty the database.
+    ///
+    /// * `check_in_use` - refuse a MySQL or MariaDB database another connection uses (not
+    ///   when the backup is put back, which must go on).
+    fn emptying(&self, check_in_use: bool) -> Result<Vec<String>, String> {
+        if self.instance.engine == Engine::Mongodb {
+            return mongodb::clear_database_script(&self.database)
+                .map(|script| vec![script])
+                .map_err(|error| error.0);
+        }
+        if self.instance.engine == Engine::Postgresql {
+            let users = self.users_of_database();
+            let names: Vec<&str> = users.iter().map(String::as_str).collect();
+            postgres::recreate_database(&self.database, &names).map_err(|error| error.0)
+        } else {
+            // Nothing is dropped while another connection uses the database; see
+            // [`refuse_if_in_use`].
+            if check_in_use
+                && let Ok(connections) = run_sql(&self.paths, &self.instance, PROCESS_LIST)
+            {
+                refuse_if_in_use(&self.database, &connections)?;
+            }
+            let (charset, collation) =
+                database_defaults(&self.paths, &self.instance, &self.database)
+                    .map_err(|error| error.to_string())?;
+            mysql_emptying_statements(&self.database, &charset, &collation)
+        }
+    }
+
+    /// Streams a source into a database: the import's database, or the trial load's
+    /// temporary one.
+    ///
+    /// * `database` - the database to load into.
+    /// * `prepared` - the source.
+    /// * `as_owner` - PostgreSQL: run as the database's user, who then owns the tables
+    ///   (`false` for the temporary database, loaded as `postgres`).
+    /// * `cancel` - stops the load when `true`.
+    /// * `step` - the step shown while it runs.
+    ///
+    /// Returns the success message.
+    fn load(
+        &self,
+        database: &str,
+        prepared: &Prepared,
+        as_owner: bool,
+        cancel: &Arc<AtomicBool>,
+        step: &str,
+    ) -> Result<String, String> {
+        let total = prepared.total;
+        self.progress(step, 0, total);
+        if let ImportFormat::Mongodb(kind) = prepared.format {
+            return self
+                .import_mongodb(database, prepared.file.clone(), kind, cancel, step)
+                .map_err(|error| error.to_string());
+        }
+        if self.instance.engine == Engine::Postgresql {
+            let owner = if as_owner {
+                self.users_of_database().into_iter().next()
+            } else {
+                None
+            };
+            return self
+                .import_postgres(database, prepared, owner, cancel, step)
+                .map_err(|error| error.to_string());
+        }
+        let changes_events = self.events.clone();
+        let progress_events = self.events.clone();
+        let id = self.id;
+        let progress_step = step.to_owned();
+        let input = ImportInput {
+            file: prepared.file.clone(),
+            gzip: prepared.gzip,
+            known_collations: prepared.known_collations.clone(),
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            on_changes: Box::new(move |changes| {
+                let _ = changes_events.send(Event::ImportChanges { id, changes });
+            }),
+            on_progress: Box::new(move |done| {
+                let _ = progress_events.send(Event::TaskProgress {
+                    id,
+                    step: progress_step.clone(),
+                    done,
+                    total,
+                });
+            }),
+        };
+        let changes = import_sql(&self.paths, &self.instance, database, input, cancel)
+            .map_err(|error| error.to_string())?;
+        let mut text = format!("Imported into {database}.");
+        if !changes.is_empty() {
+            text.push_str(&format!(" Collations changed: {}.", changes.join(", ")));
+        }
+        Ok(text)
+    }
+
     /// Restores a `mongodump` archive or zipped folder into a MongoDB database with
     /// `mongorestore`. The collections were dropped before, when asked.
     ///
+    /// * `database` - the database to load into.
     /// * `file` - the dump.
     /// * `kind` - what kind of dump it is.
-    /// * `total` - its size, for progress.
+    /// * `cancel` - stops the load when `true`.
+    /// * `step` - the step shown while it runs.
     ///
     /// Returns the success message.
     fn import_mongodb(
         &self,
+        database: &str,
         file: PathBuf,
         kind: DumpKind,
-        total: Option<u64>,
+        cancel: &Arc<AtomicBool>,
+        step: &str,
     ) -> Result<String, RunError> {
+        let total = std::fs::metadata(&file).map(|metadata| metadata.len()).ok();
         let progress_events = self.events.clone();
         let id = self.id;
+        let progress_step = step.to_owned();
         let input = crate::runtime::mongodb::ImportInput {
             file,
             kind,
@@ -1850,48 +2215,47 @@ impl ImportJob {
             on_progress: Box::new(move |done| {
                 let _ = progress_events.send(Event::TaskProgress {
                     id,
-                    step: "Importing".to_owned(),
+                    step: progress_step.clone(),
                     done,
                     total,
                 });
             }),
         };
-        crate::runtime::mongodb::import_dump(
-            &self.paths,
-            &self.instance,
-            &self.database,
-            input,
-            &self.cancel,
-        )?;
-        Ok(format!("Imported into {}.", self.database))
+        crate::runtime::mongodb::import_dump(&self.paths, &self.instance, database, input, cancel)?;
+        Ok(format!("Imported into {database}."))
     }
 
-    /// Streams a dump into a PostgreSQL database. It runs as the first user with access to
-    /// the database, so that user owns the tables it creates.
+    /// Streams a dump into a PostgreSQL database, as `owner` when one is given, so that user
+    /// owns the tables it creates.
     ///
-    /// * `file` - the `.sql` or `.sql.gz` file.
-    /// * `gzip` - whether it is compressed.
-    /// * `total` - its size, for progress.
+    /// * `database` - the database to load into.
+    /// * `prepared` - the `.sql` or `.sql.gz` file.
+    /// * `owner` - the user to run as, or `None` for `postgres`.
+    /// * `cancel` - stops the load when `true`.
+    /// * `step` - the step shown while it runs.
     ///
     /// Returns the success message.
     fn import_postgres(
         &self,
-        file: PathBuf,
-        gzip: bool,
-        total: Option<u64>,
+        database: &str,
+        prepared: &Prepared,
+        owner: Option<String>,
+        cancel: &Arc<AtomicBool>,
+        step: &str,
     ) -> Result<String, RunError> {
+        let total = prepared.total;
         let progress_events = self.events.clone();
         let id = self.id;
-        let owner = self.users_of_database().into_iter().next();
+        let progress_step = step.to_owned();
         let input = crate::runtime::postgres::ImportInput {
-            file,
-            gzip,
+            file: prepared.file.clone(),
+            gzip: prepared.gzip,
             owner: owner.clone(),
             read_bytes: Arc::new(AtomicU64::new(0)),
             on_progress: Box::new(move |done| {
                 let _ = progress_events.send(Event::TaskProgress {
                     id,
-                    step: "Importing".to_owned(),
+                    step: progress_step.clone(),
                     done,
                     total,
                 });
@@ -1900,11 +2264,11 @@ impl ImportJob {
         let skipped = crate::runtime::postgres::import_sql(
             &self.paths,
             &self.instance,
-            &self.database,
+            database,
             input,
-            &self.cancel,
+            cancel,
         )?;
-        let mut text = format!("Imported into {}.", self.database);
+        let mut text = format!("Imported into {database}.");
         if let Some(owner) = owner {
             text.push_str(&format!(" {owner} owns the imported tables."));
         }
@@ -2007,13 +2371,17 @@ struct BackupTask<'a> {
     compress_step: &'a str,
     /// Where MongoDB Database Tools come from when they are missing.
     tools: &'a ToolsSource,
-    /// Why the backup is made; it goes into the file name.
+    /// Why the backup is made; it goes into the file name. A safety backup (before a drop,
+    /// an import or a restore) is read back whole once made, and older ones are pruned.
     reason: BackupReason,
+    /// A file pruning must keep: the backup a restore loads.
+    spare: Option<&'a Path>,
 }
 
-/// Dumps a database and compresses the dump into a new backup file, reporting progress. A
-/// MongoDB database is written by `mongodump --archive --gzip` straight into its
-/// `.archive.gz`, after MongoDB Database Tools are downloaded when they are missing.
+/// Makes a backup (see [`dump_backup`]). A safety backup is then read back whole (a full
+/// gzip pass and the engine's dump header) and removed again when it does not read back, so
+/// nothing is changed on a backup that could not restore it; once it reads back, the safety
+/// backups of the database beyond the newest five are removed (roadmap 22.7a).
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running instance with databases.
@@ -2027,6 +2395,47 @@ fn make_backup(
     database: &str,
     task: &BackupTask<'_>,
 ) -> Result<PathBuf, StepFailure> {
+    let path = dump_backup(paths, instance, database, task)?;
+    if !is_safety_backup(Some(task.reason)) {
+        return Ok(path);
+    }
+    let _ = task.events.send(Event::TaskProgress {
+        id: task.id,
+        step: CHECKING_BACKUP_STEP.to_owned(),
+        done: 0,
+        total: None,
+    });
+    match check_backup(&path, instance.engine, task.cancel) {
+        Ok(()) => {}
+        Err(CheckFailure::Cancelled) => return Err(StepFailure::Cancelled),
+        Err(CheckFailure::Refused(message)) => {
+            let _ = std::fs::remove_file(&path);
+            return Err(StepFailure::Failed(format!(
+                "The backup made first did not read back whole, so it was removed and nothing was changed: {message}"
+            )));
+        }
+    }
+    let spare: Vec<&Path> = task.spare.into_iter().collect();
+    prune_safety_backups(&paths.instance_backups(&instance.name), database, &spare);
+    Ok(path)
+}
+
+/// Dumps a database and compresses the dump into a new backup file, reporting progress. A
+/// MongoDB database is written by `mongodump --archive --gzip` straight into its
+/// `.archive.gz`, after MongoDB Database Tools are downloaded when they are missing.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance with databases.
+/// * `database` - the database.
+/// * `task` - the task, its cancel flag and where progress goes.
+///
+/// Returns the backup file.
+fn dump_backup(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    task: &BackupTask<'_>,
+) -> Result<PathBuf, StepFailure> {
     let BackupTask {
         id,
         cancel,
@@ -2034,6 +2443,7 @@ fn make_backup(
         compress_step,
         tools,
         reason,
+        spare: _,
     } = *task;
     if instance.engine == Engine::Mongodb {
         ensure_database_tools(paths, tools, id, cancel, events)?;
@@ -2263,7 +2673,7 @@ fn end_backup(
     let _ = task.events.send(Event::AdminDone(AdminOutcome {
         instance: task.instance.to_owned(),
         result: Ok(format!(
-            "Dropped {database}. Its backup can be restored with Import."
+            "Dropped {database}. Its backup {file} can bring it back: create {database} again, then restore the backup."
         )),
         changes: vec![UserChange::ForgetDatabase(database.to_owned())],
         job: false,
@@ -2439,6 +2849,7 @@ mod tests {
             "nowhere",
             "shop",
             ImportSource::File(root.join("dump.sql")),
+            true,
             true,
             true,
         );
@@ -2671,6 +3082,8 @@ mod tests {
         cancel: Arc<AtomicBool>,
         /// The step during which the user clicks Cancel.
         cancel_during: Option<&'static str>,
+        /// The steps that fail.
+        failing: Vec<&'static str>,
         ran: Vec<&'static str>,
     }
 
@@ -2679,62 +3092,116 @@ mod tests {
             FakeSteps {
                 cancel: Arc::new(AtomicBool::new(false)),
                 cancel_during,
+                failing: Vec::new(),
                 ran: Vec::new(),
             }
         }
 
-        fn step(&mut self, name: &'static str) {
+        fn failing(failing: &[&'static str]) -> FakeSteps {
+            let mut steps = FakeSteps::new(None);
+            steps.failing = failing.to_vec();
+            steps
+        }
+
+        fn step(&mut self, name: &'static str) -> Result<(), String> {
             self.ran.push(name);
             if self.cancel_during == Some(name) {
                 self.cancel.store(true, Ordering::SeqCst);
             }
+            if self.failing.contains(&name) {
+                return Err(format!("{name} broke."));
+            }
+            Ok(())
         }
     }
 
     impl ImportSteps for FakeSteps {
+        fn check_space(&mut self) -> Result<(), String> {
+            self.step("check space")
+        }
+
+        fn check_file(&mut self, _strict: bool) -> Result<(), StepFailure> {
+            self.step("check file").map_err(StepFailure::Failed)
+        }
+
         fn back_up(&mut self) -> Result<String, StepFailure> {
             // A Cancel after the compression's last check still ends in a finished backup.
-            self.step("back up");
+            self.step("back up").map_err(StepFailure::Failed)?;
             Ok("shop-2026-12-03-0905.sql.gz".to_owned())
         }
 
         fn prepare(&mut self) -> Result<Prepared, StepFailure> {
-            self.step("prepare");
+            self.step("prepare").map_err(StepFailure::Failed)?;
             Ok(Prepared {
                 file: PathBuf::from("dump.sql"),
                 gzip: false,
                 total: Some(10),
                 known_collations: Default::default(),
+                format: ImportFormat::Sql(SourceKind::Sql),
                 _unpacked: None,
             })
         }
 
+        fn trial(&mut self, _prepared: &Prepared) -> Result<(), StepFailure> {
+            self.step("trial load").map_err(StepFailure::Failed)
+        }
+
         fn emptying_statements(&mut self) -> Result<Vec<String>, String> {
-            self.step("read defaults");
+            self.step("read defaults")?;
             Ok(vec!["DROP DATABASE shop;".to_owned()])
         }
 
         fn empty(&mut self, _statements: &[String]) -> Result<(), String> {
-            self.step("drop all tables");
-            Ok(())
+            self.step("drop all tables")
         }
 
-        fn feed(&mut self, _prepared: Prepared) -> Result<String, String> {
-            self.step("feed");
+        fn feed(&mut self, _prepared: &Prepared) -> Result<String, String> {
+            self.step("feed")?;
             if self.cancel.load(Ordering::SeqCst) {
                 return Err("stopped".to_owned());
             }
             Ok("Imported into shop.".to_owned())
         }
+
+        fn put_back(&mut self, _backup: &str) -> Result<(), String> {
+            self.step("put back")
+        }
+    }
+
+    /// The plan of an import that backs up and drops all tables, with a trial load.
+    fn guarded_plan() -> ImportPlan {
+        ImportPlan {
+            backup_first: true,
+            drop_tables: true,
+            restore: false,
+            trial_load: true,
+        }
     }
 
     fn import_with_cancel(
         cancel_during: Option<&'static str>,
-    ) -> (Vec<&'static str>, Result<String, ImportFailure>) {
+    ) -> (Vec<&'static str>, Result<ImportDone, ImportFailure>) {
         let mut steps = FakeSteps::new(cancel_during);
         let cancel = Arc::clone(&steps.cancel);
-        let result = run_import(&mut steps, &cancel, true, true);
+        let result = run_import(&mut steps, &cancel, guarded_plan());
         (steps.ran, result)
+    }
+
+    fn import_failing(
+        failing: &[&'static str],
+        plan: ImportPlan,
+    ) -> (Vec<&'static str>, Result<ImportDone, ImportFailure>) {
+        let mut steps = FakeSteps::failing(failing);
+        let cancel = Arc::clone(&steps.cancel);
+        let result = run_import(&mut steps, &cancel, plan);
+        (steps.ran, result)
+    }
+
+    fn failure_message(result: Result<ImportDone, ImportFailure>) -> String {
+        match result {
+            Err(ImportFailure::Failed { message, .. }) => message,
+            other => panic!("not failed: {other:?}"),
+        }
     }
 
     #[test]
@@ -2743,19 +3210,102 @@ mod tests {
         assert_eq!(
             ran,
             [
+                "check space",
+                "check file",
                 "back up",
                 "prepare",
+                "trial load",
                 "read defaults",
                 "drop all tables",
                 "feed"
             ]
         );
-        assert_eq!(result, Ok("Imported into shop.".to_owned()));
+        assert_eq!(
+            result,
+            Ok(ImportDone {
+                text: "Imported into shop.".to_owned(),
+                backup: Some("shop-2026-12-03-0905.sql.gz".to_owned()),
+            })
+        );
+        let (_, notice) = import_outcome("shop", result);
+        assert_eq!(
+            notice.unwrap().1,
+            "Imported into shop. Backup made first: shop-2026-12-03-0905.sql.gz; restoring it undoes the import."
+        );
+    }
+
+    /// A plain import (no drop, not a restore) skips the safety layers, and `--quick` skips
+    /// the trial load.
+    #[test]
+    fn a_plain_import_and_a_quick_restore_skip_their_layers() {
+        let plain = ImportPlan {
+            backup_first: false,
+            drop_tables: false,
+            restore: false,
+            trial_load: true,
+        };
+        let (ran, _) = import_failing(&[], plain);
+        assert_eq!(ran, ["prepare", "feed"]);
+        let quick = ImportPlan {
+            backup_first: true,
+            drop_tables: true,
+            restore: true,
+            trial_load: false,
+        };
+        let (ran, _) = import_failing(&[], quick);
+        assert!(!ran.contains(&"trial load"), "{ran:?}");
+        assert!(ran.contains(&"check file"), "{ran:?}");
+    }
+
+    /// A file that fails its check, no room on the disk, a backup that does not read back, or
+    /// a failed trial load stop the import before the database is touched.
+    #[test]
+    fn a_failed_check_leaves_the_database_untouched() {
+        for failing in ["check space", "check file", "back up", "trial load"] {
+            let (ran, result) = import_failing(&[failing], guarded_plan());
+            assert!(!ran.contains(&"drop all tables"), "{failing}: {ran:?}");
+            assert!(!ran.contains(&"feed"), "{failing}: {ran:?}");
+            assert!(!ran.contains(&"put back"), "{failing}: {ran:?}");
+            let message = failure_message(result);
+            assert!(
+                message.to_lowercase().contains("nothing was"),
+                "{failing}: {message}"
+            );
+        }
+    }
+
+    /// A load that fails after the tables were dropped puts the backup made first back, and
+    /// says so; when the put back fails too, the message says that instead.
+    #[test]
+    fn a_failing_load_rolls_back() {
+        let (ran, result) = import_failing(&["feed"], guarded_plan());
+        assert_eq!(ran[ran.len() - 2..], ["feed", "put back"]);
+        let (state, _) = import_outcome("shop", result);
+        let TaskState::Failed { message } = state else {
+            panic!("not failed: {state:?}");
+        };
+        assert_eq!(
+            message,
+            "feed broke. PenDevo put the backup made first back, so the database is as it was before. Backup made first: shop-2026-12-03-0905.sql.gz."
+        );
+        let (_, result) = import_failing(&["drop all tables"], guarded_plan());
+        assert!(failure_message(result).contains("put the backup made first back"));
+        let (_, result) = import_failing(&["feed", "put back"], guarded_plan());
+        let message = failure_message(result);
+        assert!(
+            message.contains("Putting the backup made first back failed too: put back broke."),
+            "{message}"
+        );
+        // Without a backup there is nothing to put back.
+        let mut no_backup = guarded_plan();
+        no_backup.backup_first = false;
+        let (ran, _) = import_failing(&["feed"], no_backup);
+        assert!(!ran.contains(&"put back"), "{ran:?}");
     }
 
     #[test]
     fn a_cancel_before_the_drop_never_drops_the_tables() {
-        for step in ["back up", "prepare", "read defaults"] {
+        for step in ["back up", "prepare", "trial load", "read defaults"] {
             let (ran, result) = import_with_cancel(Some(step));
             assert!(!ran.contains(&"drop all tables"), "{step}: {ran:?}");
             assert!(!ran.contains(&"feed"), "{step}: {ran:?}");
@@ -2778,7 +3328,8 @@ mod tests {
             result,
             Err(ImportFailure::Cancelled { changed: true, .. })
         ));
-        let (_, result) = import_with_cancel(Some("feed"));
+        let (ran, result) = import_with_cancel(Some("feed"));
+        assert!(!ran.contains(&"put back"), "{ran:?}");
         assert!(matches!(
             result,
             Err(ImportFailure::Cancelled { changed: true, .. })

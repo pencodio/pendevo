@@ -802,7 +802,15 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     // import brings the exported rows back, after a backup made first.
     mariadb_sql(&client, "cliuser", &password, "clidb", "DELETE FROM items;");
     let ran = cli.run(
-        &["db", "import", "clidb", &file, "--drop-tables", "--json"],
+        &[
+            "db",
+            "import",
+            "clidb",
+            &file,
+            "--drop-tables",
+            "--yes",
+            "--json",
+        ],
         &folder,
     );
     assert_eq!(ran.code, 0, "{}", ran.output);
@@ -818,6 +826,8 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     );
     assert_eq!(rows.trim(), "42", "{rows}");
 
+    restore_keeps_the_database_safe(&cli, &client, &password, &folder, &backup);
+
     // drop needs --yes, and backs the database up first.
     let ran = cli.run(&["db", "drop", "clidb"], &folder);
     assert_eq!(ran.code, 2, "{}", ran.output);
@@ -827,6 +837,11 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     let before_drop = PathBuf::from(dropped["backup"].as_str().unwrap());
     assert!(before_drop.is_file(), "{dropped}");
     assert_ne!(before_drop, backup);
+    assert_eq!(
+        dropped["undo"][0],
+        format!("pendevo db create clidb --instance {MARIADB}"),
+        "{dropped}"
+    );
     let ran = cli.run(&["db", "list", MARIADB, "--json"], &app_root());
     let listed = ran.json()["result"]["instances"][0]["databases"].clone();
     assert!(
@@ -847,6 +862,179 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
         wait_until(Duration::from_secs(10), &|| running_app().is_none()),
         "the test's PenDevo did not close"
     );
+}
+
+/// The ids in `clidb.items`, in order, joined with commas.
+///
+/// * `client` - MariaDB's client.
+/// * `password` - cliuser's password.
+fn item_ids(client: &Path, password: &str) -> String {
+    mariadb_sql(
+        client,
+        "cliuser",
+        password,
+        "clidb",
+        "SELECT GROUP_CONCAT(id ORDER BY id) FROM items;",
+    )
+    .trim()
+    .to_owned()
+}
+
+/// Writes a gzip file.
+///
+/// * `path` - the file.
+/// * `text` - what it holds before compression.
+fn write_gzip(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(text.as_bytes()).unwrap();
+    std::fs::write(path, encoder.finish().unwrap()).unwrap();
+}
+
+/// Roadmap 22.7a on the real MariaDB: `db backups` lists the backups with their kind, `db
+/// restore` by file name and with `--latest` brings rows back and names the backup made first
+/// and the undo command, a corrupt file is refused with the database untouched, a dump that
+/// fails part way is stopped by the trial load, and with `--quick` the failed load is rolled
+/// back from the backup made first.
+///
+/// * `cli` - the command.
+/// * `client` - MariaDB's client.
+/// * `password` - cliuser's password (clidb holds the row 42).
+/// * `folder` - the project folder, whose only database instance is the MariaDB.
+/// * `manual` - a manual backup of clidb holding the row 42.
+fn restore_keeps_the_database_safe(
+    cli: &Cli,
+    client: &Path,
+    password: &str,
+    folder: &Path,
+    manual: &Path,
+) {
+    mariadb_sql(
+        client,
+        "cliuser",
+        password,
+        "clidb",
+        "INSERT INTO items VALUES (43);",
+    );
+    assert_eq!(item_ids(client, password), "42,43");
+
+    let ran = cli.run(&["db", "backups", "clidb", "--json"], folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let listed = ran.json()["result"]["backups"].clone();
+    let kinds: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|backup| backup["kind"].as_str().unwrap_or("-"))
+        .collect();
+    assert!(kinds.contains(&"manual"), "{listed}");
+    assert!(kinds.contains(&"before_import"), "{listed}");
+
+    // A restore needs --yes.
+    let manual_name = manual.file_name().unwrap().to_str().unwrap();
+    let ran = cli.run(&["db", "restore", "clidb", manual_name], folder);
+    assert_eq!(ran.code, 2, "{}", ran.output);
+
+    // By file name: the rows of the manual backup come back; the backup made first and the
+    // undo command are named.
+    let ran = cli.run(
+        &["db", "restore", "clidb", manual_name, "--yes", "--json"],
+        folder,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let restored = ran.json()["result"].clone();
+    let before_restore = PathBuf::from(restored["backup"].as_str().unwrap());
+    let before_name = before_restore
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(before_name.contains("-before-restore"), "{restored}");
+    assert_eq!(
+        restored["undo"][0],
+        format!("pendevo db restore clidb {before_name} --yes --instance {MARIADB}"),
+        "{restored}"
+    );
+    assert_eq!(item_ids(client, password), "42");
+    println!("restore by name: {}", restored["message"]);
+
+    // --latest is the backup made before that restore: the undo.
+    let ran = cli.run(&["db", "restore", "clidb", "--latest", "--yes"], folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(
+        ran.output.contains("To undo: pendevo db restore clidb"),
+        "{}",
+        ran.output
+    );
+    assert_eq!(item_ids(client, password), "42,43");
+    println!("restore --latest:\n{}", ran.output);
+
+    let count_backups = || {
+        let ran = cli.run(&["db", "backups", "clidb", "--json"], folder);
+        ran.json()["result"]["backups"].as_array().unwrap().len()
+    };
+    let backups_before = count_backups();
+
+    // A gzip cut in half is refused before anything is changed.
+    let whole = std::fs::read(manual).unwrap();
+    let corrupt = app_root().join("clidb-corrupt.sql.gz");
+    std::fs::write(&corrupt, &whole[..whole.len() / 2]).unwrap();
+    let corrupt_text = corrupt.display().to_string();
+    let ran = cli.run(&["db", "restore", "clidb", &corrupt_text, "--yes"], folder);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(
+        ran.output.contains("is not a whole gzip file"),
+        "{}",
+        ran.output
+    );
+    assert!(ran.output.contains("Nothing was changed"), "{}", ran.output);
+    println!("corrupt file:\n{}", ran.output);
+    assert_eq!(item_ids(client, password), "42,43");
+    assert_eq!(
+        count_backups(),
+        backups_before,
+        "no backup is made for a refused file"
+    );
+
+    // A dump that fails part way: the trial load stops it before clidb is touched.
+    let failing = app_root().join("clidb-failing.sql.gz");
+    write_gzip(
+        &failing,
+        "-- MariaDB dump 10.19  Distrib 11.8.2-MariaDB, for Win64 (AMD64)\n\
+         CREATE TABLE items (id INT PRIMARY KEY);\n\
+         INSERT INTO items VALUES (7);\n\
+         INSERT INTO no_such_table VALUES (1);\n",
+    );
+    let failing_text = failing.display().to_string();
+    let ran = cli.run(&["db", "restore", "clidb", &failing_text, "--yes"], folder);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(
+        ran.output.contains("The trial load failed"),
+        "{}",
+        ran.output
+    );
+    println!("trial load:\n{}", ran.output);
+    assert_eq!(item_ids(client, password), "42,43");
+
+    // With --quick the load into clidb itself fails, and the backup made first is put back.
+    let ran = cli.run(
+        &["db", "restore", "clidb", &failing_text, "--yes", "--quick"],
+        folder,
+    );
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(
+        ran.output
+            .contains("PenDevo put the backup made first back"),
+        "{}",
+        ran.output
+    );
+    println!("rolled back:\n{}", ran.output);
+    assert_eq!(item_ids(client, password), "42,43");
+
+    // The trial databases are gone.
+    let ran = cli.run(&["db", "list", MARIADB, "--json"], folder);
+    assert!(!ran.output.contains("__restore_check"), "{}", ran.output);
 }
 
 /// Checks a condition until it holds or the time is up.

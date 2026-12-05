@@ -24,7 +24,8 @@ use pendevo_core::command_pipe::launcher::{
     wait_until_ready,
 };
 use pendevo_core::command_pipe::protocol::{
-    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Request, Target, TargetKind,
+    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Request, RestoreSource, Target,
+    TargetKind,
 };
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
@@ -443,16 +444,68 @@ fn run_db(
             instance,
             backup_first,
             drop_tables,
+            quick,
         } => (
             Request::ImportDatabase {
                 target: database_target(setup, database, instance.as_deref())?,
                 file: full_path(setup, file)?,
                 backup_first: *backup_first,
                 drop_tables: *drop_tables,
+                quick: *quick,
                 timeout_secs,
             },
             Some(format!("Importing into {database}")),
         ),
+        DbCommand::Backups {
+            database,
+            instance,
+            delete,
+        } => {
+            let chosen = database_target(setup, "", instance.as_deref())?;
+            match delete {
+                Some(file) => (
+                    Request::DeleteBackup {
+                        instance: chosen.instance,
+                        project: chosen.project,
+                        file: file.clone(),
+                        path: full_path(setup, std::path::Path::new(file))?,
+                        timeout_secs,
+                    },
+                    None,
+                ),
+                None => (
+                    Request::DatabaseBackups {
+                        instance: chosen.instance,
+                        project: chosen.project,
+                        database: database.clone(),
+                    },
+                    None,
+                ),
+            }
+        }
+        DbCommand::Restore {
+            database,
+            file,
+            instance,
+            quick,
+        } => {
+            let source = match file {
+                Some(file) => RestoreSource::File {
+                    typed: file.clone(),
+                    path: full_path(setup, std::path::Path::new(file))?,
+                },
+                None => RestoreSource::Latest,
+            };
+            (
+                Request::RestoreDatabase {
+                    target: database_target(setup, database, instance.as_deref())?,
+                    source,
+                    quick: *quick,
+                    timeout_secs,
+                },
+                Some(format!("Checking the backup and restoring {database}")),
+            )
+        }
         DbCommand::Export {
             database,
             file,
@@ -483,6 +536,14 @@ fn run_db(
         Answer::DatabaseTask(outcome) => Ok(Done {
             text: output::database_task(&outcome),
             result: to_json(&outcome),
+        }),
+        Answer::Backups(list) => Ok(Done {
+            text: output::backups(&list),
+            result: to_json(&list),
+        }),
+        Answer::BackupDeleted(deleted) => Ok(Done {
+            text: format!("{}\n", deleted.message),
+            result: to_json(&deleted),
         }),
         _ => Err(unexpected()),
     }

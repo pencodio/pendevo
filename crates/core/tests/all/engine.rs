@@ -79,6 +79,7 @@ fn a_refused_import_ends_as_a_failed_task_with_the_reason() {
         source: ImportSource::File(PathBuf::from("C:\\dumps\\shop.sql")),
         backup_first: true,
         drop_tables: true,
+        trial_load: true,
     });
     let snapshot = wait_for(&core, |snapshot| {
         snapshot

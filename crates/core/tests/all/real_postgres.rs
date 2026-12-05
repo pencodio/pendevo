@@ -571,6 +571,7 @@ fn the_engine_runs_every_database_step_on_postgresql() {
         source: ImportSource::Backup(backup),
         backup_first: false,
         drop_tables: true,
+        trial_load: true,
     });
     let snapshot = wait_for_snapshot(&core, "the import", Duration::from_secs(60), &|snapshot| {
         snapshot.tasks.iter().any(|task| {

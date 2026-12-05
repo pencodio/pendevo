@@ -2,8 +2,8 @@
 //! plain text, no colours.
 
 use pendevo_core::command_pipe::protocol::{
-    ControlOutcome, DatabaseList, DatabaseTaskOutcome, Hello, List, LogEntry, NewDatabase,
-    ProjectDetails, TargetKind,
+    BackupList, ControlOutcome, DatabaseList, DatabaseTaskOutcome, Hello, List, LogEntry,
+    NewDatabase, ProjectDetails, TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -345,11 +345,77 @@ pub fn new_database(created: &NewDatabase) -> String {
     text
 }
 
-/// Returns the text of `pendevo db drop`, `backup`, `import` and `export`.
+/// Returns the text of `pendevo db drop`, `backup`, `import`, `export` and `restore`: what
+/// was done, the warnings, and the commands that undo it.
 ///
 /// * `outcome` - what was done.
 pub fn database_task(outcome: &DatabaseTaskOutcome) -> String {
-    format!("{}\n", outcome.message)
+    let mut text = format!("{}\n", outcome.message);
+    for warning in &outcome.warnings {
+        text.push_str(&format!("Warning: {warning}\n"));
+    }
+    for (index, command) in outcome.undo.iter().enumerate() {
+        let lead = if index == 0 { "To undo:" } else { "        " };
+        text.push_str(&format!("{lead} {command}\n"));
+    }
+    text
+}
+
+/// Returns a backup's kind as `pendevo db backups` shows it.
+///
+/// * `kind` - the kind from the JSON: `manual`, `before_drop`, `before_import` or
+///   `before_restore`.
+fn backup_kind(kind: Option<&str>) -> &'static str {
+    match kind {
+        Some("manual") => "Manual",
+        Some("before_drop") => "Before drop",
+        Some("before_import") => "Before import",
+        Some("before_restore") => "Before restore",
+        _ => "-",
+    }
+}
+
+/// Returns the text of `pendevo db backups`: the folder, then one row per backup, newest
+/// first.
+///
+/// * `list` - the backups.
+pub fn backups(list: &BackupList) -> String {
+    let mut text = format!(
+        "Backups of {} ({}) in {}\n",
+        list.database.as_deref().unwrap_or("every database"),
+        list.instance,
+        list.folder.display()
+    );
+    if list.backups.is_empty() {
+        let what = list.database.as_deref().unwrap_or("any database");
+        text.push_str(&format!(
+            "No backups of {what} yet. Make one with `pendevo db backup NAME`.\n"
+        ));
+        return text;
+    }
+    let all = list.database.is_none();
+    let rows: Vec<Vec<String>> = list
+        .backups
+        .iter()
+        .map(|backup| {
+            let mut row = Vec::new();
+            if all {
+                row.push(backup.database.clone());
+            }
+            row.push(backup.time.clone());
+            row.push(backup_kind(backup.kind.as_deref()).to_owned());
+            row.push(size_text(backup.size_bytes));
+            row.push(backup.path.display().to_string());
+            row
+        })
+        .collect();
+    let headers: &[&str] = if all {
+        &["DATABASE", "TIME", "KIND", "SIZE", "PATH"]
+    } else {
+        &["TIME", "KIND", "SIZE", "PATH"]
+    };
+    text.push_str(&table(headers, &rows));
+    text
 }
 
 /// Returns the word for a kind of target.
@@ -492,8 +558,9 @@ Commands:
   composer ...          after the tool goes to it unchanged (pendevo php -v,
   npm ...               pendevo composer install, pendevo npm run build)
   node ...
-  db <command>          Databases: list, create, drop, backup, import and export
-                        on the MySQL, MariaDB, PostgreSQL and MongoDB instances
+  db <command>          Databases: list, create, drop, backup, backups, restore,
+                        import and export on the MySQL, MariaDB, PostgreSQL and
+                        MongoDB instances
                         (pendevo help db)
   version               This command's version, and the running PenDevo's
   help [command]        This text, or one command's
@@ -510,7 +577,8 @@ Options:
                         before the tool (pendevo --project shop php -v) or after exec
   --instance NAME       db: the database instance (default: the only one in the
                         Start with of the current folder's project)
-  --yes                 db drop: drop it (nothing is dropped without it)
+  --yes                 db drop, db restore, db import --drop-tables, db backups
+                        --delete: do it (nothing is changed without it)
   --json                Print one JSON document on stdout instead of text
 
 JSON (--json):
@@ -582,6 +650,8 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "db backup" => "db backup",
         "db import" => "db import",
         "db export" => "db export",
+        "db backups" => "db backups",
+        "db restore" => "db restore",
         _ => return None,
     };
     Some(topic)
@@ -597,18 +667,32 @@ and log_lines holds the last lines of a crash.
 ";
 
 /// How a db command picks its instance, for the db help texts.
-const DB_TARGET: &str = "\
-  --instance I     the instance; without it, the only MySQL, MariaDB, PostgreSQL
+const DB_TARGET: &str =
+    "  --instance I     the instance; without it, the only MySQL, MariaDB, PostgreSQL
                    or MongoDB instance in the Start with of the current folder's
                    project (pendevo db list shows the instances)
   --timeout SECS   how long to wait (default 120); the work goes on in PenDevo
                    after that, and the exit code is 1
 ";
 
-/// The --json result of db drop, backup, import and export.
+/// The --json result of db drop, backup, import, export and restore.
 const DB_TASK_RESULT: &str = "\
---json result: {\"action\", \"instance\", \"database\", \"message\", \"backup\", \"file\"}
-backup is the backup PenDevo made; file is the file imported or exported.
+--json result: {\"action\", \"instance\", \"database\", \"message\", \"backup\", \"file\",
+  \"undo\", \"warnings\"}
+backup is the backup PenDevo made; file is the file imported, exported or
+restored; undo lists the commands that undo a drop, an import or a restore;
+warnings name running projects that start with the instance.
+";
+
+/// What PenDevo does before it replaces or drops a database, for the help of db drop,
+/// restore and import (roadmap 22.7a).
+const DB_SAFETY: &str = "\
+Before anything is changed, PenDevo checks the free disk space and the file
+(a whole gzip, the right engine's dump), backs the database up and reads the
+backup back whole, and loads the file into a temporary <name>__restore_check
+database (not with --quick). A load that fails puts the backup back. The last 5
+safety backups of each database are kept (pendevo db backups lists them).
+AI tools: run this only when the user asked for it.
 ";
 
 /// The help of `pendevo db` itself.
@@ -626,15 +710,24 @@ Commands:
                            details and .env lines
   drop <name> --yes        Back a database up, then drop it
   backup <name>            Back a database up; print the backup file
+  backups [name]           PenDevo's backups: time, kind, size and path;
+                           --delete FILE --yes deletes one
+  restore <name> --latest|<file> --yes
+                           Replace a database with a backup (a safety
+                           backup is made first)
   import <name> <file>     Import a dump (a backup is made first)
   export <name> <file>     Write a backup of a database to a file
 
-  Without --instance, create, drop, backup, import and export use the only
-  database instance in the Start with of the current folder's project.
+  Without --instance, the commands use the only database instance in the
+  Start with of the current folder's project.
+
+  AI tools: restore, drop, or import with --drop-tables only when the user
+  asked for it. Each needs --yes, and PenDevo backs the database up first.
 
 Examples (in a project folder):
   pendevo db create shop --user shop
-  pendevo db import shop dumps\\shop.sql.gz --drop-tables
+  pendevo db import shop dumps\\shop.sql.gz --drop-tables --yes
+  pendevo db restore shop --latest --yes
   pendevo db export shop shop.sql.gz
 ";
 
@@ -816,11 +909,15 @@ Examples:
         "db drop" => format!(
             "\
 pendevo db drop: back a database up, then drop it, as Drop in PenDevo does. The
-backup goes to <data>\\backups\\<instance>; the output names it.
+backup goes to <data>\\backups\\<instance>; the output names it and the commands
+that bring the database back.
 
 Usage: pendevo db drop <name> --yes [--instance I] [--timeout SECS] [--json]
   --yes            needed: without it nothing is dropped and the exit code is 2
 {DB_TARGET}
+Before the drop, PenDevo checks the free disk space, and the backup must read
+back whole. AI tools: drop only when the user asked for it.
+
 {DB_TASK_RESULT}
 Example:
   pendevo db drop shop --yes
@@ -845,16 +942,68 @@ PenDevo backs the database up first. MySQL, MariaDB and PostgreSQL take .sql,
 .sql.gz or .zip; MongoDB takes .archive.gz, .archive or a zipped mongodump.
 
 Usage: pendevo db import <name> <file> [--instance I] [--no-backup]
-                         [--drop-tables] [--timeout SECS] [--json]
+                         [--drop-tables --yes [--quick]] [--timeout SECS] [--json]
   --no-backup      skip the backup made first
   --drop-tables    empty the database before the import (collections on
-                   MongoDB)
-  The database must exist: pendevo db create makes it.
+                   MongoDB); needs --yes
+  --quick          with --drop-tables: skip the trial load
 {DB_TARGET}
+  The database must exist: pendevo db create makes it.
+
+With --drop-tables:
+{DB_SAFETY}
 {DB_TASK_RESULT}
 Examples:
   pendevo db import shop dumps\\shop.sql.gz
-  pendevo db import shop shop.sql --drop-tables --timeout 600
+  pendevo db import shop shop.sql --drop-tables --yes --timeout 600
+"
+        ),
+        "db backups" => format!(
+            "\
+pendevo db backups: PenDevo's backups of an instance's databases, newest first:
+when each was made, its kind (Manual, Before drop, Before import, Before
+restore), its size and path. The instance need not run.
+
+Usage: pendevo db backups [name] [--instance I] [--json]
+       pendevo db backups --delete FILE --yes [--instance I] [--json]
+  name             only this database's backups
+  --delete FILE    delete one backup: a file name from the list, or its path;
+                   needs --yes
+{DB_TARGET}
+PenDevo keeps the last 5 safety backups (Before drop, import and restore) of
+each database and removes older ones; manual backups stay until deleted.
+
+--json result: {{\"instance\", \"engine\", \"folder\", \"database\",
+  \"backups\": [{{\"database\", \"kind\", \"time\", \"made_ms\", \"size_bytes\",
+  \"file\", \"path\"}}]}}
+kind is manual, before_drop, before_import, before_restore or null.
+With --delete: {{\"instance\", \"path\", \"message\"}}
+
+Examples:
+  pendevo db backups
+  pendevo db backups shop --json
+  pendevo db backups --delete shop-2026-12-05-0930-manual.sql.gz --yes
+"
+        ),
+        "db restore" => format!(
+            "\
+pendevo db restore: replace everything in a database with a backup, as Restore
+on PenDevo's Backups card does.
+
+Usage: pendevo db restore <name> (--latest | <file>) --yes [--quick]
+                          [--instance I] [--timeout SECS] [--json]
+  --latest         the newest backup of the database
+  <file>           a file name from pendevo db backups, or a dump's path
+  --yes            needed: without it nothing is restored and the exit code is 2
+  --quick          skip the trial load into a temporary database
+{DB_TARGET}
+{DB_SAFETY}The backup made first cannot be skipped; the output names it, with the
+command that undoes the restore.
+
+{DB_TASK_RESULT}
+Examples:
+  pendevo db restore shop --latest --yes
+  pendevo db restore shop shop-2026-12-05-0930-manual.sql.gz --yes
 "
         ),
         "db export" => format!(
@@ -1346,6 +1495,69 @@ mod tests {
     }
 
     #[test]
+    fn backups_and_undo_lines_are_printed() {
+        use pendevo_core::command_pipe::protocol::BackupEntry;
+        let entry = |database: &str, kind: Option<&str>, file: &str| BackupEntry {
+            database: database.to_owned(),
+            kind: kind.map(str::to_owned),
+            time: "2026-12-05 09:30".to_owned(),
+            made_ms: 0,
+            size_bytes: 2048,
+            file: file.to_owned(),
+            path: PathBuf::from(format!("D:\\data\\backups\\mariadb-11\\{file}")),
+        };
+        let list = BackupList {
+            instance: "mariadb-11".to_owned(),
+            engine: "MariaDB".to_owned(),
+            folder: PathBuf::from("D:\\data\\backups\\mariadb-11"),
+            database: Some("shop".to_owned()),
+            backups: vec![
+                entry(
+                    "shop",
+                    Some("before_restore"),
+                    "shop-2026-12-05-0930-before-restore.sql.gz",
+                ),
+                entry("shop", None, "shop-2026-12-05-0930.sql.gz"),
+            ],
+        };
+        assert_eq!(
+            backups(&list),
+            "Backups of shop (mariadb-11) in D:\\data\\backups\\mariadb-11\n\
+             TIME              KIND            SIZE    PATH\n\
+             2026-12-05 09:30  Before restore  2.0 KB  D:\\data\\backups\\mariadb-11\\shop-2026-12-05-0930-before-restore.sql.gz\n\
+             2026-12-05 09:30  -               2.0 KB  D:\\data\\backups\\mariadb-11\\shop-2026-12-05-0930.sql.gz\n"
+        );
+        let empty = BackupList {
+            database: None,
+            backups: Vec::new(),
+            ..list
+        };
+        assert!(backups(&empty).ends_with(
+            "No backups of any database yet. Make one with `pendevo db backup NAME`.\n"
+        ));
+        let outcome = DatabaseTaskOutcome {
+            action: "drop".to_owned(),
+            instance: "mariadb-11".to_owned(),
+            database: "shop".to_owned(),
+            message: "Dropped shop from mariadb-11.".to_owned(),
+            backup: None,
+            file: None,
+            undo: vec![
+                "pendevo db create shop --instance mariadb-11".to_owned(),
+                "pendevo db restore shop a.sql.gz --yes --instance mariadb-11".to_owned(),
+            ],
+            warnings: vec!["shop-site is running.".to_owned()],
+        };
+        assert_eq!(
+            database_task(&outcome),
+            "Dropped shop from mariadb-11.\n\
+             Warning: shop-site is running.\n\
+             To undo: pendevo db create shop --instance mariadb-11\n\
+             \x20        pendevo db restore shop a.sql.gz --yes --instance mariadb-11\n"
+        );
+    }
+
+    #[test]
     fn every_db_command_has_its_help() {
         assert!(HELP.contains("db <command>"));
         assert!(HELP.contains("--instance NAME"));
@@ -1357,6 +1569,8 @@ mod tests {
             "db backup",
             "db import",
             "db export",
+            "db backups",
+            "db restore",
         ] {
             assert_eq!(help_topic(word), Some(word));
             let text = command_help(word);
@@ -1367,6 +1581,8 @@ mod tests {
             assert!(text.contains("Usage: pendevo"), "{word}:\n{text}");
             for line in text.lines() {
                 assert!(line.chars().count() <= 90, "too long for a console: {line}");
+                // Options are indented under their usage line.
+                assert!(!line.starts_with("--instance"), "{word}: {line}");
             }
         }
         for word in [
@@ -1376,10 +1592,19 @@ mod tests {
             "db backup",
             "db import",
             "db export",
+            "db backups",
+            "db restore",
         ] {
             assert!(command_help(word).contains("--json result"), "{word}");
         }
         assert!(command_help("db drop").contains("--yes"));
+        for word in ["db drop", "db restore", "db import"] {
+            assert!(
+                command_help(word).contains("only when the user asked"),
+                "{word}"
+            );
+        }
+        assert!(command_help("db import").contains("\n  --instance I"));
         assert!(command_help("db create").contains("utf8mb4 or latin1"));
         assert_eq!(help_topic("db dance"), None);
     }

@@ -96,6 +96,36 @@ pub enum Request {
         file: PathBuf,
         backup_first: bool,
         drop_tables: bool,
+        /// Skip the trial load of an import with `drop_tables` (`--quick`).
+        #[serde(default)]
+        quick: bool,
+        timeout_secs: u64,
+    },
+    /// Restore one of PenDevo's backups (or a dump file) into a database with the safety
+    /// layers of roadmap 22.7a, and wait for the end.
+    RestoreDatabase {
+        target: DatabaseTarget,
+        source: RestoreSource,
+        /// Skip the trial load (`--quick`).
+        quick: bool,
+        timeout_secs: u64,
+    },
+    /// The backups in an instance's backup folder: of one database, or of all of them.
+    DatabaseBackups {
+        /// The instance; `None` takes the only database instance in the project's Start
+        /// with.
+        instance: Option<String>,
+        project: Option<String>,
+        database: Option<String>,
+    },
+    /// Delete one backup file of an instance, and wait until it is gone.
+    DeleteBackup {
+        instance: Option<String>,
+        project: Option<String>,
+        /// The file as typed: a file name of `pendevo db backups`, or a path.
+        file: String,
+        /// The same as a full path, read from the command's current folder.
+        path: PathBuf,
         timeout_secs: u64,
     },
     /// Back a database up and copy the backup to a file, and wait for the end.
@@ -104,6 +134,21 @@ pub enum Request {
         /// Where the copy goes, an absolute path; it must not exist yet.
         file: PathBuf,
         timeout_secs: u64,
+    },
+}
+
+/// Which file a restore loads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RestoreSource {
+    /// The newest backup of the database (`--latest`).
+    Latest,
+    /// A file name of `pendevo db backups`, or a path.
+    File {
+        /// The file as typed.
+        typed: String,
+        /// The same as a full path, read from the command's current folder.
+        path: PathBuf,
     },
 }
 
@@ -204,8 +249,52 @@ pub enum Answer {
     Databases(DatabaseList),
     /// A database that was created, with how to connect to it.
     DatabaseCreated(Box<NewDatabase>),
-    /// The end of a drop, backup, import or export.
+    /// The end of a drop, backup, import, export or restore.
     DatabaseTask(DatabaseTaskOutcome),
+    /// The backups of an instance.
+    Backups(BackupList),
+    /// A backup that was deleted.
+    BackupDeleted(DeletedBackup),
+}
+
+/// The backups of an instance, for `pendevo db backups`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupList {
+    pub instance: String,
+    /// `MySQL`, `MariaDB`, `PostgreSQL` or `MongoDB`.
+    pub engine: String,
+    /// `<data>\\backups\\<instance>`.
+    pub folder: PathBuf,
+    /// The database asked for; `None` lists every database's backups.
+    pub database: Option<String>,
+    /// Newest first.
+    pub backups: Vec<BackupEntry>,
+}
+
+/// One backup file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupEntry {
+    pub database: String,
+    /// Why it was made: `manual`, `before_drop`, `before_import` or `before_restore`;
+    /// `None` for a backup made before PenDevo recorded it.
+    pub kind: Option<String>,
+    /// When it was made, local time, as its file name says: `2026-12-05 09:30`.
+    pub time: String,
+    /// When the file was last written, milliseconds since 1970.
+    pub made_ms: u64,
+    pub size_bytes: u64,
+    /// The file name, which `pendevo db restore` and `--delete` take.
+    pub file: String,
+    pub path: PathBuf,
+}
+
+/// A deleted backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedBackup {
+    pub instance: String,
+    pub path: PathBuf,
+    /// What was done.
+    pub message: String,
 }
 
 /// The databases of each instance, for `pendevo db list`.
@@ -257,10 +346,10 @@ pub struct NewDatabase {
     pub message: String,
 }
 
-/// The end of a drop, backup, import or export.
+/// The end of a drop, backup, import, export or restore.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DatabaseTaskOutcome {
-    /// `drop`, `backup`, `import` or `export`.
+    /// `drop`, `backup`, `import`, `export` or `restore`.
     pub action: String,
     pub instance: String,
     pub database: String,
@@ -269,8 +358,15 @@ pub struct DatabaseTaskOutcome {
     /// The backup PenDevo made: the backup itself, the one before a drop or import, or the
     /// one an export copied.
     pub backup: Option<PathBuf>,
-    /// The file an export wrote, or the file an import read.
+    /// The file an export wrote, or the file an import or a restore read.
     pub file: Option<PathBuf>,
+    /// The commands that undo a drop, an import or a restore, in order: they restore the
+    /// backup PenDevo made first (roadmap 22.7a).
+    #[serde(default)]
+    pub undo: Vec<String>,
+    /// Warnings, such as a running project that starts with the instance.
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 /// Which PenDevo answers.

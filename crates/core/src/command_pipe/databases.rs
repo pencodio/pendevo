@@ -8,20 +8,21 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::api::{
-    Command, CoreHandle, ImportSource, InstanceStatus, InstanceView, Notice, NoticeLevel, Snapshot,
-    TaskKind, TaskState,
+    Command, CoreHandle, ImportSource, InstanceStatus, InstanceView, Notice, NoticeLevel,
+    ProjectStatus, Snapshot, TaskKind, TaskState,
 };
 use crate::command_pipe::answers::{find_project, instance_version};
 use crate::command_pipe::protocol::{
-    DatabaseEntry, DatabaseList, DatabaseTarget, DatabaseTaskOutcome, Failure, FailureKind,
-    InstanceDatabases, NewDatabase,
+    BackupEntry, BackupList, DatabaseEntry, DatabaseList, DatabaseTarget, DatabaseTaskOutcome,
+    DeletedBackup, Failure, FailureKind, InstanceDatabases, NewDatabase, RestoreSource,
 };
 use crate::command_pipe::server::closing_failure;
 use crate::databases::admin::{DEFAULT_CHARSET, DEFAULT_COLLATION, validate_password};
-use crate::databases::backup::{backup_suffix, list_backups};
+use crate::databases::backup::{backup_suffix, backup_time, list_backups};
 use crate::databases::connection::{Login, env_lines, login_for, url};
 use crate::databases::create::{check_new_database, offers_user, pick_charset, takes_charset};
 use crate::databases::instance::Engine;
+use crate::databases::safety::restore_command;
 use crate::databases::secret::generate_password;
 
 /// How often the snapshot is checked while waiting.
@@ -45,9 +46,17 @@ pub(super) enum TaskRequest {
         file: PathBuf,
         backup_first: bool,
         drop_tables: bool,
+        /// Skip the trial load.
+        quick: bool,
     },
     Export {
         file: PathBuf,
+    },
+    /// Restore a backup or a dump file (a full path) with the safety layers.
+    Restore {
+        file: PathBuf,
+        /// Skip the trial load.
+        quick: bool,
     },
 }
 
@@ -59,6 +68,17 @@ impl TaskRequest {
             TaskRequest::Backup => "backup",
             TaskRequest::Import { .. } => "import",
             TaskRequest::Export { .. } => "export",
+            TaskRequest::Restore { .. } => "restore",
+        }
+    }
+
+    /// Returns whether the request replaces or deletes what the database holds: a drop, a
+    /// restore, or an import that drops all tables first.
+    fn replaces(&self) -> bool {
+        match self {
+            TaskRequest::Drop | TaskRequest::Restore { .. } => true,
+            TaskRequest::Import { drop_tables, .. } => *drop_tables,
+            TaskRequest::Backup | TaskRequest::Export { .. } => false,
         }
     }
 
@@ -71,6 +91,7 @@ impl TaskRequest {
             TaskRequest::Backup => format!("the backup of {database}"),
             TaskRequest::Import { .. } => format!("the import into {database}"),
             TaskRequest::Export { .. } => format!("the export of {database}"),
+            TaskRequest::Restore { .. } => format!("the restore of {database}"),
         }
     }
 }
@@ -213,12 +234,32 @@ pub(super) fn choose_instance<'a>(
     snapshot: &'a Snapshot,
     target: &DatabaseTarget,
 ) -> Result<&'a InstanceView, Failure> {
-    if let Some(name) = &target.instance {
+    choose_instance_of(
+        snapshot,
+        target.instance.as_deref(),
+        target.project.as_deref(),
+    )
+}
+
+/// Picks an instance: the one named, or else the only database instance in the project's
+/// Start with.
+///
+/// * `snapshot` - the snapshot.
+/// * `instance` - the instance named with `--instance`, if any.
+/// * `project` - the project of the command's folder, if any.
+///
+/// Returns the instance, or what to do when there is none or more than one to pick from.
+fn choose_instance_of<'a>(
+    snapshot: &'a Snapshot,
+    instance: Option<&str>,
+    project: Option<&str>,
+) -> Result<&'a InstanceView, Failure> {
+    if let Some(name) = instance {
         let view = find_instance(snapshot, name)?;
         refuse_without_databases(view)?;
         return Ok(view);
     }
-    let Some(project) = &target.project else {
+    let Some(project) = project else {
         return Err(refused(
             "Name the instance with --instance NAME (`pendevo db list` shows them).",
         ));
@@ -570,7 +611,10 @@ pub(super) fn database_task(
     let instance = view.name().to_owned();
     let database = target.database.clone();
     if !view.databases.iter().any(|known| known.name == database) {
-        let hint = if matches!(request, TaskRequest::Import { .. }) {
+        let hint = if matches!(
+            request,
+            TaskRequest::Import { .. } | TaskRequest::Restore { .. }
+        ) {
             format!(" Create it first with `pendevo db create {database} --instance {instance}`.")
         } else {
             String::new()
@@ -593,6 +637,11 @@ pub(super) fn database_task(
         }
         _ => {}
     }
+    let warnings = if request.replaces() {
+        running_projects_warnings(snapshot, &instance, &database)
+    } else {
+        Vec::new()
+    };
     let folder = view.backups_folder.clone();
     let before = backup_files(&folder, &database);
     let current = core.snapshot();
@@ -611,19 +660,32 @@ pub(super) fn database_task(
             file,
             backup_first,
             drop_tables,
+            quick,
         } => Command::ImportDatabase {
             instance: instance.clone(),
             database: database.clone(),
             source: ImportSource::File(file.clone()),
             backup_first: *backup_first,
             drop_tables: *drop_tables,
+            trial_load: !*quick,
+        },
+        TaskRequest::Restore { file, quick } => Command::ImportDatabase {
+            instance: instance.clone(),
+            database: database.clone(),
+            source: ImportSource::Backup(file.clone()),
+            backup_first: true,
+            drop_tables: true,
+            trial_load: !*quick,
         },
     };
     core.send(command);
     let watch = TaskWatch {
         instance: &instance,
         database: &database,
-        import: matches!(request, TaskRequest::Import { .. }),
+        import: matches!(
+            request,
+            TaskRequest::Import { .. } | TaskRequest::Restore { .. }
+        ),
         task_mark,
         notice_mark,
         what: request.what(&database),
@@ -641,16 +703,49 @@ pub(super) fn database_task(
         message: String::new(),
         backup: backup.clone(),
         file: None,
+        undo: Vec::new(),
+        warnings,
     };
+    let undoable = matches!(
+        request,
+        TaskRequest::Drop | TaskRequest::Import { .. } | TaskRequest::Restore { .. }
+    );
+    if let Some(made) = backup.as_ref().filter(|_| undoable) {
+        if matches!(request, TaskRequest::Drop) {
+            outcome.undo.push(format!(
+                "pendevo db create {database} --instance {instance}"
+            ));
+        }
+        outcome
+            .undo
+            .push(restore_command(&instance, &database, made));
+    }
     outcome.message = match request {
         TaskRequest::Drop => format!(
             "Dropped {database} from {instance}. PenDevo backed it up first: {backup_text}."
         ),
+        TaskRequest::Restore { file, quick } => {
+            outcome.file = Some(file.clone());
+            let checks = if *quick {
+                "The file was checked first"
+            } else {
+                "The file was checked and loaded into a temporary database first"
+            };
+            format!(
+                "Restored {database} on {instance} from {}. {checks}, and PenDevo backed {database} up before replacing it: {backup_text}.",
+                file.display()
+            )
+        }
         TaskRequest::Backup => format!("Backed up {database} on {instance} to {backup_text}."),
         TaskRequest::Import { file, .. } => {
             outcome.file = Some(file.clone());
-            let done =
-                success.unwrap_or_else(|| format!("Imported {} into {database}.", file.display()));
+            // The core's notice names the backup by file name; the full path follows below.
+            let done = success
+                .map(|text| match text.split_once(" Backup made first:") {
+                    Some((before, _)) => before.to_owned(),
+                    None => text,
+                })
+                .unwrap_or_else(|| format!("Imported {} into {database}.", file.display()));
             match &backup {
                 Some(path) => format!("{done} Backup made first: {}.", path.display()),
                 None => done,
@@ -681,6 +776,252 @@ pub(super) fn database_task(
         }
     };
     Ok(outcome)
+}
+
+/// Returns a warning for each running project whose Start with names the instance: it may be
+/// using the database that is about to be replaced or dropped.
+///
+/// * `snapshot` - the snapshot.
+/// * `instance` - the instance.
+/// * `database` - the database.
+fn running_projects_warnings(snapshot: &Snapshot, instance: &str, database: &str) -> Vec<String> {
+    snapshot
+        .projects
+        .iter()
+        .filter(|view| {
+            matches!(
+                view.status,
+                ProjectStatus::Running | ProjectStatus::Starting | ProjectStatus::InTerminal
+            ) && view.project.start_with.iter().any(|name| name == instance)
+        })
+        .map(|view| {
+            let name = view.name();
+            format!(
+                "{name} is running and starts with {instance}, so it may be using {database}. \
+                 Stop it first (`pendevo stop {name}`) when it writes to {database}."
+            )
+        })
+        .collect()
+}
+
+/// Restores a backup into a database with the safety layers (roadmap 22.7a), as Restore on
+/// the Backups card does, and waits for the end.
+///
+/// * `core` - the handle to the engine.
+/// * `snapshot` - the snapshot the request was read against.
+/// * `target` - the database and its instance.
+/// * `source` - the newest backup, or a file name of `pendevo db backups` or a path.
+/// * `quick` - skip the trial load.
+/// * `timeout` - how long to wait.
+///
+/// Returns what was done, with the backup made first and the undo command.
+pub(super) fn restore_database(
+    core: &CoreHandle,
+    snapshot: &Snapshot,
+    target: &DatabaseTarget,
+    source: &RestoreSource,
+    quick: bool,
+    timeout: Duration,
+) -> Result<DatabaseTaskOutcome, Failure> {
+    let view = choose_instance(snapshot, target)?;
+    let file = restore_file(view, &target.database, source)?;
+    database_task(
+        core,
+        snapshot,
+        target,
+        &TaskRequest::Restore { file, quick },
+        timeout,
+    )
+}
+
+/// Finds the file a restore loads: the newest backup of the database, a file name in the
+/// instance's backup folder, or a path.
+///
+/// * `view` - the instance.
+/// * `database` - the database.
+/// * `source` - what the command named.
+///
+/// Returns the file, or a not-found failure that says how to list the backups.
+fn restore_file(
+    view: &InstanceView,
+    database: &str,
+    source: &RestoreSource,
+) -> Result<PathBuf, Failure> {
+    let instance = view.name();
+    let folder = &view.backups_folder;
+    let file = match source {
+        RestoreSource::Latest => list_backups(folder)
+            .into_iter()
+            .find(|backup| backup.database == database)
+            .map(|backup| backup.path)
+            .ok_or_else(|| {
+                Failure::new(
+                    FailureKind::NotFound,
+                    format!(
+                        "There is no backup of {database} on {instance} yet. Run \
+                         `pendevo db backups --instance {instance}` to see the backups there are."
+                    ),
+                )
+            })?,
+        RestoreSource::File { typed, path } => {
+            let bare = !typed.contains(['\\', '/']);
+            let in_folder = folder.join(typed);
+            if bare && in_folder.is_file() {
+                in_folder
+            } else if path.is_file() {
+                path.clone()
+            } else {
+                return Err(Failure::new(
+                    FailureKind::NotFound,
+                    format!(
+                        "{typed} is neither a backup of {instance} nor a file. Run \
+                         `pendevo db backups {database} --instance {instance}` to see the \
+                         backups, or give the dump's path."
+                    ),
+                ));
+            }
+        }
+    };
+    Ok(file)
+}
+
+/// Returns a backup's kind as the JSON gives it: `manual`, `before_drop`, `before_import` or
+/// `before_restore`.
+///
+/// * `reason` - the backup's reason.
+fn kind_word(reason: crate::api::BackupReason) -> String {
+    reason.tag().replace('-', "_")
+}
+
+/// Builds the answer of `pendevo db backups`: the backups in the instance's backup folder,
+/// of one database or of all, newest first. The instance need not run.
+///
+/// * `snapshot` - the snapshot.
+/// * `instance` - the instance named, if any.
+/// * `project` - the project of the command's folder, if any.
+/// * `database` - one database, or `None` for all.
+pub(super) fn database_backups(
+    snapshot: &Snapshot,
+    instance: Option<&str>,
+    project: Option<&str>,
+    database: Option<&str>,
+) -> Result<BackupList, Failure> {
+    let view = choose_instance_of(snapshot, instance, project)?;
+    let backups = list_backups(&view.backups_folder)
+        .into_iter()
+        .filter(|backup| database.is_none_or(|wanted| wanted == backup.database))
+        .map(|backup| {
+            let file = backup
+                .path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            BackupEntry {
+                database: backup.database,
+                kind: backup.reason.map(kind_word),
+                time: backup_time(&file).unwrap_or_default(),
+                made_ms: backup.made_ms,
+                size_bytes: backup.size_bytes,
+                file,
+                path: backup.path,
+            }
+        })
+        .collect();
+    Ok(BackupList {
+        instance: view.name().to_owned(),
+        engine: view.instance.engine.display_name().to_owned(),
+        folder: view.backups_folder.clone(),
+        database: database.map(str::to_owned),
+        backups,
+    })
+}
+
+/// Deletes one backup file as Delete on the Backups card does, and waits until it is gone.
+///
+/// * `core` - the handle to the engine.
+/// * `snapshot` - the snapshot the request was read against.
+/// * `instance` - the instance named, if any.
+/// * `project` - the project of the command's folder, if any.
+/// * `typed` - the file as typed: a file name of `pendevo db backups`, or a path.
+/// * `path` - the same as a full path.
+/// * `timeout` - how long to wait.
+///
+/// Returns the deleted file, or why it was not deleted.
+pub(super) fn delete_backup(
+    core: &CoreHandle,
+    snapshot: &Snapshot,
+    instance: Option<&str>,
+    project: Option<&str>,
+    typed: &str,
+    path: &Path,
+    timeout: Duration,
+) -> Result<DeletedBackup, Failure> {
+    let view = choose_instance_of(snapshot, instance, project)?;
+    let name = view.name().to_owned();
+    let folder = &view.backups_folder;
+    let bare = !typed.contains(['\\', '/']);
+    let file = if bare {
+        folder.join(typed)
+    } else {
+        path.to_path_buf()
+    };
+    if file.parent() != Some(folder.as_path()) {
+        return Err(refused(format!(
+            "{} is not in {}: only PenDevo's backups of {name} are deleted here.",
+            file.display(),
+            folder.display()
+        )));
+    }
+    if !file.is_file() {
+        return Err(Failure::new(
+            FailureKind::NotFound,
+            format!(
+                "There is no backup {typed} of {name}. Run `pendevo db backups --instance {name}` \
+                 to see them."
+            ),
+        ));
+    }
+    let file_name = file
+        .file_name()
+        .map(|file_name| file_name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mark = newest_notice(&core.snapshot());
+    core.send(Command::DeleteBackup {
+        instance: name.clone(),
+        path: file.clone(),
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        std::thread::sleep(POLL);
+        let snapshot = core.snapshot();
+        if snapshot.closing.is_some() {
+            return Err(closing_failure());
+        }
+        if !file.exists() {
+            return Ok(DeletedBackup {
+                instance: name,
+                path: file,
+                message: format!("Deleted the backup {file_name}."),
+            });
+        }
+        let notices = notices_after(&snapshot, mark);
+        if let Some(notice) = notices
+            .iter()
+            .rev()
+            .find(|notice| notice.level == NoticeLevel::Error && notice.text.contains(&file_name))
+        {
+            return Err(failed(format!(
+                "{} Fix the cause, then run the command again.",
+                notice.text
+            )));
+        }
+        if Instant::now() >= deadline {
+            return Err(failed(format!(
+                "Deleting {file_name} did not end within {} s. Run `pendevo db backups --instance {name}` to see whether it is gone.",
+                timeout.as_secs()
+            )));
+        }
+    }
 }
 
 /// The task a database request follows.
@@ -968,6 +1309,140 @@ mod tests {
             pick(None, Some("gone")).unwrap_err().kind,
             FailureKind::NotFound
         );
+    }
+
+    /// A temporary backup folder with backups of shop and blog, newest last written.
+    fn backup_folder(name: &str) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!(
+            "pendevo-pipe-backups-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in [
+            "shop-2026-12-01-0900-manual.sql.gz",
+            "blog-2026-12-02-0900-before-drop.sql.gz",
+            "shop-2026-12-05-0930-before-restore.sql.gz",
+        ] {
+            std::fs::write(folder.join(file), b"x").unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::fs::write(folder.join("notes.txt"), b"x").unwrap();
+        folder
+    }
+
+    #[test]
+    fn backups_are_listed_with_their_time_kind_and_path() {
+        let folder = backup_folder("list");
+        let mut snapshot = snapshot();
+        snapshot.instances[0].backups_folder = folder.clone();
+        let list = database_backups(&snapshot, Some("mysql-8.4"), None, Some("shop")).unwrap();
+        assert_eq!(list.instance, "mysql-8.4");
+        assert_eq!(list.folder, folder);
+        let rows: Vec<(&str, Option<&str>, &str)> = list
+            .backups
+            .iter()
+            .map(|backup| {
+                (
+                    backup.file.as_str(),
+                    backup.kind.as_deref(),
+                    backup.time.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (
+                    "shop-2026-12-05-0930-before-restore.sql.gz",
+                    Some("before_restore"),
+                    "2026-12-05 09:30"
+                ),
+                (
+                    "shop-2026-12-01-0900-manual.sql.gz",
+                    Some("manual"),
+                    "2026-12-01 09:00"
+                ),
+            ]
+        );
+        // Without a database: every backup; without --instance: the project's instance,
+        // stopped or not.
+        let all = database_backups(&snapshot, None, Some("shop"), None).unwrap();
+        assert_eq!(all.backups.len(), 3);
+        let redis = database_backups(&snapshot, Some("redis-8"), None, None).unwrap_err();
+        assert_eq!(redis.kind, FailureKind::Refused);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_restore_takes_the_newest_backup_a_backup_name_or_a_path() {
+        let folder = backup_folder("restore");
+        let mut view = instance("mysql-8.4", Engine::Mysql, InstanceStatus::Running);
+        view.backups_folder = folder.clone();
+        let latest = restore_file(&view, "shop", &RestoreSource::Latest).unwrap();
+        assert_eq!(
+            latest,
+            folder.join("shop-2026-12-05-0930-before-restore.sql.gz")
+        );
+        let by_name = RestoreSource::File {
+            typed: "shop-2026-12-01-0900-manual.sql.gz".to_owned(),
+            path: PathBuf::from("C:\\elsewhere\\shop-2026-12-01-0900-manual.sql.gz"),
+        };
+        assert_eq!(
+            restore_file(&view, "shop", &by_name).unwrap(),
+            folder.join("shop-2026-12-01-0900-manual.sql.gz")
+        );
+        let outside = folder.join("notes.txt");
+        let by_path = RestoreSource::File {
+            typed: outside.display().to_string(),
+            path: outside.clone(),
+        };
+        assert_eq!(restore_file(&view, "shop", &by_path).unwrap(), outside);
+        let none = restore_file(&view, "orders", &RestoreSource::Latest).unwrap_err();
+        assert_eq!(none.kind, FailureKind::NotFound);
+        assert!(
+            none.message.contains("no backup of orders"),
+            "{}",
+            none.message
+        );
+        let missing = RestoreSource::File {
+            typed: "gone.sql.gz".to_owned(),
+            path: folder.join("sub").join("gone.sql.gz"),
+        };
+        let missing = restore_file(&view, "shop", &missing).unwrap_err();
+        assert_eq!(missing.kind, FailureKind::NotFound);
+        assert!(
+            missing.message.contains("pendevo db backups shop"),
+            "{}",
+            missing.message
+        );
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    /// A drop, a restore or an import that drops tables warns about a running project that
+    /// starts with the instance.
+    #[test]
+    fn a_running_project_on_the_instance_is_named_in_a_warning() {
+        let mut snapshot = snapshot();
+        assert!(running_projects_warnings(&snapshot, "mysql-8.4", "shop").is_empty());
+        snapshot.projects[0].status = ProjectStatus::Running;
+        let warnings = running_projects_warnings(&snapshot, "mysql-8.4", "shop");
+        assert_eq!(
+            warnings,
+            [
+                "shop is running and starts with mysql-8.4, so it may be using shop. Stop it first (`pendevo stop shop`) when it writes to shop."
+            ]
+        );
+        assert!(running_projects_warnings(&snapshot, "pg-18", "shop").is_empty());
+        assert!(TaskRequest::Drop.replaces());
+        assert!(!TaskRequest::Backup.replaces());
+        let plain = TaskRequest::Import {
+            file: PathBuf::new(),
+            backup_first: true,
+            drop_tables: false,
+            quick: false,
+        };
+        assert!(!plain.replaces());
     }
 
     #[test]

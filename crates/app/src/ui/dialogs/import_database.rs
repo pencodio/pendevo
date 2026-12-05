@@ -166,12 +166,15 @@ impl Form {
             }
             ImportSource::File(path.into())
         };
+        // A restore always backs the database up first (roadmap 22.7a), and both a restore
+        // and an import that drops all tables load the file into a temporary database first.
         Ok(Command::ImportDatabase {
             instance: self.instance.clone(),
             database: self.database.clone(),
             source,
-            backup_first: self.backup_first,
+            backup_first: self.backup_first || self.from_backup,
             drop_tables: self.drop_tables,
+            trial_load: true,
         })
     }
 }
@@ -706,7 +709,8 @@ fn drop_warning(ui: &mut Ui, form: &Form, is_mongodb: bool) -> egui::Response {
     } else {
         "Every table in "
     };
-    let backup_line = if form.backup_first {
+    // A restore always backs the database up first, whatever the box says (roadmap 22.7a).
+    let backup_line = if form.backup_first || form.from_backup {
         (
             "A backup is made first, so you can restore it.",
             Part::Plain,
