@@ -34,7 +34,8 @@ How work is done here:
 | 29 | PHP projects with Node.js: New project offers an optional Node.js version for every PHP template (None by default; Laravel requires one; Existing folder with package.json suggests one); npm install on start when package.json exists; Laravel runs npm install and npm run build once at creation and no longer runs Vite (the owner runs npm run dev in a terminal); a terminal icon next to Share on running rows opens a terminal with the project's PHP, Composer and Node; a warning with Remove when public/hot is left by a stopped Vite. Bun is not offered for PHP projects (owner, 2026-12-03). No Laravel version choice: Composer picks the newest Laravel the PHP runs | ✅ Done |
 | 30 | Databases linked to projects: a multi-select "Start with" of database instances in New project and on the project page; starting a project starts its linked instances first and waits for them; Start when PenDevo opens covers them. Agreed on 2026-12-03; after 28, before 27 | ✅ Done |
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
-| 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 27 (self-update), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
+| 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 35 (maintainability review), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
+| 35 | Maintainability review: split very long files by purpose, merge repeated code, consistent names and comments; no change in behaviour, every test passes before and after each step. Asked on 2026-12-05; after 27, before 34 | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -130,7 +131,7 @@ design screens) agreed with the owner before work starts; the notes below are on
 Order of the work left (owner, 2026-12-04): the PostgreSQL follow-up of 28.5 first (EDB's
 official hashes for the other PostgreSQL entries, 18.7 build 2), then milestone 22 (CLI), then
 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Nothing started yet;
-milestone 22 needs its plan agreed first. Update (2026-12-05): the PostgreSQL follow-up is done (8b77d00) and the milestone 22 plan is agreed. New order (2026-12-05): 22, then 34 (security review), then 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Changed by the owner later on 2026-12-05: 22 is done; next 27 (self-update), then 34 (security review), then 23 (user guide) last; 33 (MCP server) is on hold while the owner decides whether the CLI is enough.
+milestone 22 needs its plan agreed first. Update (2026-12-05): the PostgreSQL follow-up is done (8b77d00) and the milestone 22 plan is agreed. New order (2026-12-05): 22, then 34 (security review), then 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Changed by the owner later on 2026-12-05: 22 is done; next 27 (self-update), then 34 (security review), then 23 (user guide) last; 33 (MCP server) is on hold while the owner decides whether the CLI is enough. Later on 2026-12-05: 33 is dropped; order is 27 (self-update), then 35 (maintainability review), then 34 (security review), then 23 (user guide) last.
 
 ### Milestone 12: local HTTPS
 
@@ -1344,6 +1345,23 @@ Asked by the owner on 2026-12-04, to come right after milestone 22 (CLI). Scope 
   drop without a separate opt-in); a Settings switch to turn it on, with the lines to paste into
   each tool's MCP config (a Copy button); whether passwords and keys are ever returned; how the
   tools behave when the app is not running.
+
+## Milestone 35: Maintainability review
+Asked by the owner on 2026-12-05; comes after milestone 27 and before 34 (security review), so the
+security review reads the tidied code. Scope only: the plan (steps, order of files) is agreed with
+the owner before work starts.
+- Not about the release profile (`opt-level = "s"`, fat LTO, from step 26.6): that changes only
+  the machine code in the exe, not the source.
+- Split files that grew too long into parts by purpose. Longest on 2026-12-05 (about 161,000
+  lines in 258 files): `core/src/engine/databases.rs` 4,190, `core/src/platform/windows.rs`
+  4,026, `app/src/dev/fixtures.rs` 3,963, `cli/src/output.rs` 2,902,
+  `core/src/command_pipe/projects.rs` 2,852, `core/src/catalog/refresh.rs` 2,739,
+  `cli/src/args.rs` 2,671, `core/src/api.rs` 2,319, `app/src/ui/pages/settings.rs` 2,318,
+  `app/src/ui/dialogs/new_project.rs` 2,118.
+- Find repeated code and keep one copy; long functions split into named steps; names and
+  docblocks consistent with the code style rules (clear over short, every function documented).
+- No change in behaviour: fmt, clippy and the full suite (and the snapshots) pass before and after
+  each step; one area per commit so a step is easy to review and to revert.
 
 ## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
