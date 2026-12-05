@@ -23,6 +23,9 @@ Rules:
     --screenshot target/preview/<screen>.png`), render the design with
     `design/render.ps1 -Only <screen>`, look at both images, fix layout, text and colour
     differences, then update the snapshots with UPDATE_SNAPSHOTS=1.
+  - Screens for the owner to review: also copy that step's preview PNGs into their own folder,
+    `target/preview/step-<step id>/` (for example `target/preview/step-22.12/`), and give that
+    folder's absolute path in the report, so the owner finds only this step's pictures.
   - Real tests (`crates/core/tests/all/real_*.rs`, `--ignored` tests) only when the step asks
     for them. Run one file's tests by name filter:
     `cargo test -p pendevo-core --test all real_x:: -- --ignored --nocapture`. Running real
