@@ -7,6 +7,7 @@ use pendevo_core::command_pipe::protocol::{
     NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, ShareOutcome,
     TargetKind, UpdateOffer, UpdateStatus,
 };
+use pendevo_core::databases::safety::size_text;
 use pendevo_core::update::check::AvailableUpdate;
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -269,28 +270,6 @@ pub fn describe(details: &ProjectDetails) -> String {
         text.push_str(&table(&["PROCESS", "LOG", "PATH"], &rows));
     }
     text
-}
-
-/// Returns a size in bytes as people read it: `512 B`, `12 KB`, `1.5 MB`, `2.0 GB`.
-///
-/// * `bytes` - the size.
-pub fn size_text(bytes: u64) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
-    if bytes < 1024 {
-        return format!("{bytes} B");
-    }
-    // Tenths of the unit, in whole numbers, so no float is needed.
-    let mut tenths = bytes.saturating_mul(10) / 1024;
-    let mut unit = 0;
-    while tenths >= 10 * 1024 && unit + 1 < UNITS.len() {
-        tenths /= 1024;
-        unit += 1;
-    }
-    if tenths >= 100 {
-        format!("{} {}", tenths / 10, UNITS[unit])
-    } else {
-        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
-    }
 }
 
 /// Returns the text of `pendevo db list`: each instance, then its databases or why there is
@@ -1538,16 +1517,6 @@ mod tests {
                  {note}\n"
             )
         );
-    }
-
-    #[test]
-    fn sizes_read_as_people_read_them() {
-        assert_eq!(size_text(0), "0 B");
-        assert_eq!(size_text(1023), "1023 B");
-        assert_eq!(size_text(1536), "1.5 KB");
-        assert_eq!(size_text(20 * 1024), "20 KB");
-        assert_eq!(size_text(5 * 1024 * 1024 + 300 * 1024), "5.2 MB");
-        assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
     }
 
     #[test]

@@ -29,6 +29,7 @@ use pendevo_core::command_pipe::protocol::{
     Answer, CatalogCheck, DatabaseTarget, ExtensionChange, FailureKind, Hello, LogEntry, PROTOCOL,
     Progress, Request, RestoreSource, SourceLine, Target, TargetKind, UpdateStatus,
 };
+use pendevo_core::databases::safety::size_text;
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
 use pendevo_core::runtime::exec::{self, ExecCommand, ExecError, LooseBuilds};
@@ -1246,11 +1247,11 @@ fn ask_with_progress(
             (0, _) => String::new(),
             (done, Some(total)) if total > 0 => format!(
                 ": {} of {} ({}%)",
-                output::size_text(done),
-                output::size_text(total),
+                size_text(done),
+                size_text(total),
                 done.saturating_mul(100) / total
             ),
-            (done, _) => format!(": {}", output::size_text(done)),
+            (done, _) => format!(": {}", size_text(done)),
         };
         let _ = writeln!(err, "  {}{amount}", progress.step);
     };

@@ -858,4 +858,14 @@ mod tests {
             "pendevo db restore shop shop-2026-12-05-0930-before-restore.sql.gz --yes --instance mariadb-11.8"
         );
     }
+
+    #[test]
+    fn sizes_read_as_people_read_them() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1536), "1.5 KB");
+        assert_eq!(size_text(20 * 1024), "20 KB");
+        assert_eq!(size_text(5 * 1024 * 1024 + 300 * 1024), "5.2 MB");
+        assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
 }
