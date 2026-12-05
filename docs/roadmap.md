@@ -29,7 +29,7 @@ How work is done here:
 | 23 | User guide on GitHub, done last: how to use PenDevo, with a section on adding components and PHP extensions by hand. Widened by the owner on 2026-12-04 | Scope only |
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | ✅ Done |
-| 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature) | Scope only |
+| 27 | Self-update: Check for updates finds a newer PenDevo release and PenDevo updates itself (replaces the plan of an online component catalog, dropped on 2026-12-03: new component versions come with new PenDevo releases). Asked on 2026-12-03. Owner decisions (2026-12-03): PenDevo checks GitHub Releases once a day by itself (a change to the spec's "network only on user action" rule, for this one request); a newer release shows "Update and restart" and "Skip this version"; the download is checked by its SHA-256 only (no extra signature); changed on 2026-12-05: releases are signed with minisign, see the milestone 27 section | Planned |
 | 28 | Older component versions where the source publishes official hashes (Node.js 10+ first, then Composer, Bun, MariaDB), Node fixes for old and new Node, and a fresh built-in catalog. Agreed on 2026-12-03; done before 27 | ✅ Done |
 | 29 | PHP projects with Node.js: New project offers an optional Node.js version for every PHP template (None by default; Laravel requires one; Existing folder with package.json suggests one); npm install on start when package.json exists; Laravel runs npm install and npm run build once at creation and no longer runs Vite (the owner runs npm run dev in a terminal); a terminal icon next to Share on running rows opens a terminal with the project's PHP, Composer and Node; a warning with Remove when public/hot is left by a stopped Vite. Bun is not offered for PHP projects (owner, 2026-12-03). No Laravel version choice: Composer picks the newest Laravel the PHP runs | ✅ Done |
 | 30 | Databases linked to projects: a multi-select "Start with" of database instances in New project and on the project page; starting a project starts its linked instances first and waits for them; Start when PenDevo opens covers them. Agreed on 2026-12-03; after 28, before 27 | ✅ Done |
@@ -1298,6 +1298,33 @@ picked build that was removed falls back to the newest one (the setting stays as
 Left: an archive with `metadata.json` that Meilisearch still cannot import fails as before,
 with the os error 32 text; the 1.4d design (five groups, about 294 px) predates the limit, so
 that list now scrolls a little.
+
+## Milestone 27: Self-update
+Plan agreed with the owner on 2026-12-05 (on top of the 2026-12-03 decisions in the table row).
+
+Decisions:
+1. **Signed releases (owner, 2026-12-05)**, replacing "SHA-256 only": every release zip is signed
+   with minisign (Ed25519). The owner made the key pair; the secret key stays on the owner's PC
+   and never enters the repo; the public key is built into PenDevo:
+   `RWTvW4yAQlLFG75FNd7t9N7jNENXXFU9GcA+9l57hMIA1m//VnaS56RZ` (key id 1BC55242808C5BEF).
+   PenDevo installs an update only when the signature checks out against that key, and the
+   SHA-256 in the release notes matches. Only the owner can sign (minisign asks for the key's
+   password in the owner's own terminal), so neither Claude nor an agent can publish a release.
+2. Checks GitHub Releases of `pencodio/pendevo` once a day by itself, plus a Check for updates
+   button; pre-releases are skipped. A newer release shows "Update and restart" and "Skip this
+   version" (2026-12-03).
+3. Replace in place: the running exes are renamed to `.old`, the new files are put in place,
+   PenDevo restarts, and the `.old` files are deleted once the new version has started. No
+   separate update.exe.
+4. Open (asked 2026-12-05): stop and restart what was running around the update; roll back to the
+   `.old` files when the new version does not start.
+
+| Step | What | Status |
+|---|---|---|
+| 27.1 | `scripts/make-release.ps1`: release build, the zip, a manifest (version, SHA-256), the minisign signature made by the owner's `minisign` (path to the secret key as a parameter, default `D:\setup\sshkey\pendevo_sign\pendevo.key`), and the release notes text to paste; the owner uploads to GitHub Releases. In core: the public key and a verify function (zip + .minisig), with tests using a test key | |
+| 27.2 | Update check (daily and on demand) against GitHub Releases, version compare, skip-this-version; design screens for the owner's approval | |
+| 27.3 | Download, verify, replace in place, restart; CLI `pendevo version` shows a newer release, `pendevo update --yes` | |
+| 27.4 | Real test of a full update from a local test release signed with a test key; milestone summary | |
 
 ## Milestone 33: MCP server (dropped)
 Dropped by the owner on 2026-12-05: the CLI of milestone 22 covers what an MCP server would give AI coding tools (they all run shell commands), with `pendevo help ai`, `--json`, exit codes, `--yes` and `pendevo help --json` (step 22.14). Reopen only if real users need to drive PenDevo from an AI app with no terminal. The scope below is kept for that case.
