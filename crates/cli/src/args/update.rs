@@ -1,0 +1,151 @@
+//! Reading `pendevo update`.
+
+use super::{Command, DEFAULT_TIMEOUT_SECS, DEFAULT_UPDATE_TIMEOUT_SECS, Invocation, UsageError};
+
+/// Reads `pendevo update`, `pendevo update --check` and `pendevo update --yes`. Options may
+/// come before or after the command word. Without `--check` or `--yes` nothing happens: the
+/// command says what an update would stop (exit code 2).
+///
+/// * `arguments` - the arguments after the program name.
+/// * `word_index` - where the command word is.
+///
+/// Returns the command, its help, or what is wrong with the command line.
+pub(super) fn parse_update(
+    arguments: &[String],
+    word_index: usize,
+) -> Result<Invocation, UsageError> {
+    let json = arguments.iter().any(|argument| argument == "--json");
+    let usage = |message: String| UsageError {
+        message: format!("{message} Run `pendevo help update` to see its options."),
+        json,
+    };
+    let mut check = false;
+    let mut yes = false;
+    let mut help = false;
+    let mut timeout: Option<u64> = None;
+    let mut index = 0;
+    while index < arguments.len() {
+        let argument = arguments[index].as_str();
+        index += 1;
+        if index - 1 == word_index {
+            continue;
+        }
+        let (name, inline) = match argument.split_once('=') {
+            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+            _ => (argument, None),
+        };
+        if name == "--timeout" {
+            let value = match inline {
+                Some(value) => value.to_owned(),
+                None => match arguments.get(index) {
+                    Some(value) => {
+                        index += 1;
+                        value.clone()
+                    }
+                    None => return Err(usage("--timeout needs a value.".to_owned())),
+                },
+            };
+            match value.parse::<u64>() {
+                Ok(seconds) if seconds > 0 => timeout = Some(seconds),
+                _ => {
+                    return Err(usage(format!(
+                        "--timeout needs a whole number of seconds above 0, not \"{value}\"."
+                    )));
+                }
+            }
+            continue;
+        }
+        match argument {
+            "--json" => {}
+            "--yes" | "-y" => yes = true,
+            "--check" => check = true,
+            "-h" | "--help" | "/?" => help = true,
+            _ if argument.starts_with('-') => {
+                return Err(usage(format!("Unknown option {argument} for update.")));
+            }
+            _ => {
+                return Err(usage(format!(
+                    "`pendevo update` takes no name; \"{argument}\" is one too many."
+                )));
+            }
+        }
+    }
+    if help {
+        return Ok(Invocation {
+            command: Command::Help {
+                topic: Some("update"),
+            },
+            json,
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        });
+    }
+    if check && yes {
+        return Err(usage(
+            "--check and --yes do not go together: --yes checks first when needed.".to_owned(),
+        ));
+    }
+    Ok(Invocation {
+        command: Command::Update { check, yes },
+        json,
+        timeout_secs: timeout.unwrap_or(DEFAULT_UPDATE_TIMEOUT_SECS),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::args::test_support::read;
+    use crate::args::*;
+    #[test]
+    fn update_reads_check_yes_and_a_timeout() {
+        assert_eq!(
+            read("update").unwrap().command,
+            Command::Update {
+                check: false,
+                yes: false
+            }
+        );
+        let check = read("--json update --check").unwrap();
+        assert_eq!(
+            check.command,
+            Command::Update {
+                check: true,
+                yes: false
+            }
+        );
+        assert!(check.json);
+        assert_eq!(check.command.word(), "update --check");
+        let install = read("update -y --timeout 900").unwrap();
+        assert_eq!(
+            install.command,
+            Command::Update {
+                check: false,
+                yes: true
+            }
+        );
+        assert_eq!(install.timeout_secs, 900);
+        assert_eq!(
+            read("update").unwrap().timeout_secs,
+            DEFAULT_UPDATE_TIMEOUT_SECS
+        );
+        assert_eq!(
+            read("update --help").unwrap().command,
+            Command::Help {
+                topic: Some("update")
+            }
+        );
+        for (line, expected) in [
+            ("update --check --yes", "do not go together"),
+            ("update 0.3.0", "takes no name"),
+            ("update --force", "Unknown option --force"),
+            ("update --timeout 0", "above 0"),
+        ] {
+            let error = read(line).unwrap_err();
+            assert!(
+                error.message.contains(expected),
+                "{line}: {}",
+                error.message
+            );
+        }
+    }
+}
