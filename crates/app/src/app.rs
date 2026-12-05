@@ -138,6 +138,11 @@ pub enum Dialog {
     ChangeSuffix(Box<pendevo_core::settings::Settings>),
     /// The window was closed while projects or services still run.
     ConfirmQuit,
+    /// Update PenDevo to a version: the confirmation, the progress or the failure (4.2 to
+    /// 4.2d).
+    Update(String),
+    /// The last update did not start and PenDevo went back (4.2e).
+    UpdateRolledBack,
 }
 
 /// What the user is looking at, kept for the session.
@@ -189,6 +194,9 @@ pub struct UiState {
     pub cancelling: crate::ui::widgets::cancel::Cancelling,
     /// Mailpit's Build list on the Services page is open (design updates AP.5).
     pub mailpit_build_open: bool,
+    /// The notice after a rolled back update was answered; it does not open again this
+    /// session.
+    pub rollback_answered: bool,
 }
 
 impl Default for UiState {
@@ -217,6 +225,7 @@ impl Default for UiState {
             loading_quiet_until: None,
             cancelling: Default::default(),
             mailpit_build_open: false,
+            rollback_answered: false,
         }
     }
 }
@@ -491,7 +500,8 @@ impl PenDevoApp {
                     .inner_margin(Margin::symmetric(12, 0)),
             )
             .show(ui, |ui| {
-                ui::sidebar::show(ui, &mut self.state, loading.is_some());
+                let update = snapshot.update.available.as_ref();
+                ui::sidebar::show(ui, &mut self.state, loading.is_some(), update);
             });
         // The sidebar's 1 pt border on the right.
         let rect = sidebar.response.rect;
@@ -530,6 +540,12 @@ impl PenDevoApp {
                 && self.state.dialog.is_none()
             {
                 self.state.dialog = Some(Dialog::Leftovers);
+            }
+            if snapshot.update.rolled_back.is_some()
+                && !self.state.rollback_answered
+                && self.state.dialog.is_none()
+            {
+                self.state.dialog = Some(Dialog::UpdateRolledBack);
             }
             ui::dialogs::show(ui.ctx(), page, &mut self.state, snapshot, &self.core);
         }

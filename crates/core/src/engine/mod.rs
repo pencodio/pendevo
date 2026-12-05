@@ -29,6 +29,7 @@ mod support;
 mod terminal_path;
 mod terminals;
 mod tools;
+mod updates;
 mod vite_hot;
 mod xdebug;
 
@@ -210,9 +211,10 @@ enum Event {
     },
     /// The update check ended: a newer release, none, or why it failed.
     UpdateChecked {
-        /// The check's task.
-        id: u64,
-        result: Result<Option<support::NewRelease>, String>,
+        /// The check's task; `None` for the automatic daily check.
+        id: Option<u64>,
+        result:
+            Result<Option<crate::update::check::AvailableUpdate>, crate::update::check::CheckError>,
     },
     /// A watched file changed in a project folder.
     FolderChanged {
@@ -317,6 +319,18 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     start_as(paths, repaint, std::env::current_exe().ok())
 }
 
+/// Starts the engine as [`start`] does, with the daily automatic update check on (when
+/// Settings › General › Updates allows it). Only the app uses it, so tests never ask GitHub
+/// by themselves.
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+///
+/// Returns the handle, or the error when the thread could not be started.
+pub fn start_with_update_checks(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
+    start_engine(paths, repaint, std::env::current_exe().ok(), true)
+}
+
 /// Starts the engine as [`start`] does, for an app at a given place: `pendevo-cli.exe` is
 /// looked for next to it for the PenDevo command on the Terminal PATH. Tests pass a folder of
 /// their own.
@@ -331,6 +345,23 @@ pub fn start_as(
     repaint: Repaint,
     app: Option<PathBuf>,
 ) -> std::io::Result<CoreHandle> {
+    start_engine(paths, repaint, app, false)
+}
+
+/// Starts the engine thread for [`start_as`] and [`start_with_update_checks`].
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+/// * `app` - the app's exe; `None` when unknown.
+/// * `update_checks` - whether the daily automatic update check may run.
+///
+/// Returns the handle, or the error when the thread could not be started.
+fn start_engine(
+    paths: Paths,
+    repaint: Repaint,
+    app: Option<PathBuf>,
+    update_checks: bool,
+) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
@@ -344,24 +375,33 @@ pub fn start_as(
     std::thread::Builder::new()
         .name("pendevo-engine".to_owned())
         .spawn(move || {
-            load_and_run(paths, app, engine_slot, repaint, &engine_gate, &receiver);
+            let run = EngineRun { app, update_checks };
+            load_and_run(paths, run, engine_slot, repaint, &engine_gate, &receiver);
             engine_gate.end();
         })?;
     Ok(CoreHandle::with_gate(sender, slot, gate))
+}
+
+/// How the engine thread runs, as [`start_engine`] was asked.
+struct EngineRun {
+    /// The app's exe, for the PenDevo command; `None` when unknown.
+    app: Option<PathBuf>,
+    /// Whether the daily automatic update check may run.
+    update_checks: bool,
 }
 
 /// The engine thread: loads, then runs until the window is gone. When the window closed
 /// during the load, nothing is started (design updates W).
 ///
 /// * `paths` - the app folders.
-/// * `app` - the app's exe, for the PenDevo command.
+/// * `run` - the app's exe and whether the daily update check may run.
 /// * `slot` - where snapshots are published.
 /// * `repaint` - asks the UI to draw again.
 /// * `gate` - tells whether the window closed during the load.
 /// * `commands` - the UI's commands.
 fn load_and_run(
     paths: Paths,
-    app: Option<PathBuf>,
+    run: EngineRun,
     slot: Arc<RwLock<Arc<Snapshot>>>,
     repaint: Repaint,
     gate: &Arc<LoadGate>,
@@ -395,7 +435,8 @@ fn load_and_run(
             return;
         }
     };
-    core.path.app = app;
+    core.path.app = run.app;
+    core.update_auto = run.update_checks;
     if !gate.finish_load() {
         tracing::info!(
             "{}; the window closed during the start, so nothing was started",
@@ -618,6 +659,17 @@ struct Core {
     admin_running: Vec<(String, Option<String>)>,
     /// SQL jobs that wait for the job before them on the same instance.
     admin_waiting: std::collections::VecDeque<databases::AdminJob>,
+    /// The update check's state, kept in `<data>\\update-check.json`.
+    update: crate::update::check::UpdateState,
+    /// Why the last Check for updates the user clicked failed; cleared by the next check.
+    update_error: Option<String>,
+    /// The daily automatic update check is allowed: only the app's engine sets it, so tests
+    /// never ask GitHub by themselves.
+    update_auto: bool,
+    /// The automatic update check runs now.
+    update_auto_running: bool,
+    /// The automatic update check waits until this time after the start.
+    update_auto_after: Instant,
 }
 
 impl Core {
@@ -730,6 +782,8 @@ impl Core {
         let heidisql = crate::databases::tools::find_heidisql();
         let auto_terminal = crate::runtime::terminal::auto_shell().label().to_owned();
         times.add(Stage::Tools, mark.elapsed());
+        let update =
+            crate::update::check::UpdateState::load(paths.data(), env!("CARGO_PKG_VERSION"));
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
@@ -795,6 +849,11 @@ impl Core {
             https_busy: false,
             admin_running: Vec::new(),
             admin_waiting: std::collections::VecDeque::new(),
+            update,
+            update_error: None,
+            update_auto: false,
+            update_auto_running: false,
+            update_auto_after: Instant::now() + updates::AUTO_CHECK_DELAY,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -867,6 +926,7 @@ impl Core {
             self.continue_closing();
             self.forget_old_tasks();
             self.count_mail();
+            self.check_for_updates_when_due();
             self.check_shares();
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
@@ -1097,6 +1157,8 @@ impl Core {
             }
             Command::StopAllForExit => self.stop_all_for_exit(),
             Command::CheckForUpdates => self.check_for_updates(),
+            Command::SkipUpdate(version) => self.skip_update(&version),
+            Command::InstallUpdate(version) => self.install_update(&version),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
             Command::CancelXdebug { project } => self.cancel_xdebug_for(&project),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
@@ -1473,6 +1535,7 @@ impl Core {
             leftovers: self.leftover_views(),
             orphans: self.orphans.clone(),
             terminal_path: self.terminal_path_view(),
+            update: self.update_view(),
             loading: None,
         };
         match self.slot.write() {
@@ -1548,7 +1611,11 @@ mod tests {
         assert!(handle.stop_loading(), "nothing runs yet");
 
         // The command channel stays open: an engine that went on to run would never return.
-        load_and_run(paths, None, Arc::clone(&slot), repaint, &gate, &receiver);
+        let run = EngineRun {
+            app: None,
+            update_checks: false,
+        };
+        load_and_run(paths, run, Arc::clone(&slot), repaint, &gate, &receiver);
 
         let snapshot = handle.snapshot();
         assert!(snapshot.loading.is_some(), "no full snapshot was published");

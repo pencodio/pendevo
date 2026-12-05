@@ -130,7 +130,7 @@ fn main() -> eframe::Result {
     start_log.mark("before engine");
     // The engine loads on its own thread; the window opens meanwhile and shows the Loading
     // state until the first full snapshot (design updates W).
-    let core = match engine::start(paths.clone(), repaint) {
+    let core = match engine::start_with_update_checks(paths.clone(), repaint) {
         Ok(core) => core,
         Err(error) => {
             eprintln!("PenDevo cannot start its engine: {error}");

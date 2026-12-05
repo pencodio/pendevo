@@ -180,6 +180,43 @@ pub fn month_day(at_ms: u64) -> String {
     format!("{} {day}", MONTHS[usize::try_from(month - 1).unwrap_or(0)])
 }
 
+/// Returns a release date given as `YYYY-MM-DD` as "Dec 4, 2026".
+///
+/// * `date` - the date, as GitHub gives it.
+///
+/// Returns the date, or the text as it is when it is not such a date.
+pub fn release_date(date: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let parts: Vec<&str> = date.split('-').collect();
+    let [year, month, day] = parts.as_slice() else {
+        return date.to_owned();
+    };
+    let month = month
+        .parse::<usize>()
+        .ok()
+        .filter(|month| (1..=12).contains(month));
+    match (month, day.parse::<u32>()) {
+        (Some(month), Ok(day)) => format!("{} {day}, {year}", MONTHS[month - 1]),
+        _ => date.to_owned(),
+    }
+}
+
+/// Returns when something happened as "today at 14:05", or "Dec 3 at 14:05" on another day,
+/// in UTC.
+///
+/// * `at_ms` - when it happened, milliseconds since 1970.
+/// * `now_ms` - the time now, milliseconds since 1970.
+pub fn day_and_time(at_ms: u64, now_ms: u64) -> String {
+    let day = if at_ms / 86_400_000 == now_ms / 86_400_000 {
+        "today".to_owned()
+    } else {
+        month_day(at_ms)
+    };
+    format!("{day} at {}", clock(at_ms))
+}
+
 /// Returns the time of day as "07:41", in UTC.
 ///
 /// * `at_ms` - milliseconds since 1970.

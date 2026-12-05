@@ -1,4 +1,4 @@
-// Every screen: the left navigation panel (1.1 to 5.1).
+// Every screen: the left navigation panel (1.1 to 5.1), with Update available (1.1p, 4.1f).
 
 //! The sidebar: the app name and one item per page (spec: UI rules 8 and 15). It stays 200
 //! points wide at any window size.
@@ -6,8 +6,10 @@
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 
-use crate::app::{NavItem, UiState};
+use crate::app::{NavItem, Page, UiState};
+use crate::ui::pages::settings::SettingsTab;
 use crate::ui::theme::theme;
+use pendevo_core::update::check::AvailableUpdate;
 
 /// Draws the sidebar's content. The caller has set up the panel with its fill.
 ///
@@ -15,7 +17,8 @@ use crate::ui::theme::theme;
 /// * `state` - the UI state; a click changes its page.
 /// * `locked` - PenDevo is still loading: every item but Projects is greyed out and cannot be
 ///   clicked (design updates W).
-pub fn show(ui: &mut Ui, state: &mut UiState, locked: bool) {
+/// * `update` - a newer PenDevo to show at the bottom (Update available), if there is one.
+pub fn show(ui: &mut Ui, state: &mut UiState, locked: bool, update: Option<&AvailableUpdate>) {
     let theme = theme();
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(20.0);
@@ -112,5 +115,65 @@ pub fn show(ui: &mut Ui, state: &mut UiState, locked: bool) {
             response.on_hover_cursor(egui::CursorIcon::PointingHand);
         }
         ui.add_space(4.0);
+    }
+    if let Some(update) = update
+        && !locked
+    {
+        update_badge(ui, state, update);
+    }
+}
+
+/// Draws Update available at the bottom of the sidebar: a blue box with the new version. A
+/// click opens Settings › General at its Updates group.
+///
+/// * `ui` - the sidebar.
+/// * `state` - the UI state; a click changes its page.
+/// * `update` - the newer release.
+fn update_badge(ui: &mut Ui, state: &mut UiState, update: &AvailableUpdate) {
+    let theme = theme();
+    let area = ui.max_rect();
+    let rect = Rect::from_min_max(
+        Pos2::new(area.left(), area.bottom() - 16.0 - 52.0),
+        Pos2::new(area.right(), area.bottom() - 16.0),
+    );
+    let response = ui
+        .interact(rect, ui.scope_id().with("update-available"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let response = response.accessible_name("Update available");
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(8), theme.primary_tint);
+    if response.hovered() {
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(8),
+            egui::Stroke::new(1.0, theme.primary),
+            egui::StrokeKind::Inside,
+        );
+    }
+    painter.text(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        icon::ARROW_CIRCLE_UP,
+        theme.body(20.0),
+        theme.primary,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 40.0, rect.top() + 17.0),
+        Align2::LEFT_CENTER,
+        "Update available",
+        theme.bold(13.0),
+        theme.primary_dark,
+    );
+    painter.text(
+        Pos2::new(rect.left() + 40.0, rect.top() + 35.0),
+        Align2::LEFT_CENTER,
+        format!("PenDevo {}", update.version),
+        theme.body(12.0),
+        theme.ink2,
+    );
+    if response.clicked() {
+        state.navigate(Page::Settings);
+        state.settings.tab = SettingsTab::General;
+        state.settings.reveal_updates = true;
     }
 }

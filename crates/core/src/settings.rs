@@ -72,6 +72,9 @@ pub struct Settings {
     pub pendevo_command: bool,
     /// The engine groups folded in the Databases list (design updates AP.2).
     pub databases_folded: Vec<Engine>,
+    /// Check GitHub for a newer PenDevo once a day (Settings › General › Updates, roadmap
+    /// 27.2). On by default.
+    pub check_for_updates_daily: bool,
 }
 
 impl Default for Settings {
@@ -95,6 +98,7 @@ impl Default for Settings {
             terminal_path: BTreeMap::new(),
             pendevo_command: false,
             databases_folded: Vec::new(),
+            check_for_updates_daily: true,
         }
     }
 }

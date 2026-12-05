@@ -28,6 +28,7 @@ pub mod reset_password;
 pub mod service_log;
 pub mod share_project;
 pub mod stop_external;
+pub mod update;
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Frame, Id, Key, LayerId, Layout, Margin, Order,
@@ -147,6 +148,11 @@ pub fn show(
             Some(confirm_quit::Answer::Stay) | None => {}
         },
         Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
+        Dialog::Update(version) => update::show(ctx, page, state, snapshot, core, &version),
+        Dialog::UpdateRolledBack => match &snapshot.update.rolled_back {
+            Some(rolled_back) => update::show_rolled_back(ctx, page, state, core, rolled_back),
+            None => close(state),
+        },
         Dialog::ChangeSuffix(settings) => {
             change_suffix::show(ctx, page, state, snapshot, core, &settings)
         }

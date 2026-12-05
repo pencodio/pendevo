@@ -78,6 +78,8 @@ pub struct Snapshot {
     pub orphans: Option<Vec<Leftover>>,
     /// The Terminal PATH page: which builds the user's own terminals find.
     pub terminal_path: TerminalPathView,
+    /// PenDevo's own updates: what the update check found (roadmap 27).
+    pub update: UpdateView,
     /// Set only before the engine's first full snapshot: what it is loading now. The window
     /// then draws the Loading state (design updates W) and every other field is empty.
     pub loading: Option<StartProgress>,
@@ -104,6 +106,83 @@ impl Snapshot {
             None => name.to_owned(),
         }
     }
+}
+
+/// PenDevo's own updates (roadmap 27): what the update check found, and how an update that
+/// runs goes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UpdateView {
+    /// The running PenDevo's version.
+    pub current: String,
+    /// When the last check started, milliseconds since 1970; `None` before the first one.
+    pub last_check_ms: Option<u64>,
+    /// The newer release to show; `None` when PenDevo is the newest or the user skipped it.
+    pub available: Option<crate::update::check::AvailableUpdate>,
+    /// The version the user chose Skip this version for.
+    pub skipped: Option<String>,
+    /// Why the last Check for updates the user clicked failed.
+    pub error: Option<String>,
+    /// The update that runs now (filled from roadmap 27.3).
+    pub install: Option<UpdateInstall>,
+    /// The last update did not start and PenDevo went back to the version before it (filled
+    /// from roadmap 27.3).
+    pub rolled_back: Option<RolledBack>,
+}
+
+/// An update that runs: the version and the step it is at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateInstall {
+    /// The version being installed.
+    pub version: String,
+    /// The step it is at.
+    pub stage: UpdateStage,
+}
+
+/// The steps of an update, in order, or how it failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateStage {
+    /// The zip is downloading, as a task with a Cancel.
+    Downloading {
+        /// The download's task.
+        task: u64,
+        /// Bytes downloaded.
+        done: u64,
+        /// The zip's size, from the manifest.
+        total: u64,
+    },
+    /// The zip's size and SHA-256 are checked against the manifest.
+    Checking,
+    /// Projects, databases and services are stopped.
+    Stopping,
+    /// The files are replaced and PenDevo restarts.
+    Restarting,
+    /// The update failed; nothing was changed.
+    Failed(UpdateFailure),
+}
+
+/// Why an update failed before anything was changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateFailure {
+    /// The download does not match the release manifest.
+    Mismatch {
+        /// The SHA-256 (or size) the manifest gives.
+        expected: String,
+        /// The SHA-256 (or size) of the download.
+        found: String,
+    },
+    /// The download failed.
+    Download(String),
+}
+
+/// An update that did not start: PenDevo went back to the version before it on its own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolledBack {
+    /// The version that did not start.
+    pub failed: String,
+    /// The version PenDevo went back to (the running one).
+    pub restored: String,
+    /// Why the new version did not start.
+    pub reason: String,
 }
 
 /// One part of the engine's start, in the order the parts run (design updates W). The names
@@ -2035,6 +2114,11 @@ pub enum Command {
     /// Empty the view of a log buffer (Clear). The file is not touched.
     ClearLog(LogHandle),
     CheckForUpdates,
+    /// Skip this version: the newer release is no longer shown until a newer one comes out or
+    /// the user clicks Check for updates.
+    SkipUpdate(String),
+    /// Update and restart, confirmed for this version.
+    InstallUpdate(String),
     /// Build the diagnostics report and hand it to the UI through [`Snapshot::clipboard`].
     CopyDiagnostics {
         /// The display scaling the window sees, in percent.

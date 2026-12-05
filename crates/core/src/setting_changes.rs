@@ -449,6 +449,11 @@ pub fn settings_changes(
         close_word(new.close_action),
     );
     list.add(
+        "General › Check for updates once a day",
+        on_off(old.check_for_updates_daily),
+        on_off(new.check_for_updates_daily),
+    );
+    list.add(
         "General › Terminal",
         terminal_word(old.terminal),
         terminal_word(new.terminal),

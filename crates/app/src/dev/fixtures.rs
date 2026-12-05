@@ -18,6 +18,7 @@ use pendevo_core::api::{
 use pendevo_core::api::{
     FoundCommand, PathChoice, PathSlotView, PathWinner, PendevoCommandView, TerminalPathView,
 };
+use pendevo_core::api::{RolledBack, UpdateFailure, UpdateInstall, UpdateStage};
 use pendevo_core::builds::Arch;
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::VcRuntime;
@@ -36,6 +37,8 @@ use pendevo_core::project::{
 use pendevo_core::settings::{ProjectSort, RuntimeFilter, Settings, StatusTab, WebServerKind};
 use pendevo_core::templates::detect::PackageManager;
 use pendevo_core::terminal_path::PathSlot;
+use pendevo_core::update::check::{AvailableUpdate, CheckError};
+use pendevo_core::update::manifest::ReleaseManifest;
 
 use crate::app::{Dialog, Page, ProjectTab, UiState};
 use crate::ui::dialogs::db_form::Ticks;
@@ -343,9 +346,93 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 },
             ]);
         }
+        "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.2" | "4.2b" | "4.2c" | "4.2d" => {
+            components(&mut snapshot, now);
+            settings_page(&mut snapshot);
+        }
         _ => {}
     }
+    update_check(&mut snapshot, screen, now);
     snapshot
+}
+
+/// The newer release the update screens offer.
+fn newer_release() -> AvailableUpdate {
+    let version = "0.3.0";
+    AvailableUpdate {
+        version: version.to_owned(),
+        notes: "## New\n- Update PenDevo from Settings › General › Updates, with a daily check.\n- Projects and databases that ran before an update start again after it.\n\n## Fixes\n- A faster start from an HDD.\n- Mailpit keeps its port after a restart.".to_owned(),
+        published: "2026-11-27".to_owned(),
+        page: "https://github.com/pencodio/pendevo/releases/tag/v0.3.0".to_owned(),
+        zip_url: format!(
+            "https://github.com/pencodio/pendevo/releases/download/v{version}/pendevo-{version}-windows-x64.zip"
+        ),
+        manifest: ReleaseManifest {
+            version: version.to_owned(),
+            file: format!("pendevo-{version}-windows-x64.zip"),
+            size: 19_293_798,
+            sha256: "3f2ab7c41e9d0a6b5c8e7f1d2a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d".to_owned(),
+        },
+    }
+}
+
+/// The update check on every screen: PenDevo 0.2.0, checked today at 09:00, and what the
+/// update screens (1.1p, 4.1f to 4.1i, 4.2 to 4.2e) show.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' time.
+fn update_check(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let update = &mut snapshot.update;
+    update.current = "0.2.0".to_owned();
+    update.last_check_ms = Some(now - 3 * 3_600_000);
+    match screen {
+        "1.1p" | "4.1f" | "4.2" => update.available = Some(newer_release()),
+        "4.1g" => snapshot.tasks.push(Task {
+            id: 951,
+            kind: TaskKind::CheckForUpdates,
+            step: String::new(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        }),
+        "4.1i" => {
+            let error = CheckError::Offline("no answer within 30 seconds".to_owned());
+            update.error = Some(error.to_string());
+        }
+        "4.2b" | "4.2c" | "4.2d" => {
+            let release = newer_release();
+            let total = release.manifest.size;
+            let stage = match screen {
+                "4.2b" => UpdateStage::Downloading {
+                    task: 952,
+                    done: 7_548_000,
+                    total,
+                },
+                "4.2c" => UpdateStage::Failed(UpdateFailure::Mismatch {
+                    expected: release.manifest.sha256.clone(),
+                    found: "9b1c04e7aa3d52f86e0b1c7d93f4a2e65b08c1d7f3e9a2b4c6d8e0f1a3b5c7d9"
+                        .to_owned(),
+                }),
+                _ => UpdateStage::Failed(UpdateFailure::Download(
+                    "Cannot download github.com: the server sent nothing for 30 seconds. Check the internet connection and try again.".to_owned(),
+                )),
+            };
+            update.install = Some(UpdateInstall {
+                version: release.version.clone(),
+                stage,
+            });
+            update.available = Some(release);
+        }
+        "4.2e" => {
+            update.rolled_back = Some(RolledBack {
+                failed: "0.3.0".to_owned(),
+                restored: "0.2.0".to_owned(),
+                reason: "pendevo.exe 0.3.0 closed before its window opened (exit code 0xC0000135: a DLL is missing).".to_owned(),
+            });
+        }
+        _ => {}
+    }
 }
 
 /// Settings with the custom suffix .test saved: project domains on .test, the DNS server
@@ -3063,6 +3150,12 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 1140.0]
     } else if screen == "1.1m" {
         [1100.0, 720.0]
+    } else if screen == "4.1f" {
+        // Settings › General down to the Updates group with the release notes.
+        [1100.0, 1000.0]
+    } else if screen == "4.1g" || screen == "4.1h" || screen == "4.1i" {
+        // Settings › General down to the Updates group.
+        [1100.0, 780.0]
     } else if screen == "suffix" {
         // Tall enough to show the WordPress choice at the bottom of the Change the domain
         // suffix confirmation.
@@ -3103,7 +3196,7 @@ fn loading(screen: &str) -> Option<StartProgress> {
 /// * `screen` - the screen number.
 /// * `state` - the UI state to change.
 pub fn set_up(screen: &str, state: &mut UiState) {
-    if screen == "1.1" {
+    if screen == "1.1" || screen == "1.1p" {
         // The design shows the row under the pointer; a preview has no pointer.
         state.projects.preview_hover = ProjectId::new("docs-vite").ok();
     }
@@ -3240,7 +3333,11 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Mariadb);
         }
-        "4.1" => state.navigate(Page::Settings),
+        "4.1" | "4.1f" | "4.1g" | "4.1h" | "4.1i" => state.navigate(Page::Settings),
+        "4.2" | "4.2b" | "4.2c" | "4.2d" => {
+            state.navigate(Page::Settings);
+            state.dialog = Some(Dialog::Update("0.3.0".to_owned()));
+        }
         "4.1b" => {
             // An unsaved edit on New projects: memory_limit 512M changed to 1G.
             state.navigate(Page::Settings);

@@ -1475,6 +1475,84 @@ fn screen_4_1_settings() {
 }
 
 #[test]
+fn screen_4_1f_settings_update_available() {
+    check("4.1f");
+}
+
+#[test]
+fn screen_4_1g_settings_checking_updates() {
+    check("4.1g");
+}
+
+#[test]
+fn screen_4_1h_settings_up_to_date() {
+    check("4.1h");
+}
+
+#[test]
+fn screen_4_1i_settings_update_check_failed() {
+    check("4.1i");
+}
+
+#[test]
+fn screen_1_1p_projects_update_available() {
+    check("1.1p");
+}
+
+#[test]
+fn screen_4_2_update_confirm() {
+    check("4.2");
+}
+
+#[test]
+fn screen_4_2b_update_downloading() {
+    check("4.2b");
+}
+
+#[test]
+fn screen_4_2c_update_hash_mismatch() {
+    check("4.2c");
+}
+
+#[test]
+fn screen_4_2d_update_download_failed() {
+    check("4.2d");
+}
+
+#[test]
+fn screen_4_2e_update_rolled_back() {
+    check("4.2e");
+}
+
+/// Skip this version and Update and restart reach the core, and Update available in the
+/// sidebar opens Settings › General.
+#[test]
+fn skip_and_update_reach_the_core_and_the_sidebar_opens_settings() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("1.1p", fixtures::snapshot("1.1p"));
+    harness.get_by_label("Update available").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().state.page, crate::app::Page::Settings);
+    harness.get_by_label("Skip this version").click();
+    harness.run_steps(2);
+    harness.get_by_label("Update and restart").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(crate::app::Dialog::Update("0.3.0".to_owned()))
+    );
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::SkipUpdate(version) if version == "0.3.0")),
+        "{commands:?}"
+    );
+}
+
+#[test]
 fn screen_4_1b_settings_new_projects() {
     check("4.1b");
 }
@@ -1742,14 +1820,14 @@ fn view_log_of_a_toast_keeps_the_open_dialog() {
     assert!(state.dialogs.delete_typed.is_empty());
 }
 
-/// Cancel of Check for updates (Settings › General) turns into a greyed Cancelling… until
+/// Cancel of Check for updates (Settings › General › Updates) turns into a greyed Cancelling… until
 /// the check ends.
 #[test]
 fn cancel_of_check_for_updates_turns_into_cancelling() {
     use egui_kittest::kittest::Queryable;
     use pendevo_core::api::{Command, Task, TaskKind, TaskState};
 
-    let mut snapshot = fixtures::snapshot("4.1");
+    let mut snapshot = fixtures::snapshot("4.1h");
     snapshot.tasks.push(Task {
         id: 950,
         kind: TaskKind::CheckForUpdates,
@@ -1761,8 +1839,8 @@ fn cancel_of_check_for_updates_turns_into_cancelling() {
     let (sender, receiver) = std::sync::mpsc::channel();
     let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
     let mut app = PenDevoApp::from_core(core);
-    fixtures::set_up("4.1", &mut app.state);
-    let size = fixtures::screen_size("4.1");
+    fixtures::set_up("4.1h", &mut app.state);
+    let size = fixtures::screen_size("4.1h");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(size[0], size[1]))
         .with_context_setup(set_up_test_context)

@@ -23,6 +23,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1m | Projects · waiting for a linked database instance (blog-wp), and a linked instance that did not start (wp-test) | [`screens/1.1m-projects-start-with.html`](screens/1.1m-projects-start-with.html) | 1100×720 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.1n | Projects · a terminal icon left of Share on running PHP rows (tooltip shown), a Laravel row open with the stale `public/hot` warning | [`screens/1.1n-projects-terminal-hot.html`](screens/1.1n-projects-terminal-hot.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs`, `widgets/list_columns.rs` |
 | 1.1o | Projects · Starting until the URL answers HTTP (shop-next), and a started project that gave no HTTP answer in time and runs on with a warning (landing-nuxt) | [`screens/1.1o-projects-http-wait.html`](screens/1.1o-projects-http-wait.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
+| 1.1p | Projects · Update available at the bottom of the sidebar | [`screens/1.1p-projects-update-available.html`](screens/1.1p-projects-update-available.html) | 1100×640 | `crates/app/src/ui/sidebar.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -90,6 +91,15 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.1c | Settings · Web and domains tab | [`screens/4.1c-settings-web-and-domains.html`](screens/4.1c-settings-web-and-domains.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1d | Settings · Ports and network tab, with a field typed wrong in Web and domains (red dot) | [`screens/4.1d-settings-ports-and-network.html`](screens/4.1d-settings-ports-and-network.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1e | Settings · settings changed elsewhere while New projects has an unsaved edit (the band) | [`screens/4.1e-settings-changed-elsewhere.html`](screens/4.1e-settings-changed-elsewhere.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs`, `widgets/outside_changes.rs` |
+| 4.1f | Settings · General, Updates with a newer PenDevo, its notes, Update and restart and Skip this version | [`screens/4.1f-settings-update-available.html`](screens/4.1f-settings-update-available.html) | 1100×1000 | `crates/app/src/ui/pages/settings.rs`, `widgets/release_notes.rs`, `sidebar.rs` |
+| 4.1g | Settings · General, Check for updates running | [`screens/4.1g-settings-checking-updates.html`](screens/4.1g-settings-checking-updates.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1h | Settings · General, PenDevo is the newest version | [`screens/4.1h-settings-up-to-date.html`](screens/4.1h-settings-up-to-date.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1i | Settings · General, Check for updates failed (offline) | [`screens/4.1i-settings-update-check-failed.html`](screens/4.1i-settings-update-check-failed.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
+| 4.2 | Update to PenDevo 0.3.0 · what is stopped and started again | [`screens/4.2-update-confirm.html`](screens/4.2-update-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
+| 4.2b | Updating to PenDevo 0.3.0 · downloading | [`screens/4.2b-update-downloading.html`](screens/4.2b-update-downloading.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
+| 4.2c | PenDevo 0.3.0 was not installed · the download does not match the manifest | [`screens/4.2c-update-hash-mismatch.html`](screens/4.2c-update-hash-mismatch.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
+| 4.2d | PenDevo 0.3.0 was not installed · the download failed | [`screens/4.2d-update-download-failed.html`](screens/4.2d-update-download-failed.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
+| 4.2e | The update did not start · PenDevo went back to 0.2.0 | [`screens/4.2e-update-rolled-back.html`](screens/4.2e-update-rolled-back.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 5.1 | Terminal PATH · the PenDevo command off, XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 | 5.1h | Terminal PATH · the PenDevo command on, with Copy AI rules (design updates AQ, AV) | [`screens/5.1h-terminal-path-command.html`](screens/5.1h-terminal-path-command.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
@@ -101,6 +111,8 @@ Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3c, 1.3i, 1.4, 1.8,
 The preview variants `2.1bk` (the Backups card), `2.1bkf` (the Backups card filtered to one database, with the backup toast) `2.7b` (Import opened by Restore) and `2.7c`/`2.7d` (Import asking before it drops the tables, with and without a backup first) have no design file; see design updates AJ and AM. They are drawn by `crates/app/src/ui/pages/databases/tables.rs` and `crates/app/src/ui/dialogs/import_database.rs`.
 
 The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the spec: read `docs/design-updates.md` section AU for them. Copy AI rules on 5.1h is in section AV.
+
+The milestone 27 screens 1.1p, 4.1 (the Updates group), 4.1f to 4.1i and 4.2 to 4.2e are not in the spec: read `docs/design-updates.md` section AW for them. They wait for the owner's approval.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 

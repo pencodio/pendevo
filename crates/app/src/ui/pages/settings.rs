@@ -1,4 +1,4 @@
-// 4.1, 4.1b, 4.1c, 4.1d, 4.1e: Settings in four tabs.
+// 4.1, 4.1b, 4.1c, 4.1d, 4.1e, 4.1f, 4.1g, 4.1h, 4.1i: Settings in four tabs, with Updates in General.
 
 //! The Settings page (spec: 4.1; design updates V): four tabs under the title (General, New
 //! projects, Web and domains, Ports and network), each with its groups. Changes are kept in one
@@ -152,6 +152,9 @@ pub struct SettingsState {
     /// was sent (egui time, seconds). Until the snapshot moves away from them, a difference
     /// is not a change made elsewhere.
     pub pending_save: Option<(Settings, f64)>,
+    /// The sidebar's Update available was clicked: General scrolls to its Updates group on
+    /// the next frame.
+    pub reveal_updates: bool,
 }
 
 /// How long the page waits for its own Save to show in the snapshot before it looks for
@@ -435,6 +438,7 @@ impl Form {
             SettingsTab::General => {
                 typed(&self.projects_folder, &saved.projects_folder)
                     || draft.restart_running_projects != old.restart_running_projects
+                    || draft.check_for_updates_daily != old.check_for_updates_daily
                     || draft.close_action != old.close_action
                     || draft.terminal != old.terminal
                     || typed(&self.editor, &saved.editor)
@@ -633,6 +637,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     ui.add_space(14.0);
     let tab = state.settings.tab;
     let mut orphans_clicked = false;
+    let mut update_clicked: Option<String> = None;
+    let reveal_updates = std::mem::take(&mut state.settings.reveal_updates);
     let mut sharing_state = SharingGroup {
         domain: std::mem::take(&mut state.settings.cloudflare_domain),
         install: false,
@@ -649,6 +655,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                     let links = Links {
                         orphans: &mut orphans_clicked,
                         cancelling: &mut sharing_state.cancelling,
+                        update: &mut update_clicked,
+                        reveal_updates,
                     };
                     general_tab(ui, &mut form, snapshot, core, links)
                 }
@@ -664,6 +672,9 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     state.cancelling = sharing_state.cancelling;
     if orphans_clicked {
         state.dialog = Some(Dialog::Orphans);
+    }
+    if let Some(version) = update_clicked {
+        state.dialog = Some(Dialog::Update(version));
     }
     if sharing_state.install {
         state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Cloudflared)));
@@ -802,7 +813,9 @@ fn tab_row(ui: &mut Ui, open: &mut SettingsTab, marks: &[TabMark; 4]) {
 /// * `ui` - the tab.
 /// * `title` - the heading.
 /// * `content` - draws what is under the heading.
-fn group(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+///
+/// Returns the box's response, so a caller can scroll to it.
+fn group(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) -> egui::Response {
     let theme = theme();
     let padding = Margin {
         left: 16,
@@ -810,13 +823,15 @@ fn group(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
         top: 12,
         bottom: 14,
     };
-    pen::card(padding).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        pen::text(ui, title, theme.bold(14.0), theme.ink);
-        ui.add_space(10.0);
-        content(ui);
-    });
+    pen::card(padding)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            pen::text(ui, title, theme.bold(14.0), theme.ink);
+            ui.add_space(10.0);
+            content(ui);
+        })
+        .response
 }
 
 /// Draws setting rows one under the other, [`ROW_GAP`] apart.
@@ -1070,8 +1085,9 @@ fn build_row(
         }
     });
 }
-/// Draws General (4.1): group General (folders, restart, closing, terminal) and group Editor
-/// and logs, with the links to PenDevo's log, diagnostics, updates and Clean up orphans.
+/// Draws General (4.1): group General (folders, restart, closing, terminal), group Editor and
+/// logs with the links to PenDevo's log, diagnostics and Clean up orphans, and group Updates
+/// (4.1f to 4.1i).
 ///
 /// * `ui` - the tab.
 /// * `form` - the draft.
@@ -1180,29 +1196,37 @@ fn general_tab(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHan
             });
         });
         ui.add_space(10.0);
-        links_row(ui, snapshot, core, links);
+        links_row(ui, snapshot, core, links.orphans);
     });
+    let response = group(ui, "Updates", |ui| {
+        updates_group(ui, form, snapshot, core, links.cancelling, links.update);
+    });
+    if links.reveal_updates {
+        response.scroll_to_me(Some(Align::Min));
+    }
 }
 
-/// What the links under Editor and logs change in the UI state.
+/// What the links of General and its Updates group change in the UI state.
 struct Links<'a> {
     /// Set when Clean up orphans was clicked; the caller opens the dialog.
     orphans: &'a mut bool,
     /// The tasks whose Cancel was clicked, for the running Check for updates.
     cancelling: &'a mut Cancelling,
+    /// Set to the version when Update and restart was clicked; the caller opens the dialog.
+    update: &'a mut Option<String>,
+    /// Scroll to the Updates group (the sidebar's Update available was clicked).
+    reveal_updates: bool,
 }
 
-/// Draws the links under Editor and logs. While Check for updates runs, its link is a greyed
-/// "Checking for updates…" with a Cancel, like Check for new versions in Components.
+/// Draws the links under Editor and logs.
 ///
 /// * `ui` - the group.
-/// * `snapshot` - the data folder and the running tasks.
+/// * `snapshot` - the data folder.
 /// * `core` - for the links.
-/// * `links` - what the links change.
-fn links_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, links: Links) {
+/// * `orphans` - set when Clean up orphans was clicked.
+fn links_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, orphans: &mut bool) {
     let theme = theme();
     let paths = snapshot.folders.paths();
-    let logs = paths.logs();
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         if pen::link(ui, "Open PenDevo log", 12.0).clicked() {
@@ -1210,7 +1234,7 @@ fn links_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, links: Links) 
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Show logs folder", 12.0).clicked() {
-            core.send(Command::Open(OpenTarget::Folder(logs.clone())));
+            core.send(Command::Open(OpenTarget::Folder(paths.logs())));
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Copy diagnostics", 12.0).clicked() {
@@ -1221,32 +1245,259 @@ fn links_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, links: Links) 
             core.send(Command::CopyDiagnostics { scaling_percent });
         }
         pen::text(ui, " · ", theme.body(12.0), theme.muted);
-        let checking = snapshot.tasks.iter().find(|task| {
-            task.state == TaskState::Running && task.kind == TaskKind::CheckForUpdates
-        });
-        match checking {
-            Some(task) => {
-                pen::text(
-                    ui,
-                    "Checking for updates…",
-                    theme.body(12.0),
-                    theme.disabled,
-                );
-                pen::text(ui, " ", theme.body(12.0), theme.muted);
-                cancel::link(ui, links.cancelling, core, task.id, 12.0);
-            }
-            None => {
-                if pen::link(ui, "Check for updates", 12.0).clicked() {
-                    core.send(Command::CheckForUpdates);
-                }
-            }
-        }
-        pen::text(ui, " · ", theme.body(12.0), theme.muted);
         if pen::link(ui, "Clean up orphans", 12.0).clicked() {
             core.send(Command::FindOrphans);
-            *links.orphans = true;
+            *orphans = true;
         }
     });
+}
+
+/// Draws the Updates group (4.1f to 4.1i): the installed version with Check for updates and
+/// what the last check found, the daily check switch, and a newer release with its notes,
+/// Update and restart and Skip this version.
+///
+/// * `ui` - the group.
+/// * `form` - the draft, for the daily check switch.
+/// * `snapshot` - the update check's results and the running tasks.
+/// * `core` - for Check for updates, Skip this version and the release page.
+/// * `cancelling` - the tasks whose Cancel was clicked.
+/// * `update` - set to the version when Update and restart was clicked.
+fn updates_group(
+    ui: &mut Ui,
+    form: &mut Form,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    cancelling: &mut Cancelling,
+    update: &mut Option<String>,
+) {
+    let theme = theme();
+    let view = &snapshot.update;
+    let checking = snapshot
+        .tasks
+        .iter()
+        .find(|task| task.state == TaskState::Running && task.kind == TaskKind::CheckForUpdates);
+    rows(ui, |ui| {
+        status_row(
+            ui,
+            "Installed version",
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                pen::text(
+                    ui,
+                    format!("PenDevo {}", view.current),
+                    theme.body(13.0),
+                    theme.ink,
+                );
+                let button = PenButton::new("Check for updates").enabled(checking.is_none());
+                if ui.add(button).clicked() {
+                    core.send(Command::CheckForUpdates);
+                }
+            },
+            |ui| match checking {
+                Some(task) => {
+                    let size = Vec2::new(ui.available_width(), FIELD_HEIGHT);
+                    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        pen::spinner(ui, 12.0, theme.muted);
+                        pen::text(ui, "Checking for updates…", theme.body(12.0), theme.muted);
+                        cancel::link(ui, cancelling, core, task.id, 12.0);
+                    });
+                }
+                None => {
+                    let (text, colour) = update_status(view);
+                    centred_text(ui, &text, colour);
+                }
+            },
+        );
+        let mut daily = form.settings.check_for_updates_daily;
+        row_without_label(ui, |ui| {
+            pen::checkbox(
+                ui,
+                &mut daily,
+                egui::RichText::new("Check for updates once a day")
+                    .font(theme.body(13.0))
+                    .color(theme.ink),
+                true,
+            );
+            pen::text(
+                ui,
+                "   Nothing is downloaded until you click Update and restart.",
+                theme.body(12.0),
+                theme.muted,
+            );
+        });
+        form.settings.check_for_updates_daily = daily;
+    });
+    if let Some(release) = &view.available {
+        ui.add_space(12.0);
+        release_box(ui, release, core, update);
+    }
+}
+
+/// Returns the line beside Check for updates when no check runs: what the last check found,
+/// and its colour.
+///
+/// * `view` - the update check's results.
+fn update_status(view: &pendevo_core::api::UpdateView) -> (String, egui::Color32) {
+    let theme = theme();
+    if let Some(error) = &view.error {
+        return (
+            format!("Cannot check for updates: {error}"),
+            theme.error_text,
+        );
+    }
+    let Some(checked) = view.last_check_ms else {
+        return ("Not checked yet.".to_owned(), theme.muted);
+    };
+    let when = format::day_and_time(checked, format::now_ms());
+    match &view.available {
+        Some(release) => (
+            format!("Checked {when}: PenDevo {} is available.", release.version),
+            theme.muted,
+        ),
+        None => (
+            format!("Checked {when}: this is the newest version."),
+            theme.muted,
+        ),
+    }
+}
+
+/// Draws grey or red 12 pt text that wraps, centred on a field's height when it takes one line.
+///
+/// * `ui` - the right column of a status row.
+/// * `text` - the text.
+/// * `colour` - its colour.
+fn centred_text(ui: &mut Ui, text: &str, colour: egui::Color32) {
+    let theme = theme();
+    let width = ui.available_width();
+    let galley =
+        ui.fonts_mut(|fonts| fonts.layout(text.to_owned(), theme.body(12.0), colour, width));
+    let top = ((FIELD_HEIGHT - galley.size().y) / 2.0).max(0.0);
+    let (rect, _) = ui.allocate_exact_size(
+        Vec2::new(width, galley.size().y + top * 2.0),
+        Sense::hover(),
+    );
+    ui.painter()
+        .galley(Pos2::new(rect.left(), rect.top() + top), galley, colour);
+}
+
+/// Draws a setting row whose right column is drawn by the caller and may wrap: the label and
+/// the field stay centred on the first line.
+///
+/// * `ui` - the group.
+/// * `label` - the label.
+/// * `field` - draws the field, at most [`FIELD_WIDTH`] wide.
+/// * `status` - draws the right column.
+fn status_row(ui: &mut Ui, label: &str, field: impl FnOnce(&mut Ui), status: impl FnOnce(&mut Ui)) {
+    let theme = theme();
+    let width = ui.available_width();
+    let top_left = ui.cursor().min;
+    let field_left = LABEL_WIDTH + COLUMN_GAP;
+    let status_left = field_left + FIELD_WIDTH + COLUMN_GAP;
+    let status_rect = Rect::from_min_size(
+        Pos2::new(top_left.x + status_left, top_left.y),
+        Vec2::new((width - status_left).max(80.0), FIELD_HEIGHT),
+    );
+    let mut status_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(status_rect)
+            .layout(Layout::top_down(Align::Min)),
+    );
+    status(&mut status_ui);
+    let height = status_ui.min_rect().height().max(FIELD_HEIGHT);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let middle = rect.top() + FIELD_HEIGHT / 2.0;
+    let galley =
+        ui.fonts_mut(|fonts| fonts.layout_no_wrap(label.to_owned(), theme.body(13.0), theme.ink2));
+    ui.painter().galley(
+        Pos2::new(rect.left(), middle - galley.size().y / 2.0),
+        galley,
+        theme.ink2,
+    );
+    let field_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + field_left, rect.top()),
+        Vec2::new(FIELD_WIDTH, FIELD_HEIGHT),
+    );
+    let mut field_ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(field_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    field(&mut field_ui);
+}
+
+/// Draws the newer release in a blue box (4.1f): its version, date and size, the release
+/// notes, Update and restart, Skip this version and the release page.
+///
+/// * `ui` - the group.
+/// * `release` - the newer release.
+/// * `core` - for Skip this version and the release page.
+/// * `update` - set to the version when Update and restart was clicked.
+fn release_box(
+    ui: &mut Ui,
+    release: &pendevo_core::update::check::AvailableUpdate,
+    core: &CoreHandle,
+    update: &mut Option<String>,
+) {
+    let theme = theme();
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin {
+            left: 14,
+            right: 14,
+            top: 12,
+            bottom: 14,
+        })
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let mut details = Vec::new();
+            if !release.published.is_empty() {
+                details.push(format!(
+                    "Published {}",
+                    format::release_date(&release.published)
+                ));
+            }
+            details.push(format::file_size(release.manifest.size));
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    pen::text(ui, details.join(" · "), theme.body(12.0), theme.muted);
+                },
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    pen::text(
+                        ui,
+                        egui_phosphor::regular::ARROW_CIRCLE_UP,
+                        theme.body(18.0),
+                        theme.primary,
+                    );
+                    pen::text(
+                        ui,
+                        format!("PenDevo {} is available", release.version),
+                        theme.bold(14.0),
+                        theme.ink,
+                    );
+                },
+            );
+            ui.add_space(10.0);
+            crate::ui::widgets::release_notes::show(ui, &release.notes, 150.0);
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if ui.add(PenButton::primary("Update and restart")).clicked() {
+                    *update = Some(release.version.clone());
+                }
+                if ui.add(PenButton::new("Skip this version")).clicked() {
+                    core.send(Command::SkipUpdate(release.version.clone()));
+                }
+                ui.add_space(8.0);
+                if pen::link(ui, "Release page", 13.0).clicked() {
+                    core.send(Command::Open(OpenTarget::Url(release.page.clone())));
+                }
+            });
+        });
 }
 
 /// Draws New projects (4.1b): group Default builds and group PHP defaults.
