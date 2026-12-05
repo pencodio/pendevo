@@ -25,7 +25,7 @@ How work is done here:
 | 19 | RabbitMQ | Dropped (owner, 2026-12-04): little used with PHP and Laravel, and it needs Erlang |
 | 20 | Caddy as a web server, and FrankenPHP | Dropped (owner, 2026-12-04): Caddy adds little next to Apache, Nginx and local HTTPS; the FrankenPHP Windows build is new |
 | 21 | Windows PATH for components: choose which PHP, Node.js, Composer and other builds the user's own terminals find. Agreed on 2026-12-02 | Done |
-| 22 | CLI: one `pendevo.exe` that is both the app and the command line | Scope only |
+| 22 | CLI like ddev, so AI tools can manage projects: `pendevo-cli.exe`, called `pendevo` on PATH. Plan agreed on 2026-12-05 | Planned |
 | 23 | User guide on GitHub, done last: how to use PenDevo, with a section on adding components and PHP extensions by hand. Widened by the owner on 2026-12-04 | Scope only |
 | 24 | Settings in tabs: the Settings cards are grouped into four tabs. Asked on 2026-12-03; plan agreed on 2026-12-03 | Done |
 | 26 | Faster builds and a faster app start: the core's test files in one test binary, no debug info for dependencies in dev builds, then what slows the app start. Agreed on 2026-12-03 | ✅ Done |
@@ -129,7 +129,7 @@ design screens) agreed with the owner before work starts; the notes below are on
 Order of the work left (owner, 2026-12-04): the PostgreSQL follow-up of 28.5 first (EDB's
 official hashes for the other PostgreSQL entries, 18.7 build 2), then milestone 22 (CLI), then
 33 (MCP server), then 27 (self-update), then 23 (user guide) last. Nothing started yet;
-milestone 22 needs its plan agreed first.
+milestone 22 needs its plan agreed first. Update (2026-12-05): the PostgreSQL follow-up is done (8b77d00) and the milestone 22 plan is agreed.
 
 ### Milestone 12: local HTTPS
 
@@ -815,13 +815,62 @@ if the data folder moves, the old `<data>\path` folders stay on the user PATH ne
 ones until removed by hand.
 
 ### Milestone 22: CLI
-- Commands for what the UI does: list, start, stop and restart projects and instances, create
-  databases, open a terminal, show logs (for example `pendevo start shop`, `pendevo db create shop`).
-- One file: `pendevo.exe` with no arguments opens the app; with arguments it runs a command and
-  prints to the terminal it was started from.
-- Open: a Windows GUI program has no console of its own (attach to the parent console, or a
-  console program that hides its window when it opens the app); how the CLI talks to a running
-  app (the single-instance pipe) or works alone when no app runs; adding PenDevo to PATH.
+Asked for by the owner on 2026-12-02; plan agreed on 2026-12-05. Modelled on ddev, so that an AI
+coding tool working in a project folder can start the project, read its details and manage it
+by itself. Done when: in cmd, PowerShell and Git Bash, `pendevo start` run inside a project
+folder starts that project (opening PenDevo in the tray when it is not running), `pendevo
+describe --json` gives its URLs, ports, builds and linked databases, and `pendevo php -v` runs
+the project's PHP.
+
+Decisions (owner, 2026-12-05):
+1. **A separate console program, `pendevo-cli.exe`, next to `pendevo.exe`.** `pendevo.exe`
+   stays the app only. Checked on 2026-12-05: Git Bash (used by Claude Code and other AI tools on
+   Windows) does not find a `pendevo.com`, so the `.com` trick was dropped.
+2. **The command is called `pendevo` on PATH:** a new row "PenDevo command" on the Terminal PATH
+   page, off by default, puts a copy of `pendevo-cli.exe` named `pendevo.exe` in
+   `<data>\path\pendevo\` (inside PenDevo's own folders, already on the user PATH). PenDevo
+   refreshes the copy at start when it differs from `pendevo-cli.exe` (after an update).
+3. **When the app is not running, the CLI opens PenDevo hidden in the tray**, waits until it has
+   loaded, then runs the command. Projects keep running after the command ends, as with a click
+   in the app.
+4. **Two parts.** Part 1: `list`, `describe`, `start`, `stop`, `restart`, `poweroff`,
+   `logs`, `exec` with `php`, `composer`, `npm`, `node` shortcuts, `launch`, `version`,
+   and `--json` on every command. Part 2 (planned after part 1): `db list/create/drop/import/
+   export/backup`, `create`, `config`, `delete`, `share`.
+
+Commands (ddev → PenDevo):
+
+| ddev | PenDevo | Notes |
+|---|---|---|
+| `ddev list` | `pendevo list` | projects, database instances, Web proxy, Mailpit, with state and URL |
+| `ddev describe` | `pendevo describe [project]` | URLs, ports, PHP/Node builds, linked databases with user and password, Start with, log paths |
+| `ddev start/stop/restart` | `pendevo start/stop/restart [name] [--all]` | no name: the project of the current folder; a name can also be an instance or service |
+| `ddev poweroff` | `pendevo poweroff` | stops everything; the app stays open |
+| `ddev logs -f` | `pendevo logs [name] [-f] [--tail N]` | |
+| `ddev exec`, `ddev php/composer/npm` | `pendevo exec -- <command>`, `pendevo php/composer/npm/node ...` | the project's own environment, as in its terminal |
+| `ddev launch` | `pendevo launch [project]` | opens the browser |
+| `--json-output` | `--json` | one JSON document on stdout, for AI tools and milestone 33 |
+
+Rules for AI use: a command never asks a question (removing or dropping needs `--yes`); exit
+code 0 on success and non-zero on failure; an error says what to do next; start and stop wait
+until the project is Running, Stopped or Crashed (`--timeout`, default 120 s) and print the
+last log lines of a crash.
+
+Technical choices (Claude, to confirm while building): a new crate `crates/cli` (console
+program; it parses arguments and prints, while `crates/core` keeps every Windows call and
+process); the running app serves the CLI over a named pipe that only the same Windows user can
+open, with JSON requests and answers and a protocol version; the app started by the CLI is not
+in the CLI's job, so it outlives the command; `exec` and the shortcuts do not need the app and
+run in the console they were typed in, passing the exit code back.
+
+| Step | What | Status |
+|---|---|---|
+| 22.1 | Core: the command pipe served by the running app (current user only); requests for the list, a project's details, start/stop/restart waiting for the outcome, poweroff, log lines and follow; `pendevo.exe --tray` opens hidden in the tray. Unit and engine tests | |
+| 22.2 | `crates/cli` → `pendevo-cli.exe`: `list`, `describe`, `start`, `stop`, `restart`, `poweroff`, `launch`, `version`, `--json`, the project of the current folder, exit codes, opening the app in the tray and waiting for it | |
+| 22.3 | `logs [-f] [--tail N]`, `exec -- <command>` and the `php`, `composer`, `npm`, `node` shortcuts in the project's environment | |
+| 22.4 | Terminal PATH row "PenDevo command" (the copy in `<data>\path\pendevo\`, refreshed at start), its design screen and preview; the release build makes both programs; design-updates entry | |
+| 22.5 | Real tests: a real app started by the CLI in the tray, start/describe/stop of a PHP project, `exec php -v`, `--json` output; `pendevo help` text. Hand check by the owner in cmd, PowerShell, Git Bash and an AI tool | |
+| 22.6 | Plan part 2 (db, create, config, delete, share) with the owner | |
 
 ### Milestone 23: User guide (last)
 - Asked by the owner on 2026-12-02; widened on 2026-12-04 to a full user guide: how to use
@@ -1213,7 +1262,7 @@ that list now scrolls a little.
 ## Milestone 33: MCP server
 Asked by the owner on 2026-12-04, to come right after milestone 22 (CLI). Scope only: the plan
 (decisions, steps, design screens) is agreed with the owner before work starts.
-- An MCP server inside the same `pendevo.exe` (such as `pendevo mcp`, over stdio), so AI coding
+- An MCP server in the CLI of milestone 22 (such as `pendevo mcp`, over stdio), so AI coding
   tools (Claude Code, Cursor, VS Code and others) can use PenDevo: list projects and instances
   with their status, ports and URLs; start, stop and restart them; create a database and give
   its connection details or `.env` lines; read the last lines of a project's or an instance's log.
