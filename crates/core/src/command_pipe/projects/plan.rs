@@ -14,7 +14,7 @@ use crate::project::Template;
 use crate::templates::choices::{
     PHP_BUILT_IN_EXTENSIONS, nearest_versions, pick_in_range, suggested_start_with, version_matches,
 };
-use crate::templates::repo::{RepoNeeds, ServiceKind};
+use crate::templates::repo::{RepoNeeds, ServiceKind, ServiceNeed};
 use crate::templates::versions::VersionRange;
 
 /// Returns an instance's name as PenDevo knows it, read in any case.
@@ -147,6 +147,38 @@ pub(super) fn plan_services(
         Some((name, _)) => name.clone(),
         None => project.replace('-', "_"),
     };
+    if let Some(names) = &request.start_with {
+        plan_named_instances(snapshot, needs, names, &database, &mut result)?;
+    } else if needs
+        .services
+        .iter()
+        .any(|need| matches!(need.kind, ServiceKind::Instance(_)))
+    {
+        plan_repo_instances(snapshot, needs, &database, &mut result)?;
+    } else {
+        plan_template_instances(snapshot, template, &mut result);
+    }
+    plan_mailpit(snapshot, needs, &mut result)?;
+    Ok(result)
+}
+
+/// Uses the instances `--start-with` names as they are. The repo's database goes on the one
+/// instance with databases among them; with none or several, a note says how to make it.
+///
+/// * `snapshot` - the instances.
+/// * `needs` - what the repo asks for.
+/// * `names` - the names typed.
+/// * `database` - the database the repo needs.
+/// * `result` - the plan, added to.
+///
+/// Returns a not-found failure for a name no instance has.
+fn plan_named_instances(
+    snapshot: &Snapshot,
+    needs: &RepoNeeds,
+    names: &[String],
+    database: &str,
+    result: &mut ServicesPlan,
+) -> Result<(), Failure> {
     let wants_database = needs
         .services
         .iter()
@@ -158,210 +190,266 @@ pub(super) fn plan_services(
             .find(|view| view.name() == name)
             .map(|view| view.instance.engine)
     };
-
-    if let Some(names) = &request.start_with {
-        let known = known_instances(snapshot, names)?;
-        let with_databases: Vec<&String> = known
-            .iter()
-            .filter(|name| engine_of(name).is_some_and(Engine::has_databases))
-            .collect();
-        let database_on =
-            (wants_database && with_databases.len() == 1).then(|| with_databases[0].clone());
-        if wants_database && database_on.is_none() {
-            result.notes.push(format!(
-                "The repo needs a database, and --start-with names {} database instances, so \
-                 none was picked for it. Create it with pendevo db create {database} \
-                 --instance NAME --write-env.",
-                with_databases.len()
-            ));
-        }
-        for name in &known {
-            let Some(view) = snapshot.instances.iter().find(|view| view.name() == name) else {
-                continue;
-            };
-            let engine = view.instance.engine;
-            let on_it = (database_on.as_deref() == Some(name.as_str())).then(|| database.clone());
-            result.planned.push(PlannedService {
-                service: engine.display_name().to_owned(),
-                instance: Some(name.clone()),
-                action: "reuse".to_owned(),
-                version: Some(instance_version(snapshot, view)),
-                download: false,
-                database: on_it.clone(),
-                from: "--start-with".to_owned(),
-            });
-            result.work.push(ServiceWork {
-                engine,
-                step: InstanceStep::Reuse { name: name.clone() },
-                database: on_it,
-            });
-        }
-        result.start_with = Choice::new(known, "--start-with");
-    } else if needs
-        .services
+    let known = known_instances(snapshot, names)?;
+    let with_databases: Vec<&String> = known
         .iter()
-        .any(|need| matches!(need.kind, ServiceKind::Instance(_)))
-    {
-        let mut names: Vec<String> = Vec::new();
-        let mut taken: Vec<String> = snapshot
+        .filter(|name| engine_of(name).is_some_and(Engine::has_databases))
+        .collect();
+    let database_on =
+        (wants_database && with_databases.len() == 1).then(|| with_databases[0].clone());
+    if wants_database && database_on.is_none() {
+        result.notes.push(format!(
+            "The repo needs a database, and --start-with names {} database instances, so \
+             none was picked for it. Create it with pendevo db create {database} \
+             --instance NAME --write-env.",
+            with_databases.len()
+        ));
+    }
+    for name in &known {
+        let Some(view) = snapshot.instances.iter().find(|view| view.name() == name) else {
+            continue;
+        };
+        let engine = view.instance.engine;
+        let on_it = (database_on.as_deref() == Some(name.as_str())).then(|| database.to_owned());
+        result.planned.push(PlannedService {
+            service: engine.display_name().to_owned(),
+            instance: Some(name.clone()),
+            action: "reuse".to_owned(),
+            version: Some(instance_version(snapshot, view)),
+            download: false,
+            database: on_it.clone(),
+            from: "--start-with".to_owned(),
+        });
+        result.work.push(ServiceWork {
+            engine,
+            step: InstanceStep::Reuse { name: name.clone() },
+            database: on_it,
+        });
+    }
+    result.start_with = Choice::new(known, "--start-with");
+    Ok(())
+}
+
+/// Plans each database instance the repo names: an existing one whose version fits, a new one
+/// when none fits, or a question when several fit.
+///
+/// * `snapshot` - the instances and components.
+/// * `needs` - what the repo asks for.
+/// * `database` - the database the repo needs.
+/// * `result` - the plan, added to.
+///
+/// Returns a failure when a needed build is neither installed nor in the catalog.
+fn plan_repo_instances(
+    snapshot: &Snapshot,
+    needs: &RepoNeeds,
+    database: &str,
+    result: &mut ServicesPlan,
+) -> Result<(), Failure> {
+    let mut names: Vec<String> = Vec::new();
+    let mut taken: Vec<String> = snapshot
+        .instances
+        .iter()
+        .map(|view| view.name().to_owned())
+        .collect();
+    for need in &needs.services {
+        let ServiceKind::Instance(engine) = need.kind else {
+            continue;
+        };
+        let from = match &need.version_source {
+            Some(version_from) => format!("{}, {version_from}", need.source),
+            None => need.source.clone(),
+        };
+        let on_it = engine.has_databases().then(|| database.to_owned());
+        let fits: Vec<_> = snapshot
             .instances
             .iter()
-            .map(|view| view.name().to_owned())
+            .filter(|view| view.instance.engine == engine)
+            .filter(|view| {
+                need.version
+                    .as_deref()
+                    .is_none_or(|line| version_matches(&instance_version(snapshot, view), line))
+            })
             .collect();
-        for need in &needs.services {
-            let ServiceKind::Instance(engine) = need.kind else {
-                continue;
-            };
-            let from = match &need.version_source {
-                Some(version_from) => format!("{}, {version_from}", need.source),
-                None => need.source.clone(),
-            };
-            let on_it = engine.has_databases().then(|| database.clone());
-            let fits: Vec<_> = snapshot
-                .instances
-                .iter()
-                .filter(|view| view.instance.engine == engine)
-                .filter(|view| {
-                    need.version
-                        .as_deref()
-                        .is_none_or(|line| version_matches(&instance_version(snapshot, view), line))
-                })
-                .collect();
-            match fits.as_slice() {
-                [view] => {
-                    let name = view.name().to_owned();
-                    let exists = on_it.as_ref().is_some_and(|database| {
-                        view.databases.iter().any(|known| &known.name == database)
-                    });
-                    if exists && let Some(database) = &on_it {
-                        result.notes.push(format!(
-                            "The database {database} exists already on {name}; it is used as \
-                             it is."
-                        ));
-                    }
-                    result.planned.push(PlannedService {
-                        service: engine.display_name().to_owned(),
-                        instance: Some(name.clone()),
-                        action: "reuse".to_owned(),
-                        version: Some(instance_version(snapshot, view)),
-                        download: false,
-                        database: on_it.clone(),
-                        from,
-                    });
-                    result.work.push(ServiceWork {
-                        engine,
-                        step: InstanceStep::Reuse { name: name.clone() },
-                        database: on_it,
-                    });
-                    names.push(name);
-                }
-                [] => {
-                    let kind = engine.component();
-                    let build = match &need.version {
-                        Some(line) => {
-                            let range =
-                                VersionRange::line(line).unwrap_or_else(|_| VersionRange::any());
-                            let allows = |version: &str| range.allows(version);
-                            pick_in_range(&snapshot.components, kind, &allows, None)
-                                .and_then(|found| picked_from(found, from.clone()))
-                                .ok_or_else(|| {
-                                    let nearest =
-                                        nearest_versions(&snapshot.components, kind, line);
-                                    missing_version(snapshot, kind, line, &nearest)
-                                })?
-                        }
-                        None => pick_default(snapshot, kind, None, &from)?,
-                    };
-                    let name = suggest_name(engine, &build.version, &taken);
-                    taken.push(name.clone());
-                    result.planned.push(PlannedService {
-                        service: engine.display_name().to_owned(),
-                        instance: Some(name.clone()),
-                        action: "create".to_owned(),
-                        version: Some(build.version.clone()),
-                        download: build.download.is_some(),
-                        database: on_it.clone(),
-                        from,
-                    });
-                    result.work.push(ServiceWork {
-                        engine,
-                        step: InstanceStep::Create {
-                            engine,
-                            name: name.clone(),
-                            build: Box::new(build),
-                        },
-                        database: on_it,
-                    });
-                    names.push(name);
-                }
-                several => {
-                    let choices: Vec<&str> = several.iter().map(|view| view.name()).collect();
-                    let version = need
-                        .version
-                        .as_ref()
-                        .map(|line| format!(" {line}"))
-                        .unwrap_or_default();
-                    result.questions.push(format!(
-                        "Several {}{version} instances fit ({}): ask the user which one the \
-                         project uses, then give it with --start-with NAME (with the other \
-                         instances it needs).",
-                        engine.display_name(),
-                        choices.join(", ")
+        match fits.as_slice() {
+            [view] => {
+                let name = view.name().to_owned();
+                let exists = on_it.as_ref().is_some_and(|database| {
+                    view.databases.iter().any(|known| &known.name == database)
+                });
+                if exists && let Some(database) = &on_it {
+                    result.notes.push(format!(
+                        "The database {database} exists already on {name}; it is used as \
+                         it is."
                     ));
-                    result.planned.push(PlannedService {
-                        service: engine.display_name().to_owned(),
-                        instance: None,
-                        action: "ask".to_owned(),
-                        version: need.version.clone(),
-                        download: false,
-                        database: on_it,
-                        from,
-                    });
                 }
+                result.planned.push(PlannedService {
+                    service: engine.display_name().to_owned(),
+                    instance: Some(name.clone()),
+                    action: "reuse".to_owned(),
+                    version: Some(instance_version(snapshot, view)),
+                    download: false,
+                    database: on_it.clone(),
+                    from,
+                });
+                result.work.push(ServiceWork {
+                    engine,
+                    step: InstanceStep::Reuse { name: name.clone() },
+                    database: on_it,
+                });
+                names.push(name);
+            }
+            [] => {
+                let name = plan_new_instance(snapshot, need, engine, from, on_it, &taken, result)?;
+                taken.push(name.clone());
+                names.push(name);
+            }
+            several => {
+                let choices: Vec<&str> = several.iter().map(|view| view.name()).collect();
+                let version = need
+                    .version
+                    .as_ref()
+                    .map(|line| format!(" {line}"))
+                    .unwrap_or_default();
+                result.questions.push(format!(
+                    "Several {}{version} instances fit ({}): ask the user which one the \
+                     project uses, then give it with --start-with NAME (with the other \
+                     instances it needs).",
+                    engine.display_name(),
+                    choices.join(", ")
+                ));
+                result.planned.push(PlannedService {
+                    service: engine.display_name().to_owned(),
+                    instance: None,
+                    action: "ask".to_owned(),
+                    version: need.version.clone(),
+                    download: false,
+                    database: on_it,
+                    from,
+                });
             }
         }
-        result.start_with = Choice::new(names, ".env.example");
-    } else {
-        let instances: Vec<(String, Engine)> = snapshot
-            .instances
-            .iter()
-            .map(|view| (view.name().to_owned(), view.instance.engine))
-            .collect();
-        let suggested = suggested_start_with(template, &instances);
-        let from = if suggested.is_empty() {
-            "default"
-        } else {
-            "template"
-        };
-        result.start_with = Choice::new(suggested, from);
     }
+    result.start_with = Choice::new(names, ".env.example");
+    Ok(())
+}
 
-    if let Some(need) = needs
+/// Plans a new instance for a repo service no instance fits, on a build whose version fits
+/// the repo's (downloaded first when it is not installed).
+///
+/// * `snapshot` - the components and the catalog.
+/// * `need` - the repo's service.
+/// * `engine` - its engine.
+/// * `from` - where the need came from.
+/// * `on_it` - the database made on it, if any.
+/// * `taken` - the instance names in use, so the new name is free.
+/// * `result` - the plan, added to.
+///
+/// Returns the new instance's name, or a failure when no build fits.
+fn plan_new_instance(
+    snapshot: &Snapshot,
+    need: &ServiceNeed,
+    engine: Engine,
+    from: String,
+    on_it: Option<String>,
+    taken: &[String],
+    result: &mut ServicesPlan,
+) -> Result<String, Failure> {
+    let kind = engine.component();
+    let build = match &need.version {
+        Some(line) => {
+            let range = VersionRange::line(line).unwrap_or_else(|_| VersionRange::any());
+            let allows = |version: &str| range.allows(version);
+            pick_in_range(&snapshot.components, kind, &allows, None)
+                .and_then(|found| picked_from(found, from.clone()))
+                .ok_or_else(|| {
+                    let nearest = nearest_versions(&snapshot.components, kind, line);
+                    missing_version(snapshot, kind, line, &nearest)
+                })?
+        }
+        None => pick_default(snapshot, kind, None, &from)?,
+    };
+    let name = suggest_name(engine, &build.version, taken);
+    result.planned.push(PlannedService {
+        service: engine.display_name().to_owned(),
+        instance: Some(name.clone()),
+        action: "create".to_owned(),
+        version: Some(build.version.clone()),
+        download: build.download.is_some(),
+        database: on_it.clone(),
+        from,
+    });
+    result.work.push(ServiceWork {
+        engine,
+        step: InstanceStep::Create {
+            engine,
+            name: name.clone(),
+            build: Box::new(build),
+        },
+        database: on_it,
+    });
+    Ok(name)
+}
+
+/// Keeps the template's suggested Start with when the repo names no instances.
+///
+/// * `snapshot` - the instances.
+/// * `template` - the template.
+/// * `result` - the plan, changed.
+fn plan_template_instances(snapshot: &Snapshot, template: Template, result: &mut ServicesPlan) {
+    let instances: Vec<(String, Engine)> = snapshot
+        .instances
+        .iter()
+        .map(|view| (view.name().to_owned(), view.instance.engine))
+        .collect();
+    let suggested = suggested_start_with(template, &instances);
+    let from = if suggested.is_empty() {
+        "default"
+    } else {
+        "template"
+    };
+    result.start_with = Choice::new(suggested, from);
+}
+
+/// Plans Mailpit when the repo needs it: reused when it runs, started otherwise, and
+/// downloaded first when it is not installed.
+///
+/// * `snapshot` - Mailpit's state and the catalog.
+/// * `needs` - what the repo asks for.
+/// * `result` - the plan, added to.
+///
+/// Returns a failure when Mailpit is neither installed nor in the catalog.
+fn plan_mailpit(
+    snapshot: &Snapshot,
+    needs: &RepoNeeds,
+    result: &mut ServicesPlan,
+) -> Result<(), Failure> {
+    let Some(need) = needs
         .services
         .iter()
         .find(|need| need.kind == ServiceKind::Mailpit)
-    {
-        let mailpit = &snapshot.mailpit;
-        let (version, release) = match &mailpit.version {
-            Some(version) => (Some(version.clone()), None),
-            None => {
-                let picked = pick_default(snapshot, ComponentKind::Mailpit, None, &need.source)?;
-                (Some(picked.version.clone()), picked.download)
-            }
-        };
-        let running = mailpit.pid.is_some();
-        result.planned.push(PlannedService {
-            service: service_label(ServiceKind::Mailpit).to_owned(),
-            instance: None,
-            action: if running { "reuse" } else { "start" }.to_owned(),
-            version,
-            download: release.is_some(),
-            database: None,
-            from: need.source.clone(),
-        });
-        result.mailpit = Some(release);
-    }
-    Ok(result)
+    else {
+        return Ok(());
+    };
+    let mailpit = &snapshot.mailpit;
+    let (version, release) = match &mailpit.version {
+        Some(version) => (Some(version.clone()), None),
+        None => {
+            let picked = pick_default(snapshot, ComponentKind::Mailpit, None, &need.source)?;
+            (Some(picked.version.clone()), picked.download)
+        }
+    };
+    let running = mailpit.pid.is_some();
+    result.planned.push(PlannedService {
+        service: service_label(ServiceKind::Mailpit).to_owned(),
+        instance: None,
+        action: if running { "reuse" } else { "start" }.to_owned(),
+        version,
+        download: release.is_some(),
+        database: None,
+        from: need.source.clone(),
+    });
+    result.mailpit = Some(release);
+    Ok(())
 }
 
 /// Works out the PHP extensions the repo requires: built in, on already, to turn on, to
