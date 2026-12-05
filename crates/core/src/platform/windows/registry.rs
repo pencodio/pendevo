@@ -33,27 +33,58 @@ use super::{OwnedHandle, size_of_u32, to_wide_null};
 /// Returns the strings (one for `REG_SZ`), `None` when the key or value does not exist, or the
 /// error of any other failure.
 pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Option<Vec<String>>> {
-    const ERROR_FILE_NOT_FOUND: u32 = 2;
-    const ERROR_MORE_DATA: u32 = 234;
-    let key_wide = to_wide_null(OsStr::new(key));
-    let name_wide = to_wide_null(OsStr::new(name));
     let flags = if list {
         RRF_RT_REG_MULTI_SZ
     } else {
         RRF_RT_REG_SZ
     };
-    let mut buffer = vec![0u16; 512];
+    let Some((units, _kind)) = read_value(HKEY_LOCAL_MACHINE, key, name, flags, 512)? else {
+        return Ok(None);
+    };
+    let mut strings = Vec::new();
+    for part in units.split(|unit| *unit == 0) {
+        if !part.is_empty() {
+            strings.push(String::from_utf16_lossy(part));
+        }
+    }
+    Ok(Some(strings))
+}
+
+/// Reads one registry value with `RegGetValueW`, growing the buffer until the value fits.
+///
+/// * `root` - the root key, such as `HKEY_LOCAL_MACHINE`.
+/// * `key` - the key path below the root.
+/// * `name` - the value name.
+/// * `flags` - the `RRF_*` flags: the types to accept and, for example, `RRF_NOEXPAND`.
+/// * `first_size` - the buffer size to try first, in UTF-16 units.
+///
+/// Returns the value's UTF-16 units as Windows wrote them (with their terminating nulls) and
+/// its `REG_*` type, `None` when the key or value does not exist, or the error of any other
+/// failure.
+fn read_value(
+    root: HKEY,
+    key: &str,
+    name: &str,
+    flags: u32,
+    first_size: usize,
+) -> io::Result<Option<(Vec<u16>, u32)>> {
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    const ERROR_MORE_DATA: u32 = 234;
+    let key_wide = to_wide_null(OsStr::new(key));
+    let name_wide = to_wide_null(OsStr::new(name));
+    let mut buffer = vec![0u16; first_size];
     loop {
         let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
-        // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds `size`
-        // bytes and Windows writes at most that many.
+        let mut kind: u32 = 0;
+        // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds
+        // `size` bytes and Windows writes at most that many; `kind` is a valid out pointer.
         let status = unsafe {
             RegGetValueW(
-                HKEY_LOCAL_MACHINE,
+                root,
                 key_wide.as_ptr(),
                 name_wide.as_ptr(),
                 flags,
-                std::ptr::null_mut(),
+                &raw mut kind,
                 buffer.as_mut_ptr().cast(),
                 &raw mut size,
             )
@@ -69,13 +100,8 @@ pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Opt
             return Err(io::Error::from_raw_os_error(status.cast_signed()));
         }
         let used = (size as usize / 2).min(buffer.len());
-        let mut strings = Vec::new();
-        for part in buffer[..used].split(|unit| *unit == 0) {
-            if !part.is_empty() {
-                strings.push(String::from_utf16_lossy(part));
-            }
-        }
-        return Ok(Some(strings));
+        buffer.truncate(used);
+        return Ok(Some((buffer, kind)));
     }
 }
 
@@ -110,51 +136,22 @@ pub enum PathScope {
 ///
 /// Returns the value, `None` when there is none, or the error of any other failure.
 pub fn read_path_value(scope: PathScope) -> io::Result<Option<PathValue>> {
-    const ERROR_FILE_NOT_FOUND: u32 = 2;
-    const ERROR_MORE_DATA: u32 = 234;
     let (root, key) = match scope {
         PathScope::System => (HKEY_LOCAL_MACHINE, SYSTEM_ENVIRONMENT_KEY),
         PathScope::User => (HKEY_CURRENT_USER, USER_ENVIRONMENT_KEY),
     };
-    let key_wide = to_wide_null(OsStr::new(key));
-    let name_wide = to_wide_null(OsStr::new("Path"));
-    let mut buffer = vec![0u16; 2048];
-    loop {
-        let mut size = u32::try_from(buffer.len() * 2).unwrap_or(u32::MAX);
-        let mut kind: u32 = 0;
-        // SAFETY: the strings are NUL-terminated and live for the call; the buffer holds
-        // `size` bytes and Windows writes at most that many; `kind` is a valid out pointer.
-        let status = unsafe {
-            RegGetValueW(
-                root,
-                key_wide.as_ptr(),
-                name_wide.as_ptr(),
-                RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND,
-                &raw mut kind,
-                buffer.as_mut_ptr().cast(),
-                &raw mut size,
-            )
-        };
-        if status == ERROR_MORE_DATA {
-            buffer = vec![0u16; (size as usize).div_ceil(2) + 1];
-            continue;
-        }
-        if status == ERROR_FILE_NOT_FOUND {
-            return Ok(None);
-        }
-        if status != 0 {
-            return Err(io::Error::from_raw_os_error(status.cast_signed()));
-        }
-        let used = (size as usize / 2).min(buffer.len());
-        let length = buffer[..used]
-            .iter()
-            .position(|unit| *unit == 0)
-            .unwrap_or(used);
-        return Ok(Some(PathValue {
-            text: String::from_utf16_lossy(&buffer[..length]),
-            expandable: kind == REG_EXPAND_SZ,
-        }));
-    }
+    let flags = RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND;
+    let Some((units, kind)) = read_value(root, key, "Path", flags, 2048)? else {
+        return Ok(None);
+    };
+    let length = units
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(units.len());
+    Ok(Some(PathValue {
+        text: String::from_utf16_lossy(&units[..length]),
+        expandable: kind == REG_EXPAND_SZ,
+    }))
 }
 
 /// Writes the user's own `Path` value; an empty text deletes the value. Call
