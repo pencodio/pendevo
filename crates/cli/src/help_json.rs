@@ -9,7 +9,7 @@
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::output::{AI_HELP, HELP, TOPICS, command_help};
+use crate::help::{AI_HELP, HELP, TOPICS, command_help};
 
 /// The groups whose commands have their own help (`pendevo help db create`).
 const GROUPS: [&str; 2] = ["db", "components"];
@@ -243,7 +243,7 @@ fn short(text: &str) -> String {
 
 /// Returns one command's part of the map, with its help text.
 ///
-/// * `topic` - the command's word, as [`crate::output::help_topic`] returns it.
+/// * `topic` - the command's word, as [`crate::help::help_topic`] returns it.
 pub fn topic_document(topic: &str) -> Value {
     if topic == "ai" {
         return json!({ "command": "help ai", "text": AI_HELP });
@@ -745,7 +745,7 @@ fn field_names(shape: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::args::{Command, Invocation, parse};
-    use crate::output::help_topic;
+    use crate::help::help_topic;
     use pendevo_core::runtime::exec::ExecCommand;
 
     /// Returns the help topic of a read command line. The match has no catch-all on purpose:
@@ -1031,7 +1031,7 @@ mod tests {
     fn one_topic_gives_its_part_with_the_help_text() {
         let part = topic_document("db create");
         assert_eq!(part["command"], "db create");
-        assert_eq!(part["text"], crate::output::command_help("db create"));
+        assert_eq!(part["text"], crate::help::command_help("db create"));
         assert!(
             part["options"]
                 .as_array()

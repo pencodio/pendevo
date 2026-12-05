@@ -12,6 +12,7 @@
 //! stdout (`logs -f --json` prints one JSON object per line).
 
 pub mod args;
+pub mod help;
 pub mod help_json;
 pub mod output;
 
@@ -275,11 +276,8 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
     match &invocation.command {
         Command::Help { topic } => {
             let (text, result) = match topic {
-                Some(topic) => (
-                    output::command_help(topic),
-                    help_json::topic_document(topic),
-                ),
-                None => (output::HELP.to_owned(), help_json::document()),
+                Some(topic) => (help::command_help(topic), help_json::topic_document(topic)),
+                None => (help::HELP.to_owned(), help_json::document()),
             };
             Ok(Done { result, text })
         }

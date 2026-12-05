@@ -1,0 +1,389 @@
+//! The help of the project commands: list, describe, start, stop, restart, poweroff,
+//! launch, logs, create, config, delete and share.
+
+/// Returns the help of a project command.
+///
+/// * `topic` - the command's word, as [`super::help_topic`] returns it.
+///
+/// Returns the text, or `None` when `topic` is not one of these commands.
+pub(super) fn help(topic: &str) -> Option<String> {
+    let text = match topic {
+        "list" => "\
+pendevo list: projects, database instances, the Web proxy and Mailpit, with
+status and URL.
+
+Usage: pendevo list [--json]
+
+--json result: {\"projects\": [{\"name\", \"status\", \"runtime\", \"url\", \"folder\",
+  \"share_url\" (the public address while shared, else null)}],
+  \"instances\": [{\"name\", \"engine\", \"version\", \"port\", \"status\", \"url\"}],
+  \"services\": [{\"name\" (proxy, mailpit), \"status\", \"version\", \"port\",
+  \"https_port\", \"url\"}]}
+A status is running, starting, stopping, stopped or crashed; a project can also
+be not_set_up or in_terminal, a service not_installed.
+
+Next: pendevo start NAME, or pendevo describe NAME --json for one project.
+
+Examples:
+  pendevo list
+  pendevo list --json
+"
+        .to_owned(),
+        "describe" => "\
+pendevo describe: a project's URLs, ports, builds, linked databases with their
+user and password, and log files.
+
+Usage: pendevo describe [project] [--json]
+  Without a project: the project of the current folder.
+
+--json result: {\"name\", \"status\", \"error\", \"folder\", \"web_root\", \"runtime\",
+  \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
+  \"ports\": [{\"role\", \"port\"}],
+  \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
+  \"databases\": [{\"instance\", \"engine\", \"version\", \"status\", \"host\", \"port\",
+  \"user\", \"password\", \"databases\", \"url\"}], \"log_folder\",
+  \"logs\": [{\"process\", \"label\", \"path\"}]}
+url_note says why the urls do not answer and what to open instead, when the Web
+proxy is not installed or not running; otherwise it is null.
+
+Next: pendevo start when the status is stopped or crashed; pendevo logs when it
+crashed; the databases' user and password go into the project's .env.
+
+Examples:
+  pendevo describe
+  pendevo describe shop --json
+"
+        .to_owned(),
+        "start" | "stop" | "restart" => control_help(topic),
+        "poweroff" => format!(
+            "\
+pendevo poweroff: stop every project, database instance and service, and wait
+until they have stopped. PenDevo stays open in the tray.
+
+Usage: pendevo poweroff [--timeout SECS] [--json]
+  --timeout SECS   how long to wait (default 120)
+
+{CONTROL_RESULT}
+Example:
+  pendevo poweroff
+"
+        ),
+        "launch" => "\
+pendevo launch: open a project's address in the default browser.
+
+Usage: pendevo launch [project] [--json]
+  Without a project: the project of the current folder.
+
+--json result: {\"url\"}
+
+Examples:
+  pendevo launch
+  pendevo launch shop
+"
+        .to_owned(),
+        "logs" => "\
+pendevo logs: the last log lines of a project, a database instance or a service
+(proxy, mailpit).
+
+Usage: pendevo logs [name] [--tail N] [-f] [--json]
+  Without a name: the project of the current folder.
+  --tail N        how many of the last lines to print (default 100)
+  -f, --follow    then keep printing new lines until Ctrl+C (exit code 0)
+
+--json result: {\"lines\": [{\"time_ms\", \"source\", \"text\"}]}, oldest first.
+With -f --json: one {\"time_ms\", \"source\", \"text\"} object per line instead.
+
+Next: fix what the lines show, then pendevo restart. AI tools: -f runs until
+Ctrl+C, so use --tail instead.
+
+Examples:
+  pendevo logs --tail 20
+  pendevo logs mysql-8.4 -f
+"
+        .to_owned(),
+        "create" => format!(
+            "\
+pendevo create: add a folder as a project (Existing folder), or create a new
+project from a template, with the choices of PenDevo's New project. The command
+is the user's action: builds it needs that are not installed are downloaded
+first, as in New project.
+
+Usage: pendevo create [--dry-run] [options]
+       pendevo create --list [--json]
+  Without --template: the current folder (or --folder) as it is. PHP code
+  (composer.json or .php files) runs on PHP; a package.json app on Node.js (Bun
+  with a Bun lockfile or packageManager) with its dev or start script; HTML files
+  are served as static files. A Python, Go, Ruby, Rust, Java or .NET folder is
+  refused (exit 1), and so is a package.json without a dev or start script
+  unless --command is given. An unknown framework is created with a warning: the app must listen on
+  the port in the PORT variable.
+  --template T      {templates}; the folder must be
+                    empty or new
+  --name N          the project name (default: from the folder's name)
+  --folder F        the project folder, full or from the current folder
+                    (default: the current folder; with --template
+                    <projects folder>\\<name>)
+  --php V           PHP version: 8.3 is the newest 8.3.x installed, else the
+                    newest 8.3.x in the catalog (downloaded); default: Settings
+                    > Defaults, else the newest
+  --web-server K    apache or nginx, with a version: nginx@1.28 (default
+                    apache)
+  --node V          Node.js: of a PHP project (none for none), or of a Node.js
+                    project
+  --js node|bun [V]
+                    run on Node.js or Bun, with a version: --js bun 1.3
+  --bun V           run on Bun of this version
+  --domain D        the domain (default <name>.<suffix>)
+  --port P          the backend or app port (default: a free one)
+  --start-with A,B  database instances started with it (none for none);
+                    Joomla, WordPress and Laravel get the first MySQL or MariaDB
+  --command C       the app's start command; {{port}} is replaced with its port
+  --web-root R      the served folder inside the project folder (public)
+  --vite react|vue  the Vite template's framework (default react)
+  --dry-run         print the choices and where each came from; create nothing
+  --write-env       copy .env.example to .env when there is none, then write
+                    DB_*, REDIS_*, MEILISEARCH_* and MAIL_* (Mailpit) for the
+                    instances it gets; a changed .env is kept as .env.bak
+  --list            the templates, the builds (installed, to download, default)
+                    and the projects folder
+  --timeout SECS    how long to wait for downloads and the template (default
+                    {create_timeout})
+
+Choices from the repo (an existing folder; an option given wins over them):
+  PHP          composer.json config.platform.php, .php-version, require.php,
+               composer.lock platform; an installed build that fits comes
+               before a newer download
+  extensions   ext-* of composer.json require are turned on
+               (pendevo ext enable); one PenDevo has no build of is a warning
+  Node.js      .nvmrc, .node-version, package.json volta.node, engines.node
+  Bun          package.json packageManager bun@V
+  packages     packageManager, else the lockfile (npm, pnpm, yarn, bun)
+  web server   Apache when .htaccess or public/.htaccess has RewriteRule
+  services     .env.example: DB_CONNECTION (mysql, mariadb, pgsql, mongodb),
+               MEILISEARCH_HOST; Redis when CACHE_STORE, CACHE_DRIVER,
+               SESSION_DRIVER, QUEUE_CONNECTION or BROADCAST_CONNECTION is
+               redis, composer.json requires predis/predis, or Docker Compose
+               runs a redis image (REDIS_HOST alone does not count); Mailpit
+               only when MAIL_MAILER (or MAIL_DRIVER) is smtp; versions
+               from the docker-compose.yml (or compose.yaml) images. An
+               instance of the same engine and version is reused, else one is
+               made; it goes in Start with, and the database (DB_DATABASE, else
+               the project name) is created. DB_CONNECTION=sqlite needs no
+               instance. Elasticsearch, RabbitMQ, Memcached and the like are
+               listed as not provided by PenDevo.
+  warnings     an extension or a service PenDevo does not provide is a
+               warning only: the project is still created (exit 0) and the
+               warning is in the result's warnings
+
+AI tools: use the choices from the repo without asking. Tell the user which
+choices are defaults (\"from\": \"default\") and how to change them (pendevo
+config). Ask the user only when (1) a build the repo needs cannot be installed
+(exit 4), (2) several instances fit (the plan's questions; a create is refused
+until --start-with names one), or (3) the repo needs something PenDevo does not
+provide (not_provided, or a missing extension): create goes on without it, so
+ask after a --dry-run, or tell the user the warnings. Framework steps
+(composer install, php artisan key:generate, php artisan migrate, npm install)
+are yours to run after it, through pendevo (pendevo composer install).
+
+Next: pendevo start (it returns once the URL answers), then pendevo describe
+--json for the URL and database logins.
+
+A version PenDevo does not list makes it check that component's official source
+once (pendevo components refresh); one the source does not offer either is
+refused (exit 4, not_found) with the nearest versions, and a source that cannot
+be read gives exit 1 (source_failed or offline). AI tools, in this order: an
+installed build the repo allows, then updating PenDevo, then adding the build
+by hand (the steps are in the message) only after asking the user.
+
+A framework without a template (Astro, SvelteKit, Remix, Symfony, ...):
+scaffold it with its own tool in a new folder, then run pendevo create in it:
+  pendevo npm create astro@latest blog
+  pendevo npx sv create app
+  pendevo composer create-project symfony/skeleton shop
+
+--json result: {{\"created\", \"name\", \"folder\", \"template\", \"runtime\",
+  \"domain\", \"port\", \"web_root\", \"processes\", \"start_with\" (each {{\"value\",
+  \"from\"}}: from is --php, default, folder, template, ...), \"folder_kind\" (php,
+  node, bun, static, new), \"framework\", \"builds\": [{{\"component\", \"version\",
+  \"download\", \"size_bytes\", \"from\"}}], \"package_manager\" ({{\"value\",
+  \"from\"}}), \"extensions\": [{{\"name\", \"action\", \"from\"}}], \"services\":
+  [{{\"service\", \"instance\", \"action\" (reuse, create, start, ask), \"version\",
+  \"download\", \"database\", \"from\"}}], \"not_provided\", \"notes\",
+  \"questions\", \"env\" ({{\"file\", \"from_example\", \"backup\", \"keys\",
+  \"written\"}}), \"url\", \"install\", \"warnings\", \"message\", \"next\"}}
+With --list: {{\"templates\": [{{\"word\", \"label\", \"runtime\"}}], \"projects_folder\",
+  \"builds\": [{{\"component\", \"installed\", \"downloadable\", \"default\"}}],
+  \"instances\"}}
+
+Examples:
+  pendevo create --dry-run --json
+  pendevo create --write-env
+  pendevo create --php 8.3 --web-server nginx
+  pendevo create --template laravel --name shop --start-with mariadb-11.8
+  pendevo create --command \"node server.js\"
+",
+            templates = template_words(),
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
+        "config" => format!(
+            "\
+pendevo config: print a project's settings, or change them as Save in PenDevo
+does. An installed build switches at once and a running project restarts only
+what changed; a build in the catalog is downloaded first; a version that is
+neither installed nor in the catalog is refused (exit 4) with the nearest ones.
+
+Usage: pendevo config [project] [options] [--json]
+  Without a project: the project of the current folder. Without options: print.
+  --php V              PHP version (8.3 is the newest 8.3.x)
+  --node V             Node.js: of a PHP project (none for none), or switch a
+                       Node.js or Bun project to Node.js
+  --bun V              switch a Node.js or Bun project to Bun
+  --web-server K[@V]   apache or nginx, with a version: nginx@1.28
+  --domain D           the domain
+  --port P             the backend or app port
+  --start-with A,B     the database instances it starts with (none for none)
+  --start-on-open on|off  start it when PenDevo opens
+  --command C          the app's start command ({{port}} is its port; empty
+                       removes it)
+  --timeout SECS       how long to wait for downloads and the restart (default
+                       {create_timeout})
+
+Database versions: a database instance moves to a newer build of the same
+version line (MySQL 8.4.3 to 8.4.6) in its Config on PenDevo's Databases page.
+To another line (8.0 to 8.4), add a new instance of that version, then
+pendevo db export from the old one and pendevo db import into the new one.
+
+Next: pendevo start (or restart) when it was stopped, then pendevo describe
+--json for the new address and builds.
+
+--json result: {{\"name\", \"status\", \"folder\", \"web_root\", \"runtime\",
+  \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
+  \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\", \"install\",
+  \"processes\", \"changed\", \"message\"}}; \"changed\" names each setting as the
+  project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
+
+Examples:
+  pendevo config
+  pendevo config --php 8.3
+  pendevo config shop --web-server nginx --port 8085 --json
+",
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
+        "delete" => "\
+pendevo delete: delete a project as Delete in PenDevo does: a running project is
+stopped first, then its settings, generated config, logs and proxy route are
+removed. Its code folder and its databases are kept.
+
+Usage: pendevo delete [project] --yes [--timeout SECS] [--json]
+  Without a project: the project of the current folder.
+  --yes            needed: without it nothing is deleted and the exit code is 2
+  --timeout SECS   how long to wait for a running project to stop (default 120)
+  AI tools: delete only when the user asked for it.
+
+--json result: {\"project\", \"message\"}
+
+Example:
+  pendevo delete shop --yes
+"
+        .to_owned(),
+        "share" => "\
+pendevo share: share a running project on the internet through a Cloudflare
+tunnel, as Share in PenDevo does, and print its public URL once it answers.
+While it is shared, anyone with the URL can open the project from anywhere:
+its pages, forms and admin. The share ends with pendevo share --stop, when the
+project stops, and when PenDevo closes.
+
+Usage: pendevo share [project] --yes [--host NAME] [--timeout SECS] [--json]
+       pendevo share --stop [project] [--json]
+  Without a project: the project of the current folder.
+  --yes            needed to share: without it nothing is shared and the exit
+                   code is 2. --stop needs no --yes
+  --host NAME      share at a hostname on your own domain through the Cloudflare
+                   account connected in PenDevo's Settings (the address stays the
+                   same next time; PenDevo adds the DNS record)
+  Without --host it is always a quick tunnel at a random
+  https://....trycloudflare.com address that changes every time, even when a
+  Cloudflare account is connected.
+  --timeout SECS   how long to wait for the public URL (default 120); a share
+                   that has no URL by then is stopped
+  --stop           end the share of the project (needs no --yes)
+  AI tools: share only when the user asked for it, and tell the user the URL.
+  Stop the share when the user no longer needs it.
+
+The project must be running (pendevo start), the Web proxy running and
+cloudflared installed (pendevo components install cloudflared VERSION); the
+error says which is missing. A project shared already keeps its URL.
+
+--json result: {\"project\", \"url\", \"kind\" (quick or named), \"hostname\",
+  \"already_shared\", \"warnings\", \"log\", \"message\", \"stop\"}
+With --stop: {\"project\", \"was_shared\", \"url\", \"message\"}
+warnings say what visitors would find broken (Vite's dev server running, a
+WordPress site with a fixed address) and what to do about it.
+
+Examples:
+  pendevo share --yes
+  pendevo share shop --host shop.example.com --yes --json
+  pendevo share --stop shop
+"
+        .to_owned(),
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// Returns the help of start, stop or restart.
+///
+/// * `word` - `start`, `stop` or `restart`.
+fn control_help(word: &str) -> String {
+    let (what, note) = match word {
+        "start" => (
+            "start a project, a database instance or a service, and wait until it\nruns or fails",
+            "A project starts the instances in its Start with first, and the Web proxy\nwhen it is installed but stopped. Without the Web proxy the project still runs\non its own port: the output names that address (direct_url, url_note).\nA project counts as started only once its own server and the Web proxy (when\nit runs) give an HTTP answer at its address; any status counts, so a 500 page\nis an answer: open the URL or read pendevo logs to check the page itself.\nA dev server that builds on its first request may need a longer --timeout.\n\nNext: pendevo describe --json for the URLs and database logins; on exit code\n1, pendevo logs --tail 50.\n",
+        ),
+        "stop" => (
+            "stop a project, a database instance or a service, and wait until it\nhas stopped",
+            "Stopping a project leaves its database instances running; pendevo poweroff\nstops everything.\n",
+        ),
+        _ => (
+            "restart a project, a database instance or a service, and wait until it\nruns again",
+            "A stopped one is started. A project counts as running again once its address\ngives an HTTP answer, as with pendevo start.\n",
+        ),
+    };
+    format!(
+        "\
+pendevo {word}: {what}.
+
+Usage: pendevo {word} [name | --all] [--timeout SECS] [--json]
+  Without a name: the project of the current folder. A name can be a project, a
+  database instance or a service (proxy, mailpit); pendevo list shows them.
+  --all            every project
+  --timeout SECS   how long to wait (default 120)
+{note}
+{CONTROL_RESULT}
+Examples:
+  pendevo {word}
+  pendevo {word} shop --json
+  pendevo {word} mysql-8.4 --timeout 300
+  pendevo {word} --all
+"
+    )
+}
+
+/// The --json result of start, stop, restart and poweroff, and what a failure holds.
+const CONTROL_RESULT: &str = "\
+--json result: {\"action\", \"targets\": [{\"name\", \"kind\" (project, instance, service),
+  \"ok\", \"status\", \"message\", \"url\", \"direct_url\", \"url_note\",
+  \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
+Exit code 1 when a target did not get there: its message says why and what to do,
+and log_lines holds the last lines of a crash or of a project that gave no HTTP
+answer in time.
+";
+
+/// Returns the template words `--template` takes, for the create help.
+fn template_words() -> String {
+    let words: Vec<&str> = pendevo_core::templates::choices::TEMPLATES
+        .iter()
+        .map(|template| pendevo_core::templates::choices::template_word(*template))
+        .collect();
+    words.join(", ")
+}

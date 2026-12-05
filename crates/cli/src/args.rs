@@ -461,10 +461,10 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
     // `pendevo help db create`: a db or components command's help takes two words.
     if first.eq_ignore_ascii_case("help")
         && let [group, sub] = rest
-        && let Some(group) = crate::output::help_topic(group)
+        && let Some(group) = crate::help::help_topic(group)
         && matches!(group, "db" | "components")
     {
-        return match crate::output::help_topic(&format!("{group} {sub}")) {
+        return match crate::help::help_topic(&format!("{group} {sub}")) {
             Some(topic) => Ok(Invocation {
                 command: Command::Help { topic: Some(topic) },
                 json,
@@ -490,7 +490,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
     };
     let command = match first.to_lowercase().as_str() {
         "help" => match &name {
-            Some(word) => match crate::output::help_topic(word) {
+            Some(word) => match crate::help::help_topic(word) {
                 Some(topic) => Command::Help { topic: Some(topic) },
                 None => {
                     return Err(usage(format!("There is no command \"{word}\".")));
@@ -499,7 +499,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             None => Command::Help { topic: None },
         },
         _ if help => Command::Help {
-            topic: crate::output::help_topic(first),
+            topic: crate::help::help_topic(first),
         },
         "list" | "ls" => no_name(Command::List)?,
         "describe" | "desc" => Command::Describe { project: name },
@@ -670,7 +670,7 @@ fn parse_exec(arguments: &[String], word_index: usize) -> Result<Invocation, Usa
     if help {
         return Ok(Invocation {
             command: Command::Help {
-                topic: crate::output::help_topic(&word),
+                topic: crate::help::help_topic(&word),
             },
             json,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -821,9 +821,9 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
         timeout_secs: DEFAULT_TIMEOUT_SECS,
     };
     let Some((sub, rest)) = words.split_first() else {
-        return Ok(help(crate::output::help_topic("db")));
+        return Ok(help(crate::help::help_topic("db")));
     };
-    let Some(topic) = crate::output::help_topic(&format!("db {sub}")) else {
+    let Some(topic) = crate::help::help_topic(&format!("db {sub}")) else {
         return Err(usage(format!("There is no command \"db {sub}\"."), "db"));
     };
     if options.help {
@@ -1196,9 +1196,9 @@ fn parse_components(arguments: &[String], word_index: usize) -> Result<Invocatio
         timeout_secs: DEFAULT_TIMEOUT_SECS,
     };
     let Some((sub, rest)) = options.words.split_first() else {
-        return Ok(help(crate::output::help_topic("components")));
+        return Ok(help(crate::help::help_topic("components")));
     };
-    let Some(topic) = crate::output::help_topic(&format!("components {sub}")) else {
+    let Some(topic) = crate::help::help_topic(&format!("components {sub}")) else {
         return Err(group_usage(format!(
             "There is no command \"components {sub}\"."
         )));
