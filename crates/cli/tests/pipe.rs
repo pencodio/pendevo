@@ -298,6 +298,34 @@ fn without_a_running_app_the_command_says_what_to_do() {
     assert_eq!(help.code, exit::OK);
     assert!(help.out.contains("Exit codes:"), "{}", help.out);
 
+    // help --json: the whole command map in the usual envelope (roadmap 22.14).
+    let map = run_with("help --json", &setup);
+    assert_eq!(map.code, exit::OK);
+    let document = map.json();
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["command"], "help");
+    assert_eq!(document["exit_code"], 0);
+    let commands = document["result"]["commands"].as_array().unwrap();
+    assert!(
+        commands
+            .iter()
+            .any(|command| command["command"] == "db restore")
+    );
+    assert!(
+        document["result"]["ai_rules"]
+            .as_str()
+            .unwrap()
+            .contains("pendevo")
+    );
+    let one = run_with("help db create --json", &setup).json();
+    assert_eq!(one["result"]["command"], "db create");
+    assert!(
+        one["result"]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("pendevo db create")
+    );
+
     let wrong = run_with("dance", &setup);
     assert_eq!(wrong.code, exit::USAGE);
     assert!(wrong.err.contains("Unknown command"), "{}", wrong.err);

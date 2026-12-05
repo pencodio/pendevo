@@ -91,7 +91,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.1d | Settings · Ports and network tab, with a field typed wrong in Web and domains (red dot) | [`screens/4.1d-settings-ports-and-network.html`](screens/4.1d-settings-ports-and-network.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1e | Settings · settings changed elsewhere while New projects has an unsaved edit (the band) | [`screens/4.1e-settings-changed-elsewhere.html`](screens/4.1e-settings-changed-elsewhere.html) | 1100×640 | `crates/app/src/ui/pages/settings.rs`, `widgets/outside_changes.rs` |
 | 5.1 | Terminal PATH · the PenDevo command off, XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
-| 5.1h | Terminal PATH · the PenDevo command on (design updates AQ) | [`screens/5.1h-terminal-path-command.html`](screens/5.1h-terminal-path-command.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
+| 5.1h | Terminal PATH · the PenDevo command on, with Copy AI rules (design updates AQ, AV) | [`screens/5.1h-terminal-path-command.html`](screens/5.1h-terminal-path-command.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 
@@ -100,7 +100,7 @@ Screens 0.1, 0.1b, 0.1c, 1.1h, 1.1i, 1.1l, 1.2, 1.2b, 1.7, 1.3c, 1.3i, 1.4, 1.8,
 
 The preview variants `2.1bk` (the Backups card), `2.1bkf` (the Backups card filtered to one database, with the backup toast) `2.7b` (Import opened by Restore) and `2.7c`/`2.7d` (Import asking before it drops the tables, with and without a backup first) have no design file; see design updates AJ and AM. They are drawn by `crates/app/src/ui/pages/databases/tables.rs` and `crates/app/src/ui/dialogs/import_database.rs`.
 
-The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the spec: read `docs/design-updates.md` section AU for them.
+The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the spec: read `docs/design-updates.md` section AU for them. Copy AI rules on 5.1h is in section AV.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 

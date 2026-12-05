@@ -23,6 +23,41 @@ pub const COPY_FILE: &str = "pendevo.exe";
 /// The command as typed in a terminal.
 pub const COMMAND: &str = "pendevo";
 
+/// What `pendevo help ai` prints and the Terminal PATH page's Copy AI rules copies: rules for
+/// an AI coding tool, which the user pastes where the tool reads its instructions (a global
+/// CLAUDE.md, AGENTS.md, ...). PenDevo writes it into no file (owner, 2026-12-05; roadmap
+/// 22.11, 22.14).
+pub const AI_RULES: &str = "\
+## Local development: PenDevo
+
+This PC runs its web projects, databases and services with PenDevo. Use the
+`pendevo` command for them instead of starting servers, databases, PHP or
+Node.js by other means.
+
+- In a project folder, start with `pendevo describe --json`: URLs, ports,
+  builds, database logins and log files. `pendevo help --json` lists every
+  command with its arguments, options, examples and --json result in one
+  document; `pendevo help <command>` explains one command.
+- Add --json to pendevo commands and read \"ok\", \"result\" and \"error\".
+  Exit codes: 0 done; 1 it did not work (the message says why and what to do
+  next); 2 wrong command line; 3 PenDevo cannot be reached; 4 not found.
+  pendevo exec and the tools end with the tool's own exit code.
+- Run the project's tools through pendevo so its own builds are used:
+  `pendevo php artisan migrate`, `pendevo composer install`,
+  `pendevo npm run build`, `pendevo exec -- <command>`.
+- `pendevo start` returns once the project's URL answers. On exit code 1, read
+  log_lines or run `pendevo logs --tail 50`, fix the cause and start again.
+- A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
+  first, then `pendevo create`. Use the choices it reads from the repo without
+  asking; tell the user which ones are defaults and how to change them.
+- Tell the user every entry of \"warnings\" in a result.
+- Never run `pendevo share` unless the user asked to share the project: it puts
+  the project on the internet. End it with `pendevo share --stop`.
+- Ask the user before `pendevo db restore`, `pendevo db drop`,
+  `pendevo db import --drop-tables` and `pendevo delete`, and add --yes only
+  after the user agreed.
+";
+
 /// The folder inside `<data>\path` that holds the copy.
 const FOLDER: &str = "pendevo";
 

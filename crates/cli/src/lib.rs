@@ -12,6 +12,7 @@
 //! stdout (`logs -f --json` prints one JSON object per line).
 
 pub mod args;
+pub mod help_json;
 pub mod output;
 
 use std::io::Write;
@@ -262,14 +263,14 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
     let json = invocation.json;
     match &invocation.command {
         Command::Help { topic } => {
-            let text = match topic {
-                Some(topic) => output::command_help(topic),
-                None => output::HELP.to_owned(),
+            let (text, result) = match topic {
+                Some(topic) => (
+                    output::command_help(topic),
+                    help_json::topic_document(topic),
+                ),
+                None => (output::HELP.to_owned(), help_json::document()),
             };
-            Ok(Done {
-                result: json!({ "text": text }),
-                text,
-            })
+            Ok(Done { result, text })
         }
         Command::Version => {
             let app = running_app(setup);

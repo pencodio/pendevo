@@ -2,7 +2,8 @@
 
 //! The Terminal PATH page (roadmap milestone 21): one row per group of commands, the build the
 //! user's own terminals and editors get for it, and what a new terminal runs today. The first
-//! row turns the `pendevo` command on or off (roadmap 22.4). The page only reads the snapshot
+//! row turns the `pendevo` command on or off (roadmap 22.4); while it is on, Copy AI rules below it
+//! copies the text of `pendevo help ai` (roadmap 22.14). The page only reads the snapshot
 //! and sends `SetPendevoCommand`, `SetPathSlot`, `PutPathFirst` and `RemoveFromSystemPath`.
 
 use std::path::Path;
@@ -314,6 +315,75 @@ fn command_row(
         notes.push((text, theme.warn_text));
     }
     below_row(ui, view.busy, None, problem, notes, core);
+    if command.on {
+        Frame::new()
+            .inner_margin(Margin {
+                left: ROW_PADDING_X,
+                right: ROW_PADDING_X,
+                top: 0,
+                bottom: ROW_PADDING_Y,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ai_rules_box(ui);
+            });
+    }
+}
+
+/// How long Copy AI rules reads "Copied" after a click, in seconds.
+const COPIED_SECONDS: f64 = 2.0;
+
+/// Draws the grey box under the PenDevo command row with Copy AI rules, which copies the
+/// text of `pendevo help ai` for the user to paste into an AI tool's instructions (roadmap
+/// 22.14). PenDevo writes the rules into no file.
+///
+/// * `ui` - the area below the row.
+fn ai_rules_box(ui: &mut Ui) {
+    let theme = theme();
+    let copied_at_id = egui::Id::unique("terminal-path-ai-rules-copied");
+    let now = ui.ctx().input(|input| input.time);
+    let copied_at: Option<f64> = ui.ctx().data(|data| data.get_temp(copied_at_id));
+    let copied = copied_at.is_some_and(|time| now - time < COPIED_SECONDS);
+    if copied {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(250));
+    }
+    let color = theme.ink2;
+    pen::subtle_box(Margin::symmetric(10, 8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        pen::text_and_buttons(
+            ui,
+            |ui| {
+                let label = if copied { "Copied" } else { "Copy AI rules" };
+                let button = PenButton::new(label).size(ButtonSize::RowSmall);
+                if ui.add(button).clicked() {
+                    ui.ctx()
+                        .copy_text(pendevo_core::pendevo_command::AI_RULES.to_owned());
+                    ui.ctx().data_mut(|data| data.insert_temp(copied_at_id, now));
+                }
+            },
+            |ui| {
+                ui.vertical(|ui| {
+                    pen::spans(
+                        ui,
+                        &[
+                            (
+                                "For AI coding tools: copy the rules for using ",
+                                theme.body(12.0),
+                                color,
+                            ),
+                            ("pendevo", theme.mono(12.0), color),
+                            (
+                                " and paste them into CLAUDE.md, AGENTS.md or the tool's own instructions.",
+                                theme.body(12.0),
+                                color,
+                            ),
+                        ],
+                    );
+                });
+            },
+        );
+    });
 }
 
 /// Draws what a row needs below it: the box when another program wins, and its notes.

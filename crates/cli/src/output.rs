@@ -1125,7 +1125,9 @@ Commands:
   ext [list]            The project's PHP extensions; ext enable NAME and
   ext enable|disable N  ext disable NAME turn one on or off, as its PHP tab does
   version               This command's version, and the running PenDevo's
-  help [command]        This text, or one command's
+  help [command]        This text, or one command's; help --json gives every
+                        command's arguments, options, examples and --json
+                        result as one JSON document
   help ai               A short block of rules for an AI tool's instructions
                         (paste it into CLAUDE.md, AGENTS.md or the like)
 
@@ -1203,7 +1205,8 @@ that component's official source once before they give up. Then, in this order:
   read: check the connection, or try again later.
 
 AI tools: pendevo help ai prints the rules to follow (use --json, report
-warnings, ask the user before share, db restore, db drop and delete).
+warnings, ask the user before share, db restore, db drop and delete), and
+pendevo help --json gives every command in one JSON document.
 
 Examples (in a project folder):
   pendevo start                  Start this project and wait until it answers
@@ -1216,6 +1219,49 @@ Examples (in a project folder):
   pendevo create --dry-run       (in a folder that is not a project yet) what
                                  adding it would choose
 ";
+
+/// Every help topic, in the order `pendevo help --json` lists them: each command, each db and
+/// components command, and `ai`.
+pub const TOPICS: [&str; 38] = [
+    "list",
+    "describe",
+    "start",
+    "stop",
+    "restart",
+    "poweroff",
+    "launch",
+    "logs",
+    "create",
+    "config",
+    "delete",
+    "share",
+    "exec",
+    "php",
+    "composer",
+    "npm",
+    "npx",
+    "node",
+    "bun",
+    "bunx",
+    "db",
+    "db list",
+    "db create",
+    "db drop",
+    "db backup",
+    "db backups",
+    "db restore",
+    "db import",
+    "db export",
+    "components",
+    "components list",
+    "components install",
+    "components rescan",
+    "components refresh",
+    "ext",
+    "version",
+    "help",
+    "ai",
+];
 
 /// Returns the help topic a word names: a command word as `help` takes it, with the short
 /// forms (`ls`, `desc`, `log`) read as the full word.
@@ -1382,38 +1428,9 @@ Examples (in a project folder):
   pendevo db export shop shop.sql.gz
 ";
 
-/// What `pendevo help ai` prints: rules for an AI coding tool, which the user pastes where
-/// the tool reads its instructions (a global CLAUDE.md, AGENTS.md, ...). PenDevo writes it
-/// into no file (owner, 2026-12-05).
-pub const AI_HELP: &str = "\
-## Local development: PenDevo
-
-This PC runs its web projects, databases and services with PenDevo. Use the
-`pendevo` command for them instead of starting servers, databases, PHP or
-Node.js by other means.
-
-- In a project folder, start with `pendevo describe --json`: URLs, ports,
-  builds, database logins and log files. `pendevo help <command>` gives each
-  command's options and --json result.
-- Add --json to pendevo commands and read \"ok\", \"result\" and \"error\".
-  Exit codes: 0 done; 1 it did not work (the message says why and what to do
-  next); 2 wrong command line; 3 PenDevo cannot be reached; 4 not found.
-  pendevo exec and the tools end with the tool's own exit code.
-- Run the project's tools through pendevo so its own builds are used:
-  `pendevo php artisan migrate`, `pendevo composer install`,
-  `pendevo npm run build`, `pendevo exec -- <command>`.
-- `pendevo start` returns once the project's URL answers. On exit code 1, read
-  log_lines or run `pendevo logs --tail 50`, fix the cause and start again.
-- A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
-  first, then `pendevo create`. Use the choices it reads from the repo without
-  asking; tell the user which ones are defaults and how to change them.
-- Tell the user every entry of \"warnings\" in a result.
-- Never run `pendevo share` unless the user asked to share the project: it puts
-  the project on the internet. End it with `pendevo share --stop`.
-- Ask the user before `pendevo db restore`, `pendevo db drop`,
-  `pendevo db import --drop-tables` and `pendevo delete`, and add --yes only
-  after the user agreed.
-";
+/// What `pendevo help ai` prints: the rules the Terminal PATH page's Copy AI rules copies too,
+/// kept in the core so the two cannot differ.
+pub const AI_HELP: &str = pendevo_core::pendevo_command::AI_RULES;
 
 /// Returns the character sets offered with their default collations, for the help.
 fn charset_choices() -> String {
@@ -1541,17 +1558,21 @@ Usage: pendevo create [--dry-run] [options]
   refused (exit 1), and so is a package.json without a dev or start script
   unless --command is given. An unknown framework is created with a warning: the app must listen on
   the port in the PORT variable.
-  --template T      {templates}; the folder
-                    (default <projects folder>\\<name>) must be empty or new
+  --template T      {templates}; the folder must be
+                    empty or new
   --name N          the project name (default: from the folder's name)
   --folder F        the project folder, full or from the current folder
+                    (default: the current folder; with --template
+                    <projects folder>\\<name>)
   --php V           PHP version: 8.3 is the newest 8.3.x installed, else the
                     newest 8.3.x in the catalog (downloaded); default: Settings
                     > Defaults, else the newest
-  --web-server K    apache (default) or nginx, with a version: nginx@1.28
+  --web-server K    apache or nginx, with a version: nginx@1.28 (default
+                    apache)
   --node V          Node.js: of a PHP project (none for none), or of a Node.js
                     project
-  --js node|bun [V] run on Node.js or Bun, with a version: --js bun 1.3
+  --js node|bun [V]
+                    run on Node.js or Bun, with a version: --js bun 1.3
   --bun V           run on Bun of this version
   --domain D        the domain (default <name>.<suffix>)
   --port P          the backend or app port (default: a free one)
@@ -1697,6 +1718,7 @@ removed. Its code folder and its databases are kept.
 Usage: pendevo delete [project] --yes [--timeout SECS] [--json]
   Without a project: the project of the current folder.
   --yes            needed: without it nothing is deleted and the exit code is 2
+  --timeout SECS   how long to wait for a running project to stop (default 120)
   AI tools: delete only when the user asked for it.
 
 --json result: {\"project\", \"message\"}
@@ -1725,6 +1747,7 @@ Usage: pendevo share [project] --yes [--host NAME] [--timeout SECS] [--json]
   Cloudflare account is connected.
   --timeout SECS   how long to wait for the public URL (default 120); a share
                    that has no URL by then is stopped
+  --stop           end the share of the project (needs no --yes)
   AI tools: share only when the user asked for it, and tell the user the URL.
   Stop the share when the user no longer needs it.
 
@@ -1751,6 +1774,11 @@ Environment tab. Needs no running PenDevo.
 
 Usage: pendevo exec [--project NAME | --php V --node V --bun V] [--] <command>
                     [arguments]
+  --project NAME   the project to run in
+  --php V          run outside a project on this PHP (8.3 is the newest
+                   installed 8.3.x); --node V and --bun V likewise
+  --node V         run outside a project on this Node.js
+  --bun V          run outside a project on this Bun
   Without --project: the project of the current folder. The command runs in the
   current folder when it is inside the project, otherwise in the project folder.
   Outside every project, or with --php, --node or --bun (8.3 is the newest
@@ -1776,6 +1804,11 @@ tool, it runs on those builds or the Settings > Defaults ones, in the current
 folder. Needs no running PenDevo.
 
 Usage: pendevo [--project NAME | --php V | --node V | --bun V] <tool> [arguments]
+  --project NAME   the project to run in, before the tool
+  --php V          run outside a project on this PHP (8.3 is the newest
+                   installed 8.3.x)
+  --node V         run outside a project on this Node.js
+  --bun V          run outside a project on this Bun
 
 Examples:
   pendevo php -v
@@ -1783,6 +1816,9 @@ Examples:
   pendevo --project shop npm run build
   pendevo --node 22 npx create-next-app@latest web
   pendevo npm create astro@latest blog
+  pendevo node -v
+  pendevo bun install
+  pendevo bunx vite build
 "
         .to_owned(),
         "db" => DB_HELP.to_owned(),
@@ -1875,6 +1911,7 @@ Usage: pendevo db import <name> <file> [--instance I] [--no-backup]
   --no-backup      skip the backup made first
   --drop-tables    empty the database before the import (collections on
                    MongoDB); needs --yes
+  --yes            needed with --drop-tables: without it nothing is changed
   --quick          with --drop-tables: skip the trial load
 {DB_TARGET}
   The database must exist: pendevo db create makes it.
@@ -1898,6 +1935,7 @@ Usage: pendevo db backups [name] [--instance I] [--json]
   name             only this database's backups
   --delete FILE    delete one backup: a file name from the list, or its path;
                    needs --yes
+  --yes            needed with --delete: without it nothing is deleted
 {DB_TARGET}
 PenDevo keeps the last 5 safety backups (Before drop, import and restore) of
 each database and removes older ones; manual backups stay until deleted.
@@ -2053,6 +2091,7 @@ Usage: pendevo ext [list] [--project NAME] [--json]
        pendevo ext enable <name> [--project NAME] [--timeout SECS] [--json]
        pendevo ext disable <name> [--project NAME] [--timeout SECS] [--json]
   Without --project: the project of the current folder.
+  --project NAME   the project whose PHP extensions to list or change
   name             as in php.ini: intl, gd, redis (php_intl.dll and ext-intl
                    are read too)
   enable of a PECL extension PenDevo offers for the build (redis, apcu,
@@ -2079,16 +2118,37 @@ Usage: pendevo version [--json]
 
 --json result: {\"command_version\", \"protocol\", \"app\": {\"version\", \"pid\",
   \"root\", \"loaded\", \"load_failed\", \"protocol\"} or null when PenDevo is not running}
+
+Example:
+  pendevo version --json
 "
         .to_owned(),
         "help" => "\
 pendevo help: every command, or one command's options, --json result and
 examples.
 
-Usage: pendevo help [command]
+Usage: pendevo help [command] [--json]
        pendevo <command> --help
-       pendevo help ai     rules for an AI tool's instructions, to paste where
-                           the tool reads them (PenDevo writes no file)
+       pendevo help ai
+  command          a command, or a db or components command: help db create
+  --json           print the help as JSON: without a command, every command in
+                   one document
+  help ai prints rules for an AI tool's instructions, to paste where the tool
+  reads them (PenDevo writes no file).
+
+--json result: {\"program\", \"version\", \"summary\", \"usage\", \"json_envelope\",
+  \"exit_codes\": {\"codes\": [{\"code\", \"meaning\"}], \"note\"}, \"options\",
+  \"commands\": [{\"command\", \"summary\", \"usage\", \"arguments\": [{\"name\",
+  \"required\", \"repeated\", \"meaning\"}], \"options\": [{\"name\", \"aliases\",
+  \"value\", \"default\", \"meaning\", \"needs_yes\"}], \"needs_yes\", \"result\",
+  \"result_fields\", \"notes\", \"next\", \"ai_tools\", \"examples\",
+  \"subcommands\"}], \"ai_rules\"}
+With a command: that command's part, with its help as \"text\".
+
+Examples:
+  pendevo help --json
+  pendevo help db create --json
+  pendevo help ai
 "
         .to_owned(),
         _ => HELP.to_owned(),
