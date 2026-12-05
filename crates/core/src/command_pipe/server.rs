@@ -147,7 +147,10 @@ pub(super) fn read_request(line: &str) -> Result<Request, Failure> {
     let value: serde_json::Value = serde_json::from_str(line.trim()).map_err(|error| {
         Failure::new(
             FailureKind::BadRequest,
-            format!("PenDevo could not read the request: {error}."),
+            format!(
+                "PenDevo could not read the request: {error}. Use the pendevo command that \
+                 came with the running PenDevo."
+            ),
         )
     })?;
     let protocol = value.get("protocol").and_then(serde_json::Value::as_u64);

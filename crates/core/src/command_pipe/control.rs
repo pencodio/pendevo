@@ -198,7 +198,12 @@ fn run_all(
                     target,
                     false,
                     "unknown",
-                    format!("PenDevo could not {} {}.", action.word(), target.name),
+                    format!(
+                        "PenDevo could not {} {}. Run `pendevo logs {}` to see why, then run                          the command again.",
+                        action.word(),
+                        target.name,
+                        target.name
+                    ),
                 )),
             }
         }
@@ -339,7 +344,10 @@ fn settle(
                 target,
                 false,
                 "missing",
-                format!("{} is gone: it was deleted or removed.", target.name),
+                format!(
+                    "{} is gone: it was deleted or removed. Run `pendevo list` to see what                      is there.",
+                    target.name
+                ),
             )));
         };
         if observation.phase != Phase::Moving {
@@ -458,7 +466,9 @@ fn control_one(
                 target,
                 false,
                 &before.status,
-                "PenDevo is closing and stops its services.".to_owned(),
+                "PenDevo is closing and stops its services. Start PenDevo again once it has \
+                 closed, then run the command again."
+                    .to_owned(),
             );
         }
         let Some(now) = observe(&snapshot, target) else {
@@ -466,7 +476,10 @@ fn control_one(
                 target,
                 false,
                 "missing",
-                format!("{} is gone: it was deleted or removed.", target.name),
+                format!(
+                    "{} is gone: it was deleted or removed. Run `pendevo list` to see what                      is there.",
+                    target.name
+                ),
             );
         };
         let noticed = snapshot

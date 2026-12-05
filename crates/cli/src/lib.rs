@@ -252,10 +252,16 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
 fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Result<Done, Failed> {
     let json = invocation.json;
     match &invocation.command {
-        Command::Help => Ok(Done {
-            text: output::HELP.to_owned(),
-            result: json!({ "text": output::HELP }),
-        }),
+        Command::Help { topic } => {
+            let text = match topic {
+                Some(topic) => output::command_help(topic),
+                None => output::HELP.to_owned(),
+            };
+            Ok(Done {
+                result: json!({ "text": text }),
+                text,
+            })
+        }
         Command::Version => {
             let app = running_app(setup);
             Ok(Done {

@@ -365,14 +365,16 @@ pub fn version(app: Option<&Hello>) -> String {
     text
 }
 
-/// The help text: every command, the options and the exit codes.
+/// The help text: every command, the options, the JSON shape, the exit codes and examples.
+/// `pendevo help <command>` shows [`command_help`].
 pub const HELP: &str = "\
 pendevo: manage PenDevo's projects from a terminal or an AI tool.
 
 Usage: pendevo <command> [name] [options]
+       pendevo help <command>    a command's options, --json result and examples
 
 Commands:
-  list                  Projects, databases, the Web proxy and Mailpit, with status and URL
+  list                  Projects, databases, Web proxy and Mailpit, with status and URL
   describe [project]    A project's URLs, ports, builds, linked databases and log files
   start [name]          Start a project, a database or a service (proxy, mailpit),
                         and wait until it runs or fails
@@ -387,7 +389,7 @@ Commands:
   npm ...               pendevo composer install, pendevo npm run build)
   node ...
   version               This command's version, and the running PenDevo's
-  help                  This text
+  help [command]        This text, or one command's
 
   Without a name, a command acts on the project of the current folder
   (the project folder itself or any folder inside it).
@@ -399,10 +401,15 @@ Options:
   --tail N              logs: how many of the last lines to print first (default 100)
   --project NAME        exec, php, composer, npm, node: the project to run in, put
                         before the tool (pendevo --project shop php -v) or after exec
-  --json                Print one JSON document on stdout instead of text.
-                        logs -f --json prints one JSON object per line
-                        (time_ms, source, text). exec and the tools print the
-                        command's own output; --json only changes pendevo's own errors
+  --json                Print one JSON document on stdout instead of text
+
+JSON (--json):
+  {\"ok\": true, \"command\": \"start\", \"exit_code\": 0, \"result\": {...}}
+  {\"ok\": false, \"command\", \"exit_code\", \"error\": {\"kind\", \"message\"}}
+  start, stop, restart and poweroff add \"result\" to a failure too. logs -f --json
+  prints one {\"time_ms\", \"source\", \"text\"} object per line. exec and the tools
+  print the command's own output; --json only changes pendevo's own errors.
+  pendevo help <command> shows a command's result.
 
 When PenDevo is not running, the command opens it in the tray and waits until it
 has loaded. Projects keep running after the command ends. No command ever asks
@@ -425,7 +432,230 @@ Exit codes:
   exec and the tools end with the command's own exit code once it has
   started; before that, pendevo's own codes above apply and it prints
   Error: and what went wrong
+
+Examples (in a project folder):
+  pendevo start                  Start this project and wait until it runs
+  pendevo describe --json        Its URLs, ports, builds and database logins
+  pendevo logs --tail 50         Its last 50 log lines
+  pendevo php artisan migrate    Run artisan on the project's PHP
+  pendevo stop --all             Stop every project
 ";
+
+/// Returns the help topic a word names: a command word as `help` takes it, with the short
+/// forms (`ls`, `desc`, `log`) read as the full word.
+///
+/// * `word` - the word typed, in any case.
+///
+/// Returns the command's word, or `None` when no command has it.
+pub fn help_topic(word: &str) -> Option<&'static str> {
+    let topic = match word.to_lowercase().as_str() {
+        "list" | "ls" => "list",
+        "describe" | "desc" => "describe",
+        "start" => "start",
+        "stop" => "stop",
+        "restart" => "restart",
+        "poweroff" => "poweroff",
+        "launch" => "launch",
+        "logs" | "log" => "logs",
+        "exec" => "exec",
+        "php" => "php",
+        "composer" => "composer",
+        "npm" => "npm",
+        "node" => "node",
+        "version" => "version",
+        "help" => "help",
+        _ => return None,
+    };
+    Some(topic)
+}
+
+/// The --json result of start, stop, restart and poweroff, and what a failure holds.
+const CONTROL_RESULT: &str = "\
+--json result: {\"action\", \"targets\": [{\"name\", \"kind\" (project, instance, service),
+  \"ok\", \"status\", \"message\", \"url\", \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
+Exit code 1 when a target did not get there: its message says why and what to do,
+and log_lines holds the last lines of a crash.
+";
+
+/// Returns the help of one command: what it does, its options, its --json result and
+/// examples.
+///
+/// * `topic` - the command's word, as [`help_topic`] returns it.
+///
+/// Returns the text; the general help for a word that is not a topic.
+pub fn command_help(topic: &str) -> String {
+    match topic {
+        "list" => "\
+pendevo list: projects, database instances, the Web proxy and Mailpit, with
+status and URL.
+
+Usage: pendevo list [--json]
+
+--json result: {\"projects\": [{\"name\", \"status\", \"runtime\", \"url\", \"folder\"}],
+  \"instances\": [{\"name\", \"engine\", \"version\", \"port\", \"status\", \"url\"}],
+  \"services\": [{\"name\" (proxy, mailpit), \"status\", \"version\", \"port\",
+  \"https_port\", \"url\"}]}
+A status is running, starting, stopping, stopped or crashed; a project can also
+be not_set_up or in_terminal, a service not_installed.
+
+Examples:
+  pendevo list
+  pendevo list --json
+"
+        .to_owned(),
+        "describe" => "\
+pendevo describe: a project's URLs, ports, builds, linked databases with their
+user and password, and log files.
+
+Usage: pendevo describe [project] [--json]
+  Without a project: the project of the current folder.
+
+--json result: {\"name\", \"status\", \"error\", \"folder\", \"web_root\", \"runtime\",
+  \"urls\", \"direct_url\", \"local_url\", \"share_url\", \"ports\": [{\"role\", \"port\"}],
+  \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
+  \"databases\": [{\"instance\", \"engine\", \"version\", \"status\", \"host\", \"port\",
+  \"user\", \"password\", \"databases\", \"url\"}], \"log_folder\",
+  \"logs\": [{\"process\", \"label\", \"path\"}]}
+
+Examples:
+  pendevo describe
+  pendevo describe shop --json
+"
+        .to_owned(),
+        "start" | "stop" | "restart" => control_help(topic),
+        "poweroff" => format!(
+            "\
+pendevo poweroff: stop every project, database instance and service, and wait
+until they have stopped. PenDevo stays open in the tray.
+
+Usage: pendevo poweroff [--timeout SECS] [--json]
+  --timeout SECS   how long to wait (default 120)
+
+{CONTROL_RESULT}
+Example:
+  pendevo poweroff
+"
+        ),
+        "launch" => "\
+pendevo launch: open a project's address in the default browser.
+
+Usage: pendevo launch [project] [--json]
+  Without a project: the project of the current folder.
+
+--json result: {\"url\"}
+
+Examples:
+  pendevo launch
+  pendevo launch shop
+"
+        .to_owned(),
+        "logs" => "\
+pendevo logs: the last log lines of a project, a database instance or a service
+(proxy, mailpit).
+
+Usage: pendevo logs [name] [--tail N] [-f] [--json]
+  Without a name: the project of the current folder.
+  --tail N        how many of the last lines to print (default 100)
+  -f, --follow    then keep printing new lines until Ctrl+C (exit code 0)
+
+--json result: {\"lines\": [{\"time_ms\", \"source\", \"text\"}]}, oldest first.
+With -f --json: one {\"time_ms\", \"source\", \"text\"} object per line instead.
+
+Examples:
+  pendevo logs --tail 20
+  pendevo logs mysql-8.4 -f
+"
+        .to_owned(),
+        "exec" => "\
+pendevo exec: run a command in a project's environment, as in its terminal: its
+PHP, Node.js and Composer first on PATH, PHPRC, and the variables of its
+Environment tab. Needs no running PenDevo.
+
+Usage: pendevo exec [--project NAME] [--] <command> [arguments]
+  Without --project: the project of the current folder. The command runs in the
+  current folder when it is inside the project, otherwise in the project folder.
+  It reads the console's input, stops on Ctrl+C, and pendevo ends with its exit
+  code. --json only changes pendevo's own errors.
+
+Examples:
+  pendevo exec -- php artisan migrate --force
+  pendevo exec --project shop -- composer install
+  pendevo exec -- git status
+"
+        .to_owned(),
+        "php" | "composer" | "npm" | "node" => "\
+pendevo php, composer, npm, node: run the project's PHP, Composer, npm or
+Node.js. Everything after the tool goes to it unchanged, so pendevo php --help
+shows PHP's own help. Works like exec: the project of the current folder, its
+environment, and the tool's own exit code. Needs no running PenDevo.
+
+Usage: pendevo [--project NAME] php|composer|npm|node [arguments]
+
+Examples:
+  pendevo php -v
+  pendevo composer require laravel/sanctum
+  pendevo --project shop npm run build
+"
+        .to_owned(),
+        "version" => "\
+pendevo version: this command's version, and the version, process ID and
+folder of the running PenDevo. Does not open PenDevo.
+
+Usage: pendevo version [--json]
+
+--json result: {\"command_version\", \"protocol\", \"app\": {\"version\", \"pid\",
+  \"root\", \"loaded\", \"load_failed\", \"protocol\"} or null when PenDevo is not running}
+"
+        .to_owned(),
+        "help" => "\
+pendevo help: every command, or one command's options, --json result and
+examples.
+
+Usage: pendevo help [command]
+       pendevo <command> --help
+"
+        .to_owned(),
+        _ => HELP.to_owned(),
+    }
+}
+
+/// Returns the help of start, stop or restart.
+///
+/// * `word` - `start`, `stop` or `restart`.
+fn control_help(word: &str) -> String {
+    let (what, note) = match word {
+        "start" => (
+            "start a project, a database instance or a service, and wait until it\nruns or fails",
+            "A project starts the instances in its Start with first.\n",
+        ),
+        "stop" => (
+            "stop a project, a database instance or a service, and wait until it\nhas stopped",
+            "Stopping a project leaves its database instances running; pendevo poweroff\nstops everything.\n",
+        ),
+        _ => (
+            "restart a project, a database instance or a service, and wait until it\nruns again",
+            "A stopped one is started.\n",
+        ),
+    };
+    format!(
+        "\
+pendevo {word}: {what}.
+
+Usage: pendevo {word} [name | --all] [--timeout SECS] [--json]
+  Without a name: the project of the current folder. A name can be a project, a
+  database instance or a service (proxy, mailpit); pendevo list shows them.
+  --all            every project
+  --timeout SECS   how long to wait (default 120)
+{note}
+{CONTROL_RESULT}
+Examples:
+  pendevo {word}
+  pendevo {word} shop --json
+  pendevo {word} mysql-8.4 --timeout 300
+  pendevo {word} --all
+"
+    )
+}
 
 #[cfg(test)]
 mod tests {
@@ -677,6 +907,43 @@ mod tests {
         }
         for code in ["  0  ", "  1  ", "  2  ", "  3  ", "  4  "] {
             assert!(HELP.contains(code), "{code}");
+        }
+    }
+
+    #[test]
+    fn every_command_has_its_own_help_with_usage_and_lines_that_fit() {
+        let words = [
+            "list", "describe", "start", "stop", "restart", "poweroff", "launch", "logs", "exec",
+            "php", "composer", "npm", "node", "version", "help",
+        ];
+        for word in words {
+            assert_eq!(help_topic(word), Some(word));
+            let text = command_help(word);
+            assert!(
+                text.starts_with(&format!("pendevo {word}"))
+                    || word == "composer"
+                    || word == "npm"
+                    || word == "node",
+                "{word}:\n{text}"
+            );
+            assert!(text.contains("Usage: pendevo"), "{word}:\n{text}");
+            assert_ne!(text, HELP, "{word}");
+        }
+        for word in [
+            "list", "describe", "start", "stop", "restart", "poweroff", "launch", "logs",
+        ] {
+            assert!(command_help(word).contains("--json result"), "{word}");
+        }
+        assert_eq!(help_topic("LOG"), Some("logs"));
+        assert_eq!(help_topic("dance"), None);
+        for text in words
+            .iter()
+            .map(|word| command_help(word))
+            .chain([HELP.to_owned()])
+        {
+            for line in text.lines() {
+                assert!(line.chars().count() <= 90, "too long for a console: {line}");
+            }
         }
     }
 }

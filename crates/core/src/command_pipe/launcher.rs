@@ -138,7 +138,9 @@ pub fn wait_until_ready(
             }
             Ok(_) => {
                 return Err(ReadyError::Client(ClientError::Protocol(
-                    "PenDevo did not answer the hello.".to_owned(),
+                    "PenDevo did not answer the hello. Use the pendevo command that came with \
+                     the running PenDevo."
+                        .to_owned(),
                 )));
             }
             Err(ClientError::NotRunning) => {

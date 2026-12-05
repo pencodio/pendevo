@@ -121,10 +121,14 @@ impl Connection {
             Some(Reply::Answer(answer)) => Ok(answer),
             Some(Reply::Failure(failure)) => Err(ClientError::Failure(failure)),
             Some(Reply::Log(_)) => Err(ClientError::Protocol(
-                "PenDevo sent a log line instead of an answer.".to_owned(),
+                "PenDevo sent a log line instead of an answer. Run the command again; if it \
+                 keeps failing, restart PenDevo."
+                    .to_owned(),
             )),
             None => Err(ClientError::Protocol(
-                "PenDevo closed the connection without an answer.".to_owned(),
+                "PenDevo closed the connection without an answer. Run the command again; if \
+                 it keeps failing, restart PenDevo."
+                    .to_owned(),
             )),
         }
     }
@@ -138,7 +142,9 @@ impl Connection {
             Some(Reply::Log(line)) => Ok(Some(line)),
             Some(Reply::Failure(failure)) => Err(ClientError::Failure(failure)),
             Some(Reply::Answer(_)) => Err(ClientError::Protocol(
-                "PenDevo sent an answer instead of a log line.".to_owned(),
+                "PenDevo sent an answer instead of a log line. Run the command again; if it \
+                 keeps failing, restart PenDevo."
+                    .to_owned(),
             )),
             None => Ok(None),
         }

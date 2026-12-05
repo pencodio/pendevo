@@ -210,7 +210,8 @@ pub fn prepare(
     let environment =
         ProjectRunner::terminal_environment(paths, settings, project).map_err(|error| {
             ExecError::Failed(format!(
-                "Cannot prepare the environment of {}: {error}",
+                "Cannot prepare the environment of {}: {error}. Open the project in PenDevo to \
+                 check its settings, then run the command again.",
                 project.name
             ))
         })?;
@@ -239,7 +240,9 @@ pub fn prepare(
             (found, arguments.clone())
         }
         (ExecCommand::Tool { .. }, None) => {
-            return Err(ExecError::Failed("No program to run.".to_owned()));
+            return Err(ExecError::Failed(
+                "No program to run. Name one, such as `pendevo exec -- php -v`.".to_owned(),
+            ));
         }
     };
     let (program, command_line) = command_for(program, &arguments)?;

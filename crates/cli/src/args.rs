@@ -52,8 +52,8 @@ pub enum Command {
     },
     /// The command's version, and the running app's.
     Version,
-    /// The help text.
-    Help,
+    /// The help text: every command, or one command's when `topic` names it.
+    Help { topic: Option<&'static str> },
 }
 
 impl Command {
@@ -71,7 +71,7 @@ impl Command {
                 ExecCommand::Program { .. } => "exec",
             },
             Command::Version => "version",
-            Command::Help => "help",
+            Command::Help { .. } => "help",
         }
     }
 }
@@ -201,7 +201,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
 
     let Some((first, rest)) = words.split_first() else {
         return Ok(Invocation {
-            command: Command::Help,
+            command: Command::Help { topic: None },
             json,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
         });
@@ -222,8 +222,18 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
         None => Ok(command),
     };
     let command = match first.to_lowercase().as_str() {
-        "help" => Command::Help,
-        _ if help => Command::Help,
+        "help" => match &name {
+            Some(word) => match crate::output::help_topic(word) {
+                Some(topic) => Command::Help { topic: Some(topic) },
+                None => {
+                    return Err(usage(format!("There is no command \"{word}\".")));
+                }
+            },
+            None => Command::Help { topic: None },
+        },
+        _ if help => Command::Help {
+            topic: crate::output::help_topic(first),
+        },
         "list" | "ls" => no_name(Command::List)?,
         "describe" | "desc" => Command::Describe { project: name },
         "start" => control(Action::Start, name, all, json)?,
@@ -239,7 +249,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
         "version" => no_name(Command::Version)?,
         _ => return Err(usage(format!("Unknown command \"{first}\"."))),
     };
-    if command == Command::Help {
+    if matches!(command, Command::Help { .. }) {
         return Ok(Invocation {
             command,
             json,
@@ -382,7 +392,9 @@ fn parse_exec(arguments: &[String], word_index: usize) -> Result<Invocation, Usa
     }
     if help {
         return Ok(Invocation {
-            command: Command::Help,
+            command: Command::Help {
+                topic: crate::output::help_topic(&word),
+            },
             json,
             timeout_secs: DEFAULT_TIMEOUT_SECS,
         });
@@ -454,10 +466,30 @@ mod tests {
 
     #[test]
     fn no_command_is_help() {
-        assert_eq!(read("").unwrap().command, Command::Help);
-        assert_eq!(read("--json").unwrap().command, Command::Help);
+        let general = Command::Help { topic: None };
+        assert_eq!(read("").unwrap().command, general);
+        assert_eq!(read("--json").unwrap().command, general);
         assert!(read("--json").unwrap().json);
-        assert_eq!(read("start --help").unwrap().command, Command::Help);
+        assert_eq!(read("help").unwrap().command, general);
+    }
+
+    #[test]
+    fn help_takes_a_command_before_or_after() {
+        let topic = |word: &'static str| Command::Help { topic: Some(word) };
+        assert_eq!(read("start --help").unwrap().command, topic("start"));
+        assert_eq!(read("help start").unwrap().command, topic("start"));
+        assert_eq!(read("help LS").unwrap().command, topic("list"));
+        assert_eq!(read("logs -h").unwrap().command, topic("logs"));
+        assert_eq!(read("help composer").unwrap().command, topic("composer"));
+        // Help of the pendevo command itself, not the tool's: before the tool word only.
+        assert_eq!(read("--help php").unwrap().command, topic("php"));
+        let error = read("help dance").unwrap_err();
+        assert!(
+            error.message.contains("no command \"dance\""),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("pendevo help"), "{}", error.message);
     }
 
     #[test]
@@ -608,7 +640,12 @@ mod tests {
                 command: program(&["-weird"]),
             }
         );
-        assert_eq!(read("exec --help").unwrap().command, Command::Help);
+        assert_eq!(
+            read("exec --help").unwrap().command,
+            Command::Help {
+                topic: Some("exec")
+            }
+        );
     }
 
     #[test]

@@ -13,6 +13,7 @@ mod engine;
 mod forbidden_api;
 mod install;
 mod real_cert_store;
+mod real_cli;
 mod real_config;
 mod real_dns_rule;
 mod real_exec;
