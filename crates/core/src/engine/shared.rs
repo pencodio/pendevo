@@ -29,6 +29,9 @@ pub(super) struct ProxyEntry {
     busy: bool,
     started_ms: Option<u64>,
     last_reload_ms: Option<u64>,
+    /// The routes changed while a start or stop ran: they are written and reloaded once it
+    /// ends, since the start writes the routes it was given and then reads them.
+    reload_after_start: bool,
 }
 
 impl ProxyEntry {
@@ -51,6 +54,7 @@ impl ProxyEntry {
             busy: false,
             started_ms: None,
             last_reload_ms: None,
+            reload_after_start: false,
         }
     }
 
@@ -423,6 +427,13 @@ impl Core {
     /// * `quiet` - a reload after a project change: skipped when the proxy is not running,
     ///   and only a failure is shown.
     pub(super) fn reload_proxy(&mut self, quiet: bool) {
+        if self.proxy.busy {
+            // A start in progress wrote the routes it was given and Nginx reads them as it
+            // comes up: a route written now would be missed (a new project's address then
+            // shows the project list) or overwritten by the start.
+            self.proxy.reload_after_start = true;
+            return;
+        }
         let server = if quiet {
             match self.proxy.running_server() {
                 Some((server, _)) => server,
@@ -457,6 +468,10 @@ impl Core {
     /// * `result` - the error message when it failed.
     pub(super) fn on_proxy_done(&mut self, result: Result<(), String>) {
         self.proxy.busy = false;
+        if std::mem::take(&mut self.proxy.reload_after_start) {
+            // Skipped when the proxy did not start or was stopped.
+            self.reload_proxy(true);
+        }
         if let Err(message) = result {
             self.notify(
                 NoticeLevel::Error,
@@ -926,6 +941,34 @@ fn parse_message_total(response: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A project created while the Web proxy starts (PenDevo opening with the proxy set to
+    /// start, then `pendevo create`) gets its route once the start is done: the start wrote
+    /// only the routes it was given, and a reload during it was lost.
+    #[test]
+    fn a_route_change_during_a_proxy_start_is_reloaded_after_it() {
+        use crate::api::Snapshot;
+        use std::sync::RwLock;
+
+        let root =
+            std::env::temp_dir().join(format!("pendevo-proxy-late-route-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        core.proxy.busy = true;
+        core.reload_proxy(true);
+        assert!(
+            core.proxy.reload_after_start,
+            "the change was dropped while the proxy started"
+        );
+        core.on_proxy_done(Ok(()));
+        assert!(!core.proxy.busy);
+        assert!(!core.proxy.reload_after_start, "the change was applied");
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
 
     #[test]
     fn the_mailpit_total_is_read_from_a_200_answer() {

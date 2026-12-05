@@ -28,6 +28,8 @@ use crate::sync::lock;
 pub const GATHER_TIME: Duration = Duration::from_millis(200);
 /// The proxy must answer within this time.
 const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How often a reload checks whether a proxy that is coming up runs yet.
+const STATE_POLL: Duration = Duration::from_millis(50);
 /// `nginx -t` and `nginx -s reload` may take this long.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -311,7 +313,8 @@ impl Shared {
             restore_config_files(&self.folders, &backup);
             return Err(output.trim().to_owned());
         }
-        if reload && self.service.status().state.kind() == StateKind::Running {
+        let state = || self.service.status().state.kind();
+        if reload && settled_kind(&state, START_TIMEOUT, STATE_POLL) == StateKind::Running {
             let (code, output) = self.nginx(&["-s", "reload"]);
             if code != Some(0) {
                 return Err(output.trim().to_owned());
@@ -348,6 +351,25 @@ impl Shared {
     }
 }
 
+/// Waits while the proxy is coming up (a restart after a crash), so files written meanwhile
+/// are reloaded once it runs instead of being missed: Nginx read the old ones as it started.
+///
+/// * `kind` - reads the proxy's state.
+/// * `timeout` - the longest wait.
+/// * `pause` - the time between reads.
+///
+/// Returns the state once it is no longer Starting, or Starting after the timeout.
+fn settled_kind(kind: &dyn Fn() -> StateKind, timeout: Duration, pause: Duration) -> StateKind {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let now = kind();
+        if now != StateKind::Starting || std::time::Instant::now() >= deadline {
+            return now;
+        }
+        std::thread::sleep(pause);
+    }
+}
+
 /// Reads `nginx.conf` and every route file, so a failed change can be undone.
 fn read_config_files(folders: &ProxyFolders) -> BTreeMap<PathBuf, Option<String>> {
     let mut files = BTreeMap::new();
@@ -381,5 +403,45 @@ fn restore_config_files(folders: &ProxyFolders, backup: &BTreeMap<PathBuf, Optio
                 let _ = std::fs::remove_file(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[test]
+    fn a_reload_waits_for_a_proxy_that_is_coming_up() {
+        let reads = Cell::new(0);
+        let kind = || {
+            reads.set(reads.get() + 1);
+            if reads.get() < 4 {
+                StateKind::Starting
+            } else {
+                StateKind::Running
+            }
+        };
+        let settled = settled_kind(&kind, Duration::from_secs(5), Duration::from_millis(1));
+        assert_eq!(settled, StateKind::Running);
+        assert_eq!(reads.get(), 4);
+    }
+
+    #[test]
+    fn a_reload_does_not_wait_for_a_stopped_proxy_or_past_the_timeout() {
+        let stopped = || StateKind::Stopped;
+        assert_eq!(
+            settled_kind(&stopped, Duration::from_secs(5), Duration::from_millis(1)),
+            StateKind::Stopped
+        );
+        let starting = || StateKind::Starting;
+        assert_eq!(
+            settled_kind(
+                &starting,
+                Duration::from_millis(20),
+                Duration::from_millis(5)
+            ),
+            StateKind::Starting
+        );
     }
 }
