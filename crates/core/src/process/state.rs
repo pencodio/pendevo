@@ -280,6 +280,9 @@ impl ServiceMachine {
         })
     }
 
+    /// Makes the error of an event the current state does not take.
+    ///
+    /// * `event_name` - the event, for the message.
     fn illegal(&self, event_name: &'static str) -> Illegal {
         Illegal {
             state: self.state.kind(),
@@ -296,6 +299,11 @@ impl ServiceMachine {
         }
     }
 
+    /// Takes over a process that already runs: Stopped or Crashed becomes Running.
+    ///
+    /// * `event_name` - the event, for the error.
+    ///
+    /// Returns what to do, or an error in a state that has a process already.
     fn on_adopt(&mut self, event_name: &'static str) -> Result<Action, Illegal> {
         match &self.state {
             ServiceState::Stopped | ServiceState::Crashed { .. } => {
@@ -309,6 +317,11 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles Start: spawns from Stopped or Crashed; does nothing while it starts or runs.
+    ///
+    /// * `event_name` - the event, for the error.
+    ///
+    /// Returns what to do, or an error while it stops.
     fn on_start(&mut self, event_name: &'static str) -> Result<Action, Illegal> {
         match &self.state {
             ServiceState::Stopped | ServiceState::Crashed { .. } => Ok(self.begin_start()),
@@ -319,6 +332,9 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles Stop: records the stop before anything is killed, so the exit reads as stopped.
+    ///
+    /// Returns what to do.
     fn on_stop(&mut self) -> Action {
         match &self.state {
             ServiceState::Stopped => Action::None,
@@ -343,6 +359,11 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles Restart: stops a running process and starts it again once it has exited.
+    ///
+    /// * `event_name` - the event, for the error.
+    ///
+    /// Returns what to do, or an error while it starts or stops for good.
     fn on_restart(&mut self, event_name: &'static str) -> Result<Action, Illegal> {
         match &self.state {
             ServiceState::Stopped | ServiceState::Crashed { .. } => Ok(self.begin_start()),
@@ -358,6 +379,12 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles a process that could not be started: Crashed, without an automatic restart.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    /// * `reason` - why it failed.
+    ///
+    /// Returns what to do.
     fn on_spawn_failed(&mut self, generation: u64, reason: CrashReason) -> Action {
         if generation != self.generation {
             return Action::None;
@@ -380,6 +407,11 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles the process answering on its port: Starting becomes Running.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    ///
+    /// Returns what to do.
     fn on_ready(&mut self, generation: u64) -> Action {
         if generation != self.generation {
             return Action::None;
@@ -396,6 +428,13 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles a start that did not open its port in time: Crashed.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    /// * `port` - the port it should have opened.
+    /// * `now` - the time now, for the automatic restart limit.
+    ///
+    /// Returns what to do.
     fn on_start_timed_out(&mut self, generation: u64, port: Port, now: Duration) -> Action {
         if generation != self.generation {
             return Action::None;
@@ -411,6 +450,15 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles the process exiting: a crash while it starts or runs, the end of a stop
+    /// otherwise.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    /// * `exit_code` - its exit code, if known.
+    /// * `log_tail` - the last log lines, for the crash message.
+    /// * `now` - the time now, for the automatic restart limit.
+    ///
+    /// Returns what to do.
     fn on_exited(
         &mut self,
         generation: u64,
@@ -434,6 +482,11 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles the end of a stop: Stopped, or the start of a restart.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    ///
+    /// Returns what to do.
     fn on_stop_finished(&mut self, generation: u64) -> Action {
         if generation != self.generation {
             return Action::None;
@@ -452,6 +505,12 @@ impl ServiceMachine {
         }
     }
 
+    /// Handles the timer of an automatic restart after a crash.
+    ///
+    /// * `generation` - the start it belongs to; an older one is ignored.
+    /// * `now` - the time now, counted against the restart limit.
+    ///
+    /// Returns what to do.
     fn on_auto_restart(&mut self, generation: u64, now: Duration) -> Action {
         if generation != self.generation {
             return Action::None;

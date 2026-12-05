@@ -192,6 +192,7 @@ pub enum ArchiveKind {
     TarBz2,
 }
 
+/// Returns the archive kind of a catalog entry that does not name one: zip.
 fn default_archive() -> ArchiveKind {
     ArchiveKind::Zip
 }

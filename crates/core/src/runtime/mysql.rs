@@ -217,6 +217,15 @@ impl MysqlServer {
         Some(service.wait_while_stopping(SHUTDOWN_WAIT + STOP_EXTRA_WAIT))
     }
 
+    /// Starts the server: writes `my.ini`, makes the data folder on the first start (with
+    /// the `pendevo_admin` account), and hands the process to the supervisor.
+    ///
+    /// * `instance` - the instance, changed when its data folder is made.
+    /// * `init` - the one-time init file of this start: none, the first start, or a root
+    ///   password recovery.
+    /// * `data_folder_made` - called once a new data folder is made, so it is saved.
+    ///
+    /// Returns the status, or why the server cannot start.
     fn start_with(
         &mut self,
         instance: &mut Instance,
@@ -364,6 +373,13 @@ impl MysqlServer {
         Ok(())
     }
 
+    /// Returns how the supervisor runs `mysqld`, and how it stops it with `mysqladmin`.
+    ///
+    /// * `instance` - the instance.
+    /// * `my_ini` - its config file.
+    /// * `init_file` - an init file to run once, if any.
+    ///
+    /// Returns the spec, or why the admin password cannot be read.
     fn spec(
         &self,
         instance: &Instance,
@@ -837,10 +853,19 @@ fn client_arguments(instance: &Instance, extra: &[&str]) -> Vec<String> {
     list
 }
 
+/// Returns the `bin` folder of the instance's build.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
 fn mysql_bin(paths: &Paths, instance: &Instance) -> PathBuf {
     component_dir(&paths.bin(), instance.engine.component(), &instance.version).join("bin")
 }
 
+/// Returns the environment of the server and its clients: the build's `bin` first on
+/// `PATH`, and none of the user's own `MYSQL_…` connection variables.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
 fn environment(paths: &Paths, instance: &Instance) -> Environment {
     let mut environment = Environment::from_system();
     environment.remove("MYSQL_PWD");
@@ -850,6 +875,11 @@ fn environment(paths: &Paths, instance: &Instance) -> Environment {
     environment
 }
 
+/// Reads the saved `pendevo_admin` password of an instance.
+///
+/// * `instance` - the instance.
+///
+/// Returns the password, or why there is none that can be read.
 fn admin_password(instance: &Instance) -> Result<String, RunError> {
     let Some(secret) = &instance.admin_password else {
         return Err(RunError::Database {

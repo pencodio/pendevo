@@ -86,6 +86,10 @@ struct Builder {
 }
 
 impl Builder {
+    /// Adds a printed character to the current line in the current style; past the longest
+    /// line kept, it only counts it.
+    ///
+    /// * `character` - the character.
     fn push_char(&mut self, character: char) {
         if self.overwrite_pending {
             self.current.clear();
@@ -110,6 +114,7 @@ impl Builder {
         });
     }
 
+    /// Ends the current line, with a note of the characters cut off, and starts a new one.
     fn finish_line(&mut self) {
         let mut spans = std::mem::take(&mut self.current);
         if self.overflow > 0 {
@@ -128,6 +133,7 @@ impl Builder {
         self.overwrite_pending = false;
     }
 
+    /// Marks a cleared screen with a dim line, after ending the current line.
     fn screen_cleared(&mut self) {
         if !self.current.is_empty() {
             self.finish_line();

@@ -326,6 +326,12 @@ impl MongodbServer {
         Ok(status)
     }
 
+    /// Returns how the supervisor runs `mongod`, and how it stops it with a shutdown command.
+    ///
+    /// * `instance` - the instance.
+    /// * `cfg` - its config file.
+    ///
+    /// Returns the spec, or why the shell or the password cannot be found.
     fn spec(&self, instance: &Instance, cfg: &Path) -> Result<ServiceSpec, RunError> {
         let bin = mongod_bin(&self.paths, instance);
         let graceful = GracefulStop {
@@ -1276,6 +1282,11 @@ fn last_lines(text: &str, count: usize) -> String {
     lines[first..].join(" ")
 }
 
+/// Reads the saved `pendevo_admin` password of an instance with authentication on.
+///
+/// * `instance` - the instance.
+///
+/// Returns the password, or why there is none that can be read.
 fn admin_password(instance: &Instance) -> Result<String, RunError> {
     let Some(secret) = &instance.admin_password else {
         return Err(RunError::Database {

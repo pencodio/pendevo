@@ -70,6 +70,11 @@ impl Secret {
     }
 }
 
+/// Reads lowercase or uppercase hex back into bytes.
+///
+/// * `text` - the hex text.
+///
+/// Returns the bytes, or `None` for text that is not hex.
 fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) {
         return None;

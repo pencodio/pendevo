@@ -1224,6 +1224,11 @@ fn run_check(
     }
 }
 
+/// Checks a release entry against the catalog rules before anything is downloaded.
+///
+/// * `release` - the release.
+///
+/// Returns why the release cannot be installed, if it cannot.
 fn check_release(release: &Release) -> Result<(), InstallError> {
     match validate(release) {
         Ok(()) => Ok(()),
@@ -1235,6 +1240,10 @@ fn check_release(release: &Release) -> Result<(), InstallError> {
     }
 }
 
+/// Makes the error of a release whose folder already exists.
+///
+/// * `release` - the release.
+/// * `target` - its install folder.
 fn already_installed(release: &Release, target: &Path) -> InstallError {
     InstallError::AlreadyInstalled {
         kind: release.kind,
@@ -1243,6 +1252,10 @@ fn already_installed(release: &Release, target: &Path) -> InstallError {
     }
 }
 
+/// Makes the error of a `.tar.gz` archive that cannot be unpacked.
+///
+/// * `archive` - the archive.
+/// * `error` - what went wrong.
 fn tar_error(archive: &Path, error: &io::Error) -> InstallError {
     InstallError::Unpack {
         archive: archive.to_path_buf(),
@@ -1250,6 +1263,10 @@ fn tar_error(archive: &Path, error: &io::Error) -> InstallError {
     }
 }
 
+/// Makes the error of a zip archive that cannot be unpacked.
+///
+/// * `archive` - the archive.
+/// * `error` - what went wrong.
 fn unpack_error(archive: &Path, error: &zip::result::ZipError) -> InstallError {
     InstallError::Unpack {
         archive: archive.to_path_buf(),
@@ -1257,6 +1274,11 @@ fn unpack_error(archive: &Path, error: &zip::result::ZipError) -> InstallError {
     }
 }
 
+/// Makes the error of a file operation.
+///
+/// * `action` - what was done, such as "create" or "delete".
+/// * `path` - the file or folder.
+/// * `source` - the OS error.
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> InstallError {
     InstallError::Io {
         action,
@@ -1265,6 +1287,11 @@ fn io_error(action: &'static str, path: &Path, source: io::Error) -> InstallErro
     }
 }
 
+/// Creates a folder and its parents.
+///
+/// * `path` - the folder.
+///
+/// Returns the error when it cannot be created.
 fn create_dir(path: &Path) -> Result<(), InstallError> {
     match std::fs::create_dir_all(path) {
         Ok(()) => Ok(()),
@@ -1300,6 +1327,11 @@ fn remove_dir_trying(path: &Path, attempts: u32, pause: Duration) -> Result<(), 
     }
 }
 
+/// Deletes a folder and everything in it.
+///
+/// * `path` - the folder.
+///
+/// Returns the error when it cannot be deleted.
 fn remove_dir(path: &Path) -> Result<(), InstallError> {
     match std::fs::remove_dir_all(path) {
         Ok(()) => Ok(()),

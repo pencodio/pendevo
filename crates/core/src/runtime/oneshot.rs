@@ -97,6 +97,10 @@ pub fn run_with_input(
     result
 }
 
+/// Makes the error of a command that could not be started.
+///
+/// * `command` - the command.
+/// * `source` - the OS error.
 fn spawn_error(command: &OneShot, source: std::io::Error) -> OneShotError {
     OneShotError::Spawn {
         program: command.program.clone(),
@@ -104,6 +108,11 @@ fn spawn_error(command: &OneShot, source: std::io::Error) -> OneShotError {
     }
 }
 
+/// Makes the job object the command runs in, and the folder of its log.
+///
+/// * `command` - the command.
+///
+/// Returns the job, or the error when it cannot be made.
 fn new_job(command: &OneShot) -> Result<Job, OneShotError> {
     if let Some(folder) = command.log_file.parent() {
         let _ = std::fs::create_dir_all(folder);
@@ -111,6 +120,10 @@ fn new_job(command: &OneShot) -> Result<Job, OneShotError> {
     Job::new().map_err(|source| spawn_error(command, source))
 }
 
+/// Returns the spawn request of the command: hidden, in the job, with its output in its log.
+///
+/// * `command` - the command.
+/// * `job` - the job it runs in.
 fn request<'a>(command: &OneShot, job: &'a Job) -> SpawnRequest<'a> {
     SpawnRequest {
         program: command.program.clone(),

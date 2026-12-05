@@ -22,6 +22,11 @@ pub struct RunInfo {
     pub unsupported: Option<String>,
 }
 
+/// Compiles one of the version patterns below.
+///
+/// * `text` - the regular expression.
+///
+/// Returns the pattern, or `None` if it does not compile (the version then reads as unknown).
 fn pattern(text: &str) -> Option<Regex> {
     Regex::new(text).ok()
 }

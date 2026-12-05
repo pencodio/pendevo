@@ -93,6 +93,9 @@ impl LogBuffer {
         self.added += 1;
     }
 
+    /// Counts the lines of the last second, to tell a log that writes too fast to follow.
+    ///
+    /// * `new_lines` - the lines just read.
     fn count_rate(&mut self, new_lines: u32) {
         let now = Instant::now();
         match self.rate_started {
@@ -247,6 +250,12 @@ impl Reader {
         self.store(buffer, lines, skip_first_line);
     }
 
+    /// Adds read lines to the shared buffer with the time now and this source.
+    ///
+    /// * `buffer` - the shared buffer.
+    /// * `lines` - the lines.
+    /// * `skip_first_line` - leaves out the first line, cut in the middle when reading started
+    ///   partway through the file.
     fn store(&self, buffer: &Mutex<LogBuffer>, lines: Vec<StyledLine>, skip_first_line: bool) {
         let time_ms = now_ms();
         let mut buffer = lock(buffer);

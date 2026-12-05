@@ -299,6 +299,10 @@ fn is_xdebug_2(dll: &std::path::Path) -> bool {
         .unwrap_or(false)
 }
 
+/// Returns the user's `php.override.ini` as the last lines of the PHP config, under a
+/// heading; empty when the file is empty or missing.
+///
+/// * `text` - the override file's text.
 fn override_lines(text: Option<&str>) -> String {
     match text {
         Some(text) if !text.trim().is_empty() => {

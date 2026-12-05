@@ -1330,6 +1330,11 @@ fn bun_node_shim(run: &Path, bun_dir: &Path) -> Result<PathBuf, RunError> {
     Ok(folder)
 }
 
+/// Creates a folder and its parents.
+///
+/// * `folder` - the folder.
+///
+/// Returns the error when it cannot be created.
 fn create_folder(folder: &Path) -> Result<(), RunError> {
     std::fs::create_dir_all(folder).map_err(|source| RunError::Io {
         action: "create",

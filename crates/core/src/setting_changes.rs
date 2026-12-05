@@ -54,6 +54,7 @@ struct List {
 }
 
 impl List {
+    /// Returns an empty list.
     fn new() -> List {
         List {
             changes: Vec::new(),

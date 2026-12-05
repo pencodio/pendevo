@@ -283,6 +283,14 @@ pub fn gzip_file(
     })
 }
 
+/// Compresses a dump into a `.gz` file next to it, reporting the bytes read.
+///
+/// * `source` - the dump.
+/// * `partial` - the `.gz` file being written.
+/// * `cancel` - stops the work when `true`.
+/// * `progress` - called with the bytes read so far.
+///
+/// Returns the error when reading, writing or the cancel stopped it.
 fn compress(
     source: &Path,
     partial: &Path,

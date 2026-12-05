@@ -133,6 +133,10 @@ fn grant_target(access_database: Option<&str>) -> String {
     }
 }
 
+/// Returns a MySQL account as SQL: `'user'@'host'`.
+///
+/// * `user` - the user name.
+/// * `host` - the host part.
 fn account(user: &str, host: &str) -> String {
     format!("{}@{}", string_literal(user), string_literal(host))
 }
@@ -237,6 +241,11 @@ fn grant(user: &str, access: &Access) -> Result<Vec<String>, InvalidInput> {
     Ok(statements)
 }
 
+/// Returns the GRANT targets of an access: `*.*` for all databases, or one per database.
+///
+/// * `access` - the access.
+///
+/// Returns the targets, or why a database name is refused.
 fn targets_of(access: &Access) -> Result<Vec<String>, InvalidInput> {
     match access {
         Access::All => Ok(vec![grant_target(None)]),

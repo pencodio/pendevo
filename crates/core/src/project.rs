@@ -406,10 +406,12 @@ pub struct Project {
     pub pinned_builds: BTreeMap<String, crate::builds::PinnedBuild>,
 }
 
+/// Returns the schema version of a project file that does not name one: 1.
 fn schema_one() -> u32 {
     1
 }
 
+/// Returns the proxy timeout, in seconds, of a project file that does not name one: 300.
 fn default_proxy_timeout() -> u32 {
     300
 }

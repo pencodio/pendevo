@@ -168,6 +168,12 @@ impl Rewriter {
         output
     }
 
+    /// Returns the collation the server knows in place of one it does not, and notes the
+    /// change for the import's report.
+    ///
+    /// * `name` - the collation in the dump.
+    ///
+    /// Returns `None` when the name is kept as it is.
     fn replacement(&mut self, name: &str) -> Option<String> {
         if !name.contains('_') {
             return None;
@@ -189,10 +195,19 @@ fn is_database_switch(line: &[u8]) -> bool {
     lower.starts_with("use ") || lower.starts_with("use`") || lower.starts_with("create database")
 }
 
+/// Returns whether a byte can be part of a collation or character set name.
+///
+/// * `byte` - the byte.
 fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
 }
 
+/// Finds text in a line, ignoring ASCII case.
+///
+/// * `haystack` - the line.
+/// * `needle` - the text to find.
+///
+/// Returns where it starts, or `None`.
 fn find_ignoring_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.len() > haystack.len() {
         return None;

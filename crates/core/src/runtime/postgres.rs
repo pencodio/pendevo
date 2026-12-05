@@ -278,6 +278,10 @@ impl PostgresServer {
         Ok(())
     }
 
+    /// Returns how the supervisor runs `postgres`, and how it stops it with `pg_ctl stop`.
+    ///
+    /// * `instance` - the instance.
+    /// * `conf` - its config file.
     fn spec(&self, instance: &Instance, conf: &Path) -> ServiceSpec {
         let bin = postgres_bin(&self.paths, instance);
         let data_folder = instance.data_folder(self.paths.data());
@@ -659,6 +663,10 @@ pub fn import_sql(
     Ok(skipped)
 }
 
+/// Returns the `bin` folder of the instance's build.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
 fn postgres_bin(paths: &Paths, instance: &Instance) -> PathBuf {
     component_dir(&paths.bin(), instance.engine.component(), &instance.version).join("bin")
 }
