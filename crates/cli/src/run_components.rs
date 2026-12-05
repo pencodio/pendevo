@@ -3,11 +3,15 @@
 use std::io::Write;
 
 use pendevo_core::command_pipe::client::connect_to;
-use pendevo_core::command_pipe::protocol::{Answer, CatalogCheck, Progress, Request, SourceLine};
+use pendevo_core::command_pipe::protocol::{
+    Answer, CatalogCheck, ExtensionChange, Progress, Request, SourceLine,
+};
 use serde_json::{Value, json};
 
-use crate::args::{ComponentsCommand, Invocation};
-use crate::launch::{ask, ask_with_progress, client_failure, ensure_app, pipe, unexpected};
+use crate::args::{ComponentsCommand, ExtAction, Invocation};
+use crate::launch::{
+    ask, ask_with_progress, client_failure, ensure_app, pipe, project_or_folder, unexpected,
+};
 use crate::{Done, Failed, Setup, exit, output, to_json};
 
 /// Carries out `pendevo components list`, `install` and `rescan` (`refresh` prints as it
@@ -192,5 +196,48 @@ fn check_outcome(check: &CatalogCheck) -> Result<Done, Failed> {
         ),
         text: Some(text),
         result: Some(result),
+    })
+}
+
+/// Carries out `pendevo ext`: lists the PHP extensions of a project's build, or turns one
+/// on or off.
+///
+/// * `invocation` - the command line.
+/// * `project` - the project named, or `None` for the project of the current folder.
+/// * `action` - list, enable or disable.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+pub(crate) fn run_ext(
+    invocation: &Invocation,
+    project: Option<&str>,
+    action: &ExtAction,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    let project = project_or_folder(setup, project)?;
+    let change = match action {
+        ExtAction::List => None,
+        ExtAction::Enable(name) => Some(ExtensionChange {
+            name: name.clone(),
+            on: true,
+        }),
+        ExtAction::Disable(name) => Some(ExtensionChange {
+            name: name.clone(),
+            on: false,
+        }),
+    };
+    let request = Request::PhpExtensions {
+        project,
+        change,
+        timeout_secs: invocation.timeout_secs,
+    };
+    let Answer::Extensions(list) = ask_with_progress(setup, &request, json, err)? else {
+        return Err(unexpected());
+    };
+    Ok(Done {
+        text: output::extensions(&list),
+        result: to_json(&list),
     })
 }

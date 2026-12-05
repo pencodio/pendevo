@@ -19,26 +19,25 @@ mod logs;
 pub mod output;
 mod run_components;
 mod run_db;
+mod run_projects;
 mod update;
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use pendevo_core::command_pipe::protocol::{
-    Answer, ExtensionChange, PROTOCOL, Request, Target, TargetKind,
-};
 use pendevo_core::paths::Paths;
 use serde_json::{Value, json};
 
-use crate::args::{Command, ComponentsCommand, ExtAction, Invocation};
-use crate::launch::{
-    ask, ask_with_progress, ensure_app, project_or_folder, running_app, unexpected,
+use crate::args::{Command, ComponentsCommand, Invocation};
+use crate::logs::{follow_logs, run_exec, run_logs};
+use crate::run_components::{refresh, run_components, run_ext};
+use crate::run_db::run_db;
+use crate::run_projects::{
+    run_config, run_control, run_create, run_delete, run_describe, run_launch, run_list,
+    run_poweroff, run_share, run_stop_share,
 };
-use crate::logs::{follow_logs, logs_request, run_exec};
-use crate::run_components::{refresh, run_components};
-use crate::run_db::{full_path, run_db};
-use crate::update::{known_update, update};
+use crate::update::{run_version, update};
 
 /// The exit codes, as `pendevo help` lists them. `exec` and the shortcuts end with the exit
 /// code of the command they ran once it has started.
@@ -259,255 +258,44 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
-/// Carries out a read command line.
+/// Carries out a read command line: hands it to the function of its command.
 ///
 /// * `invocation` - the command line.
 /// * `setup` - the pipe, the current folder and where the app is.
 /// * `err` - stderr, for progress lines.
 fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Result<Done, Failed> {
-    let json = invocation.json;
     match &invocation.command {
-        Command::Help { topic } => {
-            let (text, result) = match topic {
-                Some(topic) => (help::command_help(topic), help_json::topic_document(topic)),
-                None => (help::HELP.to_owned(), help_json::document()),
-            };
-            Ok(Done { result, text })
-        }
-        Command::Version => {
-            let app = running_app(setup);
-            let newer = known_update(setup, app.as_ref());
-            Ok(Done {
-                text: output::version(app.as_ref(), newer.as_ref()),
-                result: json!({
-                    "command_version": pendevo_core::VERSION,
-                    "protocol": PROTOCOL,
-                    "app": app.as_ref().map(to_json),
-                    "update_available": newer.as_ref().map(|release| json!({
-                        "version": release.version,
-                        "published": release.published,
-                        "page": release.page,
-                    })),
-                }),
-            })
-        }
+        Command::Help { topic } => Ok(run_help(*topic)),
+        Command::Version => Ok(run_version(setup)),
         Command::Update { check, yes } => update(invocation, *check, *yes, setup, err),
-        Command::List => {
-            ensure_app(setup, json, err)?;
-            let Answer::List(list) = ask(setup, &Request::List)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::list(&list),
-                result: to_json(&list),
-            })
-        }
-        Command::Describe { project } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let Answer::Project(details) = ask(setup, &Request::Describe { project })? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::describe(&details),
-                result: to_json(&details),
-            })
-        }
-        Command::Launch { project } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let Answer::Launched { url } = ask(setup, &Request::Launch { project })? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: format!("Opened {url}\n"),
-                result: json!({ "url": url }),
-            })
-        }
+        Command::List => run_list(invocation, setup, err),
+        Command::Describe { project } => run_describe(invocation, project.as_deref(), setup, err),
+        Command::Launch { project } => run_launch(invocation, project.as_deref(), setup, err),
         Command::Control { action, name, all } => {
-            ensure_app(setup, json, err)?;
-            let target = if *all {
-                Target::AllProjects
-            } else {
-                match name {
-                    Some(name) => Target::Named {
-                        name: name.clone(),
-                        kind: None,
-                    },
-                    None => Target::Named {
-                        name: project_or_folder(setup, None)?,
-                        kind: Some(TargetKind::Project),
-                    },
-                }
-            };
-            if !json {
-                let what = match &target {
-                    Target::Named { name, .. } => name.clone(),
-                    Target::AllProjects => "every project".to_owned(),
-                };
-                let verb = match action {
-                    pendevo_core::command_pipe::protocol::Action::Start => "Starting",
-                    pendevo_core::command_pipe::protocol::Action::Stop => "Stopping",
-                    pendevo_core::command_pipe::protocol::Action::Restart => "Restarting",
-                };
-                let _ = writeln!(
-                    err,
-                    "{verb} {what} (waiting up to {} s)...",
-                    invocation.timeout_secs
-                );
-            }
-            let request = Request::Control {
-                action: *action,
-                target,
-                timeout_secs: invocation.timeout_secs,
-            };
-            control_answer(ask(setup, &request)?)
+            run_control(invocation, *action, name.as_deref(), *all, setup, err)
         }
         Command::Logs { name, tail, .. } => {
-            ensure_app(setup, json, err)?;
-            let request = logs_request(setup, name.as_deref(), *tail, false)?;
-            let Answer::Logs(lines) = ask(setup, &request)? else {
-                return Err(unexpected());
-            };
-            if lines.lines.is_empty() && !json {
-                let _ = writeln!(err, "No log lines yet.");
-            }
-            Ok(Done {
-                text: output::log_text(&lines.lines),
-                result: to_json(&lines),
-            })
+            run_logs(invocation, name.as_deref(), *tail, setup, err)
         }
         Command::Db(db) => run_db(invocation, db, setup, err),
         Command::Components(components) => run_components(invocation, components, setup, err),
         Command::Ext { project, action } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let change = match action {
-                ExtAction::List => None,
-                ExtAction::Enable(name) => Some(ExtensionChange {
-                    name: name.clone(),
-                    on: true,
-                }),
-                ExtAction::Disable(name) => Some(ExtensionChange {
-                    name: name.clone(),
-                    on: false,
-                }),
-            };
-            let request = Request::PhpExtensions {
-                project,
-                change,
-                timeout_secs: invocation.timeout_secs,
-            };
-            let Answer::Extensions(list) = ask_with_progress(setup, &request, json, err)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::extensions(&list),
-                result: to_json(&list),
-            })
+            run_ext(invocation, project.as_deref(), action, setup, err)
         }
-        Command::Create(create) => {
-            ensure_app(setup, json, err)?;
-            if create.list {
-                let Answer::CreateChoices(choices) = ask(setup, &Request::CreateChoices)? else {
-                    return Err(unexpected());
-                };
-                return Ok(Done {
-                    text: output::create_choices(&choices),
-                    result: to_json(&choices),
-                });
-            }
-            let mut request = create.request.clone();
-            request.current = setup.folder.clone();
-            if let Some(folder) = &request.folder {
-                request.folder = Some(full_path(setup, folder)?);
-            }
-            request.timeout_secs = invocation.timeout_secs;
-            if !json && !request.dry_run {
-                let _ = writeln!(
-                    err,
-                    "Creating the project (waiting up to {} s)...",
-                    invocation.timeout_secs
-                );
-            }
-            let answer =
-                ask_with_progress(setup, &Request::CreateProject(Box::new(request)), json, err)?;
-            let Answer::Created(plan) = answer else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::created(&plan),
-                result: to_json(&plan),
-            })
-        }
+        Command::Create(create) => run_create(invocation, create, setup, err),
         Command::Config { project, changes } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let request = Request::ProjectConfig {
-                project,
-                changes: changes.clone(),
-                timeout_secs: invocation.timeout_secs,
-            };
-            let Answer::Config(config) = ask_with_progress(setup, &request, json, err)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::config(&config),
-                result: to_json(&config),
-            })
+            run_config(invocation, project.as_deref(), changes, setup, err)
         }
-        Command::Delete { project } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let request = Request::DeleteProject {
-                project,
-                timeout_secs: invocation.timeout_secs,
-            };
-            let Answer::ProjectDeleted { project, message } = ask(setup, &request)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: format!("{message}\n"),
-                result: json!({ "project": project, "message": message }),
-            })
-        }
-        Command::Share { project, hostname } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            if !json {
-                let _ = writeln!(
-                    err,
-                    "Sharing {project} (waiting up to {} s for the public address)...",
-                    invocation.timeout_secs
-                );
-            }
-            let request = Request::Share {
-                project,
-                hostname: hostname.clone(),
-                timeout_secs: invocation.timeout_secs,
-            };
-            let Answer::Shared(shared) = ask(setup, &request)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: output::shared(&shared),
-                result: to_json(&shared),
-            })
-        }
+        Command::Delete { project } => run_delete(invocation, project.as_deref(), setup, err),
+        Command::Share { project, hostname } => run_share(
+            invocation,
+            project.as_deref(),
+            hostname.as_deref(),
+            setup,
+            err,
+        ),
         Command::StopShare { project } => {
-            ensure_app(setup, json, err)?;
-            let project = project_or_folder(setup, project.as_deref())?;
-            let request = Request::StopShare {
-                project,
-                timeout_secs: invocation.timeout_secs,
-            };
-            let Answer::ShareStopped(stopped) = ask(setup, &request)? else {
-                return Err(unexpected());
-            };
-            Ok(Done {
-                text: format!("{}\n", stopped.message),
-                result: to_json(&stopped),
-            })
+            run_stop_share(invocation, project.as_deref(), setup, err)
         }
         // `run` carries these out itself: their output does not go through `report`.
         Command::Exec { .. } => Err(Failed::new(
@@ -515,47 +303,17 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             "failed",
             "exec runs in `run`; this is a bug in the pendevo command.",
         )),
-        Command::Poweroff => {
-            ensure_app(setup, json, err)?;
-            if !json {
-                let _ = writeln!(
-                    err,
-                    "Stopping everything (waiting up to {} s)...",
-                    invocation.timeout_secs
-                );
-            }
-            let request = Request::Poweroff {
-                timeout_secs: invocation.timeout_secs,
-            };
-            control_answer(ask(setup, &request)?)
-        }
+        Command::Poweroff => run_poweroff(invocation, setup, err),
     }
 }
 
-/// Turns the answer of a start, stop, restart or poweroff into the command's outcome: a
-/// failure when any target did not reach the state asked for.
+/// Returns the help text and its `--json` document.
 ///
-/// * `answer` - the answer.
-fn control_answer(answer: Answer) -> Result<Done, Failed> {
-    let Answer::Control(outcome) = answer else {
-        return Err(unexpected());
+/// * `topic` - the command whose help is asked for, or `None` for the general help.
+fn run_help(topic: Option<&str>) -> Done {
+    let (text, result) = match topic {
+        Some(topic) => (help::command_help(topic), help_json::topic_document(topic)),
+        None => (help::HELP.to_owned(), help_json::document()),
     };
-    let text = output::outcome(&outcome);
-    let result = to_json(&outcome);
-    if outcome.all_ok() {
-        return Ok(Done { text, result });
-    }
-    let messages: Vec<&str> = outcome
-        .targets
-        .iter()
-        .filter(|target| !target.ok)
-        .map(|target| target.message.as_str())
-        .collect();
-    Err(Failed {
-        code: exit::FAILED,
-        kind: "failed",
-        message: messages.join(" "),
-        text: Some(text),
-        result: Some(result),
-    })
+    Done { result, text }
 }

@@ -9,8 +9,8 @@ use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
 use pendevo_core::runtime::exec::{self, ExecCommand, ExecError, LooseBuilds};
 
 use crate::args::Invocation;
-use crate::launch::{client_failure, ensure_app, pipe, project_or_folder, unexpected};
-use crate::{Failed, Setup, exit, output, to_json};
+use crate::launch::{ask, client_failure, ensure_app, pipe, project_or_folder, unexpected};
+use crate::{Done, Failed, Setup, exit, output, to_json};
 
 /// Builds the log request of `pendevo logs`.
 ///
@@ -197,4 +197,34 @@ fn exec_failure(error: ExecError) -> Failed {
         ExecError::Failed(_) => (exit::FAILED, "failed"),
     };
     Failed::new(code, kind, error.to_string())
+}
+
+/// Carries out `pendevo logs` without `-f`: prints the last log lines.
+///
+/// * `invocation` - the command line.
+/// * `name` - the project, instance or service named, or `None` for the project of the
+///   current folder.
+/// * `tail` - how many of the last lines to print.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+pub(crate) fn run_logs(
+    invocation: &Invocation,
+    name: Option<&str>,
+    tail: usize,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    let request = logs_request(setup, name, tail, false)?;
+    let Answer::Logs(lines) = ask(setup, &request)? else {
+        return Err(unexpected());
+    };
+    if lines.lines.is_empty() && !json {
+        let _ = writeln!(err, "No log lines yet.");
+    }
+    Ok(Done {
+        text: output::log_text(&lines.lines),
+        result: to_json(&lines),
+    })
 }

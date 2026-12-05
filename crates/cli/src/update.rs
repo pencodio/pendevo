@@ -1,10 +1,10 @@
-//! `pendevo update` and the update `pendevo version` reports.
+//! `pendevo update`, and `pendevo version` with the update it reports.
 
 use std::io::Write;
 use std::time::Duration;
 
 use pendevo_core::command_pipe::launcher::app_paths;
-use pendevo_core::command_pipe::protocol::{Answer, Hello, Request, UpdateStatus};
+use pendevo_core::command_pipe::protocol::{Answer, Hello, PROTOCOL, Request, UpdateStatus};
 use pendevo_core::paths::Paths;
 use pendevo_core::update::check::{AvailableUpdate, UpdateState};
 use serde_json::json;
@@ -203,5 +203,27 @@ fn wait_for_restart(setup: &Setup, old_pid: u32) -> Result<Hello, Failed> {
             ));
         }
         std::thread::sleep(RESTART_POLL);
+    }
+}
+
+/// Returns the command's version and the running app's, with the newer release the last
+/// update check found.
+///
+/// * `setup` - the pipe, the current folder and where the app is.
+pub(crate) fn run_version(setup: &Setup) -> Done {
+    let app = running_app(setup);
+    let newer = known_update(setup, app.as_ref());
+    Done {
+        text: output::version(app.as_ref(), newer.as_ref()),
+        result: json!({
+            "command_version": pendevo_core::VERSION,
+            "protocol": PROTOCOL,
+            "app": app.as_ref().map(to_json),
+            "update_available": newer.as_ref().map(|release| json!({
+                "version": release.version,
+                "published": release.published,
+                "page": release.page,
+            })),
+        }),
     }
 }
