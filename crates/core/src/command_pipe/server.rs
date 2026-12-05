@@ -7,9 +7,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::api::{Command, CoreHandle, OpenTarget, Snapshot};
+use crate::clock::now_ms;
 use crate::command_pipe::answers::{
     describe, find_project, last_lines, list, log_files, project_for_folder, proxy_url, resolve,
 };
@@ -564,14 +565,6 @@ pub(super) fn answer_with_progress(
             core.send(Command::Open(OpenTarget::Url(url.clone())));
             Ok(Answer::Launched { url })
         }
-    }
-}
-
-/// Returns the time now in milliseconds since 1970, as log lines carry it.
-fn now_ms() -> u64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-        Err(_) => 0,
     }
 }
 

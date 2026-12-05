@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::builds::detect::program_environment;
 use crate::builds::manifest::{
     MANIFEST_FILE, Manifest, Source, VersionSource, new_id, write_manifest,
 };
@@ -1195,7 +1196,7 @@ fn run_check(
         program: program.to_path_buf(),
         command_line: CommandLine::Arguments(argument_list),
         working_dir: folder.to_path_buf(),
-        environment: check_environment(program),
+        environment: program_environment(program),
         output_log: Some(log.to_path_buf()),
         job: &job,
         window: Window::Hidden,
@@ -1221,30 +1222,6 @@ fn run_check(
             )));
         }
     }
-}
-
-/// The environment for the check: Windows' own folders, and the program's folder first on
-/// `PATH` so it loads its own DLLs.
-fn check_environment(program: &Path) -> Vec<(OsString, OsString)> {
-    let mut environment = Vec::new();
-    for name in ["SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.push((OsString::from(name), value));
-        }
-    }
-    let mut path = OsString::new();
-    if let Some(folder) = program.parent() {
-        path.push(folder.as_os_str());
-        path.push(";");
-    }
-    if let Some(system_root) = std::env::var_os("SystemRoot") {
-        let system_root = PathBuf::from(system_root);
-        path.push(system_root.join("System32").as_os_str());
-        path.push(";");
-        path.push(system_root.as_os_str());
-    }
-    environment.push((OsString::from("PATH"), path));
-    environment
 }
 
 fn check_release(release: &Release) -> Result<(), InstallError> {

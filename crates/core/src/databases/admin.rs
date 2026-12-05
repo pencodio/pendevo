@@ -62,7 +62,19 @@ pub fn validate_user_name(name: &str) -> Result<(), InvalidInput> {
     Ok(())
 }
 
-fn check_simple_name(name: &str, max_length: usize, what: &str) -> Result<(), InvalidInput> {
+/// Checks a name made of lowercase letters, digits and underscores, as MySQL, PostgreSQL and
+/// MongoDB names in PenDevo are.
+///
+/// * `name` - the name.
+/// * `max_length` - the longest name allowed.
+/// * `what` - "database" or "user", for the message.
+///
+/// Returns the reason the name is refused, if it is.
+pub(crate) fn check_simple_name(
+    name: &str,
+    max_length: usize,
+    what: &str,
+) -> Result<(), InvalidInput> {
     if name.is_empty() || name.len() > max_length {
         return Err(InvalidInput(format!(
             "A {what} name needs 1 to {max_length} characters."
@@ -108,7 +120,7 @@ fn identifier(name: &str) -> String {
 }
 
 /// Quotes text as a SQL string. Callers check passwords with [`validate_password`] first.
-fn string_literal(text: &str) -> String {
+pub(crate) fn string_literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 

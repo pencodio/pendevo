@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use crate::api::{
     Closing, Command, CoreHandle, Folders, LoadGate, LogFile, Notice, NoticeAction, NoticeLevel,
@@ -47,6 +47,7 @@ use crate::api::{
 };
 use crate::catalog::Catalog;
 use crate::catalog::download::Downloader;
+use crate::clock::now_ms;
 use crate::databases::instance::load_instances;
 use crate::logs::rotate::{KEEP_OLD_FILES, LogWatcher, rotated_path};
 use crate::logs::tail::{LogTail, StartAt};
@@ -524,14 +525,6 @@ fn watch_session_end(sender: mpsc::Sender<Command>) {
     }
     #[cfg(not(windows))]
     drop(sender);
-}
-
-/// Returns the time in milliseconds since 1970.
-fn now_ms() -> u64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(elapsed) => u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
-        Err(_) => 0,
-    }
 }
 
 /// Turns the result of a service start into what the UI reports: a start that ended in a

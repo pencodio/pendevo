@@ -6,7 +6,7 @@
 //! checked names. Passwords never go into a script: it reads them from environment variables
 //! that only the `mongosh` process gets.
 
-use crate::databases::admin::{ADMIN_USER, Access, InvalidInput};
+use crate::databases::admin::{ADMIN_USER, Access, InvalidInput, check_simple_name};
 use crate::ports::Port;
 
 /// The database MongoDB checks users against: PenDevo makes every user there.
@@ -104,28 +104,6 @@ pub fn validate_user_name(name: &str) -> Result<(), InvalidInput> {
     if name == ADMIN_USER {
         return Err(InvalidInput(format!(
             "{name} is reserved; pick another user name."
-        )));
-    }
-    Ok(())
-}
-
-/// Checks a name made of lowercase letters, digits and underscores.
-///
-/// * `name` - the name.
-/// * `max_length` - the longest name allowed.
-/// * `what` - "database" or "user", for the message.
-fn check_simple_name(name: &str, max_length: usize, what: &str) -> Result<(), InvalidInput> {
-    if name.is_empty() || name.len() > max_length {
-        return Err(InvalidInput(format!(
-            "A {what} name needs 1 to {max_length} characters."
-        )));
-    }
-    let allowed = name.chars().all(|character| {
-        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
-    });
-    if !allowed {
-        return Err(InvalidInput(format!(
-            "Use only lowercase letters, digits and underscores in the {what} name."
         )));
     }
     Ok(())

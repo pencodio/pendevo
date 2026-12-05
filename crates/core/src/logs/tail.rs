@@ -9,8 +9,9 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
+use crate::clock::now_ms;
 use crate::logs::clean::{LineCleaner, Style, StyledLine};
 use crate::sync::lock;
 
@@ -263,13 +264,6 @@ impl Reader {
         }
         buffer.partial = self.cleaner.partial();
         buffer.count_rate(count);
-    }
-}
-
-fn now_ms() -> u64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => u64::try_from(duration.as_millis()).unwrap_or(u64::MAX),
-        Err(_) => 0,
     }
 }
 

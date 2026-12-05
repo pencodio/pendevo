@@ -1,5 +1,6 @@
 //! Passwords: generated with the OS random source, stored encrypted with Windows DPAPI.
 
+use crate::catalog::verify::to_hex;
 use serde::{Deserialize, Serialize};
 
 /// Length of a generated password.
@@ -67,14 +68,6 @@ impl Secret {
             )),
         }
     }
-}
-
-fn to_hex(bytes: &[u8]) -> String {
-    let mut text = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        text.push_str(&format!("{byte:02x}"));
-    }
-    text
 }
 
 fn from_hex(text: &str) -> Option<Vec<u8>> {

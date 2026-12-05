@@ -44,7 +44,7 @@ pub fn sha256_file_unless_cancelled(
 }
 
 /// Formats bytes as lowercase hex.
-fn to_hex(bytes: &[u8]) -> String {
+pub(crate) fn to_hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         text.push_str(&format!("{byte:02x}"));

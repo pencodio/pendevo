@@ -9,7 +9,9 @@
 //! - "These databases" gives `ALL` on each database, on its `public` schema and on the
 //!   tables and sequences already in it. Tables a user creates belong to that user.
 
-use crate::databases::admin::{Access, InvalidInput, validate_password};
+use crate::databases::admin::{
+    Access, InvalidInput, check_simple_name, string_literal, validate_password,
+};
 
 /// The superuser PenDevo signs in as. It needs no password from 127.0.0.1 and ::1.
 pub const SUPERUSER: &str = "postgres";
@@ -44,32 +46,9 @@ pub fn validate_user_name(name: &str) -> Result<(), InvalidInput> {
     Ok(())
 }
 
-fn check_simple_name(name: &str, max_length: usize, what: &str) -> Result<(), InvalidInput> {
-    if name.is_empty() || name.len() > max_length {
-        return Err(InvalidInput(format!(
-            "A {what} name needs 1 to {max_length} characters."
-        )));
-    }
-    let allowed = name.chars().all(|character| {
-        character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
-    });
-    if !allowed {
-        return Err(InvalidInput(format!(
-            "Use only lowercase letters, digits and underscores in the {what} name."
-        )));
-    }
-    Ok(())
-}
-
 /// Quotes a checked name as a SQL identifier.
 fn identifier(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-/// Quotes text as a SQL string. Callers check passwords with [`validate_password`] first,
-/// which refuses backslashes.
-fn string_literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// How long a statement that needs a lock waits for a running project to let go of it, like

@@ -23,6 +23,7 @@ pub mod applog;
 pub mod builds;
 pub mod catalog;
 pub mod certs;
+pub mod clock;
 #[cfg(windows)]
 pub mod command_pipe;
 pub mod databases;
