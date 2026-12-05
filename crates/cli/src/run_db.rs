@@ -25,7 +25,49 @@ pub(crate) fn run_db(
     let json = invocation.json;
     ensure_app(setup, json, err)?;
     let timeout_secs = invocation.timeout_secs;
-    let (request, progress) = match db {
+    let (request, progress) = db_request(db, setup, timeout_secs)?;
+    if let Some(progress) = progress
+        && !json
+    {
+        let _ = writeln!(err, "{progress} (waiting up to {timeout_secs} s)...");
+    }
+    match ask(setup, &request)? {
+        Answer::Databases(list) => Ok(Done {
+            text: output::database_list(&list),
+            result: to_json(&list),
+        }),
+        Answer::DatabaseCreated(created) => Ok(Done {
+            text: output::new_database(&created),
+            result: to_json(&created),
+        }),
+        Answer::DatabaseTask(outcome) => Ok(Done {
+            text: output::database_task(&outcome),
+            result: to_json(&outcome),
+        }),
+        Answer::Backups(list) => Ok(Done {
+            text: output::backups(&list),
+            result: to_json(&list),
+        }),
+        Answer::BackupDeleted(deleted) => Ok(Done {
+            text: format!("{}\n", deleted.message),
+            result: to_json(&deleted),
+        }),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Returns the request of a db command and the progress line printed while it runs (`None`
+/// for the commands that print none).
+///
+/// * `db` - the db command.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `timeout_secs` - how long PenDevo may take.
+fn db_request(
+    db: &DbCommand,
+    setup: &Setup,
+    timeout_secs: u64,
+) -> Result<(Request, Option<String>), Failed> {
+    let pair = match db {
         DbCommand::List { instance } => (
             Request::DatabaseList {
                 instance: instance.clone(),
@@ -41,22 +83,7 @@ pub(crate) fn run_db(
             collation,
             write_env,
         } => {
-            let mut target = database_target(setup, database, instance.as_deref())?;
-            if *write_env && target.project.is_none() {
-                target.project = Some(project_or_folder(setup, None).map_err(|failed| {
-                    if failed.kind != "not_found" {
-                        return failed;
-                    }
-                    Failed::new(
-                        exit::NOT_FOUND,
-                        "not_found",
-                        "--write-env writes the .env of the project of the current folder, and \
-                         no PenDevo project holds this folder. Run the command in the project \
-                         folder, or leave out --write-env and copy the lines it prints."
-                            .to_owned(),
-                    )
-                })?);
-            }
+            let target = create_target(setup, database, instance.as_deref(), *write_env)?;
             (
                 Request::CreateDatabase {
                     target,
@@ -106,29 +133,16 @@ pub(crate) fn run_db(
             database,
             instance,
             delete,
-        } => {
-            let chosen = database_target(setup, "", instance.as_deref())?;
-            match delete {
-                Some(file) => (
-                    Request::DeleteBackup {
-                        instance: chosen.instance,
-                        project: chosen.project,
-                        file: file.clone(),
-                        path: full_path(setup, std::path::Path::new(file))?,
-                        timeout_secs,
-                    },
-                    None,
-                ),
-                None => (
-                    Request::DatabaseBackups {
-                        instance: chosen.instance,
-                        project: chosen.project,
-                        database: database.clone(),
-                    },
-                    None,
-                ),
-            }
-        }
+        } => (
+            backups_request(
+                setup,
+                database.as_deref(),
+                instance.as_deref(),
+                delete.as_deref(),
+                timeout_secs,
+            )?,
+            None,
+        ),
         DbCommand::Restore {
             database,
             file,
@@ -165,34 +179,71 @@ pub(crate) fn run_db(
             Some(format!("Exporting {database}")),
         ),
     };
-    if let Some(progress) = progress
-        && !json
-    {
-        let _ = writeln!(err, "{progress} (waiting up to {timeout_secs} s)...");
+    Ok(pair)
+}
+
+/// Returns the database `pendevo db create` makes. With `--write-env` the project of the
+/// current folder is sent along too, so PenDevo knows which `.env` to write.
+///
+/// * `setup` - the setup.
+/// * `database` - the database.
+/// * `instance` - the instance given with `--instance`, if any.
+/// * `write_env` - `--write-env` was given.
+fn create_target(
+    setup: &Setup,
+    database: &str,
+    instance: Option<&str>,
+    write_env: bool,
+) -> Result<DatabaseTarget, Failed> {
+    let mut target = database_target(setup, database, instance)?;
+    if write_env && target.project.is_none() {
+        target.project = Some(project_or_folder(setup, None).map_err(|failed| {
+            if failed.kind != "not_found" {
+                return failed;
+            }
+            Failed::new(
+                exit::NOT_FOUND,
+                "not_found",
+                "--write-env writes the .env of the project of the current folder, and \
+                 no PenDevo project holds this folder. Run the command in the project \
+                 folder, or leave out --write-env and copy the lines it prints."
+                    .to_owned(),
+            )
+        })?);
     }
-    match ask(setup, &request)? {
-        Answer::Databases(list) => Ok(Done {
-            text: output::database_list(&list),
-            result: to_json(&list),
-        }),
-        Answer::DatabaseCreated(created) => Ok(Done {
-            text: output::new_database(&created),
-            result: to_json(&created),
-        }),
-        Answer::DatabaseTask(outcome) => Ok(Done {
-            text: output::database_task(&outcome),
-            result: to_json(&outcome),
-        }),
-        Answer::Backups(list) => Ok(Done {
-            text: output::backups(&list),
-            result: to_json(&list),
-        }),
-        Answer::BackupDeleted(deleted) => Ok(Done {
-            text: format!("{}\n", deleted.message),
-            result: to_json(&deleted),
-        }),
-        _ => Err(unexpected()),
-    }
+    Ok(target)
+}
+
+/// Returns the request of `pendevo db backups`: the list of backups, or the deletion of one.
+///
+/// * `setup` - the setup.
+/// * `database` - the database whose backups to list, or `None` for every database.
+/// * `instance` - the instance given with `--instance`, if any.
+/// * `delete` - the backup file to delete (`--delete`), if any.
+/// * `timeout_secs` - how long PenDevo may take.
+fn backups_request(
+    setup: &Setup,
+    database: Option<&str>,
+    instance: Option<&str>,
+    delete: Option<&str>,
+    timeout_secs: u64,
+) -> Result<Request, Failed> {
+    let chosen = database_target(setup, "", instance)?;
+    let request = match delete {
+        Some(file) => Request::DeleteBackup {
+            instance: chosen.instance,
+            project: chosen.project,
+            file: file.to_owned(),
+            path: full_path(setup, std::path::Path::new(file))?,
+            timeout_secs,
+        },
+        None => Request::DatabaseBackups {
+            instance: chosen.instance,
+            project: chosen.project,
+            database: database.map(str::to_owned),
+        },
+    };
+    Ok(request)
 }
 
 /// Returns the database a db command acts on. Without an instance, the project of the

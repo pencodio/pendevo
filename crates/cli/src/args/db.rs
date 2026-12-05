@@ -35,10 +35,7 @@ struct DbOptions {
 /// Returns the db command, its help, or what is wrong with the command line.
 pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, UsageError> {
     let json = arguments.iter().any(|argument| argument == "--json");
-    let usage = |message: String, topic: &str| UsageError {
-        message: format!("{message} Run `pendevo help {topic}` to see its options."),
-        json,
-    };
+    let usage = |message: String, topic: &str| db_usage(message, topic, json);
     let mut options = DbOptions::default();
     let mut words: Vec<&str> = Vec::new();
     let mut index = 0;
@@ -100,7 +97,71 @@ pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invoca
     if options.help {
         return Ok(help(Some(topic)));
     }
-    let names = |count: usize, shape: &str| -> Result<Vec<String>, UsageError> {
+    let line = DbLine {
+        topic,
+        rest,
+        options: &options,
+        json,
+    };
+    let mut allowed: Vec<&'static str> = vec!["--instance", "--timeout"];
+    let command = match topic {
+        "db list" => read_list(&line, &mut allowed)?,
+        "db create" => read_create(&line, &mut allowed)?,
+        "db drop" => read_drop(&line, &mut allowed)?,
+        "db backup" => read_backup(&line)?,
+        "db import" => read_import(&line, &mut allowed)?,
+        "db backups" => read_backups(&line, &mut allowed)?,
+        "db restore" => read_restore(&line, &mut allowed)?,
+        _ => read_export(&line)?,
+    };
+    check_options(&line, &allowed)?;
+    Ok(Invocation {
+        command: Command::Db(command),
+        json,
+        timeout_secs: options.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
+    })
+}
+
+/// Returns a usage error of a db command that points to its help.
+///
+/// * `message` - what is wrong.
+/// * `topic` - the command's words, such as `db create`, or `db`.
+/// * `json` - `--json` was given.
+fn db_usage(message: String, topic: &str, json: bool) -> UsageError {
+    UsageError {
+        message: format!("{message} Run `pendevo help {topic}` to see its options."),
+        json,
+    }
+}
+
+/// A `pendevo db` command line once its options are read: what each command's reader needs.
+struct DbLine<'a> {
+    /// The command's words, such as `db create`.
+    topic: &'static str,
+    /// The words after the command word.
+    rest: &'a [&'a str],
+    /// The options given.
+    options: &'a DbOptions,
+    /// `--json` was given.
+    json: bool,
+}
+
+impl DbLine<'_> {
+    /// Returns a usage error that points to this command's help.
+    ///
+    /// * `message` - what is wrong.
+    fn usage(&self, message: String) -> UsageError {
+        db_usage(message, self.topic, self.json)
+    }
+
+    /// Returns the words after the command word, when there are exactly as many as the
+    /// command takes.
+    ///
+    /// * `count` - how many words the command takes.
+    /// * `shape` - what they are, for the error: `a database name`.
+    fn names(&self, count: usize, shape: &str) -> Result<Vec<String>, UsageError> {
+        let topic = self.topic;
+        let rest = self.rest;
         if rest.len() == count {
             return Ok(rest.iter().map(|word| (*word).to_owned()).collect());
         }
@@ -112,214 +173,17 @@ pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invoca
                 rest[count]
             )
         };
-        Err(usage(message, topic))
-    };
-    let mut allowed: Vec<&str> = vec!["--instance", "--timeout"];
-    let command = match topic {
-        "db list" => {
-            let instance = match rest {
-                [] => options.instance.clone(),
-                [name] if options.instance.is_none() => Some((*name).to_owned()),
-                [_] => {
-                    return Err(usage(
-                        "Name the instance once: as a word or with --instance.".to_owned(),
-                        topic,
-                    ));
-                }
-                [_, extra, ..] => {
-                    return Err(usage(
-                        format!(
-                            "`pendevo db list` takes one instance; \"{extra}\" is one too many."
-                        ),
-                        topic,
-                    ));
-                }
-            };
-            allowed.retain(|option| *option == "--instance");
-            DbCommand::List { instance }
-        }
-        "db create" => {
-            let name = names(1, "a database name")?;
-            allowed.extend([
-                "--user",
-                "--password",
-                "--charset",
-                "--collation",
-                "--write-env",
-            ]);
-            if options.password.is_some() && options.user.is_none() {
-                return Err(usage(
-                    "--password goes with --user: `pendevo db create shop --user shop \
-                     --password SECRET`."
-                        .to_owned(),
-                    topic,
-                ));
-            }
-            DbCommand::Create {
-                database: name[0].clone(),
-                instance: options.instance.clone(),
-                user: options.user.clone(),
-                password: options.password.clone(),
-                charset: options.charset.clone(),
-                collation: options.collation.clone(),
-                write_env: options.write_env,
-            }
-        }
-        "db drop" => {
-            let name = names(1, "a database name")?;
-            allowed.push("--yes");
-            if !options.yes {
-                return Err(usage(
-                    format!(
-                        "`pendevo db drop {}` deletes the database (PenDevo backs it up \
-                         first). Add --yes to do it: `pendevo db drop {} --yes`.",
-                        name[0], name[0]
-                    ),
-                    topic,
-                ));
-            }
-            DbCommand::Drop {
-                database: name[0].clone(),
-                instance: options.instance.clone(),
-            }
-        }
-        "db backup" => {
-            let name = names(1, "a database name")?;
-            DbCommand::Backup {
-                database: name[0].clone(),
-                instance: options.instance.clone(),
-            }
-        }
-        "db import" => {
-            let words = names(2, "a database name and a file")?;
-            allowed.extend(["--no-backup", "--drop-tables"]);
-            if options.drop_tables {
-                allowed.extend(["--yes", "--quick"]);
-                if !options.yes {
-                    return Err(usage(
-                        format!(
-                            "`pendevo db import {0} {1} --drop-tables` deletes every table in \
-                             {0} before the import. Add --yes to do it: `pendevo db import {0} \
-                             {1} --drop-tables --yes`.",
-                            words[0], words[1]
-                        ),
-                        topic,
-                    ));
-                }
-            } else if options.quick {
-                return Err(usage(
-                    "--quick goes with --drop-tables: it skips the trial load of an import that \
-                     empties the database first."
-                        .to_owned(),
-                    topic,
-                ));
-            }
-            DbCommand::Import {
-                database: words[0].clone(),
-                file: PathBuf::from(&words[1]),
-                instance: options.instance.clone(),
-                backup_first: !options.no_backup,
-                drop_tables: options.drop_tables,
-                quick: options.quick,
-            }
-        }
-        "db backups" => {
-            let database = match rest {
-                [] => None,
-                [name] => Some((*name).to_owned()),
-                [_, extra, ..] => {
-                    return Err(usage(
-                        format!(
-                            "`pendevo db backups` takes one database; \"{extra}\" is one too many."
-                        ),
-                        topic,
-                    ));
-                }
-            };
-            allowed.push("--delete");
-            if let Some(file) = &options.delete {
-                allowed.push("--yes");
-                if !options.yes {
-                    return Err(usage(
-                        format!(
-                            "`pendevo db backups --delete {file}` deletes the backup file. Add \
-                             --yes to do it: `pendevo db backups --delete {file} --yes`."
-                        ),
-                        topic,
-                    ));
-                }
-            } else {
-                allowed.retain(|option| *option != "--timeout");
-            }
-            DbCommand::Backups {
-                database,
-                instance: options.instance.clone(),
-                delete: options.delete.clone(),
-            }
-        }
-        "db restore" => {
-            let (database, file) = match (rest, options.latest) {
-                ([name], true) => ((*name).to_owned(), None),
-                ([name, file], false) => ((*name).to_owned(), Some((*file).to_owned())),
-                ([_, _], true) => {
-                    return Err(usage(
-                        "Give a backup file or --latest, not both.".to_owned(),
-                        topic,
-                    ));
-                }
-                ([_], false) => {
-                    return Err(usage(
-                        "Say which backup to restore: a file name of `pendevo db backups`, a \
-                         path, or --latest."
-                            .to_owned(),
-                        topic,
-                    ));
-                }
-                ([], _) => {
-                    return Err(usage(
-                        "`pendevo db restore` needs a database name and a backup (or --latest)."
-                            .to_owned(),
-                        topic,
-                    ));
-                }
-                ([_, _, extra, ..], _) => {
-                    return Err(usage(
-                        format!(
-                            "`pendevo db restore` takes a database and a backup; \"{extra}\" is \
-                             one too many."
-                        ),
-                        topic,
-                    ));
-                }
-            };
-            allowed.extend(["--yes", "--quick", "--latest"]);
-            if !options.yes {
-                let which = file.as_deref().unwrap_or("--latest");
-                return Err(usage(
-                    format!(
-                        "`pendevo db restore {database} {which}` replaces everything in \
-                         {database} (PenDevo backs it up first). Add --yes to do it: \
-                         `pendevo db restore {database} {which} --yes`."
-                    ),
-                    topic,
-                ));
-            }
-            DbCommand::Restore {
-                database,
-                file,
-                instance: options.instance.clone(),
-                quick: options.quick,
-            }
-        }
-        _ => {
-            let words = names(2, "a database name and a file")?;
-            DbCommand::Export {
-                database: words[0].clone(),
-                file: PathBuf::from(&words[1]),
-                instance: options.instance.clone(),
-            }
-        }
-    };
+        Err(self.usage(message))
+    }
+}
+
+/// Checks that every option given goes with the command.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options the command takes.
+fn check_options(line: &DbLine, allowed: &[&str]) -> Result<(), UsageError> {
+    let options = line.options;
+    let topic = line.topic;
     let given = [
         ("--instance", options.instance.is_some()),
         ("--timeout", options.timeout.is_some()),
@@ -337,16 +201,220 @@ pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invoca
     ];
     for (option, is_given) in given {
         if is_given && !allowed.contains(&option) {
-            return Err(usage(
-                format!("{option} does not go with `pendevo {topic}`."),
-                topic,
-            ));
+            return Err(line.usage(format!("{option} does not go with `pendevo {topic}`.")));
         }
     }
-    Ok(Invocation {
-        command: Command::Db(command),
-        json,
-        timeout_secs: options.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS),
+    Ok(())
+}
+
+/// Reads `pendevo db list [instance]`.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_list(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let instance = match line.rest {
+        [] => line.options.instance.clone(),
+        [name] if line.options.instance.is_none() => Some((*name).to_owned()),
+        [_] => {
+            return Err(
+                line.usage("Name the instance once: as a word or with --instance.".to_owned())
+            );
+        }
+        [_, extra, ..] => {
+            return Err(line.usage(format!(
+                "`pendevo db list` takes one instance; \"{extra}\" is one too many."
+            )));
+        }
+    };
+    allowed.retain(|option| *option == "--instance");
+    Ok(DbCommand::List { instance })
+}
+
+/// Reads `pendevo db create <name>`, with a user when `--user` is given.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_create(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let name = line.names(1, "a database name")?;
+    allowed.extend([
+        "--user",
+        "--password",
+        "--charset",
+        "--collation",
+        "--write-env",
+    ]);
+    if line.options.password.is_some() && line.options.user.is_none() {
+        return Err(line.usage(
+            "--password goes with --user: `pendevo db create shop --user shop \
+             --password SECRET`."
+                .to_owned(),
+        ));
+    }
+    Ok(DbCommand::Create {
+        database: name[0].clone(),
+        instance: line.options.instance.clone(),
+        user: line.options.user.clone(),
+        password: line.options.password.clone(),
+        charset: line.options.charset.clone(),
+        collation: line.options.collation.clone(),
+        write_env: line.options.write_env,
+    })
+}
+
+/// Reads `pendevo db drop <name> --yes`.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_drop(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let name = line.names(1, "a database name")?;
+    allowed.push("--yes");
+    if !line.options.yes {
+        return Err(line.usage(format!(
+            "`pendevo db drop {}` deletes the database (PenDevo backs it up \
+                 first). Add --yes to do it: `pendevo db drop {} --yes`.",
+            name[0], name[0]
+        )));
+    }
+    Ok(DbCommand::Drop {
+        database: name[0].clone(),
+        instance: line.options.instance.clone(),
+    })
+}
+
+/// Reads `pendevo db backup <name>`.
+///
+/// * `line` - the command line, its options read.
+fn read_backup(line: &DbLine) -> Result<DbCommand, UsageError> {
+    let name = line.names(1, "a database name")?;
+    Ok(DbCommand::Backup {
+        database: name[0].clone(),
+        instance: line.options.instance.clone(),
+    })
+}
+
+/// Reads `pendevo db import <name> <file>`; `--drop-tables` needs `--yes`.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_import(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let words = line.names(2, "a database name and a file")?;
+    allowed.extend(["--no-backup", "--drop-tables"]);
+    if line.options.drop_tables {
+        allowed.extend(["--yes", "--quick"]);
+        if !line.options.yes {
+            return Err(line.usage(format!(
+                "`pendevo db import {0} {1} --drop-tables` deletes every table in \
+                     {0} before the import. Add --yes to do it: `pendevo db import {0} \
+                     {1} --drop-tables --yes`.",
+                words[0], words[1]
+            )));
+        }
+    } else if line.options.quick {
+        return Err(line.usage(
+            "--quick goes with --drop-tables: it skips the trial load of an import that \
+             empties the database first."
+                .to_owned(),
+        ));
+    }
+    Ok(DbCommand::Import {
+        database: words[0].clone(),
+        file: PathBuf::from(&words[1]),
+        instance: line.options.instance.clone(),
+        backup_first: !line.options.no_backup,
+        drop_tables: line.options.drop_tables,
+        quick: line.options.quick,
+    })
+}
+
+/// Reads `pendevo db backups [name]`, or `--delete FILE --yes`.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_backups(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let database = match line.rest {
+        [] => None,
+        [name] => Some((*name).to_owned()),
+        [_, extra, ..] => {
+            return Err(line.usage(format!(
+                "`pendevo db backups` takes one database; \"{extra}\" is one too many."
+            )));
+        }
+    };
+    allowed.push("--delete");
+    if let Some(file) = &line.options.delete {
+        allowed.push("--yes");
+        if !line.options.yes {
+            return Err(line.usage(format!(
+                "`pendevo db backups --delete {file}` deletes the backup file. Add \
+                     --yes to do it: `pendevo db backups --delete {file} --yes`."
+            )));
+        }
+    } else {
+        allowed.retain(|option| *option != "--timeout");
+    }
+    Ok(DbCommand::Backups {
+        database,
+        instance: line.options.instance.clone(),
+        delete: line.options.delete.clone(),
+    })
+}
+
+/// Reads `pendevo db restore <name> <file>|--latest --yes`.
+///
+/// * `line` - the command line, its options read.
+/// * `allowed` - the options this command takes; the ones it adds are pushed here.
+fn read_restore(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
+    let (database, file) = match (line.rest, line.options.latest) {
+        ([name], true) => ((*name).to_owned(), None),
+        ([name, file], false) => ((*name).to_owned(), Some((*file).to_owned())),
+        ([_, _], true) => {
+            return Err(line.usage("Give a backup file or --latest, not both.".to_owned()));
+        }
+        ([_], false) => {
+            return Err(line.usage(
+                "Say which backup to restore: a file name of `pendevo db backups`, a \
+                 path, or --latest."
+                    .to_owned(),
+            ));
+        }
+        ([], _) => {
+            return Err(line.usage(
+                "`pendevo db restore` needs a database name and a backup (or --latest).".to_owned(),
+            ));
+        }
+        ([_, _, extra, ..], _) => {
+            return Err(line.usage(format!(
+                "`pendevo db restore` takes a database and a backup; \"{extra}\" is \
+                     one too many."
+            )));
+        }
+    };
+    allowed.extend(["--yes", "--quick", "--latest"]);
+    if !line.options.yes {
+        let which = file.as_deref().unwrap_or("--latest");
+        return Err(line.usage(format!(
+            "`pendevo db restore {database} {which}` replaces everything in \
+                 {database} (PenDevo backs it up first). Add --yes to do it: \
+                 `pendevo db restore {database} {which} --yes`."
+        )));
+    }
+    Ok(DbCommand::Restore {
+        database,
+        file,
+        instance: line.options.instance.clone(),
+        quick: line.options.quick,
+    })
+}
+
+/// Reads `pendevo db export <name> <file>`.
+///
+/// * `line` - the command line, its options read.
+fn read_export(line: &DbLine) -> Result<DbCommand, UsageError> {
+    let words = line.names(2, "a database name and a file")?;
+    Ok(DbCommand::Export {
+        database: words[0].clone(),
+        file: PathBuf::from(&words[1]),
+        instance: line.options.instance.clone(),
     })
 }
 
