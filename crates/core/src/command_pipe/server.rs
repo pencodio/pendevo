@@ -19,7 +19,7 @@ use crate::command_pipe::components::{
 use crate::command_pipe::control::{control, poweroff};
 use crate::command_pipe::databases::{
     NewDatabaseRequest, TaskRequest, create_database, database_backups, database_list,
-    database_task, delete_backup, restore_database,
+    database_task, delete_backup, restore_database, write_database_env,
 };
 use crate::command_pipe::projects::{
     create_choices, create_project, delete_project, project_config,
@@ -336,20 +336,40 @@ pub(super) fn answer_with_progress(
             collation,
             user,
             password,
+            write_env,
             timeout_secs,
-        } => create_database(
-            core,
-            &snapshot,
-            &target,
-            &NewDatabaseRequest {
-                charset: charset.as_deref(),
-                collation: collation.as_deref(),
-                user: user.as_deref(),
-                password: password.as_deref(),
-            },
-            Duration::from_secs(timeout_secs),
-        )
-        .map(|created| Answer::DatabaseCreated(Box::new(created))),
+        } => {
+            let project = match (&target.project, write_env) {
+                (Some(project), true) => Some(project.clone()),
+                (None, true) => {
+                    return Err(Failure::new(
+                        FailureKind::Refused,
+                        "--write-env writes the .env of the project of the current folder: run \
+                         the command in the project folder.",
+                    ));
+                }
+                (_, false) => None,
+            };
+            if let Some(project) = &project {
+                find_project(&snapshot, project)?;
+            }
+            let mut created = create_database(
+                core,
+                &snapshot,
+                &target,
+                &NewDatabaseRequest {
+                    charset: charset.as_deref(),
+                    collation: collation.as_deref(),
+                    user: user.as_deref(),
+                    password: password.as_deref(),
+                },
+                Duration::from_secs(timeout_secs),
+            )?;
+            if let Some(project) = &project {
+                write_database_env(&core.snapshot(), project, &mut created)?;
+            }
+            Ok(Answer::DatabaseCreated(Box::new(created)))
+        }
         Request::DropDatabase {
             target,
             timeout_secs,

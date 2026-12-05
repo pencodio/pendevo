@@ -529,9 +529,248 @@ fn fixture(engine: &Engine, name: &str, files: &[(&str, &str)]) -> PathBuf {
     let folder = engine.root.join("code").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     for (file, text) in files {
-        std::fs::write(folder.join(file), text).unwrap();
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
     }
     folder
+}
+
+/// The files of a Laravel-like repo: composer.json with a PHP range and an extension,
+/// `.env.example` naming MySQL, Redis and Mailpit, a `docker-compose.yml` with versions and
+/// a service PenDevo does not provide, and rewrite rules in `public/.htaccess`.
+const LARAVEL_REPO: [(&str, &str); 7] = [
+    (
+        "composer.json",
+        r#"{"require":{"php":"^8.2","ext-redis":"*","ext-mbstring":"*","ext-json":"*"}}"#,
+    ),
+    ("artisan", "<?php\n"),
+    ("public/index.php", "<?php\n"),
+    (
+        "public/.htaccess",
+        "<IfModule mod_rewrite.c>\n    RewriteEngine On\n    RewriteRule ^ index.php [L]\n</IfModule>\n",
+    ),
+    (
+        ".env.example",
+        "APP_NAME=Shop\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=shop_db\nDB_USERNAME=root\nDB_PASSWORD=\n\nREDIS_HOST=127.0.0.1\nMAIL_MAILER=log\nMAIL_HOST=127.0.0.1\n",
+    ),
+    (
+        "docker-compose.yml",
+        "services:\n  mysql:\n    image: 'mysql/mysql-server:8.4'\n  redis:\n    image: redis:alpine\n  search:\n    image: elasticsearch:8.11.0\n",
+    ),
+    (
+        "package.json",
+        r#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"^7"}}"#,
+    ),
+];
+
+#[test]
+fn create_dry_run_reads_a_laravel_repo_and_says_where_each_choice_came_from() {
+    let engine = start("create-repo");
+    let folder = fixture(&engine, "shop-repo", &LARAVEL_REPO);
+    let ran = engine.run_in("create --dry-run --write-env --json", folder.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["created"], false, "{plan}");
+    let builds = plan["builds"].as_array().unwrap();
+    assert_eq!(builds[0]["component"], "PHP", "{plan}");
+    assert_eq!(builds[0]["from"], "composer.json require ^8.2", "{plan}");
+    assert!(
+        builds[0]["version"].as_str().unwrap().starts_with("8."),
+        "{plan}"
+    );
+    assert_eq!(builds[0]["download"], true, "{plan}");
+    assert_eq!(builds[1]["component"], "Apache", "{plan}");
+    assert_eq!(
+        builds[1]["from"], "public/.htaccess rewrite rules",
+        "{plan}"
+    );
+    assert_eq!(builds[2]["component"], "Node.js", "{plan}");
+    assert_eq!(plan["package_manager"]["value"], "npm", "{plan}");
+    assert_eq!(plan["package_manager"]["from"], "default", "{plan}");
+    let extensions = plan["extensions"].as_array().unwrap();
+    let action = |name: &str| {
+        extensions
+            .iter()
+            .find(|extension| extension["name"] == name)
+            .map(|extension| extension["action"].clone())
+    };
+    assert_eq!(action("json"), Some("built in".into()), "{plan}");
+    assert_eq!(action("redis"), Some("after download".into()), "{plan}");
+    let services = plan["services"].as_array().unwrap();
+    assert_eq!(services.len(), 3, "{plan}");
+    assert_eq!(services[0]["service"], "MySQL", "{plan}");
+    assert_eq!(services[0]["action"], "create", "{plan}");
+    assert_eq!(services[0]["instance"], "mysql-8.4", "{plan}");
+    assert!(
+        services[0]["version"].as_str().unwrap().starts_with("8.4."),
+        "{plan}"
+    );
+    assert_eq!(services[0]["database"], "shop_db", "{plan}");
+    assert_eq!(
+        services[0]["from"],
+        ".env.example DB_CONNECTION=mysql, docker-compose.yml image mysql/mysql-server:8.4",
+        "{plan}"
+    );
+    assert_eq!(services[1]["service"], "Redis", "{plan}");
+    assert_eq!(
+        services[1]["from"], ".env.example REDIS_HOST=127.0.0.1",
+        "{plan}"
+    );
+    assert_eq!(services[2]["service"], "Mailpit", "{plan}");
+    assert_eq!(services[2]["action"], "start", "{plan}");
+    assert_eq!(plan["start_with"]["from"], ".env.example", "{plan}");
+    assert_eq!(plan["start_with"]["value"][0], "mysql-8.4", "{plan}");
+    assert_eq!(
+        plan["not_provided"][0], "Elasticsearch (docker-compose.yml image elasticsearch:8.11.0)",
+        "{plan}"
+    );
+    assert!(plan["questions"].as_array().unwrap().is_empty(), "{plan}");
+    let env = &plan["env"];
+    assert_eq!(env["from_example"], true, "{plan}");
+    assert_eq!(env["written"], false, "{plan}");
+    assert!(
+        env["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|key| key == "MAIL_PORT"),
+        "{plan}"
+    );
+    assert!(!folder.join(".env").exists(), "a dry run writes nothing");
+    assert!(
+        plan["next"][0].as_str().unwrap().ends_with("--write-env"),
+        "{plan}"
+    );
+
+    // The text names each choice with where it came from.
+    let text = engine.run_in("create --dry-run", folder.clone());
+    assert_eq!(text.code, exit::OK, "{}{}", text.out, text.err);
+    assert!(
+        text.out.contains("(composer.json require ^8.2, download"),
+        "{}",
+        text.out
+    );
+    assert!(
+        text.out.contains("Not provided by PenDevo: Elasticsearch"),
+        "{}",
+        text.out
+    );
+    assert!(text.out.contains("MySQL 8.4."), "{}", text.out);
+
+    // A typed version wins over the repo.
+    let ran = engine.run_in("create --dry-run --php 8.3 --json", folder);
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["builds"][0]["from"], "--php");
+}
+
+#[test]
+fn several_fitting_instances_are_a_question_and_a_create_waits_for_the_answer() {
+    let instances = serde_json::json!([
+        { "name": "mysql-a", "engine": "mysql", "version": "8.4.7", "port": 13306 },
+        { "name": "mysql-b", "engine": "mysql", "version": "8.4.9", "port": 13307 },
+        { "name": "mysql-old", "engine": "mysql", "version": "8.0.40", "port": 13308 },
+        { "name": "redis-8", "engine": "redis", "version": "8.10.2", "port": 16379 }
+    ]);
+    let engine = start_with("create-ask", instances, &[]);
+    let folder = fixture(&engine, "shop-ask", &LARAVEL_REPO);
+    let ran = engine.run_in("create --dry-run --json", folder.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let plan = ran.json()["result"].clone();
+    let question = plan["questions"][0].as_str().unwrap();
+    assert!(question.contains("mysql-a, mysql-b"), "{plan}");
+    assert!(!question.contains("mysql-old"), "{plan}");
+    assert_eq!(plan["services"][0]["action"], "ask", "{plan}");
+    // The one Redis fits: it is reused.
+    assert_eq!(plan["services"][1]["action"], "reuse", "{plan}");
+    assert_eq!(plan["services"][1]["instance"], "redis-8", "{plan}");
+
+    let ran = engine.run_in("create --json", folder.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["error"]["kind"], "refused", "{document}");
+    assert!(
+        document["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--start-with"),
+        "{document}"
+    );
+
+    // Named with --start-with, the database goes on that instance.
+    let ran = engine.run_in(
+        "create --dry-run --start-with mysql-b,redis-8 --json",
+        folder,
+    );
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let plan = ran.json()["result"].clone();
+    assert!(plan["questions"].as_array().unwrap().is_empty(), "{plan}");
+    assert_eq!(plan["services"][0]["instance"], "mysql-b", "{plan}");
+    assert_eq!(plan["services"][0]["database"], "shop_db", "{plan}");
+    assert_eq!(plan["start_with"]["from"], "--start-with", "{plan}");
+}
+
+#[test]
+fn create_dry_run_reads_a_next_repo_and_db_create_write_env_needs_a_project() {
+    let engine = start("create-next");
+    let folder = fixture(
+        &engine,
+        "next-repo",
+        &[
+            (".nvmrc", "22\n"),
+            (
+                "package.json",
+                r#"{"scripts":{"dev":"next dev"},"dependencies":{"next":"15"},"packageManager":"pnpm@9.15.0"}"#,
+            ),
+            (".env.example", "DB_CONNECTION=sqlite\n"),
+        ],
+    );
+    let ran = engine.run_in("create --dry-run --json", folder);
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["runtime"]["value"], "node", "{plan}");
+    assert_eq!(plan["builds"][0]["from"], ".nvmrc 22", "{plan}");
+    assert!(
+        plan["builds"][0]["version"]
+            .as_str()
+            .unwrap()
+            .starts_with("22."),
+        "{plan}"
+    );
+    assert_eq!(plan["package_manager"]["value"], "pnpm", "{plan}");
+    assert!(plan["services"].as_array().unwrap().is_empty(), "{plan}");
+    assert!(
+        plan["notes"][0].as_str().unwrap().starts_with("SQLite"),
+        "{plan}"
+    );
+    assert!(
+        plan["processes"]["value"][0]
+            .as_str()
+            .unwrap()
+            .contains("pnpm dev"),
+        "{plan}"
+    );
+
+    // --write-env goes with a project folder.
+    let outside = engine.run_in(
+        "db create blog --instance mysql-8.4 --write-env --json",
+        engine.root.clone(),
+    );
+    assert_eq!(
+        outside.code,
+        exit::NOT_FOUND,
+        "{}{}",
+        outside.out,
+        outside.err
+    );
+    assert!(
+        outside.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--write-env"),
+        "{}",
+        outside.out
+    );
 }
 
 #[test]

@@ -5,24 +5,35 @@
 //! does the work itself. Downloads the user's command needs go through Install, as in New
 //! project, and are reported as progress lines.
 //!
-//! Each choice of a create carries where it came from (`--php`, `default`, `folder`), so roadmap
-//! 22.9 can add the choices it reads from the repo's own files beside them.
+//! Each choice of a create carries where it came from (`--php`, `default`, `folder`, or a
+//! repo file such as `composer.json require ^8.2`). In an existing folder the choices come
+//! from the repo's own files first (roadmap 22.9): builds, extensions, the package manager,
+//! and the database instances, Mailpit and database `.env.example` names, with `--write-env`
+//! filling `.env`.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crate::api::{
-    Command, CoreHandle, CreateProject, NoticeLevel, ProjectStatus, ProjectView, RuntimeRequest,
-    Snapshot, TaskKind, TaskState,
+    Command, CoreHandle, CreateProject, InstanceStatus, NoticeLevel, ProjectStatus, ProjectView,
+    RuntimeRequest, Snapshot, TaskKind, TaskState,
 };
 use crate::catalog::{ComponentKind, Release};
-use crate::command_pipe::answers::{describe, find_project, project_status_word, proxy_url};
-use crate::command_pipe::components::{missing_version, refresh_missing};
+use crate::command_pipe::answers::{
+    describe, find_project, instance_version, project_status_word, proxy_url,
+};
+use crate::command_pipe::components::{
+    check_sources, missing_version, php_extensions, refresh_missing,
+};
+use crate::command_pipe::databases::{NewDatabaseRequest, create_database};
 use crate::command_pipe::protocol::{
-    BuildChoices, Choice, ConfigChanges, CreateChoices, CreatePlan, CreateRequest, Failure,
-    FailureKind, PlannedBuild, Progress, ProjectConfig, TemplateChoice,
+    BuildChoices, Choice, ConfigChanges, CreateChoices, CreatePlan, CreateRequest, DatabaseTarget,
+    EnvPlan, ExtensionChange, Failure, FailureKind, PlannedBuild, PlannedExtension, PlannedService,
+    Progress, ProjectConfig, TemplateChoice,
 };
 use crate::command_pipe::server::closing_failure;
+use crate::databases::connection::{Login, login_for};
+use crate::databases::instance::{Engine, suggest_name};
 use crate::ports::Port;
 use crate::project::{
     Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProcessCommand, Project, ProjectId,
@@ -30,10 +41,16 @@ use crate::project::{
 };
 use crate::settings::WebServerKind;
 use crate::templates::choices::{
-    FolderKind, TEMPLATES, VersionMatch, default_pin, examine_folder, free_name, full_domain,
-    match_version, name_from, pin_choices, suggested_name, suggested_start_with,
-    template_from_word, template_word,
+    FolderKind, PHP_BUILT_IN_EXTENSIONS, TEMPLATES, VersionMatch, default_pin, examine_folder,
+    free_name, full_domain, match_version, name_from, nearest_versions, pick_in_range, pin_choices,
+    suggested_name, suggested_start_with, template_from_word, template_word, version_matches,
 };
+use crate::templates::detect::PackageManager;
+use crate::templates::env_file::{
+    database_values, mailpit_values, meilisearch_values, redis_values, write_env,
+};
+use crate::templates::repo::{RepoNeeds, ServiceKind, VersionRule, read_repo};
+use crate::templates::versions::{VersionRange, range_floor};
 use crate::templates::{
     NodeMinimum, ViteFlavour, default_commands, needs_php, node_minimum, template_label,
 };
@@ -182,6 +199,93 @@ fn pick_typed(
         }),
         VersionMatch::NotFound { nearest } => Err(missing_version(snapshot, kind, typed, &nearest)),
     }
+}
+
+/// Turns what a lookup found into a picked build.
+///
+/// * `found` - an installed build or a release to download.
+/// * `from` - where the choice comes from.
+///
+/// Returns the build, or `None` for a version that was not found.
+fn picked_from(found: VersionMatch, from: String) -> Option<Picked> {
+    match found {
+        VersionMatch::Installed { pin, version } => Some(Picked {
+            pin,
+            version,
+            download: None,
+            from,
+        }),
+        VersionMatch::Download(release) => Some(Picked {
+            pin: release.version.clone(),
+            version: release.version.clone(),
+            download: Some(*release),
+            from,
+        }),
+        VersionMatch::NotFound { .. } => None,
+    }
+}
+
+/// Picks the build the repo's version ranges allow (roadmap 22.9): one that fits all of
+/// them, an installed build before a download. When none fits them all, the last ranges
+/// (the least binding) are left out one by one, with a warning each.
+///
+/// * `snapshot` - the components and settings.
+/// * `kind` - the component.
+/// * `rules` - the ranges, most binding first.
+/// * `setting` - the default from Settings › Defaults, taken when the ranges allow it.
+/// * `warnings` - gets a line for each range left out.
+///
+/// Returns the build, `None` when the repo names no range, or a not-found failure when not
+/// even the first range fits anything PenDevo has.
+fn pick_by_rules(
+    snapshot: &Snapshot,
+    kind: ComponentKind,
+    rules: &[VersionRule],
+    setting: Option<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Picked>, Failure> {
+    if rules.is_empty() {
+        return Ok(None);
+    }
+    for count in (1..=rules.len()).rev() {
+        let used = &rules[..count];
+        let allows = |version: &str| used.iter().all(|rule| rule.range.allows(version));
+        let Some(found) = pick_in_range(&snapshot.components, kind, &allows, setting) else {
+            continue;
+        };
+        let from: Vec<String> = used.iter().map(VersionRule::describe).collect();
+        for dropped in &rules[count..] {
+            warnings.push(format!(
+                "{} was left out: no {} build PenDevo has fits it together with {}.",
+                dropped.describe(),
+                kind.display_name(),
+                from.join(", ")
+            ));
+        }
+        return Ok(picked_from(found, from.join(", ")));
+    }
+    let first = &rules[0];
+    let nearest = nearest_versions(&snapshot.components, kind, &range_floor(&first.text));
+    Err(missing_version(
+        snapshot,
+        kind,
+        &format!("{} ({})", first.text, first.source),
+        &nearest,
+    ))
+}
+
+/// Returns whether anything PenDevo has fits the first range of the repo, so a create knows
+/// to check the component's source first (roadmap 22.8a).
+///
+/// * `snapshot` - the components.
+/// * `kind` - the component.
+/// * `rules` - the ranges, most binding first.
+fn first_rule_fits(snapshot: &Snapshot, kind: ComponentKind, rules: &[VersionRule]) -> bool {
+    let Some(first) = rules.first() else {
+        return true;
+    };
+    let allows = |version: &str| first.range.allows(version);
+    pick_in_range(&snapshot.components, kind, &allows, None).is_some()
 }
 
 /// Returns the versions a create names, with their component, for the check of the ones
@@ -468,6 +572,433 @@ pub(super) fn create_choices(snapshot: &Snapshot) -> CreateChoices {
     }
 }
 
+/// What a create does with one database instance (roadmap 22.9).
+#[derive(Debug, Clone)]
+enum InstanceStep {
+    /// Use an instance that fits; it is started when a database is made on it.
+    Reuse { name: String },
+    /// Add a new instance on a build, downloaded first when it is not installed.
+    Create {
+        engine: Engine,
+        name: String,
+        build: Box<Picked>,
+    },
+}
+
+/// One database instance a create uses.
+#[derive(Debug, Clone)]
+struct ServiceWork {
+    engine: Engine,
+    step: InstanceStep,
+    /// The database made on it.
+    database: Option<String>,
+}
+
+impl ServiceWork {
+    /// Returns the instance's name.
+    fn name(&self) -> &str {
+        match &self.step {
+            InstanceStep::Reuse { name } | InstanceStep::Create { name, .. } => name,
+        }
+    }
+}
+
+/// A create worked out: the plan shown, New project's command, the builds it downloads, and
+/// the work on instances, Mailpit and extensions around it (roadmap 22.9).
+struct CreateWork {
+    plan: CreatePlan,
+    create: CreateProject,
+    downloads: Vec<Release>,
+    services: Vec<ServiceWork>,
+    /// Mailpit is needed; the release to install first when it is not installed.
+    mailpit: Option<Option<Release>>,
+    /// The PHP extensions to turn on once the project exists.
+    extensions: Vec<String>,
+    /// The `DB_CONNECTION` of the repo, kept by `--write-env` where it can be.
+    db_connection: Option<String>,
+}
+
+/// What [`plan_services`] works out.
+struct ServicesPlan {
+    start_with: Choice<Vec<String>>,
+    planned: Vec<PlannedService>,
+    work: Vec<ServiceWork>,
+    mailpit: Option<Option<Release>>,
+    questions: Vec<String>,
+    notes: Vec<String>,
+}
+
+/// Returns the name of a repo service.
+///
+/// * `kind` - the service.
+fn service_label(kind: ServiceKind) -> &'static str {
+    match kind {
+        ServiceKind::Instance(engine) => engine.display_name(),
+        ServiceKind::Mailpit => "Mailpit",
+    }
+}
+
+/// Works out the instances and Mailpit a new project gets (roadmap 22.9). With
+/// `--start-with` those instances are used as they are. Otherwise each database instance
+/// the repo names is an existing one of the same engine whose version fits the
+/// `docker-compose.yml` image, or a new one when none fits; several that fit make a question
+/// for the user. Without repo needs, the template's suggestion is kept.
+///
+/// * `snapshot` - the instances, components and settings.
+/// * `needs` - what the repo asks for; empty for a template.
+/// * `request` - what the command asked for.
+/// * `template` - the template.
+/// * `project` - the new project's name, for a database name the repo does not give.
+///
+/// Returns the plan, or a failure when a needed build is neither installed nor in the catalog.
+fn plan_services(
+    snapshot: &Snapshot,
+    needs: &RepoNeeds,
+    request: &CreateRequest,
+    template: Template,
+    project: &str,
+) -> Result<ServicesPlan, Failure> {
+    let mut result = ServicesPlan {
+        start_with: Choice::new(Vec::new(), "default"),
+        planned: Vec::new(),
+        work: Vec::new(),
+        mailpit: None,
+        questions: Vec::new(),
+        notes: Vec::new(),
+    };
+    let database = match &needs.database {
+        Some((name, _)) => name.clone(),
+        None => project.replace('-', "_"),
+    };
+    let wants_database = needs
+        .services
+        .iter()
+        .any(|need| matches!(need.kind, ServiceKind::Instance(engine) if engine.has_databases()));
+    let engine_of = |name: &str| {
+        snapshot
+            .instances
+            .iter()
+            .find(|view| view.name() == name)
+            .map(|view| view.instance.engine)
+    };
+
+    if let Some(names) = &request.start_with {
+        let known = known_instances(snapshot, names)?;
+        let with_databases: Vec<&String> = known
+            .iter()
+            .filter(|name| engine_of(name).is_some_and(Engine::has_databases))
+            .collect();
+        let database_on =
+            (wants_database && with_databases.len() == 1).then(|| with_databases[0].clone());
+        if wants_database && database_on.is_none() {
+            result.notes.push(format!(
+                "The repo needs a database, and --start-with names {} database instances, so \
+                 none was picked for it. Create it with pendevo db create {database} \
+                 --instance NAME --write-env.",
+                with_databases.len()
+            ));
+        }
+        for name in &known {
+            let Some(view) = snapshot.instances.iter().find(|view| view.name() == name) else {
+                continue;
+            };
+            let engine = view.instance.engine;
+            let on_it = (database_on.as_deref() == Some(name.as_str())).then(|| database.clone());
+            result.planned.push(PlannedService {
+                service: engine.display_name().to_owned(),
+                instance: Some(name.clone()),
+                action: "reuse".to_owned(),
+                version: Some(instance_version(snapshot, view)),
+                download: false,
+                database: on_it.clone(),
+                from: "--start-with".to_owned(),
+            });
+            result.work.push(ServiceWork {
+                engine,
+                step: InstanceStep::Reuse { name: name.clone() },
+                database: on_it,
+            });
+        }
+        result.start_with = Choice::new(known, "--start-with");
+    } else if needs
+        .services
+        .iter()
+        .any(|need| matches!(need.kind, ServiceKind::Instance(_)))
+    {
+        let mut names: Vec<String> = Vec::new();
+        let mut taken: Vec<String> = snapshot
+            .instances
+            .iter()
+            .map(|view| view.name().to_owned())
+            .collect();
+        for need in &needs.services {
+            let ServiceKind::Instance(engine) = need.kind else {
+                continue;
+            };
+            let from = match &need.version_source {
+                Some(version_from) => format!("{}, {version_from}", need.source),
+                None => need.source.clone(),
+            };
+            let on_it = engine.has_databases().then(|| database.clone());
+            let fits: Vec<_> = snapshot
+                .instances
+                .iter()
+                .filter(|view| view.instance.engine == engine)
+                .filter(|view| {
+                    need.version
+                        .as_deref()
+                        .is_none_or(|line| version_matches(&instance_version(snapshot, view), line))
+                })
+                .collect();
+            match fits.as_slice() {
+                [view] => {
+                    let name = view.name().to_owned();
+                    let exists = on_it.as_ref().is_some_and(|database| {
+                        view.databases.iter().any(|known| &known.name == database)
+                    });
+                    if exists && let Some(database) = &on_it {
+                        result.notes.push(format!(
+                            "The database {database} exists already on {name}; it is used as \
+                             it is."
+                        ));
+                    }
+                    result.planned.push(PlannedService {
+                        service: engine.display_name().to_owned(),
+                        instance: Some(name.clone()),
+                        action: "reuse".to_owned(),
+                        version: Some(instance_version(snapshot, view)),
+                        download: false,
+                        database: on_it.clone(),
+                        from,
+                    });
+                    result.work.push(ServiceWork {
+                        engine,
+                        step: InstanceStep::Reuse { name: name.clone() },
+                        database: on_it,
+                    });
+                    names.push(name);
+                }
+                [] => {
+                    let kind = engine.component();
+                    let build = match &need.version {
+                        Some(line) => {
+                            let range =
+                                VersionRange::line(line).unwrap_or_else(|_| VersionRange::any());
+                            let allows = |version: &str| range.allows(version);
+                            pick_in_range(&snapshot.components, kind, &allows, None)
+                                .and_then(|found| picked_from(found, from.clone()))
+                                .ok_or_else(|| {
+                                    let nearest =
+                                        nearest_versions(&snapshot.components, kind, line);
+                                    missing_version(snapshot, kind, line, &nearest)
+                                })?
+                        }
+                        None => pick_default(snapshot, kind, None, &from)?,
+                    };
+                    let name = suggest_name(engine, &build.version, &taken);
+                    taken.push(name.clone());
+                    result.planned.push(PlannedService {
+                        service: engine.display_name().to_owned(),
+                        instance: Some(name.clone()),
+                        action: "create".to_owned(),
+                        version: Some(build.version.clone()),
+                        download: build.download.is_some(),
+                        database: on_it.clone(),
+                        from,
+                    });
+                    result.work.push(ServiceWork {
+                        engine,
+                        step: InstanceStep::Create {
+                            engine,
+                            name: name.clone(),
+                            build: Box::new(build),
+                        },
+                        database: on_it,
+                    });
+                    names.push(name);
+                }
+                several => {
+                    let choices: Vec<&str> = several.iter().map(|view| view.name()).collect();
+                    let version = need
+                        .version
+                        .as_ref()
+                        .map(|line| format!(" {line}"))
+                        .unwrap_or_default();
+                    result.questions.push(format!(
+                        "Several {}{version} instances fit ({}): ask the user which one the \
+                         project uses, then give it with --start-with NAME (with the other \
+                         instances it needs).",
+                        engine.display_name(),
+                        choices.join(", ")
+                    ));
+                    result.planned.push(PlannedService {
+                        service: engine.display_name().to_owned(),
+                        instance: None,
+                        action: "ask".to_owned(),
+                        version: need.version.clone(),
+                        download: false,
+                        database: on_it,
+                        from,
+                    });
+                }
+            }
+        }
+        result.start_with = Choice::new(names, ".env.example");
+    } else {
+        let instances: Vec<(String, Engine)> = snapshot
+            .instances
+            .iter()
+            .map(|view| (view.name().to_owned(), view.instance.engine))
+            .collect();
+        let suggested = suggested_start_with(template, &instances);
+        let from = if suggested.is_empty() {
+            "default"
+        } else {
+            "template"
+        };
+        result.start_with = Choice::new(suggested, from);
+    }
+
+    if let Some(need) = needs
+        .services
+        .iter()
+        .find(|need| need.kind == ServiceKind::Mailpit)
+    {
+        let mailpit = &snapshot.mailpit;
+        let (version, release) = match &mailpit.version {
+            Some(version) => (Some(version.clone()), None),
+            None => {
+                let picked = pick_default(snapshot, ComponentKind::Mailpit, None, &need.source)?;
+                (Some(picked.version.clone()), picked.download)
+            }
+        };
+        let running = mailpit.pid.is_some();
+        result.planned.push(PlannedService {
+            service: service_label(ServiceKind::Mailpit).to_owned(),
+            instance: None,
+            action: if running { "reuse" } else { "start" }.to_owned(),
+            version,
+            download: release.is_some(),
+            database: None,
+            from: need.source.clone(),
+        });
+        result.mailpit = Some(release);
+    }
+    Ok(result)
+}
+
+/// Works out the PHP extensions the repo requires: built in, on already, to turn on, to
+/// download as a PECL build, or missing.
+///
+/// * `snapshot` - the components.
+/// * `php` - the PHP build the project gets, if it runs on PHP.
+/// * `wanted` - each extension with where it was found.
+/// * `warnings` - gets a line for each extension PenDevo cannot provide.
+///
+/// Returns the planned extensions and the names to turn on after the create.
+fn plan_extensions(
+    snapshot: &Snapshot,
+    php: Option<&Picked>,
+    wanted: &[(String, String)],
+    warnings: &mut Vec<String>,
+) -> (Vec<PlannedExtension>, Vec<String>) {
+    let mut planned = Vec::new();
+    let mut work = Vec::new();
+    let Some(php) = php else {
+        return (planned, work);
+    };
+    let build = if php.download.is_none() {
+        snapshot
+            .components
+            .build(ComponentKind::Php, &php.pin)
+            .filter(|build| build.is_usable())
+    } else {
+        None
+    };
+    for (name, from) in wanted {
+        let action = if PHP_BUILT_IN_EXTENSIONS.contains(&name.as_str()) {
+            "built in"
+        } else if let Some(build) = build {
+            match build
+                .php_extensions
+                .iter()
+                .find(|extension| &extension.name == name)
+            {
+                Some(extension) if extension.on_by_default => "on",
+                Some(_) => "turn on",
+                None if build.pecl_offers.iter().any(|offer| &offer.name == name) => "download",
+                None => {
+                    warnings.push(format!(
+                        "PHP {} has no extension {name} ({from}), and PenDevo has no PECL build \
+                         of it for this PHP. Ask the user before going on: the project may not \
+                         run without it.",
+                        php.version
+                    ));
+                    "missing"
+                }
+            }
+        } else {
+            "after download"
+        };
+        if matches!(action, "turn on" | "download" | "after download") {
+            work.push(name.clone());
+        }
+        planned.push(PlannedExtension {
+            name: name.clone(),
+            action: action.to_owned(),
+            from: from.clone(),
+        });
+    }
+    (planned, work)
+}
+
+/// Returns the word of a package manager: `npm`, `pnpm`, `yarn` or `bun`.
+///
+/// * `manager` - the package manager.
+fn manager_word(manager: PackageManager) -> &'static str {
+    match manager {
+        PackageManager::Npm => "npm",
+        PackageManager::Pnpm => "pnpm",
+        PackageManager::Yarn => "yarn",
+        PackageManager::Bun => "bun",
+    }
+}
+
+/// Returns the `.env` keys `--write-env` sets for the planned services, in order.
+///
+/// * `services` - the planned instances and Mailpit.
+fn env_keys(services: &[PlannedService]) -> Vec<String> {
+    let mut keys: Vec<&str> = Vec::new();
+    for service in services {
+        if service.instance.is_none() && service.service != "Mailpit" {
+            continue;
+        }
+        let group: &[&str] = match service.service.as_str() {
+            "MongoDB" if service.database.is_some() => &["DB_CONNECTION", "DB_URI", "DB_DATABASE"],
+            "MySQL" | "MariaDB" | "PostgreSQL" if service.database.is_some() => &[
+                "DB_CONNECTION",
+                "DB_HOST",
+                "DB_PORT",
+                "DB_DATABASE",
+                "DB_USERNAME",
+                "DB_PASSWORD",
+            ],
+            "Redis" => &["REDIS_HOST", "REDIS_PORT", "REDIS_PASSWORD"],
+            "Meilisearch" => &["MEILISEARCH_HOST", "MEILISEARCH_KEY"],
+            "Mailpit" => &[
+                "MAIL_MAILER",
+                "MAIL_HOST",
+                "MAIL_PORT",
+                "MAIL_USERNAME",
+                "MAIL_PASSWORD",
+            ],
+            _ => &[],
+        };
+        keys.extend(group);
+    }
+    keys.into_iter().map(str::to_owned).collect()
+}
+
 /// The runtime a new project gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NewRuntime {
@@ -482,10 +1013,7 @@ enum NewRuntime {
 /// * `request` - what the command asked for.
 ///
 /// Returns the plan and the New project command, or why the project cannot be made.
-pub(super) fn plan_create(
-    snapshot: &Snapshot,
-    request: &CreateRequest,
-) -> Result<(CreatePlan, CreateProject, Vec<Release>), Failure> {
+fn plan_create(snapshot: &Snapshot, request: &CreateRequest) -> Result<CreateWork, Failure> {
     let template = match &request.template {
         Some(word) => template_from_word(word).ok_or_else(|| {
             let words: Vec<&str> = TEMPLATES
@@ -649,6 +1177,25 @@ pub(super) fn plan_create(
         ("new".to_owned(), None)
     };
 
+    // What the repo's own files ask for (roadmap 22.9).
+    if request.write_env && !existing {
+        return Err(refused(
+            "--write-env goes with an existing folder: it fills the .env from the folder's \
+             .env.example. Leave it out with --template.",
+        ));
+    }
+    let needs = if existing {
+        read_repo(&folder)
+    } else {
+        RepoNeeds::default()
+    };
+    warnings.extend(needs.warnings.iter().cloned());
+    let defaults = &snapshot.settings.defaults;
+    let apache_from = needs
+        .apache
+        .as_ref()
+        .map(|file| format!("{file} rewrite rules"));
+
     // The runtime.
     let js_engine = match &request.js {
         Some(js) => match js.engine.to_lowercase().as_str() {
@@ -709,6 +1256,7 @@ pub(super) fn plan_create(
     let minimum = node_minimum(template);
     let mut builds: Vec<PlannedBuild> = Vec::new();
     let mut downloads: Vec<Release> = Vec::new();
+    let mut php_pick: Option<Picked> = None;
     let mut add = |kind: ComponentKind, picked: &Picked| {
         builds.push(picked.planned(kind));
         if let Some(release) = &picked.download {
@@ -719,14 +1267,26 @@ pub(super) fn plan_create(
         NewRuntime::Php => {
             let php = match &request.php {
                 Some(typed) => pick_typed(snapshot, ComponentKind::Php, typed, "--php")?,
-                None => pick_default(snapshot, ComponentKind::Php, None, "default")?,
+                None => match pick_by_rules(
+                    snapshot,
+                    ComponentKind::Php,
+                    &needs.php,
+                    defaults.php.as_deref(),
+                    &mut warnings,
+                )? {
+                    Some(picked) => picked,
+                    None => pick_default(snapshot, ComponentKind::Php, None, "default")?,
+                },
             };
             let (kind, typed_version, kind_from) = match &request.web_server {
                 Some(typed) => {
                     let (kind, version) = parse_web_server(typed).map_err(refused)?;
                     (kind, version, "--web-server")
                 }
-                None => (WebServerKind::Apache, None, "default"),
+                None => match &apache_from {
+                    Some(from) => (WebServerKind::Apache, None, from.as_str()),
+                    None => (WebServerKind::Apache, None, "default"),
+                },
             };
             let server = match typed_version {
                 Some(version) => {
@@ -750,9 +1310,23 @@ pub(super) fn plan_create(
                     minimum,
                     "template",
                 )?),
-                None if matches!(examined, Some(FolderKind::Php { package_json: true })) => Some(
-                    pick_default(snapshot, ComponentKind::Node, None, "folder: package.json")?,
-                ),
+                None if matches!(examined, Some(FolderKind::Php { package_json: true })) => {
+                    match pick_by_rules(
+                        snapshot,
+                        ComponentKind::Node,
+                        &needs.node,
+                        defaults.node.as_deref(),
+                        &mut warnings,
+                    )? {
+                        Some(picked) => Some(picked),
+                        None => Some(pick_default(
+                            snapshot,
+                            ComponentKind::Node,
+                            None,
+                            "folder: package.json",
+                        )?),
+                    }
+                }
                 None => None,
             };
             if let Some(node) = &node {
@@ -760,6 +1334,7 @@ pub(super) fn plan_create(
             }
             add(ComponentKind::Php, &php);
             add(server_component(kind), &server);
+            php_pick = Some(php.clone());
             if let Some(node) = &node {
                 add(ComponentKind::Node, node);
             }
@@ -801,16 +1376,25 @@ pub(super) fn plan_create(
             let kind = engine_component(engine);
             let picked = match typed {
                 Some((version, option)) => pick_typed(snapshot, kind, &version, option)?,
-                None => pick_default(
-                    snapshot,
-                    kind,
-                    if engine == JsEngine::Node {
-                        minimum
-                    } else {
-                        None
-                    },
-                    "default",
-                )?,
+                None => {
+                    let (rules, setting) = match engine {
+                        JsEngine::Node => (&needs.node, defaults.node.as_deref()),
+                        JsEngine::Bun => (&needs.bun, defaults.bun.as_deref()),
+                    };
+                    match pick_by_rules(snapshot, kind, rules, setting, &mut warnings)? {
+                        Some(picked) => picked,
+                        None => pick_default(
+                            snapshot,
+                            kind,
+                            if engine == JsEngine::Node {
+                                minimum
+                            } else {
+                                None
+                            },
+                            "default",
+                        )?,
+                    }
+                }
             };
             if engine == JsEngine::Node {
                 check_node_minimum(&picked, template)?;
@@ -846,23 +1430,42 @@ pub(super) fn plan_create(
             view.name()
         )));
     }
-    let start_with = match &request.start_with {
-        Some(names) => Choice::new(known_instances(snapshot, names)?, "--start-with"),
-        None => {
-            let instances: Vec<(String, crate::databases::instance::Engine)> = snapshot
-                .instances
-                .iter()
-                .map(|view| (view.name().to_owned(), view.instance.engine))
-                .collect();
-            let suggested = suggested_start_with(template, &instances);
-            let from = if suggested.is_empty() {
-                "default"
-            } else {
-                "template"
-            };
-            Choice::new(suggested, from)
-        }
+    let services = plan_services(snapshot, &needs, request, template, id.as_str())?;
+    let start_with = services.start_with.clone();
+    let (extensions, extension_work) = plan_extensions(
+        snapshot,
+        php_pick.as_ref(),
+        &needs.extensions,
+        &mut warnings,
+    );
+    let has_package_json = matches!(
+        examined,
+        Some(FolderKind::Php { package_json: true } | FolderKind::Js { .. })
+    );
+    let package_manager = if has_package_json {
+        Some(match &needs.package_manager {
+            Some((manager, from)) => Choice::new(manager_word(*manager).to_owned(), from.clone()),
+            None if runtime == NewRuntime::Js(JsEngine::Bun) => {
+                Choice::new("bun".to_owned(), "default")
+            }
+            None => Choice::new("npm".to_owned(), "default"),
+        })
+    } else {
+        None
     };
+    let env = request.write_env.then(|| {
+        let file = folder.join(".env");
+        let exists = file.is_file();
+        EnvPlan {
+            file,
+            from_example: !exists && folder.join(".env.example").is_file(),
+            backup: exists.then(|| folder.join(".env.bak")),
+            keys: env_keys(&services.planned),
+            written: false,
+        }
+    });
+    let mut notes = needs.notes.clone();
+    notes.extend(services.notes.iter().cloned());
 
     // On start commands and the web root.
     let (mut commands, default_root) = default_commands(template, &runtime_value, &folder);
@@ -961,6 +1564,7 @@ pub(super) fn plan_create(
         start_with: start_with.value.clone(),
         web_root: request.web_root.as_ref().map(|_| web_root.clone()),
     };
+    let questions = services.questions.clone();
     let plan_folder = folder.clone();
     let plan = CreatePlan {
         created: false,
@@ -985,11 +1589,26 @@ pub(super) fn plan_create(
         install: install_words(&commands, existing.then_some(plan_folder.as_path())),
         processes: Choice::new(process_lines(&commands), processes_from),
         start_with,
+        package_manager,
+        extensions,
+        services: services.planned,
+        not_provided: needs.not_provided.clone(),
+        notes,
+        questions,
+        env,
         warnings,
         message: String::new(),
         next: Vec::new(),
     };
-    Ok((plan, create, downloads))
+    Ok(CreateWork {
+        plan,
+        create,
+        downloads,
+        services: services.work,
+        mailpit: services.mailpit,
+        extensions: extension_work,
+        db_connection: needs.db_connection.clone(),
+    })
 }
 
 /// Sends progress lines for a task, at most one per [`PROGRESS_EVERY`] for the same step.
@@ -1047,26 +1666,64 @@ pub(super) fn create_project(
     // A version PenDevo does not list yet: its source is checked once first (roadmap 22.8a).
     let wait = Duration::from_secs(request.timeout_secs.max(1));
     let fresh = refresh_missing(core, snapshot, &create_versions(request), wait, progress)?;
+    // The same for the ranges the repo asks for (roadmap 22.9).
+    let missing = repo_versions_missing(&fresh, request);
+    let fresh = check_sources(core, &fresh, &missing, wait, progress)?;
     let snapshot = &fresh;
-    let (mut plan, create, downloads) = plan_create(snapshot, request)?;
+    let CreateWork {
+        mut plan,
+        create,
+        downloads,
+        services,
+        mailpit,
+        extensions,
+        db_connection,
+    } = plan_create(snapshot, request)?;
     let name = plan.name.value.clone();
     if request.dry_run {
-        let fetch = if downloads.is_empty() {
+        let mut names: Vec<String> = downloads
+            .iter()
+            .map(|release| format!("{} {}", release.kind.display_name(), release.version))
+            .collect();
+        for service in &plan.services {
+            if service.download
+                && let Some(version) = &service.version
+            {
+                names.push(format!("{} {version}", service.service));
+            }
+        }
+        let fetch = if names.is_empty() {
             String::new()
         } else {
-            let names: Vec<String> = downloads
-                .iter()
-                .map(|release| format!("{} {}", release.kind.display_name(), release.version))
-                .collect();
             format!(" It would download {} first.", names.join(", "))
         };
+        let ask = if plan.questions.is_empty() {
+            String::new()
+        } else {
+            " It is refused until the questions are answered.".to_owned()
+        };
         plan.message = format!(
-            "Dry run: nothing was created. pendevo create without --dry-run creates {name}.{fetch}"
+            "Dry run: nothing was created. pendevo create without --dry-run creates \
+             {name}.{fetch}{ask}"
         );
         plan.next = vec![without_dry_run(request)];
         return Ok(plan);
     }
+    if !plan.questions.is_empty() {
+        return Err(refused(format!(
+            "{} Nothing was created; pendevo create --dry-run shows the whole plan.",
+            plan.questions.join(" ")
+        )));
+    }
     let timeout = Duration::from_secs(request.timeout_secs.max(1));
+    let deadline = Instant::now() + timeout;
+    // The instances first, so the project's Start with names instances that exist.
+    for service in &services {
+        prepare_instance(core, service, deadline, progress)?;
+    }
+    if let Some(release) = &mailpit {
+        prepare_mailpit(core, release.as_ref(), deadline, progress)?;
+    }
     let task_mark = core
         .snapshot()
         .tasks
@@ -1075,7 +1732,6 @@ pub(super) fn create_project(
         .max()
         .unwrap_or(0);
     core.send(Command::CreateProject(create));
-    let deadline = Instant::now() + timeout;
     let mut sender = ProgressSender::default();
     loop {
         std::thread::sleep(POLL);
@@ -1117,6 +1773,22 @@ pub(super) fn create_project(
         }
     }
     plan.created = true;
+    let folder = plan.folder.value.clone();
+    let after = AfterCreate {
+        project: &name,
+        folder: &folder,
+        services: &services,
+        mailpit: mailpit.is_some(),
+        extensions: &extensions,
+        db_connection: db_connection.as_deref(),
+        write_env: request.write_env,
+        timeout,
+    };
+    let (warnings, env) = finish_create(core, &after, progress)?;
+    plan.warnings.extend(warnings);
+    if env.is_some() {
+        plan.env = env;
+    }
     plan.message = format!(
         "Project {name} created. Its code folder is {}.",
         plan.folder.value.display()
@@ -1126,6 +1798,391 @@ pub(super) fn create_project(
         format!("pendevo describe {name}"),
     ];
     Ok(plan)
+}
+
+/// Returns the components whose repo ranges nothing PenDevo lists fits yet, with the range,
+/// so their sources are checked once before the create is worked out (roadmap 22.9).
+///
+/// * `snapshot` - the components and instances.
+/// * `request` - what the command asked for; typed versions are not the repo's.
+fn repo_versions_missing(
+    snapshot: &Snapshot,
+    request: &CreateRequest,
+) -> Vec<(ComponentKind, String)> {
+    let existing = request
+        .template
+        .as_deref()
+        .is_none_or(|word| template_from_word(word) == Some(Template::Existing));
+    let folder = request.folder.clone().or_else(|| request.current.clone());
+    let Some(folder) = folder.filter(|folder| existing && folder.is_dir()) else {
+        return Vec::new();
+    };
+    let needs = read_repo(&folder);
+    let mut missing = Vec::new();
+    let typed_js = request.js.as_ref().is_some_and(|js| js.version.is_some());
+    let checks = [
+        (ComponentKind::Php, &needs.php, request.php.is_some()),
+        (
+            ComponentKind::Node,
+            &needs.node,
+            request.node.is_some() || typed_js,
+        ),
+        (
+            ComponentKind::Bun,
+            &needs.bun,
+            request.bun.is_some() || typed_js,
+        ),
+    ];
+    for (kind, rules, typed) in checks {
+        if !typed && !first_rule_fits(snapshot, kind, rules) {
+            missing.push((kind, rules[0].describe()));
+        }
+    }
+    if request.start_with.is_none() {
+        for need in &needs.services {
+            let (ServiceKind::Instance(engine), Some(line)) = (need.kind, &need.version) else {
+                continue;
+            };
+            let fits = snapshot.instances.iter().any(|view| {
+                view.instance.engine == engine
+                    && version_matches(&instance_version(snapshot, view), line)
+            });
+            let range = VersionRange::line(line).unwrap_or_else(|_| VersionRange::any());
+            let allows = |version: &str| range.allows(version);
+            let found = pick_in_range(&snapshot.components, engine.component(), &allows, None);
+            if !fits && found.is_none() {
+                missing.push((engine.component(), line.clone()));
+            }
+        }
+    }
+    missing
+}
+
+/// Returns the id of the newest notice, so later ones can be told apart.
+///
+/// * `snapshot` - the snapshot.
+fn newest_notice(snapshot: &Snapshot) -> u64 {
+    snapshot
+        .notices
+        .iter()
+        .map(|notice| notice.id)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Waits until an instance runs.
+///
+/// * `core` - the handle to the engine.
+/// * `name` - the instance.
+/// * `mark` - the newest notice before the command, to find an error notice about it.
+/// * `deadline` - when the wait ends.
+///
+/// Returns once it runs, or why it does not.
+fn wait_running(
+    core: &CoreHandle,
+    name: &str,
+    mark: u64,
+    deadline: Instant,
+) -> Result<(), Failure> {
+    let mut seen_busy = false;
+    loop {
+        std::thread::sleep(POLL);
+        let snapshot = core.snapshot();
+        if snapshot.closing.is_some() {
+            return Err(closing_failure());
+        }
+        let refused_notice = snapshot.notices.iter().find(|notice| {
+            notice.id > mark && notice.level == NoticeLevel::Error && notice.text.contains(name)
+        });
+        match snapshot.instances.iter().find(|view| view.name() == name) {
+            Some(view) => match view.status {
+                InstanceStatus::Running => return Ok(()),
+                InstanceStatus::Crashed => {
+                    return Err(failed(format!(
+                        "The instance {name} crashed while starting. Run pendevo logs {name} to \
+                         see why, fix the cause, then run the command again."
+                    )));
+                }
+                InstanceStatus::Stopped if seen_busy => {
+                    return Err(failed(format!(
+                        "The instance {name} stopped while starting. Run pendevo logs {name} to \
+                         see why, fix the cause, then run the command again."
+                    )));
+                }
+                InstanceStatus::Stopped => {}
+                _ => seen_busy = true,
+            },
+            None => {
+                if let Some(notice) = refused_notice {
+                    return Err(failed(format!(
+                        "The instance {name} was not added: {}",
+                        notice.text
+                    )));
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(failed(format!(
+                "The instance {name} is still starting; PenDevo goes on with it. Run the command \
+                 again in a moment with --start-with {name}, or give a longer --timeout."
+            )));
+        }
+    }
+}
+
+/// Gets an instance of a create ready: a new one is added on its build (downloaded first
+/// when needed) and started; a reused one is started when a database is made on it.
+///
+/// * `core` - the handle to the engine.
+/// * `service` - the instance's work.
+/// * `deadline` - when the wait ends.
+/// * `progress` - where progress lines go.
+///
+/// Returns once it is ready, or why it is not.
+fn prepare_instance(
+    core: &CoreHandle,
+    service: &ServiceWork,
+    deadline: Instant,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), Failure> {
+    let mark = newest_notice(&core.snapshot());
+    match &service.step {
+        InstanceStep::Reuse { name } => {
+            if service.database.is_none() {
+                return Ok(());
+            }
+            let snapshot = core.snapshot();
+            let running = snapshot
+                .instances
+                .iter()
+                .any(|view| view.name() == name && view.status == InstanceStatus::Running);
+            if running {
+                return Ok(());
+            }
+            progress(Progress {
+                step: format!("Starting {name}"),
+                done_bytes: 0,
+                total_bytes: None,
+                source: None,
+            });
+            core.send(Command::StartInstance(name.clone()));
+            wait_running(core, name, mark, deadline)
+        }
+        InstanceStep::Create {
+            engine,
+            name,
+            build,
+        } => {
+            let pin = match &build.download {
+                Some(release) => install_release(core, release, deadline, progress)?,
+                None => build.pin.clone(),
+            };
+            progress(Progress {
+                step: format!(
+                    "Adding the {} {} instance {name}",
+                    engine.display_name(),
+                    build.version
+                ),
+                done_bytes: 0,
+                total_bytes: None,
+                source: None,
+            });
+            let mark = newest_notice(&core.snapshot());
+            core.send(Command::AddInstance {
+                engine: *engine,
+                name: name.clone(),
+                version: pin,
+                port: None,
+                start_on_open: false,
+            });
+            wait_running(core, name, mark, deadline)
+        }
+    }
+}
+
+/// Gets Mailpit ready: installed first when it is not, then started when it is not running.
+///
+/// * `core` - the handle to the engine.
+/// * `release` - the release to install, when Mailpit is not installed.
+/// * `deadline` - when the wait ends.
+/// * `progress` - where progress lines go.
+fn prepare_mailpit(
+    core: &CoreHandle,
+    release: Option<&Release>,
+    deadline: Instant,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(), Failure> {
+    if let Some(release) = release {
+        install_release(core, release, deadline, progress)?;
+    }
+    let snapshot = core.snapshot();
+    if snapshot.mailpit.pid.is_none() && !snapshot.mailpit.busy {
+        core.send(Command::StartMailpit);
+    }
+    Ok(())
+}
+
+/// What happens after the project of a create is saved.
+struct AfterCreate<'a> {
+    project: &'a str,
+    folder: &'a Path,
+    services: &'a [ServiceWork],
+    mailpit: bool,
+    extensions: &'a [String],
+    db_connection: Option<&'a str>,
+    write_env: bool,
+    timeout: Duration,
+}
+
+/// Finishes a create from the repo (roadmap 22.9): makes the database, turns the required
+/// PHP extensions on as `pendevo ext enable` does, and with `--write-env` writes the
+/// connection lines into `.env`. The project exists by then, so what fails here becomes a
+/// warning with the command that does it by hand, not a failure.
+///
+/// * `core` - the handle to the engine.
+/// * `after` - what to do.
+/// * `progress` - where progress lines go.
+///
+/// Returns the warnings and the `.env` written, or a failure only when PenDevo closes.
+fn finish_create(
+    core: &CoreHandle,
+    after: &AfterCreate<'_>,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<(Vec<String>, Option<EnvPlan>), Failure> {
+    let mut warnings = Vec::new();
+    let mut values: Vec<(String, String)> = Vec::new();
+    let project = after.project;
+    for service in after.services {
+        let name = service.name();
+        if let Some(database) = &service.database {
+            let snapshot = core.snapshot();
+            let exists = snapshot
+                .instances
+                .iter()
+                .find(|view| view.name() == name)
+                .is_some_and(|view| view.databases.iter().any(|known| &known.name == database));
+            if !exists {
+                progress(Progress {
+                    step: format!("Creating database {database} on {name}"),
+                    done_bytes: 0,
+                    total_bytes: None,
+                    source: None,
+                });
+                let target = DatabaseTarget {
+                    database: database.clone(),
+                    instance: Some(name.to_owned()),
+                    project: None,
+                };
+                let request = NewDatabaseRequest {
+                    charset: None,
+                    collation: None,
+                    user: None,
+                    password: None,
+                };
+                if let Err(failure) =
+                    create_database(core, &snapshot, &target, &request, after.timeout)
+                {
+                    if failure.kind == FailureKind::Closing {
+                        return Err(failure);
+                    }
+                    warnings.push(format!(
+                        "The database {database} was not created: {} Run pendevo db create \
+                         {database} --instance {name} --write-env in the project folder.",
+                        failure.message
+                    ));
+                    continue;
+                }
+            }
+        }
+        let snapshot = core.snapshot();
+        let Some(view) = snapshot.instances.iter().find(|view| view.name() == name) else {
+            continue;
+        };
+        let instance = &view.instance;
+        match service.engine {
+            Engine::Redis => {
+                let login = login_for(instance, None, true);
+                values.extend(redis_values(instance.port, &login.password));
+            }
+            Engine::Meilisearch => {
+                let key = instance
+                    .default_password()
+                    .and_then(|secret| secret.reveal().ok())
+                    .unwrap_or_default();
+                values.extend(meilisearch_values(instance.port, &key));
+            }
+            _ => {
+                if let Some(database) = &service.database {
+                    let login: Login = login_for(instance, Some(database), true);
+                    values.extend(database_values(
+                        instance,
+                        &login,
+                        database,
+                        after.db_connection,
+                    ));
+                }
+            }
+        }
+    }
+    if after.mailpit {
+        let snapshot = core.snapshot();
+        let smtp = snapshot
+            .mailpit
+            .port
+            .unwrap_or(snapshot.settings.ports.mailpit_smtp);
+        values.extend(mailpit_values(smtp));
+    }
+    for extension in after.extensions {
+        let change = ExtensionChange {
+            name: extension.clone(),
+            on: true,
+        };
+        let snapshot = core.snapshot();
+        if let Err(failure) = php_extensions(
+            core,
+            &snapshot,
+            project,
+            Some(&change),
+            after.timeout,
+            progress,
+        ) {
+            if failure.kind == FailureKind::Closing {
+                return Err(failure);
+            }
+            warnings.push(format!(
+                "The PHP extension {extension} was not turned on: {} Run pendevo ext enable \
+                 {extension} in the project folder.",
+                failure.message
+            ));
+        }
+    }
+    if !after.write_env {
+        return Ok((warnings, None));
+    }
+    if values.is_empty() && !after.folder.join(".env.example").is_file() {
+        warnings.push(
+            "--write-env had nothing to write: the folder has no .env.example and the project \
+             gets no database or service."
+                .to_owned(),
+        );
+        return Ok((warnings, None));
+    }
+    match write_env(after.folder, &values) {
+        Ok(written) => Ok((
+            warnings,
+            Some(EnvPlan {
+                file: written.file,
+                from_example: written.from_example,
+                backup: written.backup,
+                keys: written.keys,
+                written: true,
+            }),
+        )),
+        Err(message) => {
+            warnings.push(format!("The .env was not written: {message}"));
+            Ok((warnings, None))
+        }
+    }
 }
 
 /// Returns the command line that creates what a dry run showed.
@@ -1178,6 +2235,9 @@ fn without_dry_run(request: &CreateRequest) -> String {
     add("--command", &request.command);
     add("--web-root", &request.web_root);
     add("--vite", &request.vite);
+    if request.write_env {
+        words.push("--write-env".to_owned());
+    }
     words.join(" ")
 }
 

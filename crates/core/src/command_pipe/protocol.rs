@@ -79,6 +79,9 @@ pub enum Request {
         user: Option<String>,
         /// The user's password; `None` makes one.
         password: Option<String>,
+        /// Write the connection lines into the `.env` of `target.project` (roadmap 22.9).
+        #[serde(default)]
+        write_env: bool,
         timeout_secs: u64,
     },
     /// Back a database up, then drop it, as Drop in the app does, and wait for the end.
@@ -230,6 +233,10 @@ pub struct CreateRequest {
     pub vite: Option<String>,
     /// Print the choices and create nothing.
     pub dry_run: bool,
+    /// `--write-env`: copy `.env.example` to `.env` when there is none and write the
+    /// connection lines of the databases and services the project gets (roadmap 22.9).
+    #[serde(default)]
+    pub write_env: bool,
     pub timeout_secs: u64,
 }
 
@@ -638,12 +645,85 @@ pub struct CreatePlan {
     /// The app processes of On start, as `name: command`.
     pub processes: Choice<Vec<String>>,
     pub start_with: Choice<Vec<String>>,
+    /// The package manager of a project with `package.json` (`npm`, `pnpm`, `yarn`,
+    /// `bun`), from `packageManager` or the lockfile.
+    #[serde(default)]
+    pub package_manager: Option<Choice<String>>,
+    /// The PHP extensions the repo requires (`ext-*` of `composer.json`).
+    #[serde(default)]
+    pub extensions: Vec<PlannedExtension>,
+    /// The database instances and Mailpit the repo needs, reused or made.
+    #[serde(default)]
+    pub services: Vec<PlannedService>,
+    /// What the repo needs that PenDevo does not provide, each with where it was found:
+    /// "Elasticsearch (docker-compose.yml image elasticsearch:8.11.0)".
+    #[serde(default)]
+    pub not_provided: Vec<String>,
+    /// Things to tell the user, such as SQLite needing no instance.
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// What the user must decide before the project can be created, such as which of
+    /// several fitting instances to use; a create without `--dry-run` is refused while
+    /// there are any.
+    #[serde(default)]
+    pub questions: Vec<String>,
+    /// The `.env` `--write-env` writes, or wrote.
+    #[serde(default)]
+    pub env: Option<EnvPlan>,
     /// Things to know, such as the PORT warning of an unknown framework.
     pub warnings: Vec<String>,
     /// What was done, or what would be done.
     pub message: String,
     /// Commands to run next.
     pub next: Vec<String>,
+}
+
+/// A PHP extension the repo requires.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedExtension {
+    /// The name used in `php.ini`: `redis`.
+    pub name: String,
+    /// `built in` (always there), `on` (on already), `turn on`, `download` (a PECL
+    /// build PenDevo adds to the PHP build), `after download` (checked once the PHP build
+    /// is downloaded) or `missing` (PenDevo has no build of it for this PHP).
+    pub action: String,
+    pub from: String,
+}
+
+/// A database instance or Mailpit a new project gets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlannedService {
+    /// `MySQL`, `MariaDB`, `PostgreSQL`, `MongoDB`, `Redis`, `Meilisearch` or
+    /// `Mailpit`.
+    pub service: String,
+    /// The instance; `None` for Mailpit and while several fit.
+    pub instance: Option<String>,
+    /// `reuse` (an instance that fits), `create` (a new instance), `start` (Mailpit),
+    /// `ask` (several instances fit: see `questions`).
+    pub action: String,
+    /// The version of the instance's build, or of the one to download.
+    pub version: Option<String>,
+    /// The build is downloaded first.
+    pub download: bool,
+    /// The database made on it, from `DB_DATABASE` or the project name.
+    pub database: Option<String>,
+    /// Where the need was found, and the version: `.env.example DB_CONNECTION=mysql,
+    /// docker-compose.yml image mysql:8.0`.
+    pub from: String,
+}
+
+/// A `.env` that `--write-env` writes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvPlan {
+    pub file: PathBuf,
+    /// It is made from `.env.example`.
+    pub from_example: bool,
+    /// The copy of the old `.env`, when it is changed.
+    pub backup: Option<PathBuf>,
+    /// The keys set, without their values (they hold passwords).
+    pub keys: Vec<String>,
+    /// It was written; `false` for a dry run.
+    pub written: bool,
 }
 
 /// The templates, builds and projects folder, for `pendevo create --list`.
@@ -805,6 +885,9 @@ pub struct NewDatabase {
     pub url: String,
     /// The `.env` lines of Copy .env, one per line.
     pub env_lines: String,
+    /// The project's `.env` that `--write-env` wrote.
+    #[serde(default)]
+    pub env: Option<EnvPlan>,
     /// What was done.
     pub message: String,
 }

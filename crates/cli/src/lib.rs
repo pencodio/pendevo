@@ -699,17 +699,37 @@ fn run_db(
             password,
             charset,
             collation,
-        } => (
-            Request::CreateDatabase {
-                target: database_target(setup, database, instance.as_deref())?,
-                charset: charset.clone(),
-                collation: collation.clone(),
-                user: user.clone(),
-                password: password.clone(),
-                timeout_secs,
-            },
-            Some(format!("Creating database {database}")),
-        ),
+            write_env,
+        } => {
+            let mut target = database_target(setup, database, instance.as_deref())?;
+            if *write_env && target.project.is_none() {
+                target.project = Some(project_or_folder(setup, None).map_err(|failed| {
+                    if failed.kind != "not_found" {
+                        return failed;
+                    }
+                    Failed::new(
+                        exit::NOT_FOUND,
+                        "not_found",
+                        "--write-env writes the .env of the project of the current folder, and \
+                         no PenDevo project holds this folder. Run the command in the project \
+                         folder, or leave out --write-env and copy the lines it prints."
+                            .to_owned(),
+                    )
+                })?);
+            }
+            (
+                Request::CreateDatabase {
+                    target,
+                    charset: charset.clone(),
+                    collation: collation.clone(),
+                    user: user.clone(),
+                    password: password.clone(),
+                    write_env: *write_env,
+                    timeout_secs,
+                },
+                Some(format!("Creating database {database}")),
+            )
+        }
         DbCommand::Drop { database, instance } => (
             Request::DropDatabase {
                 target: database_target(setup, database, instance.as_deref())?,

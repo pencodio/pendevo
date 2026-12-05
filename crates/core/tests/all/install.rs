@@ -747,6 +747,13 @@ fn the_official_version_lists_can_be_read() {
         1_796_083_200,
         &std::sync::atomic::AtomicBool::new(false),
     );
+    for source in &report.sources {
+        println!(
+            "{:<14} {:5.1} s",
+            source.kind.display_name(),
+            source.elapsed.as_secs_f64()
+        );
+    }
     assert!(report.failures().is_empty(), "{:?}", report.failures());
     for kind in [
         ComponentKind::Php,

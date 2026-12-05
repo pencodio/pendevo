@@ -102,10 +102,22 @@ pub fn detect(folder: &Path) -> Detected {
     }
 }
 
-/// Picks the package manager from the lockfile; npm when there is none.
+/// Picks the package manager: the one `packageManager` of `package.json` names (roadmap
+/// 22.9), else the one of the lockfile; npm when there is neither.
 ///
 /// * `folder` - the project folder.
 pub fn package_manager(folder: &Path) -> PackageManager {
+    let named = read_package_json(folder)
+        .and_then(|package| {
+            package
+                .get("packageManager")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .and_then(|field| crate::templates::repo::parse_package_manager(&field));
+    if let Some((manager, _)) = named {
+        return manager;
+    }
     if folder.join("bun.lock").is_file() || folder.join("bun.lockb").is_file() {
         PackageManager::Bun
     } else if folder.join("pnpm-lock.yaml").is_file() {

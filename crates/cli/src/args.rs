@@ -165,6 +165,8 @@ pub enum DbCommand {
         password: Option<String>,
         charset: Option<String>,
         collation: Option<String>,
+        /// Write the connection lines into the project's `.env`.
+        write_env: bool,
     },
     /// Back a database up, then drop it.
     Drop {
@@ -700,6 +702,7 @@ struct DbOptions {
     drop_tables: bool,
     latest: bool,
     quick: bool,
+    write_env: bool,
     delete: Option<String>,
     help: bool,
     timeout: Option<u64>,
@@ -776,6 +779,7 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
             "--drop-tables" => options.drop_tables = true,
             "--latest" => options.latest = true,
             "--quick" => options.quick = true,
+            "--write-env" => options.write_env = true,
             "-h" | "--help" | "/?" => options.help = true,
             _ if argument.starts_with('-') => {
                 return Err(usage(format!("Unknown option {argument} for db."), "db"));
@@ -837,7 +841,13 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
         }
         "db create" => {
             let name = names(1, "a database name")?;
-            allowed.extend(["--user", "--password", "--charset", "--collation"]);
+            allowed.extend([
+                "--user",
+                "--password",
+                "--charset",
+                "--collation",
+                "--write-env",
+            ]);
             if options.password.is_some() && options.user.is_none() {
                 return Err(usage(
                     "--password goes with --user: `pendevo db create shop --user shop \
@@ -853,6 +863,7 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
                 password: options.password.clone(),
                 charset: options.charset.clone(),
                 collation: options.collation.clone(),
+                write_env: options.write_env,
             }
         }
         "db drop" => {
@@ -1022,6 +1033,7 @@ fn parse_db(arguments: &[String], word_index: usize) -> Result<Invocation, Usage
         ("--drop-tables", options.drop_tables),
         ("--latest", options.latest),
         ("--quick", options.quick),
+        ("--write-env", options.write_env),
         ("--delete", options.delete.is_some()),
     ];
     for (option, is_given) in given {
@@ -1357,6 +1369,7 @@ fn parse_project_command(
     let mut words: Vec<&str> = Vec::new();
     let mut yes = false;
     let mut dry_run = false;
+    let mut write_env = false;
     let mut list = false;
     let mut help = false;
     let mut index = 0;
@@ -1401,6 +1414,7 @@ fn parse_project_command(
             "--json" => {}
             "--yes" | "-y" => yes = true,
             "--dry-run" => dry_run = true,
+            "--write-env" => write_env = true,
             "--list" => list = true,
             "-h" | "--help" | "/?" => help = true,
             _ if argument.starts_with('-') => {
@@ -1442,6 +1456,7 @@ fn parse_project_command(
     let flag_owner = [
         ("--yes", yes, "delete"),
         ("--dry-run", dry_run, "create"),
+        ("--write-env", write_env, "create"),
         ("--list", list, "create"),
     ];
     for (flag, given, owner) in flag_owner {
@@ -1511,7 +1526,9 @@ fn parse_project_command(
     };
     let command = match word {
         "create" => {
-            if list && (values.iter().any(|(option, _)| *option != "--timeout") || dry_run) {
+            if list
+                && (values.iter().any(|(option, _)| *option != "--timeout") || dry_run || write_env)
+            {
                 return Err(usage(
                     "--list prints the choices only; leave out the other options.".to_owned(),
                 ));
@@ -1573,6 +1590,7 @@ fn parse_project_command(
                     web_root: value("--web-root"),
                     vite: value("--vite"),
                     dry_run,
+                    write_env,
                     timeout_secs: timeout.unwrap_or(DEFAULT_CREATE_TIMEOUT_SECS),
                 },
             }))
@@ -2020,6 +2038,7 @@ mod tests {
                 password: Some("s3cret".to_owned()),
                 charset: None,
                 collation: None,
+                write_env: false,
             })
         );
         assert_eq!(invocation.timeout_secs, 30);
@@ -2035,7 +2054,20 @@ mod tests {
                 password: None,
                 charset: Some("latin1".to_owned()),
                 collation: Some("latin1_bin".to_owned()),
+                write_env: false,
             })
+        );
+        let Command::Db(DbCommand::Create { write_env, .. }) =
+            read("db create shop --write-env").unwrap().command
+        else {
+            panic!("not db create");
+        };
+        assert!(write_env);
+        assert!(
+            read("db drop shop --yes --write-env")
+                .unwrap_err()
+                .message
+                .contains("--write-env does not go with")
         );
         assert_eq!(
             read("db drop shop --yes").unwrap().command,

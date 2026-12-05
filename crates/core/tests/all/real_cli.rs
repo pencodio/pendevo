@@ -18,6 +18,12 @@
 //! (after a `--dry-run`), switches the PHP project between two installed PHP builds with
 //! `pendevo config --php` while it runs, and deletes it with `pendevo delete --yes`.
 //!
+//! A fourth test (roadmap 22.9) sets a Laravel-like repo up from its own files with
+//! `pendevo create --write-env` (after a `--dry-run --json`): the MariaDB instance that fits
+//! its `docker-compose.yml` is reused, a Redis instance is made, the database is created and
+//! `.env` is written from `.env.example`; then `pendevo db create --write-env` keeps
+//! `.env.bak`.
+//!
 //! Build both programs first, then run:
 //! `cargo build -p pendevo -p pendevo-cli`,
 //! `cargo test -p pendevo-core --test all real_cli:: -- --ignored --nocapture`.
@@ -772,6 +778,258 @@ fn create_config_and_delete_work_on_installed_builds() {
 
     let ran = cli.run(&["poweroff"], &app_root());
     assert_eq!(ran.code, 0, "{}", ran.output);
+    drop(cli);
+    assert!(
+        wait_until(Duration::from_secs(10), &|| running_app().is_none()),
+        "the test's PenDevo did not close"
+    );
+}
+
+/// The backend port of the project the repo test creates.
+const REPO_PORT: u16 = 18993;
+
+/// Returns the version line of a build: "11.8" of "11.8.3".
+///
+/// * `build` - the build.
+fn build_line(build: &Build) -> String {
+    let parts: Vec<&str> = build.manifest.version.split('.').take(2).collect();
+    parts.join(".")
+}
+
+/// Reads one key of a `.env` file.
+///
+/// * `text` - the file's text.
+/// * `key` - the key.
+fn env_value(text: &str, key: &str) -> Option<String> {
+    let start = format!("{key}=");
+    text.lines()
+        .find_map(|line| line.strip_prefix(&start))
+        .map(str::to_owned)
+}
+
+#[test]
+#[ignore = "opens a real PenDevo in the tray and runs a real MariaDB: run with --ignored"]
+fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
+    let builds_bin = Paths::at(&builds_root()).bin();
+    let builds = (
+        php_build(&builds_bin),
+        newest_build(&builds_bin, ComponentKind::Nginx),
+        newest_build(&builds_bin, ComponentKind::Mariadb),
+    );
+    let (Some(php), Some(nginx), Some(mariadb)) = builds else {
+        println!(
+            "SKIPPED: no PHP, Nginx or MariaDB build in {}. Run real_services:: first to \
+             install them.",
+            builds_bin.display()
+        );
+        return;
+    };
+    let redis = newest_build(&builds_bin, ComponentKind::Redis);
+    let client = ["mariadb.exe", "mysql.exe"]
+        .iter()
+        .map(|name| mariadb.folder.join("bin").join(name))
+        .find(|path| path.is_file())
+        .expect("MariaDB has no client");
+    for port in [MARIADB_PORT, REPO_PORT] {
+        assert!(is_free(Port(port)), "port {port} is in use; free it first");
+    }
+    println!(
+        "PHP {}, Nginx {}, MariaDB {}, Redis {}",
+        php.manifest.version,
+        nginx.manifest.version,
+        mariadb.manifest.version,
+        redis
+            .as_ref()
+            .map_or("none (the Redis part is left out)", |build| build
+                .manifest
+                .version
+                .as_str())
+    );
+    let instance = instance_on(MARIADB, "mariadb", &mariadb, MARIADB_PORT);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, Some(instance));
+    let mut cli = Cli {
+        exe: app_root().join("pendevo-cli.exe"),
+        job: Job::new().unwrap(),
+        app_pid: None,
+        runs: AtomicU32::new(0),
+    };
+
+    // A Laravel-like repo: the PHP line of the installed build, MySQL in .env.example served
+    // by the MariaDB of docker-compose.yml (the test's instance fits it), and Redis.
+    let repo = app_root().join("code").join("clirepo");
+    std::fs::create_dir_all(repo.join("public")).unwrap();
+    let php_range = format!("~{}.0", build_line(&php));
+    std::fs::write(
+        repo.join("composer.json"),
+        format!(r#"{{"require":{{"php":"{php_range}","ext-mbstring":"*"}}}}"#),
+    )
+    .unwrap();
+    std::fs::write(repo.join("artisan"), "<?php\n").unwrap();
+    std::fs::write(
+        repo.join("public").join("index.php"),
+        "<?php echo 'clirepo';\n",
+    )
+    .unwrap();
+    let redis_line = if redis.is_some() {
+        "REDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n"
+    } else {
+        ""
+    };
+    std::fs::write(
+        repo.join(".env.example"),
+        format!(
+            "APP_NAME=clirepo\nAPP_KEY=\n\n# The database: keep this comment\nDB_CONNECTION=mysql\n\
+             DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=clirepo_db\nDB_USERNAME=root\n\
+             DB_PASSWORD=\n\n{redis_line}"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        repo.join("docker-compose.yml"),
+        format!(
+            "services:\n  db:\n    image: mariadb:{}\n  cache:\n    image: redis:alpine\n",
+            build_line(&mariadb)
+        ),
+    )
+    .unwrap();
+    let web_server = format!("nginx@{}", nginx.manifest.version);
+    let port = REPO_PORT.to_string();
+    let create_repo = [
+        "create",
+        "--web-server",
+        web_server.as_str(),
+        "--port",
+        port.as_str(),
+        "--write-env",
+    ];
+
+    // --dry-run --json: each choice with where it came from; nothing is made or written.
+    let mut dry_run: Vec<&str> = create_repo.to_vec();
+    dry_run.extend(["--dry-run", "--json"]);
+    let ran = cli.run(&dry_run, &repo);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    cli.app_pid = running_app().map(|hello| hello.pid);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["builds"][0]["component"], "PHP", "{plan}");
+    assert_eq!(
+        plan["builds"][0]["from"],
+        format!("composer.json require {php_range}"),
+        "{plan}"
+    );
+    assert_eq!(plan["builds"][0]["download"], false, "{plan}");
+    let services = plan["services"].as_array().unwrap().clone();
+    assert_eq!(services[0]["service"], "MariaDB", "{plan}");
+    assert_eq!(services[0]["action"], "reuse", "{plan}");
+    assert_eq!(services[0]["instance"], MARIADB, "{plan}");
+    assert_eq!(services[0]["database"], "clirepo_db", "{plan}");
+    if redis.is_some() {
+        assert_eq!(services[1]["service"], "Redis", "{plan}");
+        assert_eq!(services[1]["action"], "create", "{plan}");
+        assert_eq!(services[1]["download"], false, "{plan}");
+    }
+    assert_eq!(plan["env"]["written"], false, "{plan}");
+    assert!(!repo.join(".env").exists(), "a dry run writes nothing");
+    let text = cli.run(&dry_run[..dry_run.len() - 1], &repo);
+    assert_eq!(text.code, 0, "{}", text.output);
+
+    // The create: the MariaDB instance is reused and started, Redis is made, the database
+    // is created and .env is written from .env.example.
+    let mut create: Vec<&str> = create_repo.to_vec();
+    create.extend(["--timeout", "600", "--json"]);
+    let ran = cli.run(&create, &repo);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["created"], true, "{plan}");
+    assert!(plan["warnings"].as_array().unwrap().is_empty(), "{plan}");
+    assert_eq!(plan["env"]["written"], true, "{plan}");
+    assert_eq!(plan["env"]["from_example"], true, "{plan}");
+    let start_with: Vec<String> = plan["start_with"]["value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(start_with[0], MARIADB, "{plan}");
+    let ran = cli.run(&["db", "list", MARIADB, "--json"], &repo);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let databases = ran.json()["result"]["instances"][0]["databases"].clone();
+    assert!(
+        databases
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|database| database["name"] == "clirepo_db"),
+        "{databases}"
+    );
+    let env = std::fs::read_to_string(repo.join(".env")).unwrap();
+    assert!(env.contains("# The database: keep this comment\n"), "{env}");
+    assert!(env.starts_with("APP_NAME=clirepo\nAPP_KEY=\n"), "{env}");
+    assert_eq!(
+        env_value(&env, "DB_CONNECTION").as_deref(),
+        Some("mysql"),
+        "{env}"
+    );
+    assert_eq!(
+        env_value(&env, "DB_PORT"),
+        Some(MARIADB_PORT.to_string()),
+        "{env}"
+    );
+    assert_eq!(
+        env_value(&env, "DB_DATABASE").as_deref(),
+        Some("clirepo_db")
+    );
+    let user = env_value(&env, "DB_USERNAME").unwrap();
+    let password = env_value(&env, "DB_PASSWORD").unwrap();
+    assert_eq!(user, "root", "{env}");
+    let answer = mariadb_sql(&client, &user, &password, "clirepo_db", "SELECT 41 + 1;");
+    assert!(answer.contains("42"), "{answer}");
+    if redis.is_some() {
+        let redis_instance = &start_with[1];
+        let ran = cli.run(&["list", "--json"], &repo);
+        let instances = ran.json()["result"]["instances"].clone();
+        let made = instances
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == redis_instance.as_str())
+            .unwrap_or_else(|| panic!("no {redis_instance} in {instances}"))
+            .clone();
+        assert_eq!(made["status"], "running", "{made}");
+        let port = made["port"].as_u64().unwrap().to_string();
+        assert_eq!(env_value(&env, "REDIS_PORT"), Some(port), "{env}");
+    }
+
+    // db create --write-env in the project folder: the project's only database instance,
+    // and the old .env kept as .env.bak.
+    let ran = cli.run(
+        &["db", "create", "clirepo_more", "--write-env", "--json"],
+        &repo,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let created = ran.json()["result"].clone();
+    assert_eq!(created["instance"], MARIADB, "{created}");
+    assert_eq!(created["env"]["written"], true, "{created}");
+    let env = std::fs::read_to_string(repo.join(".env")).unwrap();
+    assert_eq!(
+        env_value(&env, "DB_DATABASE").as_deref(),
+        Some("clirepo_more")
+    );
+    let backup = std::fs::read_to_string(repo.join(".env.bak")).unwrap();
+    assert_eq!(
+        env_value(&backup, "DB_DATABASE").as_deref(),
+        Some("clirepo_db")
+    );
+
+    // The folder is a project now; delete it and stop everything.
+    let ran = cli.run(&["create", "--dry-run"], &repo);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    let ran = cli.run(&["delete", "clirepo", "--yes"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let ran = cli.run(&["poweroff"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let _ = &paths;
     drop(cli);
     assert!(
         wait_until(Duration::from_secs(10), &|| running_app().is_none()),

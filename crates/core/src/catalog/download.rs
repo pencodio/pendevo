@@ -58,6 +58,31 @@ pub enum DownloadError {
     Cancelled,
 }
 
+/// Looks up a server's addresses as Windows does, then tries the IPv4 ones first.
+///
+/// On a network without a working IPv6 route, Windows still lists a server's IPv6 address
+/// first, and connecting to it hangs until the connect timeout runs out before IPv4 is tried
+/// (roadmap 22.9: windows.php.net and downloads.php.net cost about 13 s each that way). An
+/// IPv4 address that cannot be reached fails at once, so IPv6-only networks lose nothing.
+#[derive(Debug, Default)]
+struct Ipv4FirstResolver {
+    system: ureq::unversioned::resolver::DefaultResolver,
+}
+
+impl ureq::unversioned::resolver::Resolver for Ipv4FirstResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: ureq::unversioned::transport::NextTimeout,
+    ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
+        let mut addresses = self.system.resolve(uri, config, timeout)?;
+        // A stable sort keeps Windows' order within each family.
+        addresses.sort_by_key(|address| address.is_ipv6());
+        Ok(addresses)
+    }
+}
+
 /// Downloads files and version lists over HTTPS.
 #[derive(Debug, Clone)]
 pub struct Downloader {
@@ -138,7 +163,11 @@ impl Downloader {
         #[cfg(not(test))]
         let _ = allow_http;
         Downloader {
-            agent: ureq::Agent::new_with_config(config),
+            agent: ureq::Agent::with_parts(
+                config,
+                ureq::unversioned::transport::DefaultConnector::new(),
+                Ipv4FirstResolver::default(),
+            ),
             bad_proxy,
             proxy: proxy.to_owned(),
             stall,

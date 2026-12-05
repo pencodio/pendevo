@@ -14,7 +14,7 @@ use crate::api::{
 use crate::command_pipe::answers::{find_project, instance_version};
 use crate::command_pipe::protocol::{
     BackupEntry, BackupList, DatabaseEntry, DatabaseList, DatabaseTarget, DatabaseTaskOutcome,
-    DeletedBackup, Failure, FailureKind, InstanceDatabases, NewDatabase, RestoreSource,
+    DeletedBackup, EnvPlan, Failure, FailureKind, InstanceDatabases, NewDatabase, RestoreSource,
 };
 use crate::command_pipe::server::closing_failure;
 use crate::databases::admin::{DEFAULT_CHARSET, DEFAULT_COLLATION, validate_password};
@@ -516,8 +516,64 @@ fn new_database(
         password: (!login.password.is_empty()).then(|| login.password.clone()),
         url: url(instance, &login, Some(database)),
         env_lines: env_lines(instance, &login, database),
+        env: None,
         message,
     }
+}
+
+/// Writes the Laravel lines of a new database into the `.env` of a project, as
+/// `pendevo db create --write-env` does (roadmap 22.9): `.env.example` is copied first when
+/// there is no `.env`, and a changed `.env` is kept as `.env.bak`.
+///
+/// * `snapshot` - the snapshot after the database was made.
+/// * `project` - the project whose `.env` is written.
+/// * `created` - the new database; gets the `.env` written.
+///
+/// Returns why the file could not be written, if it could not.
+pub(super) fn write_database_env(
+    snapshot: &Snapshot,
+    project: &str,
+    created: &mut NewDatabase,
+) -> Result<(), Failure> {
+    let view = find_project(snapshot, project)?;
+    let folder = view.project.folder.clone();
+    let instance = find_instance(snapshot, &created.instance)?;
+    let login = Login {
+        user: created.user.clone().unwrap_or_default(),
+        password: created.password.clone().unwrap_or_default(),
+    };
+    let connection = crate::templates::env_file::current_value(&folder, "DB_CONNECTION");
+    let values = crate::templates::env_file::database_values(
+        &instance.instance,
+        &login,
+        &created.database,
+        connection.as_deref(),
+    );
+    let written = crate::templates::env_file::write_env(&folder, &values).map_err(|message| {
+        failed(format!(
+            "{} was created, but the .env was not written: {message} Put the lines below in it \
+             by hand.",
+            created.database
+        ))
+    })?;
+    let backup = match &written.backup {
+        Some(backup) => format!(" (the old one is kept as {})", backup.display()),
+        None => String::new(),
+    };
+    created.message = format!(
+        "{} Wrote {} to {}{backup}.",
+        created.message,
+        written.keys.join(", "),
+        written.file.display()
+    );
+    created.env = Some(EnvPlan {
+        file: written.file,
+        from_example: written.from_example,
+        backup: written.backup,
+        keys: written.keys,
+        written: true,
+    });
+    Ok(())
 }
 
 /// Returns the backup files of one database in a backup folder.

@@ -262,6 +262,38 @@ pub fn default_pin(
     choices.into_iter().next().map(|choice| choice.pin)
 }
 
+/// The PHP extensions compiled into the official Windows builds: always on, never a DLL to
+/// turn on (roadmap 22.9, for the `ext-*` a repo requires).
+pub const PHP_BUILT_IN_EXTENSIONS: [&str; 27] = [
+    "bcmath",
+    "calendar",
+    "core",
+    "ctype",
+    "date",
+    "dom",
+    "filter",
+    "hash",
+    "iconv",
+    "json",
+    "libxml",
+    "mysqlnd",
+    "pcre",
+    "pdo",
+    "phar",
+    "random",
+    "readline",
+    "reflection",
+    "session",
+    "simplexml",
+    "spl",
+    "standard",
+    "tokenizer",
+    "xml",
+    "xmlreader",
+    "xmlwriter",
+    "zlib",
+];
+
 /// What a typed version names.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VersionMatch {
@@ -325,6 +357,54 @@ pub fn match_version(components: &Components, kind: ComponentKind, typed: &str) 
     VersionMatch::NotFound {
         nearest: nearest_versions(components, kind, typed),
     }
+}
+
+/// Picks the build a version range from the repo allows (roadmap 22.9): the build Settings ›
+/// Defaults names when the range allows it, else the newest installed build it allows, else
+/// the newest release of the catalog it allows (one from the source's archive only when no
+/// other fits). An installed build always comes before a download.
+///
+/// * `components` - the installed builds and the catalog.
+/// * `kind` - the component.
+/// * `allows` - whether the range allows a version.
+/// * `setting` - the default from Settings, if any.
+///
+/// Returns the build, or `None` when nothing PenDevo has fits.
+pub fn pick_in_range(
+    components: &Components,
+    kind: ComponentKind,
+    allows: &dyn Fn(&str) -> bool,
+    setting: Option<&str>,
+) -> Option<VersionMatch> {
+    let installed = |pin: &String, version: &String| VersionMatch::Installed {
+        pin: pin.clone(),
+        version: version.clone(),
+    };
+    if let Some(saved) = setting
+        && let Some(build) = components.build(kind, saved)
+        && build.is_usable()
+        && let Some(id) = &build.id
+        && allows(&build.version)
+    {
+        return Some(installed(id, &build.version));
+    }
+    // usable_builds is newest first.
+    for build in components.usable_builds(kind) {
+        if let Some(id) = &build.id
+            && allows(&build.version)
+        {
+            return Some(installed(id, &build.version));
+        }
+    }
+    let releases: Vec<&Release> = components
+        .releases(kind)
+        .into_iter()
+        .filter(|release| allows(&release.version))
+        .collect();
+    let current = releases.iter().find(|release| !release.archived);
+    current
+        .or(releases.first())
+        .map(|release| VersionMatch::Download(Box::new((*release).clone())))
 }
 
 /// How many versions [`nearest_versions`] gives.
@@ -589,6 +669,63 @@ mod tests {
         // "8" is not "8.1" of an "81" version.
         assert!(!version_matches("81.0.1", "8"));
         assert!(version_matches("8.0.1", "8"));
+    }
+
+    #[test]
+    fn a_range_takes_an_installed_build_before_a_newer_download() {
+        let components = components();
+        let caret = crate::templates::versions::VersionRange::parse(
+            "^8.3",
+            crate::templates::versions::Dialect::Composer,
+        )
+        .unwrap();
+        let allows = |version: &str| caret.allows(version);
+        // 8.5.2 is newer, but 8.4.15 is installed.
+        assert_eq!(
+            pick_in_range(&components, ComponentKind::Php, &allows, None),
+            Some(VersionMatch::Installed {
+                pin: "php-bbbb".to_owned(),
+                version: "8.4.15".to_owned()
+            })
+        );
+        // The Settings default wins when the range allows it.
+        assert_eq!(
+            pick_in_range(&components, ComponentKind::Php, &allows, Some("php-aaaa")),
+            Some(VersionMatch::Installed {
+                pin: "php-aaaa".to_owned(),
+                version: "8.3.20".to_owned()
+            })
+        );
+        let line = crate::templates::versions::VersionRange::line("8.5").unwrap();
+        let Some(VersionMatch::Download(release)) = pick_in_range(
+            &components,
+            ComponentKind::Php,
+            &|version: &str| line.allows(version),
+            None,
+        ) else {
+            panic!("8.5 is in the catalog");
+        };
+        assert_eq!(release.version, "8.5.2");
+        let old = crate::templates::versions::VersionRange::line("7.4").unwrap();
+        assert!(matches!(
+            pick_in_range(
+                &components,
+                ComponentKind::Php,
+                &|version: &str| old.allows(version),
+                None
+            ),
+            Some(VersionMatch::Download(_))
+        ));
+        let none = crate::templates::versions::VersionRange::line("5.6").unwrap();
+        assert_eq!(
+            pick_in_range(
+                &components,
+                ComponentKind::Php,
+                &|version: &str| none.allows(version),
+                None
+            ),
+            None
+        );
     }
 
     #[test]

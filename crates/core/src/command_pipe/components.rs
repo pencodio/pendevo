@@ -414,13 +414,40 @@ pub(super) fn refresh_missing(
     timeout: Duration,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Snapshot, Failure> {
-    let mut kinds: Vec<ComponentKind> = Vec::new();
+    let mut missing: Vec<(ComponentKind, String)> = Vec::new();
     for (kind, typed) in versions {
-        let missing = matches!(
+        if matches!(
             match_version(&snapshot.components, *kind, typed),
             VersionMatch::NotFound { .. }
-        );
-        if missing && REFRESHED_KINDS.contains(kind) && !kinds.contains(kind) {
+        ) {
+            missing.push((*kind, typed.clone()));
+        }
+    }
+    check_sources(core, snapshot, &missing, timeout, progress)
+}
+
+/// Checks the sources of some components once, each named with the version PenDevo does not
+/// list yet (roadmap 22.8a; 22.9 for the ranges a repo asks for). Components no refresh
+/// reads are left out.
+///
+/// * `core` - the handle to the engine.
+/// * `snapshot` - the snapshot the request was read against.
+/// * `missing` - each component with the version or range that nothing fits, as text.
+/// * `timeout` - how long the check may take.
+/// * `progress` - where progress lines go.
+///
+/// Returns a new snapshot after a check, else the one given. Only PenDevo closing is an
+/// error; a check that fails leaves the failure to the version's lookup.
+pub(super) fn check_sources(
+    core: &CoreHandle,
+    snapshot: &Snapshot,
+    missing: &[(ComponentKind, String)],
+    timeout: Duration,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Snapshot, Failure> {
+    let mut kinds: Vec<ComponentKind> = Vec::new();
+    for (kind, typed) in missing {
+        if REFRESHED_KINDS.contains(kind) && !kinds.contains(kind) {
             progress(Progress {
                 step: format!(
                     "{} {typed} is not in PenDevo's list; checking {} for new versions",

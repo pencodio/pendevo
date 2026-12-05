@@ -4,7 +4,7 @@
 use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
-    NewDatabase, ProjectConfig, ProjectDetails, RescanOutcome, TargetKind,
+    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -842,7 +842,54 @@ pub fn created(plan: &CreatePlan) -> String {
         "Start with",
         with_from(&plan.start_with.value.join(", "), &plan.start_with.from),
     ));
+    if let Some(manager) = &plan.package_manager {
+        rows.push(("Packages", with_from(&manager.value, &manager.from)));
+    }
+    if !plan.extensions.is_empty() {
+        let lines: Vec<String> = plan
+            .extensions
+            .iter()
+            .map(|extension| {
+                with_from(
+                    &format!("{}: {}", extension.name, extension.action),
+                    &extension.from,
+                )
+            })
+            .collect();
+        rows.push(("Extensions", lines.join("\n")));
+    }
+    if !plan.services.is_empty() {
+        let lines: Vec<String> = plan.services.iter().map(service_line).collect();
+        rows.push(("Services", lines.join("\n")));
+    }
+    if let Some(env) = &plan.env {
+        let made = if env.from_example {
+            " from .env.example"
+        } else {
+            ""
+        };
+        let verb = if env.written { "wrote" } else { "writes" };
+        let keys = if env.keys.is_empty() {
+            "no keys".to_owned()
+        } else {
+            env.keys.join(", ")
+        };
+        let mut line = format!("{verb} {}{made}: {keys}", env.file.display());
+        if let Some(backup) = &env.backup {
+            line.push_str(&format!("\n(the old .env is kept as {})", backup.display()));
+        }
+        rows.push((".env", line));
+    }
     let mut text = pairs(&rows);
+    for need in &plan.not_provided {
+        text.push_str(&format!("Not provided by PenDevo: {need}\n"));
+    }
+    for note in &plan.notes {
+        text.push_str(&format!("Note: {note}\n"));
+    }
+    for question in &plan.questions {
+        text.push_str(&format!("Question: {question}\n"));
+    }
     for warning in &plan.warnings {
         text.push_str(&format!("Warning: {warning}\n"));
     }
@@ -853,6 +900,28 @@ pub fn created(plan: &CreatePlan) -> String {
         text.push_str(&format!("Next: {}\n", plan.next.join(", then ")));
     }
     text
+}
+
+/// Returns one service of a create: "MySQL 8.4.3: create mysql-8.4, download, database
+/// shop  (.env.example DB_CONNECTION=mysql)".
+///
+/// * `service` - the planned service.
+fn service_line(service: &PlannedService) -> String {
+    let mut text = service.service.clone();
+    if let Some(version) = &service.version {
+        text.push_str(&format!(" {version}"));
+    }
+    text.push_str(&format!(": {}", service.action));
+    if let Some(instance) = &service.instance {
+        text.push_str(&format!(" {instance}"));
+    }
+    if service.download {
+        text.push_str(", download");
+    }
+    if let Some(database) = &service.database {
+        text.push_str(&format!(", database {database}"));
+    }
+    with_from(&text, &service.from)
 }
 
 /// Returns the text of `pendevo create --list`.
@@ -1390,8 +1459,8 @@ Usage: pendevo create [--dry-run] [options]
        pendevo create --list [--json]
   Without --template: the current folder (or --folder) as it is. PHP code
   (composer.json or .php files) runs on PHP; a package.json app on Node.js (Bun
-  with a Bun lockfile) with its dev or start script; HTML files are served as
-  static files. A Python, Go, Ruby, Rust, Java or .NET folder is refused (exit 1),
+  with a Bun lockfile or packageManager) with its dev or start script; HTML files
+  are served as static files. A Python, Go, Ruby, Rust, Java or .NET folder is refused (exit 1),
   and so is a package.json without a dev or start script unless --command is
   given. An unknown framework is created with a warning: the app must listen on
   the port in the PORT variable.
@@ -1415,10 +1484,40 @@ Usage: pendevo create [--dry-run] [options]
   --web-root R      the served folder inside the project folder (public)
   --vite react|vue  the Vite template's framework (default react)
   --dry-run         print the choices and where each came from; create nothing
+  --write-env       copy .env.example to .env when there is none, then write
+                    DB_*, REDIS_*, MEILISEARCH_* and MAIL_* (Mailpit) for the
+                    instances it gets; a changed .env is kept as .env.bak
   --list            the templates, the builds (installed, to download, default)
                     and the projects folder
   --timeout SECS    how long to wait for downloads and the template (default
                     {create_timeout})
+
+Choices from the repo (an existing folder; an option given wins over them):
+  PHP          composer.json config.platform.php, .php-version, require.php,
+               composer.lock platform; an installed build that fits comes
+               before a newer download
+  extensions   ext-* of composer.json require are turned on
+               (pendevo ext enable); one PenDevo has no build of is a warning
+  Node.js      .nvmrc, .node-version, package.json volta.node, engines.node
+  Bun          package.json packageManager bun@V
+  packages     packageManager, else the lockfile (npm, pnpm, yarn, bun)
+  web server   Apache when .htaccess or public/.htaccess has RewriteRule
+  services     .env.example: DB_CONNECTION (mysql, mariadb, pgsql, mongodb),
+               REDIS_HOST, MEILISEARCH_HOST, MAIL_HOST (Mailpit); versions
+               from the docker-compose.yml (or compose.yaml) images. An
+               instance of the same engine and version is reused, else one is
+               made; it goes in Start with, and the database (DB_DATABASE, else
+               the project name) is created. DB_CONNECTION=sqlite needs no
+               instance. Elasticsearch, RabbitMQ, Memcached and the like are
+               listed as not provided by PenDevo.
+
+AI tools: use the choices from the repo without asking. Tell the user which
+choices are defaults (\"from\": \"default\") and how to change them (pendevo
+config). Ask the user only when (1) a build the repo needs cannot be installed
+(exit 4), (2) several instances fit (the plan's questions; a create is refused
+until --start-with names one), or (3) the repo needs something PenDevo does not
+provide (not_provided). Framework steps (composer install, php artisan
+key:generate, php artisan migrate, npm install) are yours to run after it.
 
 A version PenDevo does not list makes it check that component's official source
 once (pendevo components refresh); one the source does not offer either is
@@ -1437,14 +1536,19 @@ scaffold it with its own tool in a new folder, then run pendevo create in it:
   \"domain\", \"port\", \"web_root\", \"processes\", \"start_with\" (each {{\"value\",
   \"from\"}}: from is --php, default, folder, template, ...), \"folder_kind\" (php,
   node, bun, static, new), \"framework\", \"builds\": [{{\"component\", \"version\",
-  \"download\", \"size_bytes\", \"from\"}}], \"url\", \"install\", \"warnings\",
-  \"message\", \"next\"}}
+  \"download\", \"size_bytes\", \"from\"}}], \"package_manager\" ({{\"value\",
+  \"from\"}}), \"extensions\": [{{\"name\", \"action\", \"from\"}}], \"services\":
+  [{{\"service\", \"instance\", \"action\" (reuse, create, start, ask), \"version\",
+  \"download\", \"database\", \"from\"}}], \"not_provided\", \"notes\",
+  \"questions\", \"env\" ({{\"file\", \"from_example\", \"backup\", \"keys\",
+  \"written\"}}), \"url\", \"install\", \"warnings\", \"message\", \"next\"}}
 With --list: {{\"templates\": [{{\"word\", \"label\", \"runtime\"}}], \"projects_folder\",
   \"builds\": [{{\"component\", \"installed\", \"downloadable\", \"default\"}}],
   \"instances\"}}
 
 Examples:
-  pendevo create --dry-run
+  pendevo create --dry-run --json
+  pendevo create --write-env
   pendevo create --php 8.3 --web-server nginx
   pendevo create --template laravel --name shop --start-with mariadb-11.8
   pendevo create --command \"node server.js\"
@@ -1573,20 +1677,27 @@ given, and print how to connect: host, port, database, user, password, URL and
 the .env lines of Copy .env.
 
 Usage: pendevo db create <name> [--instance I] [--user U [--password P]]
-                         [--charset C] [--collation C] [--timeout SECS] [--json]
+                         [--charset C] [--collation C] [--write-env]
+                         [--timeout SECS] [--json]
   --user U         a new user with all privileges on the database (read and
                    write on MongoDB, which offers users only with authentication)
   --password P     its password; without it PenDevo makes one
   --charset C      MySQL and MariaDB: {}
   --collation C    MySQL and MariaDB: a collation of that set (default
                    utf8mb4_unicode_ci); PostgreSQL and MongoDB take neither
+  --write-env      write DB_CONNECTION, DB_HOST, DB_PORT, DB_DATABASE,
+                   DB_USERNAME and DB_PASSWORD into the .env of the current
+                   folder's project (made from .env.example when missing; a
+                   changed .env is kept as .env.bak; other lines stay)
   Without --user the details are those of the user Copy .env picks.
 {DB_TARGET}
 --json result: {{\"instance\", \"engine\", \"host\", \"port\", \"database\", \"user\",
-  \"password\", \"url\", \"env_lines\", \"message\"}}
+  \"password\", \"url\", \"env_lines\", \"env\" ({{\"file\", \"from_example\",
+  \"backup\", \"keys\", \"written\"}} with --write-env), \"message\"}}
 
 Examples:
   pendevo db create shop
+  pendevo db create shop --user shop --write-env
   pendevo db create shop --user shop --json
   pendevo db create blog --instance mariadb-11.8 --charset latin1
 ",
@@ -2369,6 +2480,7 @@ mod tests {
             password: Some("Xy12".to_owned()),
             url: "mysql://shop:Xy12@127.0.0.1:3307/shop".to_owned(),
             env_lines: "DB_HOST=127.0.0.1\nDB_PORT=3307\n".to_owned(),
+            env: None,
             message: "Created database shop and user shop on mysql-8.4.".to_owned(),
         };
         assert_eq!(

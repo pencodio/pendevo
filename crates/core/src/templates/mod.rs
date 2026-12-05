@@ -5,6 +5,9 @@
 pub mod choices;
 pub mod cms;
 pub mod detect;
+pub mod env_file;
+pub mod repo;
+pub mod versions;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
