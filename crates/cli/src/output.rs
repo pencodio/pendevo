@@ -2,7 +2,8 @@
 //! plain text, no colours.
 
 use pendevo_core::command_pipe::protocol::{
-    ControlOutcome, Hello, List, LogEntry, ProjectDetails, TargetKind,
+    ControlOutcome, DatabaseList, DatabaseTaskOutcome, Hello, List, LogEntry, NewDatabase,
+    ProjectDetails, TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -256,6 +257,101 @@ pub fn describe(details: &ProjectDetails) -> String {
     text
 }
 
+/// Returns a size in bytes as people read it: `512 B`, `12 KB`, `1.5 MB`, `2.0 GB`.
+///
+/// * `bytes` - the size.
+pub fn size_text(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    // Tenths of the unit, in whole numbers, so no float is needed.
+    let mut tenths = bytes.saturating_mul(10) / 1024;
+    let mut unit = 0;
+    while tenths >= 10 * 1024 && unit + 1 < UNITS.len() {
+        tenths /= 1024;
+        unit += 1;
+    }
+    if tenths >= 100 {
+        format!("{} {}", tenths / 10, UNITS[unit])
+    } else {
+        format!("{}.{} {}", tenths / 10, tenths % 10, UNITS[unit])
+    }
+}
+
+/// Returns the text of `pendevo db list`: each instance, then its databases or why there is
+/// no list.
+///
+/// * `list` - the list answer.
+pub fn database_list(list: &DatabaseList) -> String {
+    if list.instances.is_empty() {
+        return "No MySQL, MariaDB, PostgreSQL or MongoDB instances yet. Add one on PenDevo's \
+                Databases page.\n"
+            .to_owned();
+    }
+    let mut text = String::new();
+    for (index, instance) in list.instances.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "{} ({} {}, port {}): {}\n",
+            instance.name,
+            instance.engine,
+            instance.version,
+            instance.port,
+            status_text(&instance.status)
+        ));
+        if let Some(note) = &instance.note {
+            text.push_str(note);
+            text.push('\n');
+        } else if instance.databases.is_empty() {
+            text.push_str("No databases yet. Create one with `pendevo db create NAME`.\n");
+        } else {
+            let rows: Vec<Vec<String>> = instance
+                .databases
+                .iter()
+                .map(|database| vec![database.name.clone(), size_text(database.size_bytes)])
+                .collect();
+            text.push_str(&table(&["DATABASE", "SIZE"], &rows));
+        }
+    }
+    text
+}
+
+/// Returns the text of `pendevo db create`: what was done, how to connect, and the `.env`
+/// lines of Copy .env.
+///
+/// * `created` - the new database.
+pub fn new_database(created: &NewDatabase) -> String {
+    let mut text = format!("{}\n\n", created.message);
+    text.push_str(&pairs(&[
+        (
+            "Instance",
+            format!("{} ({})", created.instance, created.engine),
+        ),
+        ("Host", created.host.clone()),
+        ("Port", created.port.to_string()),
+        ("Database", created.database.clone()),
+        ("User", or_dash(created.user.clone())),
+        ("Password", or_dash(created.password.clone())),
+        ("URL", created.url.clone()),
+    ]));
+    text.push_str("\n.env lines (as Copy .env gives them):\n");
+    text.push_str(&created.env_lines);
+    if !created.env_lines.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Returns the text of `pendevo db drop`, `backup`, `import` and `export`.
+///
+/// * `outcome` - what was done.
+pub fn database_task(outcome: &DatabaseTaskOutcome) -> String {
+    format!("{}\n", outcome.message)
+}
+
 /// Returns the word for a kind of target.
 ///
 /// * `kind` - the kind.
@@ -396,6 +492,9 @@ Commands:
   composer ...          after the tool goes to it unchanged (pendevo php -v,
   npm ...               pendevo composer install, pendevo npm run build)
   node ...
+  db <command>          Databases: list, create, drop, backup, import and export
+                        on the MySQL, MariaDB, PostgreSQL and MongoDB instances
+                        (pendevo help db)
   version               This command's version, and the running PenDevo's
   help [command]        This text, or one command's
 
@@ -409,6 +508,9 @@ Options:
   --tail N              logs: how many of the last lines to print first (default 100)
   --project NAME        exec, php, composer, npm, node: the project to run in, put
                         before the tool (pendevo --project shop php -v) or after exec
+  --instance NAME       db: the database instance (default: the only one in the
+                        Start with of the current folder's project)
+  --yes                 db drop: drop it (nothing is dropped without it)
   --json                Print one JSON document on stdout instead of text
 
 JSON (--json):
@@ -446,6 +548,7 @@ Examples (in a project folder):
   pendevo describe --json        Its URLs, ports, builds and database logins
   pendevo logs --tail 50         Its last 50 log lines
   pendevo php artisan migrate    Run artisan on the project's PHP
+  pendevo db create shop --user shop   A database and a user, with .env lines
   pendevo stop --all             Stop every project
 ";
 
@@ -472,6 +575,13 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "node" => "node",
         "version" => "version",
         "help" => "help",
+        "db" | "database" | "databases" => "db",
+        "db list" | "db ls" => "db list",
+        "db create" => "db create",
+        "db drop" => "db drop",
+        "db backup" => "db backup",
+        "db import" => "db import",
+        "db export" => "db export",
         _ => return None,
     };
     Some(topic)
@@ -485,6 +595,57 @@ const CONTROL_RESULT: &str = "\
 Exit code 1 when a target did not get there: its message says why and what to do,
 and log_lines holds the last lines of a crash.
 ";
+
+/// How a db command picks its instance, for the db help texts.
+const DB_TARGET: &str = "\
+  --instance I     the instance; without it, the only MySQL, MariaDB, PostgreSQL
+                   or MongoDB instance in the Start with of the current folder's
+                   project (pendevo db list shows the instances)
+  --timeout SECS   how long to wait (default 120); the work goes on in PenDevo
+                   after that, and the exit code is 1
+";
+
+/// The --json result of db drop, backup, import and export.
+const DB_TASK_RESULT: &str = "\
+--json result: {\"action\", \"instance\", \"database\", \"message\", \"backup\", \"file\"}
+backup is the backup PenDevo made; file is the file imported or exported.
+";
+
+/// The help of `pendevo db` itself.
+const DB_HELP: &str = "\
+pendevo db: the databases of PenDevo's MySQL, MariaDB, PostgreSQL and MongoDB
+instances. Each command does what the Databases page does and waits until it is
+done. Redis and Meilisearch have no databases here.
+
+Usage: pendevo db <command> [arguments] [options]
+       pendevo help db <command>
+
+Commands:
+  list [instance]          Databases of each instance, with their size
+  create <name>            Create a database (and a user); print the connection
+                           details and .env lines
+  drop <name> --yes        Back a database up, then drop it
+  backup <name>            Back a database up; print the backup file
+  import <name> <file>     Import a dump (a backup is made first)
+  export <name> <file>     Write a backup of a database to a file
+
+  Without --instance, create, drop, backup, import and export use the only
+  database instance in the Start with of the current folder's project.
+
+Examples (in a project folder):
+  pendevo db create shop --user shop
+  pendevo db import shop dumps\\shop.sql.gz --drop-tables
+  pendevo db export shop shop.sql.gz
+";
+
+/// Returns the character sets offered with their default collations, for the help.
+fn charset_choices() -> String {
+    let sets: Vec<&str> = pendevo_core::databases::create::CHARSETS
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    format!("{} (default utf8mb4)", sets.join(" or "))
+}
 
 /// Returns the help of one command: what it does, its options, its --json result and
 /// examples.
@@ -609,6 +770,106 @@ Examples:
   pendevo --project shop npm run build
 "
         .to_owned(),
+        "db" => DB_HELP.to_owned(),
+        "db list" => "\
+pendevo db list: the databases of each MySQL, MariaDB, PostgreSQL and MongoDB
+instance, with their size. A stopped instance is listed with how to start it.
+
+Usage: pendevo db list [instance] [--json]
+  Without an instance: every instance that has databases.
+
+--json result: {\"instances\": [{\"name\", \"engine\", \"version\", \"port\", \"status\",
+  \"databases\": [{\"name\", \"size_bytes\"}], \"note\"}]}
+note says why an instance has no list (stopped, crashed) and what to do.
+
+Examples:
+  pendevo db list
+  pendevo db list mysql-8.4 --json
+"
+        .to_owned(),
+        "db create" => format!(
+            "\
+pendevo db create: create a database, with a user that gets it when --user is
+given, and print how to connect: host, port, database, user, password, URL and
+the .env lines of Copy .env.
+
+Usage: pendevo db create <name> [--instance I] [--user U [--password P]]
+                         [--charset C] [--collation C] [--timeout SECS] [--json]
+  --user U         a new user with all privileges on the database (read and
+                   write on MongoDB, which offers users only with authentication)
+  --password P     its password; without it PenDevo makes one
+  --charset C      MySQL and MariaDB: {}
+  --collation C    MySQL and MariaDB: a collation of that set (default
+                   utf8mb4_unicode_ci); PostgreSQL and MongoDB take neither
+  Without --user the details are those of the user Copy .env picks.
+{DB_TARGET}
+--json result: {{\"instance\", \"engine\", \"host\", \"port\", \"database\", \"user\",
+  \"password\", \"url\", \"env_lines\", \"message\"}}
+
+Examples:
+  pendevo db create shop
+  pendevo db create shop --user shop --json
+  pendevo db create blog --instance mariadb-11.8 --charset latin1
+",
+            charset_choices()
+        ),
+        "db drop" => format!(
+            "\
+pendevo db drop: back a database up, then drop it, as Drop in PenDevo does. The
+backup goes to <data>\\backups\\<instance>; the output names it.
+
+Usage: pendevo db drop <name> --yes [--instance I] [--timeout SECS] [--json]
+  --yes            needed: without it nothing is dropped and the exit code is 2
+{DB_TARGET}
+{DB_TASK_RESULT}
+Example:
+  pendevo db drop shop --yes
+"
+        ),
+        "db backup" => format!(
+            "\
+pendevo db backup: back a database up into <data>\\backups\\<instance>, as Backup
+in PenDevo does, and print the backup file.
+
+Usage: pendevo db backup <name> [--instance I] [--timeout SECS] [--json]
+{DB_TARGET}
+{DB_TASK_RESULT}
+Example:
+  pendevo db backup shop
+"
+        ),
+        "db import" => format!(
+            "\
+pendevo db import: import a dump into a database, as Import in PenDevo does:
+PenDevo backs the database up first. MySQL, MariaDB and PostgreSQL take .sql,
+.sql.gz or .zip; MongoDB takes .archive.gz, .archive or a zipped mongodump.
+
+Usage: pendevo db import <name> <file> [--instance I] [--no-backup]
+                         [--drop-tables] [--timeout SECS] [--json]
+  --no-backup      skip the backup made first
+  --drop-tables    empty the database before the import (collections on
+                   MongoDB)
+  The database must exist: pendevo db create makes it.
+{DB_TARGET}
+{DB_TASK_RESULT}
+Examples:
+  pendevo db import shop dumps\\shop.sql.gz
+  pendevo db import shop shop.sql --drop-tables --timeout 600
+"
+        ),
+        "db export" => format!(
+            "\
+pendevo db export: back a database up, as Backup does, and copy the backup to a
+file: a gzip-compressed SQL dump (.sql.gz), or a mongodump archive (.archive.gz)
+on MongoDB. The file must not exist yet; PenDevo keeps its own backup too.
+
+Usage: pendevo db export <name> <file> [--instance I] [--timeout SECS] [--json]
+{DB_TARGET}
+{DB_TASK_RESULT}
+Example:
+  pendevo db export shop D:\\dumps\\shop.sql.gz
+"
+        ),
         "version" => "\
 pendevo version: this command's version, and the version, process ID and
 folder of the running PenDevo. Does not open PenDevo.
@@ -990,5 +1251,136 @@ mod tests {
                 assert!(line.chars().count() <= 90, "too long for a console: {line}");
             }
         }
+    }
+
+    #[test]
+    fn sizes_read_as_people_read_them() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1536), "1.5 KB");
+        assert_eq!(size_text(20 * 1024), "20 KB");
+        assert_eq!(size_text(5 * 1024 * 1024 + 300 * 1024), "5.2 MB");
+        assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3.0 GB");
+    }
+
+    #[test]
+    fn the_database_list_shows_each_instance_and_its_databases() {
+        use pendevo_core::command_pipe::protocol::{DatabaseEntry, InstanceDatabases};
+        let list = DatabaseList {
+            instances: vec![
+                InstanceDatabases {
+                    name: "mysql-8.4".to_owned(),
+                    engine: "MySQL".to_owned(),
+                    version: "8.4.7".to_owned(),
+                    port: 3307,
+                    status: "running".to_owned(),
+                    databases: vec![
+                        DatabaseEntry {
+                            name: "shop".to_owned(),
+                            size_bytes: 2 * 1024 * 1024,
+                        },
+                        DatabaseEntry {
+                            name: "blog_test".to_owned(),
+                            size_bytes: 16 * 1024,
+                        },
+                    ],
+                    note: None,
+                },
+                InstanceDatabases {
+                    name: "pg-18".to_owned(),
+                    engine: "PostgreSQL".to_owned(),
+                    version: "18.1".to_owned(),
+                    port: 5433,
+                    status: "stopped".to_owned(),
+                    databases: Vec::new(),
+                    note: Some(
+                        "pg-18 is stopped. Run `pendevo start pg-18`, then run the command again."
+                            .to_owned(),
+                    ),
+                },
+            ],
+        };
+        assert_eq!(
+            database_list(&list),
+            "mysql-8.4 (MySQL 8.4.7, port 3307): running\n\
+             DATABASE   SIZE\n\
+             shop       2.0 MB\n\
+             blog_test  16 KB\n\
+             \n\
+             pg-18 (PostgreSQL 18.1, port 5433): stopped\n\
+             pg-18 is stopped. Run `pendevo start pg-18`, then run the command again.\n"
+        );
+        assert!(database_list(&DatabaseList::default()).starts_with("No MySQL"));
+    }
+
+    #[test]
+    fn a_new_database_shows_its_login_and_env_lines() {
+        let created = NewDatabase {
+            instance: "mysql-8.4".to_owned(),
+            engine: "MySQL".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 3307,
+            database: "shop".to_owned(),
+            user: Some("shop".to_owned()),
+            password: Some("Xy12".to_owned()),
+            url: "mysql://shop:Xy12@127.0.0.1:3307/shop".to_owned(),
+            env_lines: "DB_HOST=127.0.0.1\nDB_PORT=3307\n".to_owned(),
+            message: "Created database shop and user shop on mysql-8.4.".to_owned(),
+        };
+        assert_eq!(
+            new_database(&created),
+            "Created database shop and user shop on mysql-8.4.\n\
+             \n\
+             Instance  mysql-8.4 (MySQL)\n\
+             Host      127.0.0.1\n\
+             Port      3307\n\
+             Database  shop\n\
+             User      shop\n\
+             Password  Xy12\n\
+             URL       mysql://shop:Xy12@127.0.0.1:3307/shop\n\
+             \n\
+             .env lines (as Copy .env gives them):\n\
+             DB_HOST=127.0.0.1\n\
+             DB_PORT=3307\n"
+        );
+    }
+
+    #[test]
+    fn every_db_command_has_its_help() {
+        assert!(HELP.contains("db <command>"));
+        assert!(HELP.contains("--instance NAME"));
+        for word in [
+            "db",
+            "db list",
+            "db create",
+            "db drop",
+            "db backup",
+            "db import",
+            "db export",
+        ] {
+            assert_eq!(help_topic(word), Some(word));
+            let text = command_help(word);
+            assert!(
+                text.starts_with(&format!("pendevo {word}:")),
+                "{word}:\n{text}"
+            );
+            assert!(text.contains("Usage: pendevo"), "{word}:\n{text}");
+            for line in text.lines() {
+                assert!(line.chars().count() <= 90, "too long for a console: {line}");
+            }
+        }
+        for word in [
+            "db list",
+            "db create",
+            "db drop",
+            "db backup",
+            "db import",
+            "db export",
+        ] {
+            assert!(command_help(word).contains("--json result"), "{word}");
+        }
+        assert!(command_help("db drop").contains("--yes"));
+        assert!(command_help("db create").contains("utf8mb4 or latin1"));
+        assert_eq!(help_topic("db dance"), None);
     }
 }

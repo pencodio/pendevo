@@ -24,14 +24,14 @@ use pendevo_core::command_pipe::launcher::{
     wait_until_ready,
 };
 use pendevo_core::command_pipe::protocol::{
-    Answer, FailureKind, Hello, LogEntry, PROTOCOL, Request, Target, TargetKind,
+    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Request, Target, TargetKind,
 };
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
 use pendevo_core::runtime::exec::{self, ExecCommand, ExecError};
 use serde_json::{Value, json};
 
-use crate::args::{Command, Invocation};
+use crate::args::{Command, DbCommand, Invocation};
 
 /// The exit codes, as `pendevo help` lists them. `exec` and the shortcuts end with the exit
 /// code of the command they ran once it has started.
@@ -358,6 +358,7 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
                 result: to_json(&lines),
             })
         }
+        Command::Db(db) => run_db(invocation, db, setup, err),
         // `run` carries these out itself: their output does not go through `report`.
         Command::Exec { .. } => Err(Failed::new(
             exit::FAILED,
@@ -378,6 +379,178 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             };
             control_answer(ask(setup, &request)?)
         }
+    }
+}
+
+/// Carries out a `pendevo db` command: sends its request and waits for the answer, which
+/// comes once the work is done or the time is up.
+///
+/// * `invocation` - the command line.
+/// * `db` - the db command.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+fn run_db(
+    invocation: &Invocation,
+    db: &DbCommand,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    let timeout_secs = invocation.timeout_secs;
+    let (request, progress) = match db {
+        DbCommand::List { instance } => (
+            Request::DatabaseList {
+                instance: instance.clone(),
+            },
+            None,
+        ),
+        DbCommand::Create {
+            database,
+            instance,
+            user,
+            password,
+            charset,
+            collation,
+        } => (
+            Request::CreateDatabase {
+                target: database_target(setup, database, instance.as_deref())?,
+                charset: charset.clone(),
+                collation: collation.clone(),
+                user: user.clone(),
+                password: password.clone(),
+                timeout_secs,
+            },
+            Some(format!("Creating database {database}")),
+        ),
+        DbCommand::Drop { database, instance } => (
+            Request::DropDatabase {
+                target: database_target(setup, database, instance.as_deref())?,
+                timeout_secs,
+            },
+            Some(format!("Backing up and dropping {database}")),
+        ),
+        DbCommand::Backup { database, instance } => (
+            Request::BackupDatabase {
+                target: database_target(setup, database, instance.as_deref())?,
+                timeout_secs,
+            },
+            Some(format!("Backing up {database}")),
+        ),
+        DbCommand::Import {
+            database,
+            file,
+            instance,
+            backup_first,
+            drop_tables,
+        } => (
+            Request::ImportDatabase {
+                target: database_target(setup, database, instance.as_deref())?,
+                file: full_path(setup, file)?,
+                backup_first: *backup_first,
+                drop_tables: *drop_tables,
+                timeout_secs,
+            },
+            Some(format!("Importing into {database}")),
+        ),
+        DbCommand::Export {
+            database,
+            file,
+            instance,
+        } => (
+            Request::ExportDatabase {
+                target: database_target(setup, database, instance.as_deref())?,
+                file: full_path(setup, file)?,
+                timeout_secs,
+            },
+            Some(format!("Exporting {database}")),
+        ),
+    };
+    if let Some(progress) = progress
+        && !json
+    {
+        let _ = writeln!(err, "{progress} (waiting up to {timeout_secs} s)...");
+    }
+    match ask(setup, &request)? {
+        Answer::Databases(list) => Ok(Done {
+            text: output::database_list(&list),
+            result: to_json(&list),
+        }),
+        Answer::DatabaseCreated(created) => Ok(Done {
+            text: output::new_database(&created),
+            result: to_json(&created),
+        }),
+        Answer::DatabaseTask(outcome) => Ok(Done {
+            text: output::database_task(&outcome),
+            result: to_json(&outcome),
+        }),
+        _ => Err(unexpected()),
+    }
+}
+
+/// Returns the database a db command acts on. Without an instance, the project of the
+/// current folder is sent along, so PenDevo picks the only database instance in its Start
+/// with.
+///
+/// * `setup` - the setup.
+/// * `database` - the database.
+/// * `instance` - the instance given with `--instance`, if any.
+fn database_target(
+    setup: &Setup,
+    database: &str,
+    instance: Option<&str>,
+) -> Result<DatabaseTarget, Failed> {
+    if let Some(instance) = instance {
+        return Ok(DatabaseTarget {
+            database: database.to_owned(),
+            instance: Some(instance.to_owned()),
+            project: None,
+        });
+    }
+    let project = project_or_folder(setup, None).map_err(|failed| {
+        if failed.kind != "not_found" {
+            return failed;
+        }
+        let folder = setup
+            .folder
+            .as_ref()
+            .map(|folder| folder.display().to_string())
+            .unwrap_or_default();
+        Failed::new(
+            exit::NOT_FOUND,
+            "not_found",
+            format!(
+                "No PenDevo project holds {folder}, so pendevo cannot pick the database \
+                 instance. Name it with --instance NAME (`pendevo db list` shows them)."
+            ),
+        )
+    })?;
+    Ok(DatabaseTarget {
+        database: database.to_owned(),
+        instance: None,
+        project: Some(project),
+    })
+}
+
+/// Returns a file path as a full path: a relative one is read from the current folder.
+///
+/// * `setup` - the setup, with the current folder.
+/// * `file` - the path typed.
+fn full_path(setup: &Setup, file: &std::path::Path) -> Result<PathBuf, Failed> {
+    if file.is_absolute() {
+        return Ok(file.to_path_buf());
+    }
+    match &setup.folder {
+        Some(folder) => Ok(folder.join(file)),
+        None => Err(Failed::new(
+            exit::FAILED,
+            "failed",
+            format!(
+                "Cannot read the current folder, so {} cannot be found. Give the file's full \
+                 path.",
+                file.display()
+            ),
+        )),
     }
 }
 
@@ -645,6 +818,7 @@ fn client_failure(error: ClientError) -> Failed {
             let (code, kind) = match failure.kind {
                 FailureKind::NotFound => (exit::NOT_FOUND, "not_found"),
                 FailureKind::Refused => (exit::FAILED, "refused"),
+                FailureKind::Failed => (exit::FAILED, "failed"),
                 FailureKind::NotLoaded => (exit::UNREACHABLE, "not_loaded"),
                 FailureKind::Closing => (exit::UNREACHABLE, "closing"),
                 FailureKind::ProtocolMismatch | FailureKind::BadRequest => {

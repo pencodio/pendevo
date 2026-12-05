@@ -88,6 +88,16 @@ fn run_with(line: &str, setup: &Setup) -> Ran {
 ///
 /// * `name` - a name for the folder and the pipe.
 fn start(name: &str) -> Engine {
+    start_with(name, serde_json::json!([]), &[])
+}
+
+/// Starts an engine as [`start`] does, with database instances (none installed, so they
+/// stay stopped) and `shop` starting with some of them.
+///
+/// * `name` - a name for the folder and the pipe.
+/// * `instances` - the instances, as `instances.json` lists them.
+/// * `links` - the instances in shop's Start with.
+fn start_with(name: &str, instances: Value, links: &[&str]) -> Engine {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let number = COUNTER.fetch_add(1, Ordering::SeqCst);
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
@@ -110,10 +120,16 @@ fn start(name: &str) -> Engine {
             "backend_port": 18080,
             "fastcgi_port": 19100,
             "workers": 1
-        }
+        },
+        "start_with": links
     }))
     .unwrap();
     pendevo_core::project::save(paths.data(), &project).unwrap();
+    std::fs::write(
+        paths.data().join("instances.json"),
+        serde_json::json!({ "schema": 1, "instances": instances }).to_string(),
+    )
+    .unwrap();
     let core = engine::start(paths, Arc::new(|| {})).unwrap();
     let pipe = format!(
         "\\\\.\\pipe\\PenDevo-test-cli-{name}-{}-{number}",
@@ -356,4 +372,80 @@ fn exec_names_a_missing_build_and_how_to_get_it() {
         "{}",
         unknown.err
     );
+}
+
+#[test]
+fn db_commands_name_the_instance_and_say_how_to_start_it() {
+    let instances = serde_json::json!([
+        { "name": "mysql-8.4", "engine": "mysql", "version": "8.4.7", "port": 13306 },
+        { "name": "pg-18", "engine": "postgresql", "version": "18.1", "port": 15433 },
+        { "name": "redis-8", "engine": "redis", "version": "8.10.2", "port": 16379 }
+    ]);
+    let engine = start_with("db", instances, &["redis-8", "mysql-8.4"]);
+
+    // Every instance with databases, the stopped ones with how to start them.
+    let list = engine.run_in("db list", engine.root.clone());
+    assert_eq!(list.code, exit::OK, "{}{}", list.out, list.err);
+    assert!(
+        list.out
+            .starts_with("mysql-8.4 (MySQL 8.4.7, port 13306): stopped\n"),
+        "{}",
+        list.out
+    );
+    assert!(
+        list.out
+            .contains("pg-18 is stopped. Run `pendevo start pg-18`, then run the command again."),
+        "{}",
+        list.out
+    );
+    assert!(!list.out.contains("redis-8"), "{}", list.out);
+    let list = engine.run_in("db list mysql-8.4 --json", engine.root.clone());
+    let document = list.json();
+    assert_eq!(document["command"], "db list");
+    assert_eq!(document["result"]["instances"][0]["status"], "stopped");
+    assert!(document["result"]["instances"][0]["note"].is_string());
+    let redis = engine.run_in("db list redis-8 --json", engine.root.clone());
+    assert_eq!(redis.code, exit::FAILED);
+    assert_eq!(redis.json()["error"]["kind"], "refused");
+
+    // In the project folder the instance is shop's only database instance: it is stopped.
+    let create = engine.run_in("db create blog --user blog", engine.shop());
+    assert_eq!(create.code, exit::FAILED, "{}{}", create.out, create.err);
+    assert!(
+        create.err.starts_with("Creating database blog"),
+        "{}",
+        create.err
+    );
+    assert!(
+        create
+            .err
+            .contains("Error: mysql-8.4 is stopped. Run `pendevo start mysql-8.4`"),
+        "{}",
+        create.err
+    );
+
+    // Outside every project the instance must be named.
+    let outside = engine.run_in("db backup blog --json", engine.root.clone());
+    assert_eq!(outside.code, exit::NOT_FOUND, "{}", outside.out);
+    let message = outside.json()["error"]["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("--instance NAME"), "{message}");
+
+    let unknown = engine.run_in("db backup blog --instance nope --json", engine.shop());
+    assert_eq!(unknown.code, exit::NOT_FOUND);
+    let meili = engine.run_in("db create blog --instance redis-8", engine.shop());
+    assert_eq!(meili.code, exit::FAILED);
+    assert!(
+        meili.err.contains("Redis has no databases"),
+        "{}",
+        meili.err
+    );
+
+    // A drop without --yes is a usage error and asks for nothing.
+    let drop = engine.run_in("db drop blog --instance mysql-8.4 --json", engine.shop());
+    assert_eq!(drop.code, exit::USAGE);
+    let message = drop.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("--yes"), "{message}");
 }

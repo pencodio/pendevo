@@ -16,6 +16,7 @@
 pub mod answers;
 pub mod client;
 mod control;
+mod databases;
 pub mod launcher;
 pub mod protocol;
 mod server;

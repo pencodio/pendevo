@@ -14,6 +14,9 @@ use crate::command_pipe::answers::{
     describe, find_project, last_lines, list, log_files, project_for_folder, proxy_url, resolve,
 };
 use crate::command_pipe::control::{control, poweroff};
+use crate::command_pipe::databases::{
+    NewDatabaseRequest, TaskRequest, create_database, database_list, database_task,
+};
 use crate::command_pipe::protocol::{
     Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Reply, ReplyLine, Request,
     RequestLine, TargetKind,
@@ -308,6 +311,81 @@ pub(super) fn answer(core: &CoreHandle, request: Request) -> Result<Answer, Fail
             let lines = last_lines(&log_files(&snapshot, &target), tail.min(MAX_LINES));
             Ok(Answer::Logs(LogLines { lines }))
         }
+        Request::DatabaseList { instance } => {
+            database_list(&snapshot, instance.as_deref()).map(Answer::Databases)
+        }
+        Request::CreateDatabase {
+            target,
+            charset,
+            collation,
+            user,
+            password,
+            timeout_secs,
+        } => create_database(
+            core,
+            &snapshot,
+            &target,
+            &NewDatabaseRequest {
+                charset: charset.as_deref(),
+                collation: collation.as_deref(),
+                user: user.as_deref(),
+                password: password.as_deref(),
+            },
+            Duration::from_secs(timeout_secs),
+        )
+        .map(|created| Answer::DatabaseCreated(Box::new(created))),
+        Request::DropDatabase {
+            target,
+            timeout_secs,
+        } => database_task(
+            core,
+            &snapshot,
+            &target,
+            &TaskRequest::Drop,
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::DatabaseTask),
+        Request::BackupDatabase {
+            target,
+            timeout_secs,
+        } => database_task(
+            core,
+            &snapshot,
+            &target,
+            &TaskRequest::Backup,
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::DatabaseTask),
+        Request::ImportDatabase {
+            target,
+            file,
+            backup_first,
+            drop_tables,
+            timeout_secs,
+        } => database_task(
+            core,
+            &snapshot,
+            &target,
+            &TaskRequest::Import {
+                file,
+                backup_first,
+                drop_tables,
+            },
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::DatabaseTask),
+        Request::ExportDatabase {
+            target,
+            file,
+            timeout_secs,
+        } => database_task(
+            core,
+            &snapshot,
+            &target,
+            &TaskRequest::Export { file },
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::DatabaseTask),
         Request::Launch { project } => {
             let view = find_project(&snapshot, &project)?;
             let url = proxy_url(&snapshot, &view.project.domain);

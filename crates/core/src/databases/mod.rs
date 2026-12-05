@@ -7,6 +7,8 @@
 pub mod admin;
 pub mod backup;
 pub mod config;
+pub mod connection;
+pub mod create;
 pub mod import;
 pub mod instance;
 pub mod mongodb;

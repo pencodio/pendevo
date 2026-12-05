@@ -7,12 +7,9 @@
 
 use eframe::egui::{self, Margin, Rect, Stroke, Ui};
 use pendevo_core::api::{Command, CoreHandle, InstanceView, Snapshot};
-use pendevo_core::databases::admin::{
-    ADMIN_USER, DEFAULT_CHARSET, DEFAULT_COLLATION, validate_database_name, validate_password,
-    validate_user_name,
-};
+use pendevo_core::databases::admin::{DEFAULT_CHARSET, DEFAULT_COLLATION, validate_password};
+use pendevo_core::databases::create::{CHARSETS, check_new_database};
 use pendevo_core::databases::instance::Engine;
-use pendevo_core::databases::{mongodb, postgres};
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -22,23 +19,6 @@ use crate::ui::theme::theme;
 
 /// Width of the dialog.
 const WIDTH: f32 = 560.0;
-
-/// The character sets offered, each with its collations; the first is the default.
-const CHARSETS: [(&str, &[&str]); 2] = [
-    (
-        "utf8mb4",
-        &[
-            "utf8mb4_unicode_ci",
-            "utf8mb4_general_ci",
-            "utf8mb4_0900_ai_ci",
-            "utf8mb4_bin",
-        ],
-    ),
-    (
-        "latin1",
-        &["latin1_swedish_ci", "latin1_general_ci", "latin1_bin"],
-    ),
-];
 
 /// The form.
 #[derive(Debug, Clone)]
@@ -83,36 +63,10 @@ impl Form {
         if name.is_empty() {
             return Err(String::new());
         }
-        let engine = view.instance.engine;
-        let is_postgres = engine == Engine::Postgresql;
-        let valid_name = match engine {
-            Engine::Postgresql => postgres::validate_database_name(name),
-            Engine::Mongodb => mongodb::validate_database_name(name),
-            _ => validate_database_name(name),
-        };
-        valid_name.map_err(|error| error.0)?;
-        let creating = view.creating.iter().any(|database| database == name);
-        if creating || view.databases.iter().any(|database| database.name == name) {
-            return Err(format!("{name} already exists on this instance."));
-        }
-        let user = if self.with_user && offers_user(view) {
-            let user = self.user.trim();
-            let valid_user = match engine {
-                Engine::Postgresql => postgres::validate_user_name(user),
-                Engine::Mongodb => mongodb::validate_user_name(user),
-                _ => validate_user_name(user),
-            };
-            valid_user.map_err(|error| error.0)?;
-            let reserved = !is_postgres && (user == "root" || user == ADMIN_USER);
-            let taken = reserved
-                || view
-                    .instance
-                    .users
-                    .iter()
-                    .any(|existing| existing.name == user);
-            if taken {
-                return Err(format!("The user {user} already exists."));
-            }
+        let with_user = self.with_user && offers_user(view);
+        let user = self.user.trim();
+        check_new_database(view, name, with_user.then_some(user))?;
+        let user = if with_user {
             if self.password.is_empty() {
                 return Err("The user needs a password. Click New to make one.".to_owned());
             }
@@ -136,7 +90,7 @@ impl Form {
 ///
 /// * `view` - the instance.
 fn offers_user(view: &InstanceView) -> bool {
-    view.instance.engine != Engine::Mongodb || view.instance.config.auth
+    pendevo_core::databases::create::offers_user(&view.instance)
 }
 
 /// Draws Create database.

@@ -145,7 +145,7 @@ pub fn url_note(snapshot: &Snapshot, project: &crate::project::Project) -> Optio
 ///
 /// * `snapshot` - the installed builds.
 /// * `view` - the instance.
-fn instance_version(snapshot: &Snapshot, view: &InstanceView) -> String {
+pub(super) fn instance_version(snapshot: &Snapshot, view: &InstanceView) -> String {
     snapshot
         .components
         .version_of(view.instance.engine.component(), &view.instance.version)

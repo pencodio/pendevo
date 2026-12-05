@@ -10,6 +10,10 @@
 //! single-instance lock are the real ones, so the test refuses to run while a PenDevo is open.
 //! The app it opened is closed at the end, also when a check fails.
 //!
+//! A second test does the same for `pendevo db` (roadmap 22.7) on a MariaDB instance: create
+//! with a user, backup, export, import and drop, checked with MariaDB's own client. The two
+//! tests take turns, as they share the test's PenDevo.
+//!
 //! Build both programs first, then run:
 //! `cargo build -p pendevo -p pendevo-cli`,
 //! `cargo test -p pendevo-core --test all real_cli:: -- --ignored --nocapture`.
@@ -25,6 +29,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use pendevo_core::builds::{Build, list_builds, newest_build};
@@ -61,6 +66,14 @@ const FASTCGI_PORT: u16 = 19991;
 const REDIS_PORT: u16 = 16391;
 /// What the project's page prints.
 const PAGE_TEXT: &str = "cli-real page on PHP ";
+/// The MariaDB instance of the db test.
+const MARIADB: &str = "mariadb-cli-real";
+/// Its port.
+const MARIADB_PORT: u16 = 13391;
+
+/// One test at a time runs the test's PenDevo: both tests use its folder and the user's
+/// command pipe.
+static ONE_APP: Mutex<()> = Mutex::new(());
 
 /// The folder of the test's copy of PenDevo; the app's data folder is inside it.
 fn app_root() -> PathBuf {
@@ -201,14 +214,32 @@ fn php_build(bin: &Path) -> Option<Build> {
     series.or_else(|| newest_build(bin, ComponentKind::Php))
 }
 
+/// Makes an instance on a build.
+///
+/// * `name` - the instance's name.
+/// * `engine` - its engine, as `instances.json` writes it (`redis`, `mariadb`).
+/// * `build` - the build it runs.
+/// * `port` - its port.
+fn instance_on(name: &str, engine: &str, build: &Build, port: u16) -> Instance {
+    serde_json::from_value(serde_json::json!({
+        "name": name,
+        "engine": engine,
+        "version": build.manifest.id,
+        "port": port,
+    }))
+    .unwrap()
+}
+
 /// Makes the test's copy of PenDevo: both programs, a data folder whose `bin` points at the
-/// shared builds, settings that keep off the owner's ports, the PHP project and its Redis.
+/// shared builds, settings that keep off the owner's ports, the PHP project and its
+/// instance.
 ///
 /// * `builds_bin` - the shared builds folder.
-/// * `php`, `nginx`, `redis` - the builds the project and its instance run.
+/// * `php`, `nginx` - the builds the project runs.
+/// * `instance` - the instance the project starts with.
 ///
 /// Returns the app's folders.
-fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, redis: &Build) -> Paths {
+fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, instance: Instance) -> Paths {
     let root = app_root();
     let paths = Paths::at(&root);
     // The junction first, so removing the old copy never reaches the shared builds.
@@ -235,13 +266,7 @@ fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, redis: &Build) 
     settings.close_action = CloseAction::Quit;
     settings.save(paths.data()).unwrap();
 
-    let instance: Instance = serde_json::from_value(serde_json::json!({
-        "name": INSTANCE,
-        "engine": "redis",
-        "version": redis.manifest.id,
-        "port": REDIS_PORT,
-    }))
-    .unwrap();
+    let linked = instance.name.clone();
     save_instances(paths.data(), &[instance]).unwrap();
 
     let folder = paths.www().join(PROJECT);
@@ -265,7 +290,7 @@ fn make_test_copy(builds_bin: &Path, php: &Build, nginx: &Build, redis: &Build) 
             "fastcgi_port": FASTCGI_PORT,
             "workers": 1
         },
-        "start_with": [INSTANCE]
+        "start_with": [linked]
     }))
     .unwrap();
     pendevo_core::project::save(paths.data(), &project).unwrap();
@@ -288,26 +313,8 @@ fn target<'a>(document: &'a Value, name: &str) -> &'a Value {
 #[test]
 #[ignore = "opens a real PenDevo in the tray and runs real servers: run with --ignored"]
 fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
-    // Refuse to meet the owner's PenDevo or data.
-    assert!(
-        std::env::var_os("PENDEVO_HOME").is_none(),
-        "PENDEVO_HOME is set: the app would use that data folder. Unset it to run this test."
-    );
-    let pipe = pipe_name().unwrap();
-    match connect_to(&pipe) {
-        Err(ClientError::NotRunning) => {}
-        _ => panic!(
-            "A PenDevo is running. Quit it (tray icon > Quit PenDevo) before running this \
-             test: the test opens its own PenDevo, and only one can run."
-        ),
-    }
-    for program in ["pendevo.exe", "pendevo-cli.exe"] {
-        assert!(
-            debug_folder().join(program).is_file(),
-            "{} is missing. Build it first: cargo build -p pendevo -p pendevo-cli",
-            debug_folder().join(program).display()
-        );
-    }
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -340,7 +347,8 @@ fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
         redis.manifest.version
     );
 
-    let paths = make_test_copy(&builds_bin, &php, &nginx, &redis);
+    let redis_instance = instance_on(INSTANCE, "redis", &redis, REDIS_PORT);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, redis_instance);
     let folder = paths.www().join(PROJECT);
     let inside = folder.join("src");
     let mut cli = Cli {
@@ -552,6 +560,288 @@ fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
     assert!(running_app().is_some(), "PenDevo stays open after poweroff");
 
     // Close the app this test opened (Drop does it too when a check above fails).
+    drop(cli);
+    assert!(
+        wait_until(Duration::from_secs(10), &|| running_app().is_none()),
+        "the test's PenDevo did not close"
+    );
+}
+
+/// Stops the test when it would meet the owner's PenDevo or data: `PENDEVO_HOME` is set, a
+/// PenDevo runs, or the debug programs are not built.
+fn refuse_a_running_pendevo() {
+    assert!(
+        std::env::var_os("PENDEVO_HOME").is_none(),
+        "PENDEVO_HOME is set: the app would use that data folder. Unset it to run this test."
+    );
+    let pipe = pipe_name().unwrap();
+    match connect_to(&pipe) {
+        Err(ClientError::NotRunning) => {}
+        _ => panic!(
+            "A PenDevo is running. Quit it (tray icon > Quit PenDevo) before running this \
+             test: the test opens its own PenDevo, and only one can run."
+        ),
+    }
+    for program in ["pendevo.exe", "pendevo-cli.exe"] {
+        assert!(
+            debug_folder().join(program).is_file(),
+            "{} is missing. Build it first: cargo build -p pendevo -p pendevo-cli",
+            debug_folder().join(program).display()
+        );
+    }
+}
+
+/// Runs a program of a build and waits for it.
+///
+/// * `program` - the program.
+/// * `arguments` - its arguments.
+///
+/// Returns its exit code and output (stdout and stderr together).
+fn run_program(program: &Path, arguments: &[&str]) -> (u32, String) {
+    static RUNS: AtomicU32 = AtomicU32::new(0);
+    let run = RUNS.fetch_add(1, Ordering::SeqCst);
+    let log = app_root().join(format!("program-run-{run}.log"));
+    let _ = std::fs::remove_file(&log);
+    let job = Job::new().unwrap();
+    let child = spawn(&SpawnRequest {
+        program: program.to_path_buf(),
+        command_line: CommandLine::Arguments(arguments.iter().map(OsString::from).collect()),
+        working_dir: app_root(),
+        environment: terminal_environment(),
+        output_log: Some(log.clone()),
+        job: &job,
+        window: Window::Hidden,
+    })
+    .unwrap();
+    let code = child
+        .wait(Some(Duration::from_secs(60)))
+        .unwrap()
+        .unwrap_or_else(|| panic!("{} did not end in 60 s", program.display()));
+    (code, std::fs::read_to_string(&log).unwrap_or_default())
+}
+
+/// Runs SQL in a MariaDB database as a user, with MariaDB's own client.
+///
+/// * `client` - `mariadb.exe` of the instance's build.
+/// * `user` - the user.
+/// * `password` - its password.
+/// * `database` - the database.
+/// * `sql` - the statements.
+///
+/// Returns the client's output; panics when it fails.
+fn mariadb_sql(client: &Path, user: &str, password: &str, database: &str, sql: &str) -> String {
+    let port = MARIADB_PORT.to_string();
+    let password = format!("--password={password}");
+    let (code, output) = run_program(
+        client,
+        &[
+            "--host=127.0.0.1",
+            "--port",
+            &port,
+            "--user",
+            user,
+            &password,
+            "--batch",
+            "--skip-column-names",
+            "--execute",
+            sql,
+            database,
+        ],
+    );
+    assert_eq!(code, 0, "{sql}: {output}");
+    output
+}
+
+#[test]
+#[ignore = "opens a real PenDevo in the tray and runs a real MariaDB: run with --ignored"]
+fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
+    let builds_bin = Paths::at(&builds_root()).bin();
+    let builds = (
+        php_build(&builds_bin),
+        newest_build(&builds_bin, ComponentKind::Nginx),
+        newest_build(&builds_bin, ComponentKind::Mariadb),
+    );
+    let (Some(php), Some(nginx), Some(mariadb)) = builds else {
+        println!(
+            "SKIPPED: no PHP, Nginx or MariaDB build in {}. Run real_services:: first to \
+             install them.",
+            builds_bin.display()
+        );
+        return;
+    };
+    let client = ["mariadb.exe", "mysql.exe"]
+        .iter()
+        .map(|name| mariadb.folder.join("bin").join(name))
+        .find(|path| path.is_file());
+    let Some(client) = client else {
+        println!(
+            "SKIPPED: MariaDB {} has no client in {}.",
+            mariadb.manifest.version,
+            mariadb.folder.join("bin").display()
+        );
+        return;
+    };
+    assert!(
+        is_free(Port(MARIADB_PORT)),
+        "port {MARIADB_PORT} is in use; free it first"
+    );
+    println!("MariaDB {}", mariadb.manifest.version);
+    let instance = instance_on(MARIADB, "mariadb", &mariadb, MARIADB_PORT);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, instance);
+    let folder = paths.www().join(PROJECT);
+    let mut cli = Cli {
+        exe: app_root().join("pendevo-cli.exe"),
+        job: Job::new().unwrap(),
+        app_pid: None,
+        runs: AtomicU32::new(0),
+    };
+
+    // A stopped instance is listed with how to start it; the first command opens PenDevo.
+    let ran = cli.run(&["db", "list"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(
+        ran.output
+            .contains(&format!("Run `pendevo start {MARIADB}`")),
+        "{}",
+        ran.output
+    );
+    cli.app_pid = running_app().map(|hello| hello.pid);
+    let ran = cli.run(&["start", MARIADB, "--timeout", "300"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+
+    // create in the project folder: its only database instance, a user with a password
+    // made for it, and the .env lines of Copy .env.
+    let ran = cli.run(
+        &["db", "create", "clidb", "--user", "cliuser", "--json"],
+        &folder,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let created = ran.json()["result"].clone();
+    assert_eq!(created["instance"], MARIADB, "{created}");
+    assert_eq!(created["port"], MARIADB_PORT, "{created}");
+    assert_eq!(created["database"], "clidb", "{created}");
+    assert_eq!(created["user"], "cliuser", "{created}");
+    let password = created["password"].as_str().unwrap().to_owned();
+    assert!(password.len() >= 16, "{created}");
+    let env = created["env_lines"].as_str().unwrap();
+    assert!(
+        env.starts_with(&format!(
+            "DB_HOST=127.0.0.1\nDB_PORT={MARIADB_PORT}\nDB_USER=cliuser\nDB_PASSWORD={password}\nDB_NAME=clidb\n"
+        )),
+        "{env}"
+    );
+    // The login works, and the user can fill the database.
+    mariadb_sql(
+        &client,
+        "cliuser",
+        &password,
+        "clidb",
+        "CREATE TABLE items (id INT PRIMARY KEY); INSERT INTO items VALUES (42);",
+    );
+    let ran = cli.run(&["db", "create", "clidb", "--instance", MARIADB], &folder);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(ran.output.contains("already exists"), "{}", ran.output);
+
+    let ran = cli.run(&["db", "list", MARIADB, "--json"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let listed = ran.json()["result"]["instances"][0]["databases"].clone();
+    assert!(
+        listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|database| database["name"] == "clidb"),
+        "{listed}"
+    );
+
+    // backup prints the backup file.
+    let ran = cli.run(&["db", "backup", "clidb", "--json"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let backup = PathBuf::from(ran.json()["result"]["backup"].as_str().unwrap());
+    assert!(backup.is_file(), "{}", backup.display());
+    assert!(backup.starts_with(paths.backups()), "{}", backup.display());
+
+    // export writes a backup to a file of the user's; a wrong name or a file that is there
+    // already is refused.
+    let exported = app_root().join("clidb-export.sql.gz");
+    let _ = std::fs::remove_file(&exported);
+    let ran = cli.run(
+        &["db", "export", "clidb", "clidb-export.sql.gz"],
+        &app_root().join("www"),
+    );
+    assert_eq!(
+        ran.code, 4,
+        "outside the project the instance must be named: {}",
+        ran.output
+    );
+    let ran = cli.run(
+        &[
+            "db",
+            "export",
+            "clidb",
+            "clidb-export.sql.gz",
+            "--instance",
+            MARIADB,
+            "--json",
+        ],
+        &app_root(),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(exported.is_file());
+    assert_eq!(ran.json()["result"]["file"], exported.display().to_string());
+    let file = exported.display().to_string();
+    let ran = cli.run(&["db", "export", "clidb", &file], &folder);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(ran.output.contains("exists already"), "{}", ran.output);
+    let ran = cli.run(&["db", "export", "clidb", "clidb.sql"], &folder);
+    assert_eq!(ran.code, 1, "{}", ran.output);
+    assert!(ran.output.contains(".sql.gz"), "{}", ran.output);
+
+    // import brings the exported rows back, after a backup made first.
+    mariadb_sql(&client, "cliuser", &password, "clidb", "DELETE FROM items;");
+    let ran = cli.run(
+        &["db", "import", "clidb", &file, "--drop-tables", "--json"],
+        &folder,
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let imported = ran.json()["result"].clone();
+    let before_import = PathBuf::from(imported["backup"].as_str().unwrap());
+    assert!(before_import.is_file(), "{imported}");
+    let rows = mariadb_sql(
+        &client,
+        "cliuser",
+        &password,
+        "clidb",
+        "SELECT id FROM items;",
+    );
+    assert_eq!(rows.trim(), "42", "{rows}");
+
+    // drop needs --yes, and backs the database up first.
+    let ran = cli.run(&["db", "drop", "clidb"], &folder);
+    assert_eq!(ran.code, 2, "{}", ran.output);
+    let ran = cli.run(&["db", "drop", "clidb", "--yes", "--json"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let dropped = ran.json()["result"].clone();
+    let before_drop = PathBuf::from(dropped["backup"].as_str().unwrap());
+    assert!(before_drop.is_file(), "{dropped}");
+    assert_ne!(before_drop, backup);
+    let ran = cli.run(&["db", "list", MARIADB, "--json"], &app_root());
+    let listed = ran.json()["result"]["instances"][0]["databases"].clone();
+    assert!(
+        !listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|database| database["name"] == "clidb"),
+        "{listed}"
+    );
+    let ran = cli.run(&["db", "backup", "clidb"], &folder);
+    assert_eq!(ran.code, 4, "{}", ran.output);
+
+    let ran = cli.run(&["poweroff"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
     drop(cli);
     assert!(
         wait_until(Duration::from_secs(10), &|| running_app().is_none()),

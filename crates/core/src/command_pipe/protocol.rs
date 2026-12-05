@@ -64,6 +64,58 @@ pub enum Request {
     },
     /// Open a project's address in the browser.
     Launch { project: String },
+    /// The databases of one instance, or of every instance that has databases.
+    DatabaseList { instance: Option<String> },
+    /// Create a database, with a user when asked, and wait until it exists.
+    CreateDatabase {
+        target: DatabaseTarget,
+        /// MySQL and MariaDB only; `None` takes the default or the collation's set.
+        charset: Option<String>,
+        /// MySQL and MariaDB only; `None` takes the character set's default.
+        collation: Option<String>,
+        /// A new user that gets the database.
+        user: Option<String>,
+        /// The user's password; `None` makes one.
+        password: Option<String>,
+        timeout_secs: u64,
+    },
+    /// Back a database up, then drop it, as Drop in the app does, and wait for the end.
+    DropDatabase {
+        target: DatabaseTarget,
+        timeout_secs: u64,
+    },
+    /// Back a database up into the instance's backup folder and wait for the end.
+    BackupDatabase {
+        target: DatabaseTarget,
+        timeout_secs: u64,
+    },
+    /// Import a dump into a database, as Import in the app does, and wait for the end.
+    ImportDatabase {
+        target: DatabaseTarget,
+        /// The dump, an absolute path.
+        file: PathBuf,
+        backup_first: bool,
+        drop_tables: bool,
+        timeout_secs: u64,
+    },
+    /// Back a database up and copy the backup to a file, and wait for the end.
+    ExportDatabase {
+        target: DatabaseTarget,
+        /// Where the copy goes, an absolute path; it must not exist yet.
+        file: PathBuf,
+        timeout_secs: u64,
+    },
+}
+
+/// The database a database request acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseTarget {
+    /// The database.
+    pub database: String,
+    /// The instance; `None` takes the only database instance in the project's Start with.
+    pub instance: Option<String>,
+    /// The project whose Start with names the instance when `instance` is `None`.
+    pub project: Option<String>,
 }
 
 /// Start, stop or restart.
@@ -148,6 +200,77 @@ pub enum Answer {
     Launched {
         url: String,
     },
+    /// The databases of each instance.
+    Databases(DatabaseList),
+    /// A database that was created, with how to connect to it.
+    DatabaseCreated(Box<NewDatabase>),
+    /// The end of a drop, backup, import or export.
+    DatabaseTask(DatabaseTaskOutcome),
+}
+
+/// The databases of each instance, for `pendevo db list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseList {
+    pub instances: Vec<InstanceDatabases>,
+}
+
+/// One instance and its databases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceDatabases {
+    pub name: String,
+    /// `MySQL`, `MariaDB`, `PostgreSQL` or `MongoDB`.
+    pub engine: String,
+    pub version: String,
+    pub port: u16,
+    /// The instance's status, as `pendevo list` shows it.
+    pub status: String,
+    /// The databases, as last read from the running server; empty while it does not run.
+    pub databases: Vec<DatabaseEntry>,
+    /// Why there is no list and what to do, for an instance that does not run.
+    pub note: Option<String>,
+}
+
+/// One database.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseEntry {
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+/// A new database and how a project connects to it, as Copy .env gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewDatabase {
+    pub instance: String,
+    pub engine: String,
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    /// The user a project connects as; `None` on MongoDB without authentication.
+    pub user: Option<String>,
+    /// That user's password; `None` when it has none.
+    pub password: Option<String>,
+    /// The connection URL with the user and password.
+    pub url: String,
+    /// The `.env` lines of Copy .env, one per line.
+    pub env_lines: String,
+    /// What was done.
+    pub message: String,
+}
+
+/// The end of a drop, backup, import or export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DatabaseTaskOutcome {
+    /// `drop`, `backup`, `import` or `export`.
+    pub action: String,
+    pub instance: String,
+    pub database: String,
+    /// What was done.
+    pub message: String,
+    /// The backup PenDevo made: the backup itself, the one before a drop or import, or the
+    /// one an export copied.
+    pub backup: Option<PathBuf>,
+    /// The file an export wrote, or the file an import read.
+    pub file: Option<PathBuf>,
 }
 
 /// Which PenDevo answers.
@@ -382,6 +505,8 @@ pub enum FailureKind {
     NotFound,
     /// The app does not do this for that target.
     Refused,
+    /// The work ran and failed, or did not end in time.
+    Failed,
 }
 
 impl Failure {
