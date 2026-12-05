@@ -29,6 +29,7 @@ use crate::command_pipe::protocol::{
     Request, RequestLine, TargetKind,
 };
 use crate::command_pipe::share::{share_project, stop_share};
+use crate::command_pipe::update::{check_for_updates, install_update, update_status};
 use crate::logs::tail::MAX_LINES;
 use crate::platform::windows::{listen_pipe, open_pipe, pipe_closed};
 use crate::sync::lock;
@@ -179,7 +180,7 @@ pub(super) fn read_request(line: &str) -> Result<Request, Failure> {
                 "This pendevo command speaks {theirs}, but the running PenDevo {} speaks \
                  protocol {PROTOCOL}. Use the pendevo command that came with the running \
                  PenDevo, or quit PenDevo and start the new one.",
-                env!("CARGO_PKG_VERSION")
+                crate::VERSION
             ),
         ));
     }
@@ -189,7 +190,7 @@ pub(super) fn read_request(line: &str) -> Result<Request, Failure> {
             format!(
                 "PenDevo {} does not know this request: {error}. Use the pendevo command \
                  that came with it.",
-                env!("CARGO_PKG_VERSION")
+                crate::VERSION
             ),
         )
     })?;
@@ -222,7 +223,7 @@ pub(super) fn hello(snapshot: &Snapshot) -> Hello {
         .and_then(|loading| loading.failed.clone());
     Hello {
         protocol: PROTOCOL,
-        version: env!("CARGO_PKG_VERSION").to_owned(),
+        version: crate::VERSION.to_owned(),
         pid: std::process::id(),
         root: snapshot.folders.root.clone(),
         loaded: snapshot.loading.is_none(),
@@ -294,9 +295,27 @@ pub(super) fn answer_with_progress(
     if request == Request::Hello {
         return Ok(Answer::Hello(hello(&core.snapshot())));
     }
+    if request == Request::UpdateStatus {
+        return Ok(Answer::Update(update_status(&core.snapshot())));
+    }
     let snapshot = wait_until_loaded(core, LOAD_WAIT)?;
     match request {
         Request::Hello => Ok(Answer::Hello(hello(&snapshot))),
+        Request::UpdateStatus => Ok(Answer::Update(update_status(&snapshot))),
+        Request::CheckForUpdates { timeout_secs } => {
+            check_for_updates(core, Duration::from_secs(timeout_secs)).map(Answer::Update)
+        }
+        Request::InstallUpdate {
+            version,
+            timeout_secs,
+        } => install_update(
+            core,
+            &snapshot,
+            &version,
+            Duration::from_secs(timeout_secs),
+            progress,
+        )
+        .map(Answer::Update),
         Request::List => Ok(Answer::List(list(&snapshot))),
         Request::Describe { project } => {
             describe(&snapshot, &project).map(|details| Answer::Project(Box::new(details)))

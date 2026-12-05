@@ -37,10 +37,7 @@ pub fn report(snapshot: &Snapshot, machine: &Machine, log_errors: &[String]) -> 
     } else {
         "release"
     };
-    lines.push(format!(
-        "PenDevo {} ({build} build)",
-        env!("CARGO_PKG_VERSION")
-    ));
+    lines.push(format!("PenDevo {} ({build} build)", crate::VERSION));
     lines.push(format!("Windows: {}", machine.windows));
     match machine.scaling_percent {
         Some(percent) => lines.push(format!("Display scaling: {percent}%")),

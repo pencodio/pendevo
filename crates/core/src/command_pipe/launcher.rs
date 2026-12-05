@@ -9,6 +9,7 @@ use crate::command_pipe::client::{ClientError, connect_to};
 use crate::command_pipe::protocol::{Answer, Hello, Request};
 use crate::pendevo_command::{app_from_note, root_of_copy};
 use crate::platform::windows::{ChildProcess, start_on_its_own};
+use crate::update::restart::HANDED_OVER_EXIT_CODE;
 
 /// The app's file name.
 pub const APP_FILE: &str = "pendevo.exe";
@@ -110,7 +111,9 @@ pub enum ReadyError {
     Client(ClientError),
 }
 
-/// Waits until the app answers on the pipe and has loaded.
+/// Waits until the app answers on the pipe and has loaded. An app that ends because it
+/// handed its start over to another PenDevo (one that runs already, or the version an update
+/// went back to; [`HANDED_OVER_EXIT_CODE`]) is not a failure: that PenDevo is waited for.
 ///
 /// * `pipe` - the pipe name.
 /// * `started` - the app process the command started, so its early end is noticed; `None`
@@ -125,6 +128,7 @@ pub fn wait_until_ready(
 ) -> Result<Hello, ReadyError> {
     let began = Instant::now();
     let mut answered = false;
+    let mut started = started;
     loop {
         match connect_to(pipe).and_then(|mut connection| connection.send(&Request::Hello)) {
             Ok(Answer::Hello(hello)) => {
@@ -147,7 +151,10 @@ pub fn wait_until_ready(
                 if let Some(process) = started
                     && let Ok(Some(code)) = process.wait(Some(Duration::ZERO))
                 {
-                    return Err(ReadyError::Exited { code });
+                    if code != HANDED_OVER_EXIT_CODE {
+                        return Err(ReadyError::Exited { code });
+                    }
+                    started = None;
                 }
             }
             Err(error) => return Err(ReadyError::Client(error)),

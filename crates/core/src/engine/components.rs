@@ -46,7 +46,7 @@ fn now_unix() -> u64 {
 /// Names a task for PenDevo's log, such as "Create project shop" or "Install PHP 8.4.15".
 ///
 /// * `kind` - what the task does.
-fn task_title(kind: &TaskKind) -> String {
+pub(crate) fn task_title(kind: &TaskKind) -> String {
     match kind {
         TaskKind::Install {
             kind,
@@ -62,6 +62,7 @@ fn task_title(kind: &TaskKind) -> String {
         } => format!("Import into {database} on {instance}"),
         TaskKind::RefreshCatalog => "Check for new versions".to_owned(),
         TaskKind::CheckForUpdates => "Check for updates".to_owned(),
+        TaskKind::DownloadUpdate { version } => format!("Download of PenDevo {version}"),
         TaskKind::Xdebug { php, .. } => format!("Xdebug download for PHP {php}"),
         TaskKind::PeclExtension { php, extension } => {
             format!("PECL extension {extension} for PHP {php}")

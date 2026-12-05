@@ -203,10 +203,8 @@ fn show_confirm(
         },
     );
     if confirmed {
+        // The dialog stays: it shows the update's progress next (4.2b).
         core.send(Command::InstallUpdate(release.version.clone()));
-        // Until the update runs from PenDevo itself (roadmap 27.3) the release page opens
-        // instead, so the dialog closes.
-        dialogs::close(state);
     } else if cancelled || closed {
         dialogs::close(state);
     }
@@ -460,6 +458,15 @@ fn show_failure(
                         );
                         pen::wrapped(ui, reason.as_str(), theme.body(12.0), theme.error_text);
                     }
+                    UpdateFailure::CannotInstall(reason) => {
+                        pen::text(
+                            ui,
+                            "PenDevo cannot replace its files",
+                            theme.bold(13.0),
+                            theme.error_text,
+                        );
+                        pen::wrapped(ui, reason.as_str(), theme.body(12.0), theme.error_text);
+                    }
                 }
             });
             ui.add_space(14.0);
@@ -483,6 +490,7 @@ fn show_failure(
         core.send(Command::InstallUpdate(install.version.clone()));
     }
     if close || closed {
+        core.send(Command::DismissUpdateFailure);
         dialogs::close(state);
     }
 }

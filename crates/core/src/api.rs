@@ -122,11 +122,13 @@ pub struct UpdateView {
     pub skipped: Option<String>,
     /// Why the last Check for updates the user clicked failed.
     pub error: Option<String>,
-    /// The update that runs now (filled from roadmap 27.3).
+    /// The update that runs now, or how it failed.
     pub install: Option<UpdateInstall>,
-    /// The last update did not start and PenDevo went back to the version before it (filled
-    /// from roadmap 27.3).
+    /// The last update did not start and PenDevo went back to the version before it.
     pub rolled_back: Option<RolledBack>,
+    /// The new files are in place and everything has stopped: the window closes, and PenDevo
+    /// starts the new version as it ends.
+    pub restart: bool,
 }
 
 /// An update that runs: the version and the step it is at.
@@ -172,6 +174,9 @@ pub enum UpdateFailure {
     },
     /// The download failed.
     Download(String),
+    /// PenDevo cannot put the new files in place (its folder cannot be written, for example);
+    /// what ran is started again.
+    CannotInstall(String),
 }
 
 /// An update that did not start: PenDevo went back to the version before it on its own.
@@ -1659,6 +1664,10 @@ pub enum TaskKind {
     RefreshCatalog,
     /// Check for updates: asks GitHub for the newest PenDevo release.
     CheckForUpdates,
+    /// Update and restart: the download of a PenDevo release zip.
+    DownloadUpdate {
+        version: String,
+    },
     /// The Xdebug DLL for a PHP version.
     Xdebug {
         /// The PHP version, shown in the task line.
@@ -2119,6 +2128,8 @@ pub enum Command {
     SkipUpdate(String),
     /// Update and restart, confirmed for this version.
     InstallUpdate(String),
+    /// Close of a failed update's dialog: the failure is forgotten.
+    DismissUpdateFailure,
     /// Build the diagnostics report and hand it to the UI through [`Snapshot::clipboard`].
     CopyDiagnostics {
         /// The display scaling the window sees, in percent.

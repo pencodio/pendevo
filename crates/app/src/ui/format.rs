@@ -414,6 +414,7 @@ pub fn task_title(kind: &TaskKind) -> String {
         } => format!("Importing into {database} on {instance}"),
         TaskKind::RefreshCatalog => "Checking for new versions".to_owned(),
         TaskKind::CheckForUpdates => "Checking for updates".to_owned(),
+        TaskKind::DownloadUpdate { version } => format!("Downloading PenDevo {version}"),
         TaskKind::Xdebug { php, .. } => format!("Downloading Xdebug for PHP {php}"),
         TaskKind::PeclExtension { php, extension } => {
             format!("Installing the {extension} extension for {php}")

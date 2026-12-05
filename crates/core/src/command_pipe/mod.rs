@@ -26,6 +26,7 @@ pub mod projects;
 pub mod protocol;
 mod server;
 pub mod share;
+mod update;
 
 pub use server::{PipeServer, serve, serve_named};
 

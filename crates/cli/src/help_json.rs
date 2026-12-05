@@ -126,7 +126,7 @@ pub fn document() -> Value {
         .collect();
     json!({
         "program": "pendevo",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": pendevo_core::VERSION,
         "usage": general.usage,
         "json_envelope": envelope,
         "exit_codes": codes,
@@ -773,6 +773,7 @@ mod tests {
             Command::Components(components) => components.word(),
             Command::Ext { .. } => "ext",
             Command::Version => "version",
+            Command::Update { .. } => "update",
             Command::Help { .. } => "help",
         };
         topic.to_owned()

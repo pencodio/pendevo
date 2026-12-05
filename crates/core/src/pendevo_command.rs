@@ -53,6 +53,8 @@ Node.js by other means.
 - Tell the user every entry of \"warnings\" in a result.
 - Never run `pendevo share` unless the user asked to share the project: it puts
   the project on the internet. End it with `pendevo share --stop`.
+- Never run `pendevo update --yes` unless the user asked to update PenDevo: it
+  stops every project and database for a moment. `pendevo update --check` is fine.
 - Ask the user before `pendevo db restore`, `pendevo db drop`,
   `pendevo db import --drop-tables` and `pendevo delete`, and add --yes only
   after the user agreed.

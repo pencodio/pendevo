@@ -570,6 +570,12 @@ impl PenDevoApp {
             .closing
             .as_ref()
             .is_some_and(|closing| closing.done);
+        // Update and restart: everything has stopped and the new files are in place; the
+        // window closes and PenDevo starts the new version as it ends (roadmap 27.3).
+        if snapshot.update.restart {
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         let requested = context.input(|input| input.viewport().close_requested());
         let nothing_runs = ui::dialogs::confirm_quit::running_items(snapshot).is_empty();
         self.state.tray_available = self.has_tray();

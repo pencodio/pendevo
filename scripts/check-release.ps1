@@ -8,7 +8,9 @@
     - the version info names the company, the product and the version from Cargo.toml;
     - the C runtime is linked statically (no vcruntime, msvcp, ucrtbase or api-ms-win-crt import),
       so the app starts without the Visual C++ Redistributable;
-    - the binary is not packed (no UPX or other packer sections).
+    - the binary is not packed (no UPX or other packer sections);
+    - neither program is a build of the self-update test (feature release-test), which would
+      take its releases from a local server.
 
 .PARAMETER Exe
     The executable to check. Default: target\release\pendevo.exe.
@@ -73,6 +75,14 @@ if (-not (Test-Path $cli)) {
     $problems.Add("pendevo-cli.exe is missing next to $Exe; build it with cargo build --release")
 }
 
+# A build of the self-update test reads release-test-server.txt (roadmap 27.3); a release
+# never does.
+foreach ($program in @($Exe, $cli)) {
+    if ((Test-Path $program) -and (Select-String -Path $program -Pattern 'release-test-server.txt' -SimpleMatch -Quiet)) {
+        $problems.Add("$program is a release-test build; build it without --features release-test")
+    }
+}
+
 # Version info.
 $info = (Get-Item $Exe).VersionInfo
 $version = Get-WorkspaceVersion
@@ -114,4 +124,4 @@ if ($problems.Count -gt 0) {
     }
     exit 1
 }
-Write-Host 'OK: version info filled in, static C runtime, not packed'
+Write-Host 'OK: version info filled in, static C runtime, not packed, not a test build'

@@ -28,6 +28,56 @@ pub const RELEASE_DOWNLOADS: &str = "https://github.com/pencodio/pendevo/release
 /// How long the automatic check waits after the last one: one day, in milliseconds.
 pub const CHECK_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
+/// How long the automatic check waits after one that failed (offline, rate limit): one hour,
+/// in milliseconds (owner, 2026-12-05).
+pub const RETRY_AFTER_FAILURE_MS: u64 = 60 * 60 * 1000;
+
+/// The file next to the exe that names the local release server of the self-update test
+/// (`release-test` builds only).
+#[cfg(feature = "release-test")]
+pub const TEST_SERVER_FILE: &str = "release-test-server.txt";
+
+/// Returns the local release server of the self-update test, such as
+/// `http://127.0.0.1:18990`, read from [`TEST_SERVER_FILE`] next to the running exe.
+///
+/// Returns the address, or `None` when there is no such file.
+#[cfg(feature = "release-test")]
+fn test_server() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    let text = std::fs::read_to_string(exe.parent()?.join(TEST_SERVER_FILE)).ok()?;
+    let address = text.trim().trim_end_matches('/').to_owned();
+    address.starts_with("http://127.0.0.1:").then_some(address)
+}
+
+/// Returns where the newest release is asked for: [`LATEST_RELEASE_URL`] (the self-update
+/// test's local server in `release-test` builds).
+pub fn latest_release_url() -> String {
+    #[cfg(feature = "release-test")]
+    if let Some(server) = test_server() {
+        return format!("{server}/repos/pencodio/pendevo/releases/latest");
+    }
+    LATEST_RELEASE_URL.to_owned()
+}
+
+/// Returns the start of every release page: [`RELEASE_PAGES`] (or the test server's).
+pub fn release_pages() -> String {
+    #[cfg(feature = "release-test")]
+    if let Some(server) = test_server() {
+        return format!("{server}/pencodio/pendevo/releases/");
+    }
+    RELEASE_PAGES.to_owned()
+}
+
+/// Returns the start of every release download: [`RELEASE_DOWNLOADS`] (or the test
+/// server's).
+pub fn release_downloads() -> String {
+    #[cfg(feature = "release-test")]
+    if let Some(server) = test_server() {
+        return format!("{server}/pencodio/pendevo/releases/download/");
+    }
+    RELEASE_DOWNLOADS.to_owned()
+}
+
 /// The release notes are cut after this many characters.
 const NOTES_LIMIT: usize = 20_000;
 
@@ -255,15 +305,19 @@ pub fn read_latest_release(json: &str, current: &str) -> Result<Option<NewerRele
             "PenDevo {version} has no {MANIFEST_FILE_NAME}, so it cannot be installed from PenDevo. See its release page."
         )));
     };
-    if !manifest.browser_download_url.starts_with(RELEASE_DOWNLOADS) {
+    if !manifest
+        .browser_download_url
+        .starts_with(&release_downloads())
+    {
         return Err(CheckError::NotUsable(format!(
             "The {MANIFEST_FILE_NAME} of PenDevo {version} is not in the PenDevo repository."
         )));
     }
-    let page = if release.html_url.starts_with(RELEASE_PAGES) {
+    let pages = release_pages();
+    let page = if release.html_url.starts_with(&pages) {
         release.html_url.clone()
     } else {
-        format!("{RELEASE_PAGES}tag/{}", release.tag_name.trim())
+        format!("{pages}tag/{}", release.tag_name.trim())
     };
     let mut notes = release.body.unwrap_or_default().replace("\r\n", "\n");
     if notes.chars().count() > NOTES_LIMIT {
@@ -326,7 +380,7 @@ pub fn read_release_manifest(
             manifest.file, manifest.size
         )));
     }
-    if !url.starts_with(RELEASE_DOWNLOADS) {
+    if !url.starts_with(&release_downloads()) {
         return Err(CheckError::NotUsable(format!(
             "PenDevo {version} cannot be installed: {} is not in the PenDevo repository.",
             manifest.file
@@ -353,7 +407,7 @@ pub fn check(
     fetch: &mut dyn FnMut(&str) -> Result<String, DownloadError>,
     current: &str,
 ) -> Result<Option<AvailableUpdate>, CheckError> {
-    let answer = match fetch(LATEST_RELEASE_URL) {
+    let answer = match fetch(&latest_release_url()) {
         Ok(answer) => answer,
         // No release published yet.
         Err(DownloadError::Status { status: 404, .. }) => return Ok(None),
@@ -377,6 +431,9 @@ pub struct UpdateState {
     pub skipped_version: Option<String>,
     /// The newer release the last check found.
     pub available: Option<AvailableUpdate>,
+    /// When the automatic check tries again after it failed, milliseconds since 1970; `None`
+    /// after a check that worked. It comes before the day is over (owner, 2026-12-05).
+    pub retry_at_ms: Option<u64>,
 }
 
 impl UpdateState {
@@ -421,15 +478,26 @@ impl UpdateState {
         write_json(&UpdateState::path(data_dir), self)
     }
 
-    /// Returns whether the automatic check is due: it never ran, or ran a day or more ago (or
-    /// the clock went back).
+    /// Returns whether the automatic check is due: it never ran, ran a day or more ago, failed
+    /// an hour or more ago, or the clock went back.
     ///
     /// * `now_ms` - the time now, milliseconds since 1970.
     pub fn is_due(&self, now_ms: u64) -> bool {
         match self.last_check_ms {
             None => true,
-            Some(last) => now_ms < last || now_ms - last >= CHECK_INTERVAL_MS,
+            Some(last) if now_ms < last => true,
+            Some(last) => {
+                let retry_due = self.retry_at_ms.is_some_and(|retry| now_ms >= retry);
+                retry_due || now_ms - last >= CHECK_INTERVAL_MS
+            }
         }
+    }
+
+    /// Notes that an automatic check failed: the next one is due an hour from now.
+    ///
+    /// * `now_ms` - the time now, milliseconds since 1970.
+    pub fn note_failed_check(&mut self, now_ms: u64) {
+        self.retry_at_ms = Some(now_ms + RETRY_AFTER_FAILURE_MS);
     }
 
     /// Returns the newer release to show: the one found, unless the user skipped its version.
@@ -610,6 +678,12 @@ mod tests {
         assert!(state.is_due(1_000 + CHECK_INTERVAL_MS));
         // A clock set back counts as due.
         assert!(state.is_due(500));
+        // A failed automatic check is tried again after an hour, not a day.
+        state.note_failed_check(2_000);
+        assert!(!state.is_due(2_000 + RETRY_AFTER_FAILURE_MS - 1));
+        assert!(state.is_due(2_000 + RETRY_AFTER_FAILURE_MS));
+        state.retry_at_ms = None;
+        assert!(!state.is_due(2_000 + RETRY_AFTER_FAILURE_MS));
 
         let json = release_json("v0.3.0", false, true);
         let release = read_latest_release(&json, "0.2.0").unwrap().unwrap();
@@ -635,6 +709,7 @@ mod tests {
             last_check_ms: Some(42),
             skipped_version: Some("0.2.5".to_owned()),
             available: Some(update),
+            retry_at_ms: Some(77),
         };
         state.save(&folder).unwrap();
         assert_eq!(UpdateState::load(&folder, "0.2.0"), state);

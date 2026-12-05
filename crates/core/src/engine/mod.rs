@@ -33,6 +33,8 @@ mod updates;
 mod vite_hot;
 mod xdebug;
 
+pub(crate) use components::task_title;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -208,6 +210,17 @@ enum Event {
     PeclInstalled {
         id: u64,
         result: Result<String, TaskState>,
+    },
+    /// The update's download is complete; its size and SHA-256 are checked now.
+    UpdateChecking {
+        /// The download's task.
+        id: u64,
+    },
+    /// The update's download was checked and its files taken out, or why not.
+    UpdatePrepared {
+        /// The download's task.
+        id: u64,
+        result: Result<PathBuf, crate::update::install::PrepareError>,
     },
     /// The update check ended: a newer release, none, or why it failed.
     UpdateChecked {
@@ -435,6 +448,9 @@ fn load_and_run(
             return;
         }
     };
+    if run.update_checks {
+        core.update_app = run.app.clone();
+    }
     core.path.app = run.app;
     core.update_auto = run.update_checks;
     if !gate.finish_load() {
@@ -443,6 +459,11 @@ fn load_and_run(
             times.line(started.elapsed())
         );
         return;
+    }
+    if run.update_checks {
+        // Loaded: an update to this version is done (the old version's watch sees it), and a
+        // rollback's notice is in the first snapshot.
+        core.take_over_after_update();
     }
     let mark = Instant::now();
     reporter.stage(Stage::Snapshot);
@@ -670,6 +691,17 @@ struct Core {
     update_auto_running: bool,
     /// The automatic update check waits until this time after the start.
     update_auto_after: Instant,
+    /// The app's exe when this engine may replace PenDevo's files (Update and restart): only
+    /// the app's engine sets it.
+    update_app: Option<PathBuf>,
+    /// The update that runs, or how it failed.
+    update_run: Option<updates::UpdateRun>,
+    /// The new files are in place: the window closes and the new version starts.
+    update_restart: bool,
+    /// What ran before an update or a rollback, started once PenDevo has loaded.
+    update_resume: crate::update::restart::ResumeList,
+    /// The last update did not start and this version is back: the notice to show.
+    update_rolled_back: Option<crate::api::RolledBack>,
 }
 
 impl Core {
@@ -782,8 +814,7 @@ impl Core {
         let heidisql = crate::databases::tools::find_heidisql();
         let auto_terminal = crate::runtime::terminal::auto_shell().label().to_owned();
         times.add(Stage::Tools, mark.elapsed());
-        let update =
-            crate::update::check::UpdateState::load(paths.data(), env!("CARGO_PKG_VERSION"));
+        let update = crate::update::check::UpdateState::load(paths.data(), crate::VERSION);
         let mut core = Core {
             proxy: ProxyEntry::new(),
             mailpit: MailpitEntry::new(),
@@ -854,6 +885,11 @@ impl Core {
             update_auto: false,
             update_auto_running: false,
             update_auto_after: Instant::now() + updates::AUTO_CHECK_DELAY,
+            update_app: None,
+            update_run: None,
+            update_restart: false,
+            update_resume: crate::update::restart::ResumeList::default(),
+            update_rolled_back: None,
         };
         for project in loaded {
             core.projects.push(ProjectEntry::new(project));
@@ -924,6 +960,7 @@ impl Core {
             }
             self.advance_link_waits();
             self.continue_closing();
+            self.continue_update();
             self.forget_old_tasks();
             self.count_mail();
             self.check_for_updates_when_due();
@@ -1159,6 +1196,7 @@ impl Core {
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SkipUpdate(version) => self.skip_update(&version),
             Command::InstallUpdate(version) => self.install_update(&version),
+            Command::DismissUpdateFailure => self.dismiss_update_failure(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),
             Command::CancelXdebug { project } => self.cancel_xdebug_for(&project),
             Command::CopyDiagnostics { scaling_percent } => self.copy_diagnostics(scaling_percent),
@@ -1219,6 +1257,8 @@ impl Core {
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
+            Event::UpdateChecking { id } => self.on_update_checking(id),
+            Event::UpdatePrepared { id, result } => self.on_update_prepared(id, result),
             Event::MailpitCount { count } => self.on_mailpit_count(count),
             Event::HotChecked { name, stale } => self.on_hot_checked(&name, stale),
             Event::XdebugDownloaded { id, result } => self.on_xdebug_downloaded(id, result),
@@ -1434,6 +1474,8 @@ impl Core {
         for name in to_start {
             self.start_project(&name);
         }
+        let resume = std::mem::take(&mut self.update_resume);
+        self.start_resumed(&resume);
     }
 
     /// Writes which projects run now, for "Restart projects that were running".

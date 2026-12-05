@@ -38,7 +38,7 @@ pub fn init(paths: &Paths) -> io::Result<()> {
         tracing::error!("panic: {info}");
         previous(info);
     }));
-    tracing::info!("PenDevo {} started", env!("CARGO_PKG_VERSION"));
+    tracing::info!("PenDevo {} started", crate::VERSION);
     Ok(())
 }
 

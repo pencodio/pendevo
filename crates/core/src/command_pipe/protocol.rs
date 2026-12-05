@@ -36,6 +36,15 @@ pub enum Request {
     /// Which PenDevo answers and whether it has loaded. Answered at once, also while the
     /// app still loads, so a client can wait for the load.
     Hello,
+    /// What PenDevo knows about its own updates (`pendevo update`, roadmap 27.3). Answered at
+    /// once, also while PenDevo stops everything for an update.
+    UpdateStatus,
+    /// Check for updates as the button in Settings does, and wait for the answer.
+    CheckForUpdates { timeout_secs: u64 },
+    /// Update and restart to the release the last check found, as the update dialog does
+    /// (`pendevo update --yes`): download, check, stop everything, replace the files. Answered
+    /// once PenDevo restarts; download steps come as [`Reply::Progress`] lines.
+    InstallUpdate { version: String, timeout_secs: u64 },
     /// Projects, database instances, the Web proxy and Mailpit, with state and URL.
     List,
     /// One project's details.
@@ -433,6 +442,59 @@ pub enum Answer {
     Shared(ShareOutcome),
     /// The end of a project's share.
     ShareStopped(ShareStopped),
+    /// What PenDevo knows about its own updates.
+    Update(UpdateStatus),
+}
+
+/// What PenDevo knows about its own updates, for `pendevo update` (roadmap 27.3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateStatus {
+    /// The running PenDevo's version.
+    pub current: String,
+    /// The newer release the last check found; `None` when PenDevo is the newest, or the
+    /// release was skipped.
+    pub available: Option<UpdateOffer>,
+    /// The version the user chose Skip this version for.
+    pub skipped: Option<String>,
+    /// When the last check started, milliseconds since 1970.
+    pub last_check_ms: Option<u64>,
+    /// Why the last check the user (or a command) asked for failed.
+    pub check_error: Option<String>,
+    /// What an update stops now and starts again after the restart (running tasks are
+    /// cancelled and not started again).
+    pub would_stop: Vec<String>,
+    /// What an update that runs does now: `downloading`, `checking`, `stopping`,
+    /// `restarting` or `failed`.
+    pub stage: Option<String>,
+    /// Why the update failed; nothing was changed.
+    pub failure: Option<String>,
+    /// The last update did not start and PenDevo went back to the version before it.
+    pub rolled_back: Option<UpdateRollback>,
+}
+
+/// A newer release of PenDevo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateOffer {
+    pub version: String,
+    /// The day it was published, `YYYY-MM-DD`.
+    pub published: String,
+    /// The zip's file name.
+    pub file: String,
+    /// The zip's size in bytes.
+    pub size: u64,
+    /// The release page on GitHub.
+    pub page: String,
+}
+
+/// An update that did not start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRollback {
+    /// The version that did not start.
+    pub failed: String,
+    /// The version PenDevo went back to.
+    pub restored: String,
+    /// Why the new version did not start.
+    pub reason: String,
 }
 
 /// A shared project, for `pendevo share`.

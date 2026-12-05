@@ -150,7 +150,9 @@ impl Downloader {
             }
         };
         let config = ureq::Agent::config_builder()
-            .https_only(!allow_http)
+            // The self-update test's release server is plain HTTP on 127.0.0.1
+            // (`release-test` builds only; `check_address` still refuses everything else).
+            .https_only(!allow_http && !cfg!(feature = "release-test"))
             .http_status_as_error(false)
             .proxy(proxy_config)
             .timeout_resolve(Some(RESOLVE_TIMEOUT))
@@ -158,7 +160,7 @@ impl Downloader {
             .timeout_recv_response(Some(RESPONSE_TIMEOUT))
             .timeout_per_read(Some(stall))
             .timeout_per_write(Some(stall))
-            .user_agent(concat!("PenDevo/", env!("CARGO_PKG_VERSION")))
+            .user_agent(format!("PenDevo/{}", crate::VERSION))
             .build();
         #[cfg(not(test))]
         let _ = allow_http;
@@ -178,7 +180,7 @@ impl Downloader {
 
     /// Creates a downloader that also accepts plain HTTP, for unit tests with a local server.
     #[cfg(test)]
-    fn allowing_http() -> Downloader {
+    pub(crate) fn allowing_http() -> Downloader {
         Downloader::build("", STALL_TIMEOUT, true)
     }
 
@@ -186,6 +188,10 @@ impl Downloader {
     ///
     /// * `url` - the address.
     fn check_address(&self, url: &str) -> Result<(), DownloadError> {
+        #[cfg(feature = "release-test")]
+        if url.starts_with("http://127.0.0.1:") {
+            return Ok(());
+        }
         #[cfg(test)]
         if self.allow_http && url.starts_with("http://") {
             return Ok(());

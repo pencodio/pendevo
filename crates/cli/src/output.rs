@@ -5,8 +5,9 @@ use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
     NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, ShareOutcome,
-    TargetKind,
+    TargetKind, UpdateOffer, UpdateStatus,
 };
+use pendevo_core::update::check::AvailableUpdate;
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
 /// Trailing spaces are left out.
@@ -529,10 +530,11 @@ pub fn log_text(lines: &[LogEntry]) -> String {
 /// Returns the text of `pendevo version`.
 ///
 /// * `app` - the running app's hello, or `None` when it does not run.
-pub fn version(app: Option<&Hello>) -> String {
+/// * `newer` - the newer release the last update check found.
+pub fn version(app: Option<&Hello>, newer: Option<&AvailableUpdate>) -> String {
     let mut text = format!(
         "pendevo command {} (protocol {})\n",
-        env!("CARGO_PKG_VERSION"),
+        pendevo_core::VERSION,
         pendevo_core::command_pipe::protocol::PROTOCOL
     );
     match app {
@@ -545,7 +547,67 @@ pub fn version(app: Option<&Hello>) -> String {
         )),
         None => text.push_str("PenDevo is not running.\n"),
     }
+    if let Some(release) = newer {
+        text.push_str(&format!(
+            "PenDevo {} is available ({}): pendevo update shows what it would stop.\n",
+            release.version, release.published
+        ));
+    }
     text
+}
+
+/// Returns the text of `pendevo update --check`, and of `pendevo update` when there is no
+/// newer release.
+///
+/// * `status` - what PenDevo knows about its updates.
+pub fn update_check(status: &UpdateStatus) -> String {
+    let mut text = match &status.available {
+        Some(release) => format!(
+            "PenDevo {} is available ({}, {}); this is {}.\nInstall it: pendevo update --yes (only when the user asked). Release notes: {}\n",
+            release.version,
+            release.published,
+            size_text(release.size),
+            status.current,
+            release.page
+        ),
+        None => format!("PenDevo {} is the newest release.\n", status.current),
+    };
+    if let Some(skipped) = &status.skipped
+        && status.available.is_none()
+    {
+        text.push_str(&format!(
+            "PenDevo {skipped} was skipped in Settings (Skip this version).\n"
+        ));
+    }
+    if let Some(rolled) = &status.rolled_back {
+        text.push_str(&format!(
+            "The last update to {} did not start; PenDevo went back to {}: {}\n",
+            rolled.failed, rolled.restored, rolled.reason
+        ));
+    }
+    text
+}
+
+/// Returns what `pendevo update` without `--yes` says: what the update installs and what
+/// it would stop.
+///
+/// * `status` - what PenDevo knows about its updates.
+/// * `release` - the newer release.
+pub fn update_plan(status: &UpdateStatus, release: &UpdateOffer) -> String {
+    let stopped = if status.would_stop.is_empty() {
+        "Nothing runs now, so nothing would be stopped.".to_owned()
+    } else {
+        format!(
+            "It would stop, and start again after the restart: {}.",
+            status.would_stop.join(", ")
+        )
+    };
+    format!(
+        "Nothing was changed. pendevo update --yes would update PenDevo {} to {} ({}): download it, check it, stop everything and restart PenDevo. {stopped} Run it with --yes only when the user asked to update.",
+        status.current,
+        release.version,
+        size_text(release.size)
+    )
 }
 
 /// Returns the text of `pendevo components list`: per component, its installed builds,
@@ -1124,7 +1186,10 @@ Commands:
                         sources for new versions) (pendevo help components)
   ext [list]            The project's PHP extensions; ext enable NAME and
   ext enable|disable N  ext disable NAME turn one on or off, as its PHP tab does
-  version               This command's version, and the running PenDevo's
+  version               This command's version, and the running PenDevo's; a
+                        newer release when the last check found one
+  update                Check for a newer PenDevo (--check), or install it and
+                        restart PenDevo (--yes; only when the user asked)
   help [command]        This text, or one command's; help --json gives every
                         command's usage, options and result fields as one
                         short JSON document
@@ -1146,9 +1211,9 @@ Options:
                         (8.3 is the newest installed 8.3.x)
   --instance NAME       db: the database instance (default: the only one in the
                         Start with of the current folder's project)
-  --yes                 delete, share, db drop, db restore, db import --drop-tables,
-                        db backups --delete: do it (nothing is changed or shared
-                        without it)
+  --yes                 delete, share, update, db drop, db restore, db import
+                        --drop-tables, db backups --delete: do it (nothing is
+                        changed, shared or installed without it)
   --json                Print one JSON document on stdout instead of text
 
 JSON (--json):
@@ -1205,7 +1270,7 @@ that component's official source once before they give up. Then, in this order:
   read: check the connection, or try again later.
 
 AI tools: pendevo help ai prints the rules to follow (use --json, report
-warnings, ask the user before share, db restore, db drop and delete), and
+warnings, ask the user before share, update, db restore, db drop and delete), and
 pendevo help --json gives every command in one JSON document.
 
 Examples (in a project folder):
@@ -1222,7 +1287,7 @@ Examples (in a project folder):
 
 /// Every help topic, in the order `pendevo help --json` lists them: each command, each db and
 /// components command, and `ai`.
-pub const TOPICS: [&str; 38] = [
+pub const TOPICS: [&str; 39] = [
     "list",
     "describe",
     "start",
@@ -1259,6 +1324,7 @@ pub const TOPICS: [&str; 38] = [
     "components refresh",
     "ext",
     "version",
+    "update",
     "help",
     "ai",
 ];
@@ -1292,6 +1358,7 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "delete" => "delete",
         "share" => "share",
         "version" => "version",
+        "update" | "upgrade" => "update",
         "help" => "help",
         "ai" => "ai",
         "db" | "database" | "databases" => "db",
@@ -2115,12 +2182,55 @@ pendevo version: this command's version, and the version, process ID and
 folder of the running PenDevo. Does not open PenDevo.
 
 Usage: pendevo version [--json]
+  When the last update check found a newer release, it is named too (pendevo
+  update --check checks again).
 
 --json result: {\"command_version\", \"protocol\", \"app\": {\"version\", \"pid\",
-  \"root\", \"loaded\", \"load_failed\", \"protocol\"} or null when PenDevo is not running}
+  \"root\", \"loaded\", \"load_failed\", \"protocol\"} or null when PenDevo is not running,
+  \"update_available\": {\"version\", \"published\", \"page\"} or null}
 
 Example:
   pendevo version --json
+"
+        .to_owned(),
+        "update" => "\
+pendevo update: check for a newer PenDevo, or install it as Update and restart in
+PenDevo does: download the release zip from GitHub, check its size and SHA-256
+against the release's manifest, stop every project, database and service,
+replace pendevo.exe and pendevo-cli.exe, start the new version and start again
+what ran. When the new version does not start, PenDevo goes back to the version
+before by itself.
+
+Usage: pendevo update --yes [--timeout SECS] [--json]
+       pendevo update --check [--json]
+       pendevo update [--json]
+  --yes            install the newer release (the last check's, or a new check's)
+                   and wait for the restarted PenDevo. Without --yes and --check
+                   nothing happens: the command says what the update would stop,
+                   and the exit code is 2
+  --check          ask GitHub for the newest release, as Check for updates in
+                   Settings does; needs no --yes
+  --timeout SECS   how long the download, its check and the stop may take
+                   (default 600)
+  AI tools: update only when the user asked for it: an update stops every
+  project and database for a moment.
+
+PenDevo's folder must be writable (not under Program Files); the error says so
+and nothing is changed. A download that does not match the manifest is deleted
+and nothing is changed.
+
+--json result: {\"current\", \"available\": {\"version\", \"published\", \"file\",
+  \"size\", \"page\"} or null, \"skipped\", \"last_check_ms\", \"check_error\",
+  \"would_stop\", \"stage\", \"failure\", \"rolled_back\": {\"failed\", \"restored\",
+  \"reason\"} or null}
+With --yes, once updated: {\"from\", \"version\", \"pid\"}
+Exit code 1 with error kind rolled_back when the new version did not start and
+PenDevo went back to the version before; the message says why.
+
+Examples:
+  pendevo update --check
+  pendevo update
+  pendevo update --yes --json
 "
         .to_owned(),
         "help" => "\

@@ -4,6 +4,20 @@
 // Rule 5 of the instructions: all `unsafe` lives in `platform::windows`.
 #![deny(unsafe_code)]
 
+/// The running PenDevo's version, for example `0.2.0`: the workspace version from
+/// `Cargo.toml`. Builds with the `release-test` feature take `PENDEVO_TEST_VERSION` instead
+/// when it is set at build time, so the self-update test can make a newer version.
+pub const VERSION: &str = version();
+
+/// Returns the running PenDevo's version (see [`VERSION`]).
+const fn version() -> &'static str {
+    #[cfg(feature = "release-test")]
+    if let Some(version) = option_env!("PENDEVO_TEST_VERSION") {
+        return version;
+    }
+    env!("CARGO_PKG_VERSION")
+}
+
 pub mod api;
 pub mod applog;
 pub mod builds;

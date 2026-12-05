@@ -36,6 +36,9 @@ const WINDOW_ICON: &[u8] = include_bytes!("../assets/pendevo-64.png");
 /// gracefully, and a Set up HTTPS waits for Windows' trust dialog.
 const EXIT_TIMEOUT: Duration = ui::closing::LIMIT;
 
+/// The exit code of a start that hands over to another PenDevo (roadmap 27.3).
+const HANDED_OVER_EXIT_CODE: u32 = pendevo_core::update::restart::HANDED_OVER_EXIT_CODE;
+
 /// How long a new start waits for a PenDevo that is still closing before it opens.
 const CLOSING_WAIT: Duration = Duration::from_secs(10);
 
@@ -95,13 +98,36 @@ fn main() -> eframe::Result {
                 if !in_tray {
                     pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
                 }
-                return Ok(());
+                // The exit code tells the pendevo command and an update's watch that another
+                // PenDevo carries on (roadmap 27.3).
+                std::process::exit(HANDED_OVER_EXIT_CODE.cast_signed());
             }
             Err(error) => {
                 eprintln!("PenDevo cannot check for another running copy: {error}");
                 None
             }
         };
+    // An update in progress (roadmap 27.3): the new version counts its starts, and goes back
+    // to the old files by itself when an earlier start of it never loaded.
+    #[cfg(windows)]
+    match pendevo_core::update::restart::at_launch(paths.data(), pendevo_core::VERSION) {
+        pendevo_core::update::restart::LaunchCheck::Continue => {}
+        pendevo_core::update::restart::LaunchCheck::Exit => {
+            pendevo_core::applog::info(
+                "An update goes back to the version before it; this start ends.",
+            );
+            std::process::exit(HANDED_OVER_EXIT_CODE.cast_signed());
+        }
+        pendevo_core::update::restart::LaunchCheck::Reopen(app) => {
+            drop(instance_lock);
+            if let Err(error) = pendevo_core::platform::windows::start_on_its_own(&app, &[]) {
+                eprintln!("PenDevo cannot start {}: {error}", app.display());
+            }
+            std::process::exit(HANDED_OVER_EXIT_CODE.cast_signed());
+        }
+    }
+    #[cfg(feature = "release-test")]
+    pendevo_core::update::restart::end_when_test_asks();
     // The engine asks for a repaint after each snapshot; the egui context exists only once
     // the window is up, so it is handed over when the app is created.
     let context: Arc<OnceLock<egui::Context>> = Arc::new(OnceLock::new());
@@ -236,6 +262,8 @@ fn main() -> eframe::Result {
     if let Some(lock) = &instance_lock {
         lock.mark_closing();
     }
+    // Update and restart: the new files are in place and everything has stopped.
+    let restart = exit_handle.snapshot().update.restart;
     if exit_handle.stop_loading() {
         // Closed while the engine loaded: it starts nothing and ends after its current step.
         exit_handle.wait_for_engine_end(EXIT_TIMEOUT);
@@ -249,6 +277,13 @@ fn main() -> eframe::Result {
     #[cfg(windows)]
     drop(command_pipe);
     drop(instance_lock);
+    // The last work of the old version: start the new one and go back when it does not load.
+    #[cfg(windows)]
+    if restart {
+        pendevo_core::update::restart::restart_and_watch(paths.data());
+    }
+    #[cfg(not(windows))]
+    let _ = restart;
     result
 }
 

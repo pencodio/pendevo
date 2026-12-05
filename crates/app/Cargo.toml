@@ -10,6 +10,9 @@ publish.workspace = true
 # The design fixtures and --preview / --screenshot (spec: Design files and the preview loop).
 # Never part of a release build.
 design-preview = []
+# The real self-update test's builds (crates/core/tests/all/real_update.rs). Never part of a
+# release build.
+release-test = ["pendevo-core/release-test"]
 
 [dependencies]
 pendevo-core.workspace = true

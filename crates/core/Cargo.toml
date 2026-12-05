@@ -6,6 +6,13 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# Only for the real self-update test (crates/core/tests/all/real_update.rs): the release server
+# comes from release-test-server.txt next to the exe, plain HTTP to 127.0.0.1 is allowed, the
+# version can be set at build time with PENDEVO_TEST_VERSION, and release-test-crash.txt makes
+# that version end at start. Never part of a release build (scripts/check-release.ps1 checks).
+release-test = []
+
 [dependencies]
 bzip2.workspace = true
 flate2.workspace = true
