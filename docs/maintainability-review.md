@@ -56,6 +56,13 @@ processes, registry, network, certificates, tray icon. Split into `platform/wind
 | `cert_store.rs` | trusted root add/remove/check | ~150 |
 | `tray_icon.rs` | the `tray_icon` module as it is | ~580 |
 
+**Done (35.3):** split as proposed, with each file's unit tests: `mod.rs` 134, `spawn.rs` 1,105,
+`processes.rs` 351, `files.rs` 386, `network.rs` 224, `registry.rs` 584, `desktop.rs` 377,
+`cert_store.rs` 164, `tray_icon.rs` 575, and `pipes.rs` 282 for the command pipe
+(`current_user_sid`, `listen_pipe`, `open_pipe`), which the table above left out.
+`platform::windows::*` paths are unchanged (`pub use` in `mod.rs`); the forbidden API test now
+allows DPAPI decryption only in `platform/windows/files.rs`.
+
 **`app/src/dev/fixtures.rs`: 3,963 (no tests).** The design sample data for every screen. Split
 into `dev/fixtures/`: `mod.rs` (`snapshot`, `screen_size`, `loading`, clock, ~450),
 `builders.rs` (`project`, `php`, `js`, `view`, `process`, `instance`, `database`, `log_file`, ~450),
@@ -94,6 +101,11 @@ download source. Split into `catalog/refresh/`: `mod.rs` (driver, `TextSource`, 
 `RefreshReport`, shared helpers such as `date_from_unix`, ~520), `php.rs` (~110), `node.rs`
 (~150), `composer.rs` (~130), `bun.rs` (~125), `mariadb.rs` (~190), `mongodb.rs` (server and
 Database Tools, ~240), `github.rs` (`parse_github_releases`, Git, Meilisearch, ~350).
+
+**Done (35.3):** `mod.rs` 643 (driver, shared helpers and the driver tests), `php.rs` 159,
+`node.rs` 315, `composer.rs` 154, `bun.rs` 212, `mariadb.rs` 333, `mongodb.rs` 405,
+`github.rs` 639; sizes include each source's tests and sample lists. `catalog::refresh::*`
+paths are unchanged.
 
 **`core/src/api.rs`: 2,330 (code 2,246).** Only types: the Snapshot and every view, and the
 `Command` list. Split by area into `api/`: `mod.rs` (`Snapshot`, `CoreHandle`, `LoadGate`,
@@ -259,12 +271,15 @@ Near-duplicate blocks (same shape, small differences):
   `start`/`start_reporting`, `is_running`, `status`, the `ServiceSpec` fields, the dump
   command (`dump_database` mysql:533 / postgres:490) and the file import loop (mysql:725 /
   postgres:618). One shared helper set in `runtime/shared.rs`; each engine keeps only what differs.
-- **Elevated cmd.exe run**: `core/src/engine/terminal_path.rs:477` and `engine/dns_rule.rs:141`
-  (same `run_elevated` call and outcome handling) → one helper next to `run_elevated`.
-- **Process start-up attributes**: `core/src/platform/windows.rs:481` and `:627` (job list and
-  handle list) → one `AttributeList` helper. Registry string read loop `:1960` / `:2037` → one helper.
-- **Archive unpack loop**: `core/src/catalog/install.rs:615` / `:786` and `:691` / `:875` (zip and
-  tar write the same way) → one `write_entry` helper.
+- **Done (35.3):** **Elevated cmd.exe run**: `core/src/engine/terminal_path.rs:477` and `engine/dns_rule.rs:141`
+  (same `run_elevated` call and outcome handling) → one helper next to `run_elevated`
+  (now `nrpt::run_elevated_cmd`, beside `nrpt::cmd_parameters`, which both callers already used).
+- **Done (35.3):** **Process start-up attributes**: `core/src/platform/windows.rs:481` and `:627` (job list and
+  handle list) → one `AttributeList` helper (`AttributeList::with_job_and_handles`). Registry string
+  read loop `:1960` / `:2037` → one helper (`registry::read_value`).
+- **Done (35.3):** **Archive unpack loop**: `core/src/catalog/install.rs:615` / `:786` and `:691` / `:875` (zip and
+  tar write the same way) → one `write_entry` helper; the zip loop also uses the tar loop's
+  `inside_root` for the folder it unwraps.
 - **Service override files**: `core/src/services/mongodb.rs:333` / `meilisearch.rs:134`, and
   `services/mongodb.rs:437` / `postgres.rs:203` → shared helpers in `services/mod.rs`.
 - **Projects page**: `app/src/ui/pages/projects/loading.rs:211–240` and `list.rs:273–302` (card and
@@ -346,8 +361,8 @@ is rewritten in steps.
 |  | `command_pipe/projects.rs` split; `plan_create` and `plan_services` into named steps. **Done** | high: covered by `cli/tests/pipe.rs` create dry-run tests |
 |  | core duplicates: `now_ms`, `to_hex`, `refused`/`failed`/`newest_notice`, `runtime_word`, `server_component`/`engine_component` as methods, name checks, `program_environment`, runtime helpers to `runtime/shared.rs`. **Done** (helpers in `runtime/database_helpers.rs`) | low–medium |
 |  | docblocks for the 72 functions. **Done** for `core`; the 4 `app` files go with 35.5 | low |
-| 35.3 | `platform/windows.rs` split (with `pub use`, no path changes), attribute list and registry read helpers, elevated cmd helper | medium (`unsafe` code moves) |
-|  | `catalog/refresh.rs` split per source; archive unpack helper in `catalog/install.rs` | low (pure parsers with tests) |
+| 35.3 | `platform/windows.rs` split (with `pub use`, no path changes), attribute list and registry read helpers, elevated cmd helper. **Done** | medium (`unsafe` code moves) |
+|  | `catalog/refresh.rs` split per source; archive unpack helper in `catalog/install.rs`. **Done** | low (pure parsers with tests) |
 | 35.4 | `output.rs` → `output.rs` + `help.rs` (text unchanged), `args.rs` split, `lib.rs` split (added), `size_text` from core | low–medium |
 | 35.5 | `settings.rs`, `new_project.rs` splits; `fixtures.rs` split; shared backups card / connection box (`tables.rs` + `search.rs`), list header, running-projects helper, long `show`/`body` functions into parts | medium: snapshots catch any visual change |
 | 35.6 | full suite and real tests; repeated helpers of the real tests into `tests/all/common.rs` (below); summary | low |
