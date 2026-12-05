@@ -107,10 +107,6 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 # maintained successor of yaml-rust2; the encoding feature (encoding_rs) is not needed for UTF-8.
 saphyr = { version = "0.4.1", default-features = false }
 
-# Signed releases (roadmap milestone 27): checks a release zip against its minisign signature.
-# Verify only, no dependencies of its own; the secret key and signing stay with the owner's minisign.
-minisign-verify = "0.3.0"
-
 # Release hardening (milestone 9): version info in pendevo.exe.
 winresource = "0.1.34"
 

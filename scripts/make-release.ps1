@@ -1,27 +1,28 @@
 <#
 .SYNOPSIS
-    Builds a PenDevo release: the zip, its manifest, its minisign signature and the release notes.
+    Builds and packs a PenDevo release: the zip, pendevo-manifest.json, the .sha256.txt and the
+    release notes.
 
 .DESCRIPTION
-    Run by the owner on their own PC (roadmap 27.1, docs/releasing.md). It:
-    1. builds pendevo.exe and pendevo-cli.exe in release mode;
-    2. runs scripts/check-release.ps1;
-    3. puts pendevo.exe, pendevo-cli.exe, OFL.txt (and LICENSE when there is one) in
-       target\dist\pendevo-<version>-windows-x64.zip;
-    4. writes target\dist\pendevo-<version>-windows-x64.json (version, file name, size, SHA-256)
-       and pendevo-<version>-windows-x64.sha256.txt (SHA-256 of pendevo.exe and of the zip);
-    5. signs the zip with minisign, which asks for the secret key's password in this terminal.
-       The trusted comment is "version:<version> file:<zip name>"; PenDevo refuses an update
-       whose signature carries another comment;
-    6. writes target\dist\pendevo-<version>-release-notes.md to paste on GitHub.
-    It never uploads anything: the owner makes the GitHub release and uploads the files by hand.
+    The one packaging script for releases (roadmap 27.1, docs/releasing.md). The release workflow
+    (.github/workflows/release.yml) runs it on GitHub Actions; run it on a PC only to try the
+    packaging. It never uploads anything. It:
+    1. checks, when -Tag is given, that the tag is v<version> of the root Cargo.toml;
+    2. builds pendevo.exe and pendevo-cli.exe in release mode (--locked);
+    3. runs scripts/check-release.ps1;
+    4. puts pendevo.exe, pendevo-cli.exe, OFL.txt (and LICENSE when there is one) in
+       <OutDir>\pendevo-<version>-windows-x64.zip;
+    5. writes <OutDir>\pendevo-manifest.json (version, file name, size, SHA-256 of the zip), which
+       PenDevo's self-update reads, and <OutDir>\pendevo-<version>-windows-x64.sha256.txt
+       (SHA-256 of pendevo.exe and of the zip) for people who check by hand;
+    6. writes target\release-notes.md, the draft release's description.
 
-.PARAMETER SecretKey
-    The minisign secret key. Default: D:\setup\sshkey\pendevo_sign\pendevo.key.
+.PARAMETER Tag
+    The git tag being released, for example v0.2.0. The script stops when it does not match the
+    version in Cargo.toml. Leave it empty to skip that check.
 
-.PARAMETER SkipSign
-    Makes everything except the signature (for trying the script; such a release must not be
-    published, PenDevo would refuse it).
+.PARAMETER OutDir
+    Where the release files go. Default: target\dist.
 
 .PARAMETER SkipBuild
     Uses the exes already in target\release instead of building them again.
@@ -30,14 +31,13 @@
     powershell -ExecutionPolicy Bypass -File scripts/make-release.ps1
 #>
 param(
-    [string] $SecretKey = 'D:\setup\sshkey\pendevo_sign\pendevo.key',
-    [switch] $SkipSign,
+    [string] $Tag = '',
+    [string] $OutDir = '',
     [switch] $SkipBuild
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$toolchain = '1.100.1-x86_64-pc-windows-msvc'
 
 <#
 .SYNOPSIS
@@ -51,6 +51,20 @@ function Get-WorkspaceVersion {
         return $Matches[1]
     }
     throw 'No version found in Cargo.toml'
+}
+
+<#
+.SYNOPSIS
+    Reads the pinned toolchain from rust-toolchain.toml, as rustup names it on Windows.
+.OUTPUTS
+    The toolchain name, for example 1.100.1-x86_64-pc-windows-msvc.
+#>
+function Get-Toolchain {
+    $text = Get-Content (Join-Path $root 'rust-toolchain.toml') -Raw
+    if ($text -match '(?m)^channel\s*=\s*"([^"]+)"') {
+        return "$($Matches[1])-x86_64-pc-windows-msvc"
+    }
+    throw 'No channel found in rust-toolchain.toml'
 }
 
 <#
@@ -102,33 +116,24 @@ function Get-Sha256([string] $Path) {
 }
 
 $version = Get-WorkspaceVersion
-$name = "pendevo-$version-windows-x64"
-$zipName = "$name.zip"
-$trustedComment = "version:$version file:$zipName"
-$dist = Join-Path $root 'target\dist'
-$release = Join-Path $root 'target\release'
-$zip = Join-Path $dist $zipName
-$signature = "$zip.minisig"
-$manifestPath = Join-Path $dist "$name.json"
-$hashesPath = Join-Path $dist "$name.sha256.txt"
-$notesPath = Join-Path $dist "pendevo-$version-release-notes.md"
-
-# Check minisign and the key first, so a missing tool does not waste a release build.
-if (-not $SkipSign) {
-    if (-not (Get-Command minisign -ErrorAction SilentlyContinue)) {
-        Write-Host 'minisign was not found on PATH. Install it with:'
-        Write-Host '    winget install --id jedisct1.minisign -e'
-        Write-Host 'then open a new terminal and run this script again.'
-        exit 1
-    }
-    if (-not (Test-Path $SecretKey)) {
-        Write-Host "The secret key was not found: $SecretKey"
-        Write-Host 'Pass the right path with -SecretKey <path>.'
-        exit 1
-    }
+if ($Tag -and $Tag -ne "v$version") {
+    Write-Host "The tag $Tag does not match the version in Cargo.toml ($version); expected v$version."
+    exit 1
 }
 
+if (-not $OutDir) {
+    $OutDir = Join-Path $root 'target\dist'
+}
+$name = "pendevo-$version-windows-x64"
+$zipName = "$name.zip"
+$release = Join-Path $root 'target\release'
+$zip = Join-Path $OutDir $zipName
+$manifestPath = Join-Path $OutDir 'pendevo-manifest.json'
+$hashesPath = Join-Path $OutDir "$name.sha256.txt"
+$notesPath = Join-Path $root 'target\release-notes.md'
+
 if (-not $SkipBuild) {
+    $toolchain = Get-Toolchain
     Push-Location $root
     try {
         Invoke-Checked 'The release build' { rustup run $toolchain cargo build --release --locked -p pendevo -p pendevo-cli }
@@ -139,14 +144,12 @@ if (-not $SkipBuild) {
 
 Invoke-Checked 'check-release.ps1' { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-release.ps1') -Exe (Join-Path $release 'pendevo.exe') }
 
-# A clean folder for this version's files.
-New-Item -ItemType Directory -Force -Path $dist | Out-Null
-$stage = Join-Path $dist $name
-foreach ($old in @($stage, $zip, $signature, $manifestPath, $hashesPath, $notesPath)) {
-    if (Test-Path $old) {
-        Remove-Item -Recurse -Force $old
-    }
+# A clean output folder, so only this version's files are uploaded.
+if (Test-Path $OutDir) {
+    Remove-Item -Recurse -Force $OutDir
 }
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+$stage = Join-Path $OutDir $name
 New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item (Join-Path $release 'pendevo.exe') $stage
 Copy-Item (Join-Path $release 'pendevo-cli.exe') $stage
@@ -160,9 +163,8 @@ $exeSha256 = Get-Sha256 (Join-Path $stage 'pendevo.exe')
 Remove-Item -Recurse -Force $stage
 
 $sha256 = Get-Sha256 $zip
-# The checksum file the README tells users to compare against (same as the CI build's).
-Write-TextFile $hashesPath "$exeSha256  pendevo.exe`n$sha256  $zipName`n"
 $size = (Get-Item $zip).Length
+Write-TextFile $hashesPath "$exeSha256  pendevo.exe`n$sha256  $zipName`n"
 $manifest = [ordered]@{
     version = $version
     file    = $zipName
@@ -171,52 +173,30 @@ $manifest = [ordered]@{
 }
 Write-TextFile $manifestPath (($manifest | ConvertTo-Json) + "`n")
 
-if (-not $SkipSign) {
-    Write-Host ''
-    Write-Host "Signing $zipName; minisign asks for the secret key's password."
-    Invoke-Checked 'minisign' { minisign -S -s $SecretKey -m $zip -x $signature -t $trustedComment -c "signature from the PenDevo release key" }
-}
-
 # A backtick is PowerShell's escape character, so the Markdown code marks come from $tick.
 $tick = [char]96
-$fence = "$tick$tick$tick"
 $notes = @"
 ## PenDevo $version
 
-<!-- What changed: write it here. -->
+<!-- What changed: write it here before publishing. -->
 
 ### Download
 
 ${tick}$zipName${tick} ($size bytes): unzip it into a folder of your choice and run ${tick}pendevo.exe${tick}.
 
-SHA-256 ($zipName): $sha256
+SHA-256 of the zip: ${tick}$sha256${tick}
 
-### Check the download (optional)
+SHA-256 of pendevo.exe: ${tick}$exeSha256${tick}
 
-PenDevo checks every update itself. To check this zip by hand, download it with
-${tick}$zipName.minisig${tick} and run [minisign](https://jedisct1.github.io/minisign/)
-(${tick}winget install --id jedisct1.minisign -e${tick}):
-
-$fence
-minisign -Vm $zipName -P RWTvW4yAQlLFG75FNd7t9N7jNENXXFU9GcA+9l57hMIA1m//VnaS56RZ
-$fence
-
-It must print "Signature and comment signature verified" and the trusted comment
-${tick}$trustedComment${tick}.
+PenDevo checks every update itself against ${tick}pendevo-manifest.json${tick}.
 "@
 Write-TextFile $notesPath ($notes + "`n")
 
 Write-Host ''
-Write-Host "Release files in ${dist}:"
+Write-Host "Release files in ${OutDir}:"
 Write-Host "  $zipName ($size bytes)"
 Write-Host "  SHA-256 $sha256"
-if ($SkipSign) {
-    Write-Host '  NOT SIGNED (-SkipSign): do not publish this release.'
-} else {
-    Write-Host "  $zipName.minisig"
-}
-Write-Host "  $name.json"
+Write-Host '  pendevo-manifest.json'
 Write-Host "  $name.sha256.txt"
-Write-Host "  $(Split-Path -Leaf $notesPath) (paste it as the release description)"
-Write-Host ''
-Write-Host 'Nothing was uploaded. See docs/releasing.md for the GitHub steps.'
+Write-Host "Release notes: $notesPath"
+Write-Host 'Nothing was uploaded.'

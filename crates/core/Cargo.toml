@@ -10,7 +10,6 @@ publish.workspace = true
 bzip2.workspace = true
 flate2.workspace = true
 getrandom.workspace = true
-minisign-verify.workspace = true
 notify.workspace = true
 pelite.workspace = true
 pem.workspace = true

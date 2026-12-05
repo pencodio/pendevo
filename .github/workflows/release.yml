@@ -1,6 +1,9 @@
-# Builds the release (spec: "CI and release"). Runs when a tag v* is pushed, or by hand from the
-# Actions tab. It does not run fmt, clippy or tests; those run on the dev machine. A manual run can
-# tick "run_tests" to run cargo test once on CI.
+# Builds the release (roadmap 27.1, docs/releasing.md). Releases are built only here, never on
+# a PC. A pushed tag v* builds the release with scripts/make-release.ps1 (the same script a PC
+# can run to try the packaging) and makes a DRAFT GitHub release with the zip,
+# pendevo-manifest.json and the .sha256.txt; the owner publishes it by hand. A manual run from the
+# Actions tab builds the same files as an artifact only, and can tick "run_tests" to run
+# cargo test once on CI. fmt, clippy and the tests otherwise run on the dev machine.
 name: Build
 
 on:
@@ -27,6 +30,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Fails early, before the build, when the tag is not v<version of Cargo.toml>.
+      - name: Check the tag matches the Cargo version
+        if: ${{ github.ref_type == 'tag' }}
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Cargo.toml -Raw
+          if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw 'No version found in Cargo.toml' }
+          $expected = "v$($Matches[1])"
+          if ($env:GITHUB_REF_NAME -ne $expected) {
+            Write-Host "::error::The tag $env:GITHUB_REF_NAME does not match the version in Cargo.toml ($expected)"
+            exit 1
+          }
+
       - name: Install Rust (from rust-toolchain.toml)
         shell: pwsh
         run: rustup toolchain install
@@ -37,41 +53,29 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
         run: cargo test --workspace --locked
 
-      - name: Build release
-        run: cargo build --release --locked -p pendevo
-
-      # Version info filled in, static C runtime, not packed (spec: Release checklist).
-      - name: Check the release build
-        shell: pwsh
-        run: ./scripts/check-release.ps1
-
-      - name: Package
+      # Builds pendevo and pendevo-cli (--locked), runs check-release.ps1, packs the zip and writes
+      # pendevo-manifest.json, the .sha256.txt and target/release-notes.md.
+      - name: Build and pack the release
         shell: pwsh
         run: |
-          $version = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev-$($env:GITHUB_SHA.Substring(0,7))" }
-          $folder = "pendevo-$version-windows-x64"
-          New-Item -ItemType Directory -Path $folder | Out-Null
-          Copy-Item target/release/pendevo.exe $folder/
-          Copy-Item assets/fonts/OFL.txt $folder/
-          if (Test-Path LICENSE) { Copy-Item LICENSE $folder/ }
-          Compress-Archive -Path "$folder/*" -DestinationPath "$folder.zip"
-          $exeHash = (Get-FileHash "$folder/pendevo.exe" -Algorithm SHA256).Hash.ToLower()
-          $zipHash = (Get-FileHash "$folder.zip" -Algorithm SHA256).Hash.ToLower()
-          "$exeHash  pendevo.exe`n$zipHash  $folder.zip" | Out-File -Encoding ascii "$folder.sha256.txt"
-          "FOLDER=$folder" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "" }
+          ./scripts/make-release.ps1 -Tag $tag
 
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ env.FOLDER }}
-          path: |
-            ${{ env.FOLDER }}.zip
-            ${{ env.FOLDER }}.sha256.txt
+          name: pendevo-release-${{ github.sha }}
+          path: target/dist/*
+          if-no-files-found: error
 
       - name: Create draft release
         if: ${{ github.ref_type == 'tag' }}
         uses: softprops/action-gh-release@v2
         with:
           draft: true
+          name: PenDevo ${{ github.ref_name }}
+          body_path: target/release-notes.md
+          fail_on_unmatched_files: true
           files: |
-            ${{ env.FOLDER }}.zip
-            ${{ env.FOLDER }}.sha256.txt
+            target/dist/*.zip
+            target/dist/pendevo-manifest.json
+            target/dist/*.sha256.txt

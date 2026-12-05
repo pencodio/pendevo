@@ -23,7 +23,7 @@ Everything PenDevo creates stays in that folder: `data\` (components, config, lo
 settings) and `www\` (new projects). Copy the whole folder to move it to another machine. If the
 folder is not writable, PenDevo uses `%LOCALAPPDATA%\PenDevo\` instead and says so.
 
-The zip holds `pendevo.exe` and `OFL.txt`, the SIL Open Font License of the Noto Sans and Noto Sans
+The zip holds `pendevo.exe`, `pendevo-cli.exe` (the `pendevo` command) and `OFL.txt`, the SIL Open Font License of the Noto Sans and Noto Sans
 Mono fonts built into the app.
 
 ### "Windows protected your PC" (Unknown publisher)

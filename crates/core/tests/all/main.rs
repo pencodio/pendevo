@@ -33,5 +33,5 @@ mod real_soak;
 mod real_templates;
 mod real_terminal_path;
 mod real_tray;
-mod release_signature;
+mod release_manifest;
 mod terminal_window;
