@@ -28,6 +28,7 @@ use crate::command_pipe::protocol::{
     Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Progress, Reply, ReplyLine,
     Request, RequestLine, TargetKind,
 };
+use crate::command_pipe::share::{share_project, stop_share};
 use crate::logs::tail::MAX_LINES;
 use crate::platform::windows::{listen_pipe, open_pipe, pipe_closed};
 use crate::sync::lock;
@@ -521,6 +522,23 @@ pub(super) fn answer_with_progress(
             progress,
         )
         .map(Answer::Extensions),
+        Request::Share {
+            project,
+            hostname,
+            timeout_secs,
+        } => share_project(
+            core,
+            &snapshot,
+            &project,
+            hostname.as_deref(),
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::Shared),
+        Request::StopShare {
+            project,
+            timeout_secs,
+        } => stop_share(core, &snapshot, &project, Duration::from_secs(timeout_secs))
+            .map(Answer::ShareStopped),
         Request::Launch { project } => {
             let view = find_project(&snapshot, &project)?;
             let url = proxy_url(&snapshot, &view.project.domain);

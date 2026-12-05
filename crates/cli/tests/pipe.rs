@@ -537,7 +537,7 @@ fn fixture(engine: &Engine, name: &str, files: &[(&str, &str)]) -> PathBuf {
 }
 
 /// The files of a Laravel-like repo: composer.json with a PHP range and an extension,
-/// `.env.example` naming MySQL, Redis and Mailpit, a `docker-compose.yml` with versions and
+/// `.env.example` naming MySQL, a Redis cache and SMTP mail (Mailpit), a `docker-compose.yml` with versions and
 /// a service PenDevo does not provide, and rewrite rules in `public/.htaccess`.
 const LARAVEL_REPO: [(&str, &str); 7] = [
     (
@@ -552,7 +552,7 @@ const LARAVEL_REPO: [(&str, &str); 7] = [
     ),
     (
         ".env.example",
-        "APP_NAME=Shop\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=shop_db\nDB_USERNAME=root\nDB_PASSWORD=\n\nREDIS_HOST=127.0.0.1\nMAIL_MAILER=log\nMAIL_HOST=127.0.0.1\n",
+        "APP_NAME=Shop\nDB_CONNECTION=mysql\nDB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=shop_db\nDB_USERNAME=root\nDB_PASSWORD=\n\nCACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nMAIL_MAILER=smtp\nMAIL_HOST=127.0.0.1\n",
     ),
     (
         "docker-compose.yml",
@@ -614,10 +614,14 @@ fn create_dry_run_reads_a_laravel_repo_and_says_where_each_choice_came_from() {
     );
     assert_eq!(services[1]["service"], "Redis", "{plan}");
     assert_eq!(
-        services[1]["from"], ".env.example REDIS_HOST=127.0.0.1",
+        services[1]["from"], ".env.example CACHE_STORE=redis",
         "{plan}"
     );
     assert_eq!(services[2]["service"], "Mailpit", "{plan}");
+    assert_eq!(
+        services[2]["from"], ".env.example MAIL_MAILER=smtp",
+        "{plan}"
+    );
     assert_eq!(services[2]["action"], "start", "{plan}");
     assert_eq!(plan["start_with"]["from"], ".env.example", "{plan}");
     assert_eq!(plan["start_with"]["value"][0], "mysql-8.4", "{plan}");
@@ -626,6 +630,18 @@ fn create_dry_run_reads_a_laravel_repo_and_says_where_each_choice_came_from() {
         "{plan}"
     );
     assert!(plan["questions"].as_array().unwrap().is_empty(), "{plan}");
+    // A service PenDevo does not provide is a warning only: the create would go on.
+    assert!(
+        plan["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|warning| warning
+                .as_str()
+                .unwrap()
+                .starts_with("Not provided by PenDevo: Elasticsearch")),
+        "{plan}"
+    );
     let env = &plan["env"];
     assert_eq!(env["from_example"], true, "{plan}");
     assert_eq!(env["written"], false, "{plan}");
@@ -860,6 +876,50 @@ fn config_prints_changes_and_refuses_unknown_versions() {
     let message = document["error"]["message"].as_str().unwrap();
     assert!(message.contains("99.1"), "{message}");
     assert!(message.contains("pendevo components rescan"), "{message}");
+}
+
+#[test]
+fn share_needs_yes_a_running_project_and_stop_is_harmless() {
+    let engine = start("share");
+    // Without --yes nothing is shared: exit 2 and why.
+    let ran = engine.run_in("share --json", engine.shop());
+    assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["error"]["kind"], "usage", "{document}");
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("open to anyone"), "{message}");
+    assert!(
+        message.contains("--yes only when the user asked"),
+        "{message}"
+    );
+
+    // A project that is not running is refused with what to do next.
+    let ran = engine.run_in("share --yes --json", engine.shop());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["command"], "share", "{document}");
+    assert_eq!(document["error"]["kind"], "refused", "{document}");
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("`pendevo start shop`"), "{message}");
+
+    // An unknown project is not found.
+    let ran = engine.run_in("share nope --yes --json", engine.root.clone());
+    assert_eq!(ran.code, exit::NOT_FOUND, "{}{}", ran.out, ran.err);
+
+    // Stopping a share that does not exist needs no --yes and changes nothing.
+    let ran = engine.run_in("share --stop shop --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["command"], "share --stop", "{document}");
+    assert_eq!(document["result"]["was_shared"], false, "{document}");
+
+    // The list has no public address while nothing is shared.
+    let ran = engine.run_in("list --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(
+        ran.json()["result"]["projects"][0]["share_url"],
+        Value::Null
+    );
 }
 
 #[test]

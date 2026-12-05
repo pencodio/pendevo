@@ -930,8 +930,8 @@ fn plan_extensions(
                 None => {
                     warnings.push(format!(
                         "PHP {} has no extension {name} ({from}), and PenDevo has no PECL build \
-                         of it for this PHP. Ask the user before going on: the project may not \
-                         run without it.",
+                         of it for this PHP. The project is created without it (a warning only); \
+                         tell the user, as the project may not run without it.",
                         php.version
                     ));
                     "missing"
@@ -1190,6 +1190,14 @@ fn plan_create(snapshot: &Snapshot, request: &CreateRequest) -> Result<CreateWor
         RepoNeeds::default()
     };
     warnings.extend(needs.warnings.iter().cloned());
+    // A service PenDevo does not provide is a warning only (owner, 2026-12-05): the project
+    // is still created.
+    for need in &needs.not_provided {
+        warnings.push(format!(
+            "Not provided by PenDevo: {need}. The project is created without it; tell the \
+             user, who can run it outside PenDevo."
+        ));
+    }
     let defaults = &snapshot.settings.defaults;
     let apache_from = needs
         .apache

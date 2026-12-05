@@ -214,6 +214,7 @@ pub fn list(snapshot: &Snapshot) -> List {
             runtime: runtime_word(&view.project.runtime).to_owned(),
             url: proxy_url(snapshot, &view.project.domain),
             folder: view.project.folder.clone(),
+            share_url: view.share.as_ref().and_then(|share| share.url.clone()),
         });
     }
     projects.sort_by_key(|project| project.name.to_lowercase());

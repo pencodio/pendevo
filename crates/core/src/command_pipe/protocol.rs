@@ -189,6 +189,19 @@ pub enum Request {
         change: Option<ExtensionChange>,
         timeout_secs: u64,
     },
+    /// Share a running project on the internet through a Cloudflare tunnel, as Share does in
+    /// the app, and wait until it has a public address (`pendevo share`). The `pendevo`
+    /// command sends it only with `--yes`.
+    Share {
+        project: String,
+        /// A hostname on the connected Cloudflare account (a named tunnel); `None` is a
+        /// quick tunnel at a random `https://….trycloudflare.com` address.
+        #[serde(default)]
+        hostname: Option<String>,
+        timeout_secs: u64,
+    },
+    /// End a project's share and wait until it has ended (`pendevo share --stop`).
+    StopShare { project: String, timeout_secs: u64 },
 }
 
 /// One extension to turn on or off.
@@ -416,6 +429,44 @@ pub enum Answer {
     CatalogChecked(CatalogCheck),
     /// A project's PHP extensions after `pendevo ext`.
     Extensions(ExtensionList),
+    /// A project that is shared, with its public address.
+    Shared(ShareOutcome),
+    /// The end of a project's share.
+    ShareStopped(ShareStopped),
+}
+
+/// A shared project, for `pendevo share`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareOutcome {
+    pub project: String,
+    /// The public address anyone can open.
+    pub url: String,
+    /// `quick` (a random trycloudflare.com address) or `named` (a hostname on the user's
+    /// Cloudflare account).
+    pub kind: String,
+    /// The hostname of a named share.
+    pub hostname: Option<String>,
+    /// The project was shared already; nothing new was started.
+    pub already_shared: bool,
+    /// What visitors would find broken, each with what to do (Vite's dev server, a
+    /// WordPress site with a fixed address).
+    pub warnings: Vec<String>,
+    /// The tunnel's log file.
+    pub log: PathBuf,
+    pub message: String,
+    /// The command that ends the share.
+    pub stop: String,
+}
+
+/// The end of a share, for `pendevo share --stop`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareStopped {
+    pub project: String,
+    /// The project was shared when the command came; `false` means nothing was to stop.
+    pub was_shared: bool,
+    /// The public address that no longer opens the project.
+    pub url: Option<String>,
+    pub message: String,
 }
 
 /// The builds and versions of each component, for `pendevo components list`.
@@ -951,6 +1002,9 @@ pub struct ProjectSummary {
     /// The address through the Web proxy.
     pub url: String,
     pub folder: PathBuf,
+    /// The public address while the project is shared (`pendevo share`).
+    #[serde(default)]
+    pub share_url: Option<String>,
 }
 
 /// One database instance in the list.

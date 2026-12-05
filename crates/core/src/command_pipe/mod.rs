@@ -11,6 +11,7 @@
 //! - [`launcher`]: the command opens PenDevo in the tray when it is not running.
 //! - [`components`]: the component and PHP extension commands, and the failures of a version
 //!   PenDevo does not list.
+//! - [`share`]: sharing a project on the internet and ending the share.
 //!
 //! The pipe is `\\.\pipe\PenDevo-<user SID>`. Only that Windows user can open it, and
 //! clients on other computers are refused.
@@ -24,6 +25,7 @@ pub mod launcher;
 pub mod projects;
 pub mod protocol;
 mod server;
+pub mod share;
 
 pub use server::{PipeServer, serve, serve_named};
 

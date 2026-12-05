@@ -461,6 +461,44 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
                 result: json!({ "project": project, "message": message }),
             })
         }
+        Command::Share { project, hostname } => {
+            ensure_app(setup, json, err)?;
+            let project = project_or_folder(setup, project.as_deref())?;
+            if !json {
+                let _ = writeln!(
+                    err,
+                    "Sharing {project} (waiting up to {} s for the public address)...",
+                    invocation.timeout_secs
+                );
+            }
+            let request = Request::Share {
+                project,
+                hostname: hostname.clone(),
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::Shared(shared) = ask(setup, &request)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::shared(&shared),
+                result: to_json(&shared),
+            })
+        }
+        Command::StopShare { project } => {
+            ensure_app(setup, json, err)?;
+            let project = project_or_folder(setup, project.as_deref())?;
+            let request = Request::StopShare {
+                project,
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::ShareStopped(stopped) = ask(setup, &request)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: format!("{}\n", stopped.message),
+                result: to_json(&stopped),
+            })
+        }
         // `run` carries these out itself: their output does not go through `report`.
         Command::Exec { .. } => Err(Failed::new(
             exit::FAILED,

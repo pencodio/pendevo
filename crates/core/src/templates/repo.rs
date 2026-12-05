@@ -2,8 +2,14 @@
 //! existing folder: the PHP version and extensions from `composer.json`, `.php-version` and
 //! `composer.lock`; the Node.js version from `.nvmrc`, `.node-version` and
 //! `package.json`; the package manager; Apache when `.htaccess` has rewrite rules; and the
-//! databases and services `.env.example` names, with the versions of the
-//! `docker-compose.yml` images. Every finding says where it came from.
+//! databases and services the repo uses, with the versions of the `docker-compose.yml`
+//! images. Every finding says where it came from.
+//!
+//! Redis and Mailpit count only when the repo really uses them (owner, 2026-12-05): Laravel's
+//! own `.env.example` has `REDIS_HOST` and `MAIL_HOST` whether or not the app uses them.
+//! Redis is needed when the cache, session, queue or broadcast driver is `redis`,
+//! `composer.json` requires `predis/predis`, or `docker-compose.yml` runs a Redis image.
+//! Mail goes to Mailpit only when `MAIL_MAILER` (or `MAIL_DRIVER`) is `smtp`.
 
 use std::path::{Path, PathBuf};
 
@@ -39,7 +45,7 @@ pub enum ServiceKind {
     Mailpit,
 }
 
-/// One service `.env.example` names.
+/// One service the repo uses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceNeed {
     pub kind: ServiceKind,
@@ -143,11 +149,11 @@ const UNSUPPORTED_KEYS: [(&str, &str); 5] = [
 /// adds a warning.
 pub fn read_repo(folder: &Path) -> RepoNeeds {
     let mut needs = RepoNeeds::default();
-    read_composer(folder, &mut needs);
+    let composer = read_composer(folder, &mut needs);
     read_node(folder, &mut needs);
     needs.apache = rewrite_rules(folder);
     let images = compose_images(folder);
-    read_env_example(folder, &images, &mut needs);
+    read_services(folder, &images, composer.as_ref(), &mut needs);
     for image in &images {
         let unsupported = unsupported_image(&image.name)
             .or_else(|| is_sql_server(&image.path).then_some("SQL Server"));
@@ -237,7 +243,9 @@ fn push_rule(
 ///
 /// * `folder` - the project folder.
 /// * `needs` - what was read so far.
-fn read_composer(folder: &Path, needs: &mut RepoNeeds) {
+///
+/// Returns `composer.json`, when it is there and is JSON, for the services it names.
+fn read_composer(folder: &Path, needs: &mut RepoNeeds) -> Option<Value> {
     let composer = read_json(folder, "composer.json", needs);
     let mut rules = Vec::new();
     let mut warnings = Vec::new();
@@ -308,6 +316,7 @@ fn read_composer(folder: &Path, needs: &mut RepoNeeds) {
     }
     needs.php = rules;
     needs.warnings.extend(warnings);
+    composer
 }
 
 /// Reads a Node.js version as `.nvmrc` writes it: "20", "v20.11.0", "lts/*", "lts/iron",
@@ -656,22 +665,37 @@ pub fn env_example(folder: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
-/// Reads the databases and services of `.env.example`, with the image versions.
+/// The `.env.example` keys whose value `redis` means the app uses Redis.
+const REDIS_DRIVER_KEYS: [&str; 6] = [
+    "CACHE_STORE",
+    "CACHE_DRIVER",
+    "SESSION_DRIVER",
+    "QUEUE_CONNECTION",
+    "BROADCAST_CONNECTION",
+    "BROADCAST_DRIVER",
+];
+
+/// Reads the databases and services the repo uses, with the image versions: databases,
+/// Meilisearch and mail from `.env.example`, Redis from its drivers, `composer.json` or a
+/// Docker Compose image.
 ///
 /// * `folder` - the project folder.
 /// * `images` - the Docker Compose images.
+/// * `composer` - `composer.json`, if it was read.
 /// * `needs` - what was read so far.
-fn read_env_example(folder: &Path, images: &[Image], needs: &mut RepoNeeds) {
-    let Some(path) = env_example(folder) else {
-        return;
+fn read_services(folder: &Path, images: &[Image], composer: Option<&Value>, needs: &mut RepoNeeds) {
+    let values = match env_example(folder) {
+        Some(path) => match std::fs::read_to_string(&path) {
+            Ok(text) => env_values(&text),
+            Err(_) => {
+                needs.warnings.push(
+                    ".env.example could not be read, so its services were left out.".to_owned(),
+                );
+                Vec::new()
+            }
+        },
+        None => Vec::new(),
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        needs
-            .warnings
-            .push(".env.example could not be read, so its services were left out.".to_owned());
-        return;
-    };
-    let values = env_values(&text);
     let value = |key: &str| {
         values
             .iter()
@@ -693,6 +717,8 @@ fn read_env_example(folder: &Path, images: &[Image], needs: &mut RepoNeeds) {
             (Some(image), Some(_)) => Some(format!("{} image {}", image.file, image.text)),
             _ => None,
         };
+        // Found through the image itself: the source names it already.
+        let version_source = version_source.filter(|text| *text != source);
         needs.services.push(ServiceNeed {
             kind,
             source,
@@ -745,12 +771,8 @@ fn read_env_example(folder: &Path, images: &[Image], needs: &mut RepoNeeds) {
             }
         }
     }
-    if let Some(host) = value("REDIS_HOST") {
-        add(
-            needs,
-            ServiceKind::Instance(Engine::Redis),
-            format!(".env.example REDIS_HOST={host}"),
-        );
+    if let Some(source) = redis_source(&values, composer, images) {
+        add(needs, ServiceKind::Instance(Engine::Redis), source);
     }
     if let Some(host) = value("MEILISEARCH_HOST") {
         add(
@@ -759,12 +781,18 @@ fn read_env_example(folder: &Path, images: &[Image], needs: &mut RepoNeeds) {
             format!(".env.example MEILISEARCH_HOST={host}"),
         );
     }
-    if let Some(host) = value("MAIL_HOST") {
-        add(
-            needs,
-            ServiceKind::Mailpit,
-            format!(".env.example MAIL_HOST={host}"),
-        );
+    for key in ["MAIL_MAILER", "MAIL_DRIVER"] {
+        if let Some(mailer) = value(key) {
+            // Only mail sent over SMTP can go to Mailpit; log, array and the API mailers stay.
+            if mailer.eq_ignore_ascii_case("smtp") {
+                add(
+                    needs,
+                    ServiceKind::Mailpit,
+                    format!(".env.example {key}={mailer}"),
+                );
+            }
+            break;
+        }
     }
     for (key, name) in UNSUPPORTED_KEYS {
         if let Some(found) = value(key) {
@@ -789,6 +817,42 @@ fn read_env_example(folder: &Path, images: &[Image], needs: &mut RepoNeeds) {
         };
         add_not_provided(needs, name, &format!(".env.example {key}={found}"));
     }
+}
+
+/// Returns where the repo shows that it uses Redis, if it does: a cache, session, queue or
+/// broadcast driver of `redis` in `.env.example`, `predis/predis` in `composer.json`
+/// `require`, or a Redis image in Docker Compose. `REDIS_HOST` alone does not count.
+///
+/// * `values` - the `.env.example` lines.
+/// * `composer` - `composer.json`, if it was read.
+/// * `images` - the Docker Compose images.
+fn redis_source(
+    values: &[(String, String)],
+    composer: Option<&Value>,
+    images: &[Image],
+) -> Option<String> {
+    for key in REDIS_DRIVER_KEYS {
+        let driver = values
+            .iter()
+            .find(|(found, _)| found == key)
+            .map(|(_, value)| value);
+        if let Some(driver) = driver
+            && driver.eq_ignore_ascii_case("redis")
+        {
+            return Some(format!(".env.example {key}={driver}"));
+        }
+    }
+    let predis = composer
+        .and_then(|composer| composer.get("require"))
+        .and_then(Value::as_object)
+        .is_some_and(|require| require.contains_key("predis/predis"));
+    if predis {
+        return Some("composer.json require predis/predis".to_owned());
+    }
+    images
+        .iter()
+        .find(|image| image_service(image) == Some(ServiceKind::Instance(Engine::Redis)))
+        .map(|image| format!("{} image {}", image.file, image.text))
 }
 
 /// Returns whether an image's full name names SQL Server: "mcr.microsoft.com/mssql/server".
@@ -917,10 +981,15 @@ mod tests {
                 (ServiceKind::Instance(Engine::Mariadb), Some("10.11")),
                 (ServiceKind::Instance(Engine::Redis), Some("7")),
                 (ServiceKind::Instance(Engine::Meilisearch), Some("1.12")),
-                (ServiceKind::Mailpit, None),
             ]
         );
         assert_eq!(needs.services[0].source, ".env.example DB_CONNECTION=mysql");
+        // REDIS_HOST alone does not count; the Redis image does, and names the version.
+        assert_eq!(
+            needs.services[1].source,
+            "docker-compose.yml image redis:7-alpine"
+        );
+        assert_eq!(needs.services[1].version_source, None);
         assert_eq!(
             needs.services[0].version_source.as_deref(),
             Some("docker-compose.yml image mariadb:10.11")
@@ -938,6 +1007,134 @@ mod tests {
         );
         assert!(needs.warnings.is_empty(), "{:?}", needs.warnings);
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Laravel's own `.env.example`: Redis and mail lines that the app does not use.
+    const LARAVEL_DEFAULT_ENV: &str = "DB_CONNECTION=sqlite\n\
+        SESSION_DRIVER=database\n\
+        BROADCAST_CONNECTION=log\n\
+        QUEUE_CONNECTION=database\n\
+        CACHE_STORE=database\n\
+        REDIS_CLIENT=phpredis\n\
+        REDIS_HOST=127.0.0.1\n\
+        REDIS_PASSWORD=null\n\
+        REDIS_PORT=6379\n\
+        MAIL_MAILER=log\n\
+        MAIL_HOST=127.0.0.1\n\
+        MAIL_PORT=2525\n";
+
+    /// Returns the Redis and Mailpit needs of a repo, each with where it was found.
+    ///
+    /// * `name` - a name for the folder.
+    /// * `files` - the repo's files.
+    fn redis_and_mail(name: &str, files: &[(&str, &str)]) -> Vec<(ServiceKind, String)> {
+        let folder = folder_with(name, files);
+        let needs = read_repo(&folder);
+        let _ = std::fs::remove_dir_all(folder);
+        needs
+            .services
+            .into_iter()
+            .filter(|need| {
+                matches!(
+                    need.kind,
+                    ServiceKind::Instance(Engine::Redis) | ServiceKind::Mailpit
+                )
+            })
+            .map(|need| (need.kind, need.source))
+            .collect()
+    }
+
+    #[test]
+    fn redis_and_mailpit_count_only_when_the_repo_uses_them() {
+        let redis = ServiceKind::Instance(Engine::Redis);
+        assert_eq!(
+            redis_and_mail("default", &[(".env.example", LARAVEL_DEFAULT_ENV)]),
+            Vec::new()
+        );
+        let cache = LARAVEL_DEFAULT_ENV.replace("CACHE_STORE=database", "CACHE_STORE=redis");
+        assert_eq!(
+            redis_and_mail("cache", &[(".env.example", cache.as_str())]),
+            vec![(redis, ".env.example CACHE_STORE=redis".to_owned())]
+        );
+        let queue =
+            LARAVEL_DEFAULT_ENV.replace("QUEUE_CONNECTION=database", "QUEUE_CONNECTION=Redis");
+        assert_eq!(
+            redis_and_mail("queue", &[(".env.example", queue.as_str())]),
+            vec![(redis, ".env.example QUEUE_CONNECTION=Redis".to_owned())]
+        );
+        assert_eq!(
+            redis_and_mail(
+                "session",
+                &[
+                    (".env", "x"),
+                    (
+                        ".env.example",
+                        "SESSION_DRIVER=redis\nBROADCAST_DRIVER=redis\n"
+                    )
+                ]
+            ),
+            vec![(redis, ".env.example SESSION_DRIVER=redis".to_owned())]
+        );
+        assert_eq!(
+            redis_and_mail(
+                "predis",
+                &[
+                    (".env.example", LARAVEL_DEFAULT_ENV),
+                    (
+                        "composer.json",
+                        r#"{"require":{"php":"^8.2","predis/predis":"^2.0"}}"#
+                    ),
+                ]
+            ),
+            vec![(redis, "composer.json require predis/predis".to_owned())]
+        );
+        // No .env.example at all: the Compose image still counts.
+        assert_eq!(
+            redis_and_mail(
+                "compose",
+                &[(
+                    "compose.yaml",
+                    "services:\n  cache:\n    image: redis:alpine\n"
+                )]
+            ),
+            vec![(redis, "compose.yaml image redis:alpine".to_owned())]
+        );
+
+        let smtp = LARAVEL_DEFAULT_ENV.replace("MAIL_MAILER=log", "MAIL_MAILER=smtp");
+        assert_eq!(
+            redis_and_mail("smtp", &[(".env.example", smtp.as_str())]),
+            vec![(
+                ServiceKind::Mailpit,
+                ".env.example MAIL_MAILER=smtp".to_owned()
+            )]
+        );
+        assert_eq!(
+            redis_and_mail(
+                "driver",
+                &[(
+                    ".env.example",
+                    "MAIL_DRIVER=smtp\nMAIL_HOST=smtp.mailtrap.io\n"
+                )]
+            ),
+            vec![(
+                ServiceKind::Mailpit,
+                ".env.example MAIL_DRIVER=smtp".to_owned()
+            )]
+        );
+        // A Mailpit image without an SMTP mailer leaves mail alone.
+        assert_eq!(
+            redis_and_mail(
+                "mailpit-image",
+                &[
+                    (".env.example", "MAIL_MAILER=resend\nMAIL_HOST=127.0.0.1\n"),
+                    (
+                        "docker-compose.yml",
+                        "services:\n  mail:\n    image: axllent/mailpit\n"
+                    ),
+                ]
+            ),
+            Vec::new()
+        );
     }
 
     #[test]

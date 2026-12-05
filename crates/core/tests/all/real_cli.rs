@@ -24,6 +24,11 @@
 //! `.env` is written from `.env.example`; then `pendevo db create --write-env` keeps
 //! `.env.bak`.
 //!
+//! A fifth test (roadmap 22.10) shares the PHP project on a quick tunnel with `pendevo share
+//! --yes`, opens its public URL, and ends the share with `pendevo share --stop`. It needs
+//! cloudflared in the shared builds (`real_share::` installs it) and the internet; without
+//! either it skips with a message.
+//!
 //! Build both programs first, then run:
 //! `cargo build -p pendevo -p pendevo-cli`,
 //! `cargo test -p pendevo-core --test all real_cli:: -- --ignored --nocapture`.
@@ -863,7 +868,9 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     let php_range = format!("~{}.0", build_line(&php));
     std::fs::write(
         repo.join("composer.json"),
-        format!(r#"{{"require":{{"php":"{php_range}","ext-mbstring":"*"}}}}"#),
+        format!(
+            r#"{{"require":{{"php":"{php_range}","ext-mbstring":"*","ext-pendevo_missing":"*"}}}}"#
+        ),
     )
     .unwrap();
     std::fs::write(repo.join("artisan"), "<?php\n").unwrap();
@@ -873,7 +880,7 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     )
     .unwrap();
     let redis_line = if redis.is_some() {
-        "REDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n"
+        "CACHE_STORE=redis\nREDIS_HOST=127.0.0.1\nREDIS_PASSWORD=null\nREDIS_PORT=6379\n"
     } else {
         ""
     };
@@ -882,14 +889,20 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
         format!(
             "APP_NAME=clirepo\nAPP_KEY=\n\n# The database: keep this comment\nDB_CONNECTION=mysql\n\
              DB_HOST=127.0.0.1\nDB_PORT=3306\nDB_DATABASE=clirepo_db\nDB_USERNAME=root\n\
-             DB_PASSWORD=\n\n{redis_line}"
+             DB_PASSWORD=\n\n{redis_line}MAIL_MAILER=log\nMAIL_HOST=127.0.0.1\n"
         ),
     )
     .unwrap();
+    let redis_image = if redis.is_some() {
+        "  cache:\n    image: redis:alpine\n"
+    } else {
+        ""
+    };
     std::fs::write(
         repo.join("docker-compose.yml"),
         format!(
-            "services:\n  db:\n    image: mariadb:{}\n  cache:\n    image: redis:alpine\n",
+            "services:\n  db:\n    image: mariadb:{}\n{redis_image}  search:\n    image: \
+             elasticsearch:8.11.0\n",
             build_line(&mariadb)
         ),
     )
@@ -928,7 +941,18 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
         assert_eq!(services[1]["service"], "Redis", "{plan}");
         assert_eq!(services[1]["action"], "create", "{plan}");
         assert_eq!(services[1]["download"], false, "{plan}");
+        assert_eq!(
+            services[1]["from"], ".env.example CACHE_STORE=redis",
+            "{plan}"
+        );
     }
+    // MAIL_MAILER=log: mail is left alone, so no Mailpit.
+    assert!(
+        services
+            .iter()
+            .all(|service| service["service"] != "Mailpit"),
+        "{plan}"
+    );
     assert_eq!(plan["env"]["written"], false, "{plan}");
     assert!(!repo.join(".env").exists(), "a dry run writes nothing");
     let text = cli.run(&dry_run[..dry_run.len() - 1], &repo);
@@ -942,7 +966,26 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     assert_eq!(ran.code, 0, "{}", ran.output);
     let plan = ran.json()["result"].clone();
     assert_eq!(plan["created"], true, "{plan}");
-    assert!(plan["warnings"].as_array().unwrap().is_empty(), "{plan}");
+    // A missing extension and a service PenDevo does not provide are warnings only: the
+    // project is created and the command ends with 0.
+    let warnings: Vec<String> = plan["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning.as_str().unwrap().to_owned())
+        .collect();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.contains("no extension pendevo_missing")),
+        "{plan}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning.starts_with("Not provided by PenDevo: Elasticsearch")),
+        "{plan}"
+    );
     assert_eq!(plan["env"]["written"], true, "{plan}");
     assert_eq!(plan["env"]["from_example"], true, "{plan}");
     let start_with: Vec<String> = plan["start_with"]["value"]
@@ -979,6 +1022,11 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     assert_eq!(
         env_value(&env, "DB_DATABASE").as_deref(),
         Some("clirepo_db")
+    );
+    assert_eq!(
+        env_value(&env, "MAIL_MAILER").as_deref(),
+        Some("log"),
+        "{env}"
     );
     let user = env_value(&env, "DB_USERNAME").unwrap();
     let password = env_value(&env, "DB_PASSWORD").unwrap();
@@ -1030,6 +1078,151 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     let ran = cli.run(&["poweroff"], &app_root());
     assert_eq!(ran.code, 0, "{}", ran.output);
     let _ = &paths;
+    drop(cli);
+    assert!(
+        wait_until(Duration::from_secs(10), &|| running_app().is_none()),
+        "the test's PenDevo did not close"
+    );
+}
+
+/// Returns whether Cloudflare's quick tunnel service answers, so a test offline skips.
+fn quick_tunnels_reachable() -> bool {
+    let output = std::process::Command::new("curl.exe")
+        .args([
+            "-s",
+            "-o",
+            "NUL",
+            "--max-time",
+            "10",
+            "-w",
+            "%{http_code}",
+            "https://api.trycloudflare.com/",
+        ])
+        .output();
+    match output {
+        Ok(output) => {
+            let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            !code.is_empty() && code != "000"
+        }
+        Err(_) => false,
+    }
+}
+
+/// Fetches a public address until it answers 200, as a visitor would.
+///
+/// * `url` - the address.
+///
+/// Returns the body, or `None` when it did not answer 200 within 90 s.
+fn fetch_public(url: &str) -> Option<String> {
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(90) {
+        let output = std::process::Command::new("curl.exe")
+            .args(["-s", "--max-time", "15", "-w", "\n%{http_code}", url])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if let Some(body) = text.trim_end().strip_suffix("200") {
+            return Some(body.trim_end().to_owned());
+        }
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    None
+}
+
+#[test]
+#[ignore = "opens a real PenDevo in the tray and a real quick tunnel on trycloudflare.com"]
+fn share_gives_a_public_url_and_stop_ends_it() {
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
+    let builds_bin = Paths::at(&builds_root()).bin();
+    let builds = (
+        php_build(&builds_bin),
+        newest_build(&builds_bin, ComponentKind::Nginx),
+        newest_build(&builds_bin, ComponentKind::Cloudflared),
+    );
+    let (Some(php), Some(nginx), Some(_cloudflared)) = builds else {
+        println!(
+            "SKIPPED: no PHP, Nginx or cloudflared build in {}. Run real_services:: and \
+             real_share:: first to install them.",
+            builds_bin.display()
+        );
+        return;
+    };
+    if !quick_tunnels_reachable() {
+        println!("SKIPPED: https://api.trycloudflare.com cannot be reached (offline?).");
+        return;
+    }
+    for port in [PROXY_PORT, PROXY_HTTPS_PORT, BACKEND_PORT, FASTCGI_PORT] {
+        assert!(is_free(Port(port)), "port {port} is in use; free it first");
+    }
+    let paths = make_test_copy(&builds_bin, &php, &nginx, None);
+    let folder = paths.www().join(PROJECT);
+    let mut cli = Cli {
+        exe: app_root().join("pendevo-cli.exe"),
+        job: Job::new().unwrap(),
+        app_pid: None,
+        runs: AtomicU32::new(0),
+    };
+    let ran = cli.run(&["start", "--json"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    cli.app_pid = running_app().map(|hello| hello.pid);
+
+    // Without --yes nothing is shared.
+    let ran = cli.run(&["share", "--json"], &folder);
+    assert_eq!(ran.code, 2, "{}", ran.output);
+    assert_eq!(ran.json()["error"]["kind"], "usage");
+    let ran = cli.run(&["list", "--json"], &folder);
+    assert_eq!(
+        ran.json()["result"]["projects"][0]["share_url"],
+        Value::Null
+    );
+
+    // With --yes: a quick tunnel, and the URL answers with the project's page.
+    let ran = cli.run(&["share", "--yes", "--json"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let shared = ran.json()["result"].clone();
+    assert_eq!(shared["kind"], "quick", "{shared}");
+    assert_eq!(shared["already_shared"], false, "{shared}");
+    assert_eq!(
+        shared["stop"],
+        format!("pendevo share --stop {PROJECT}"),
+        "{shared}"
+    );
+    let url = shared["url"].as_str().unwrap().to_owned();
+    assert!(
+        url.starts_with("https://") && url.ends_with(".trycloudflare.com"),
+        "{shared}"
+    );
+    let body = fetch_public(&url).unwrap_or_else(|| panic!("{url} did not answer 200"));
+    assert!(body.contains(PAGE_TEXT), "{body}");
+
+    // list and describe give the public URL; a second share keeps it.
+    let ran = cli.run(&["list", "--json"], &folder);
+    assert_eq!(
+        ran.json()["result"]["projects"][0]["share_url"],
+        url.as_str()
+    );
+    let ran = cli.run(&["list"], &folder);
+    assert!(ran.output.contains("SHARED AT"), "{}", ran.output);
+    let ran = cli.run(&["describe", "--json"], &folder);
+    assert_eq!(ran.json()["result"]["share_url"], url.as_str());
+    let ran = cli.run(&["share", PROJECT, "--yes", "--json"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert_eq!(ran.json()["result"]["already_shared"], true);
+    assert_eq!(ran.json()["result"]["url"], url.as_str());
+
+    // --stop ends it, without --yes.
+    let ran = cli.run(&["share", "--stop", "--json"], &folder);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert_eq!(ran.json()["result"]["was_shared"], true);
+    let ran = cli.run(&["list", "--json"], &folder);
+    assert_eq!(
+        ran.json()["result"]["projects"][0]["share_url"],
+        Value::Null
+    );
+
+    let ran = cli.run(&["poweroff"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
     drop(cli);
     assert!(
         wait_until(Duration::from_secs(10), &|| running_app().is_none()),

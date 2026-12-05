@@ -4,7 +4,8 @@
 use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
-    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, TargetKind,
+    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, ShareOutcome,
+    TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -87,23 +88,34 @@ pub fn list(list: &List) -> String {
     if list.projects.is_empty() {
         text.push_str("No projects yet. Add one in PenDevo.\n");
     } else {
+        // The public address shows only while a project is shared.
+        let any_shared = list
+            .projects
+            .iter()
+            .any(|project| project.share_url.is_some());
         let rows: Vec<Vec<String>> = list
             .projects
             .iter()
             .map(|project| {
-                vec![
+                let mut row = vec![
                     project.name.clone(),
                     status_text(&project.status),
                     project.runtime.clone(),
                     project.url.clone(),
-                    project.folder.display().to_string(),
-                ]
+                ];
+                if any_shared {
+                    row.push(or_dash(project.share_url.clone()));
+                }
+                row.push(project.folder.display().to_string());
+                row
             })
             .collect();
-        text.push_str(&table(
-            &["NAME", "STATUS", "RUNTIME", "URL", "FOLDER"],
-            &rows,
-        ));
+        let header: &[&str] = if any_shared {
+            &["NAME", "STATUS", "RUNTIME", "URL", "SHARED AT", "FOLDER"]
+        } else {
+            &["NAME", "STATUS", "RUNTIME", "URL", "FOLDER"]
+        };
+        text.push_str(&table(header, &rows));
     }
 
     text.push_str("\nDatabases\n");
@@ -881,9 +893,6 @@ pub fn created(plan: &CreatePlan) -> String {
         rows.push((".env", line));
     }
     let mut text = pairs(&rows);
-    for need in &plan.not_provided {
-        text.push_str(&format!("Not provided by PenDevo: {need}\n"));
-    }
     for note in &plan.notes {
         text.push_str(&format!("Note: {note}\n"));
     }
@@ -1061,6 +1070,19 @@ pub fn config(config: &ProjectConfig) -> String {
     text
 }
 
+/// Returns the text of `pendevo share`: the public address, what visitors would find broken,
+/// and how to stop the share.
+///
+/// * `shared` - the share.
+pub fn shared(shared: &ShareOutcome) -> String {
+    let mut text = format!("{}\n", shared.message);
+    for warning in &shared.warnings {
+        text.push_str(&format!("Warning: {warning}\n"));
+    }
+    text.push_str(&format!("Stop sharing: {}\n", shared.stop));
+    text
+}
+
 /// The help text: every command, the options, the JSON shape, the exit codes and examples.
 /// `pendevo help <command>` shows [`command_help`].
 pub const HELP: &str = "\
@@ -1085,6 +1107,8 @@ Commands:
                         Bun, web server, domain, port, Start with or command
   delete [project]      Delete a project from PenDevo (--yes); its code folder and
                         databases are kept
+  share [project]       Share a running project on the internet and print its public
+                        URL (--yes; only when the user asked); share --stop ends it
   exec -- <command>     Run a command in the project's environment, as in its terminal
   php ...               Run the project's PHP, Composer, npm, npx, Node.js, Bun or
   composer ...          bunx; everything after the tool goes to it unchanged
@@ -1117,8 +1141,9 @@ Options:
                         (8.3 is the newest installed 8.3.x)
   --instance NAME       db: the database instance (default: the only one in the
                         Start with of the current folder's project)
-  --yes                 delete, db drop, db restore, db import --drop-tables,
-                        db backups --delete: do it (nothing is changed without it)
+  --yes                 delete, share, db drop, db restore, db import --drop-tables,
+                        db backups --delete: do it (nothing is changed or shared
+                        without it)
   --json                Print one JSON document on stdout instead of text
 
 JSON (--json):
@@ -1212,6 +1237,7 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "create" | "new" => "create",
         "config" => "config",
         "delete" => "delete",
+        "share" => "share",
         "version" => "version",
         "help" => "help",
         "db" | "database" | "databases" => "db",
@@ -1370,7 +1396,8 @@ status and URL.
 
 Usage: pendevo list [--json]
 
---json result: {\"projects\": [{\"name\", \"status\", \"runtime\", \"url\", \"folder\"}],
+--json result: {\"projects\": [{\"name\", \"status\", \"runtime\", \"url\", \"folder\",
+  \"share_url\" (the public address while shared, else null)}],
   \"instances\": [{\"name\", \"engine\", \"version\", \"port\", \"status\", \"url\"}],
   \"services\": [{\"name\" (proxy, mailpit), \"status\", \"version\", \"port\",
   \"https_port\", \"url\"}]}
@@ -1503,20 +1530,28 @@ Choices from the repo (an existing folder; an option given wins over them):
   packages     packageManager, else the lockfile (npm, pnpm, yarn, bun)
   web server   Apache when .htaccess or public/.htaccess has RewriteRule
   services     .env.example: DB_CONNECTION (mysql, mariadb, pgsql, mongodb),
-               REDIS_HOST, MEILISEARCH_HOST, MAIL_HOST (Mailpit); versions
+               MEILISEARCH_HOST; Redis when CACHE_STORE, CACHE_DRIVER,
+               SESSION_DRIVER, QUEUE_CONNECTION or BROADCAST_CONNECTION is
+               redis, composer.json requires predis/predis, or Docker Compose
+               runs a redis image (REDIS_HOST alone does not count); Mailpit
+               only when MAIL_MAILER (or MAIL_DRIVER) is smtp; versions
                from the docker-compose.yml (or compose.yaml) images. An
                instance of the same engine and version is reused, else one is
                made; it goes in Start with, and the database (DB_DATABASE, else
                the project name) is created. DB_CONNECTION=sqlite needs no
                instance. Elasticsearch, RabbitMQ, Memcached and the like are
                listed as not provided by PenDevo.
+  warnings     an extension or a service PenDevo does not provide is a
+               warning only: the project is still created (exit 0) and the
+               warning is in the result's warnings
 
 AI tools: use the choices from the repo without asking. Tell the user which
 choices are defaults (\"from\": \"default\") and how to change them (pendevo
 config). Ask the user only when (1) a build the repo needs cannot be installed
 (exit 4), (2) several instances fit (the plan's questions; a create is refused
 until --start-with names one), or (3) the repo needs something PenDevo does not
-provide (not_provided). Framework steps (composer install, php artisan
+provide (not_provided, or a missing extension): create goes on without it, so
+ask after a --dry-run, or tell the user the warnings. Framework steps (composer install, php artisan
 key:generate, php artisan migrate, npm install) are yours to run after it.
 
 A version PenDevo does not list makes it check that component's official source
@@ -1610,6 +1645,43 @@ Usage: pendevo delete [project] --yes [--timeout SECS] [--json]
 
 Example:
   pendevo delete shop --yes
+"
+        .to_owned(),
+        "share" => "\
+pendevo share: share a running project on the internet through a Cloudflare
+tunnel, as Share in PenDevo does, and print its public URL once it answers.
+While it is shared, anyone with the URL can open the project from anywhere:
+its pages, forms and admin. The share ends with pendevo share --stop, when the
+project stops, and when PenDevo closes.
+
+Usage: pendevo share [project] --yes [--host NAME] [--timeout SECS] [--json]
+       pendevo share --stop [project] [--json]
+  Without a project: the project of the current folder.
+  --yes            needed to share: without it nothing is shared and the exit
+                   code is 2. --stop needs no --yes
+  --host NAME      share at a hostname on your own domain through the Cloudflare
+                   account connected in PenDevo's Settings (the address stays the
+                   same next time); without it: a quick, random
+                   https://....trycloudflare.com address that changes every time
+  --timeout SECS   how long to wait for the public URL (default 120); a share
+                   that has no URL by then is stopped
+  AI tools: share only when the user asked for it, and tell the user the URL.
+  Stop the share when the user no longer needs it.
+
+The project must be running (pendevo start), the Web proxy running and
+cloudflared installed (pendevo components install cloudflared VERSION); the
+error says which is missing. A project shared already keeps its URL.
+
+--json result: {\"project\", \"url\", \"kind\" (quick or named), \"hostname\",
+  \"already_shared\", \"warnings\", \"log\", \"message\", \"stop\"}
+With --stop: {\"project\", \"was_shared\", \"url\", \"message\"}
+warnings say what visitors would find broken (Vite's dev server running, a
+WordPress site with a fixed address) and what to do about it.
+
+Examples:
+  pendevo share --yes
+  pendevo share shop --host shop.example.com --yes --json
+  pendevo share --stop shop
 "
         .to_owned(),
         "exec" => "\
@@ -2118,6 +2190,7 @@ mod tests {
                 runtime: "php".to_owned(),
                 url: "http://shop.localhost/".to_owned(),
                 folder: PathBuf::from("D:\\www\\shop"),
+                share_url: None,
             }],
             instances: vec![InstanceSummary {
                 name: "mysql-8.4".to_owned(),
@@ -2169,6 +2242,58 @@ mod tests {
         let text = list(&empty);
         assert!(text.contains("No projects yet"), "{text}");
         assert!(text.contains("No database instances yet"), "{text}");
+
+        // A shared project adds the public address.
+        let mut shared = sample_list();
+        shared.projects[0].share_url = Some("https://calm-river.trycloudflare.com".to_owned());
+        shared.projects.push(ProjectSummary {
+            name: "blog".to_owned(),
+            status: "stopped".to_owned(),
+            runtime: "node".to_owned(),
+            url: "http://blog.localhost/".to_owned(),
+            folder: PathBuf::from("D:\\www\\blog"),
+            share_url: None,
+        });
+        let text = list(&shared);
+        assert!(
+            text.starts_with(
+                "Projects\n\
+                 NAME  STATUS      RUNTIME  URL                     SHARED AT                             FOLDER\n\
+                 shop  not set up  php      http://shop.localhost/  https://calm-river.trycloudflare.com  D:\\www\\shop\n\
+                 blog  stopped     node     http://blog.localhost/  -                                     D:\\www\\blog\n"
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_share_prints_its_url_warnings_and_how_to_stop_it() {
+        let outcome = ShareOutcome {
+            project: "shop".to_owned(),
+            url: "https://calm-river.trycloudflare.com".to_owned(),
+            kind: "quick".to_owned(),
+            hostname: None,
+            already_shared: false,
+            warnings: vec!["Vite's dev server is running.".to_owned()],
+            log: PathBuf::from("D:\\data\\logs\\share\\shop.log"),
+            message: "shop is shared at https://calm-river.trycloudflare.com.".to_owned(),
+            stop: "pendevo share --stop shop".to_owned(),
+        };
+        assert_eq!(
+            shared(&outcome),
+            "shop is shared at https://calm-river.trycloudflare.com.\n\
+             Warning: Vite's dev server is running.\n\
+             Stop sharing: pendevo share --stop shop\n"
+        );
+        let text = command_help("share");
+        for part in [
+            "--yes",
+            "--host NAME",
+            "--stop",
+            "AI tools: share only when the user asked",
+        ] {
+            assert!(text.contains(part), "{part}:\n{text}");
+        }
     }
 
     #[test]
@@ -2363,6 +2488,8 @@ mod tests {
             "composer",
             "npm",
             "node",
+            "share",
+            "--stop",
         ] {
             assert!(HELP.contains(word), "{word}");
         }
@@ -2375,7 +2502,7 @@ mod tests {
     fn every_command_has_its_own_help_with_usage_and_lines_that_fit() {
         let words = [
             "list", "describe", "start", "stop", "restart", "poweroff", "launch", "logs", "exec",
-            "php", "composer", "npm", "node", "version", "help",
+            "php", "composer", "npm", "node", "version", "help", "share",
         ];
         for word in words {
             assert_eq!(help_topic(word), Some(word));
@@ -2391,7 +2518,7 @@ mod tests {
             assert_ne!(text, HELP, "{word}");
         }
         for word in [
-            "list", "describe", "start", "stop", "restart", "poweroff", "launch", "logs",
+            "list", "describe", "start", "stop", "restart", "poweroff", "launch", "logs", "share",
         ] {
             assert!(command_help(word).contains("--json result"), "{word}");
         }
