@@ -6,17 +6,17 @@
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use crate::api::{Command, CoreHandle, Snapshot};
+use crate::api::{Command, CoreHandle, ProjectStatus, Snapshot};
 use std::sync::Arc;
 
 use crate::command_pipe::answers::{
     MAILPIT, Observation, PROXY, Phase, Resolved, direct_url, failure_log_files, find_project,
-    last_lines, observe, resolve, service_status_word, target_url, url_note,
+    last_lines, observe, project_status_word, resolve, service_status_word, target_url, url_note,
 };
-use crate::command_pipe::http_check::wait_for_answer;
 use crate::command_pipe::protocol::{
     Action, ControlOutcome, Failure, Target, TargetKind, TargetOutcome,
 };
+use crate::http_check::wait_for_answer;
 use crate::project::ProjectId;
 
 /// How often the snapshot is checked while waiting.
@@ -599,7 +599,7 @@ fn wait_until_answering(
     target: &Resolved,
     deadline: Instant,
     timeout: Duration,
-    done: TargetOutcome,
+    mut done: TargetOutcome,
 ) -> TargetOutcome {
     if target.kind != TargetKind::Project || !done.ok {
         return done;
@@ -645,6 +645,10 @@ fn wait_until_answering(
             );
             return not_answering(&snapshot, target, done, message);
         }
+    }
+    // The app shows the project as Starting until its own check gets the same answer.
+    if done.status == project_status_word(ProjectStatus::Starting) {
+        done.status = project_status_word(ProjectStatus::Running).to_owned();
     }
     done
 }

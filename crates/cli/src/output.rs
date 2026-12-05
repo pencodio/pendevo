@@ -1679,7 +1679,8 @@ Next: pendevo start (or restart) when it was stopped, then pendevo describe
 --json result: {{\"name\", \"status\", \"folder\", \"web_root\", \"runtime\",
   \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
   \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\", \"install\",
-  \"processes\", \"changed\", \"message\"}}
+  \"processes\", \"changed\", \"message\"}}; \"changed\" names each setting as the
+  project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
 
 Examples:
   pendevo config

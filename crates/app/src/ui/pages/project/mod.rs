@@ -24,7 +24,7 @@ use pendevo_core::project::{Project, ProjectId, RunIn, Runtime};
 
 use crate::app::{Page, ProjectTab, UiState};
 use crate::ui::format;
-use crate::ui::pen::{self, ButtonKind, PenButton};
+use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::log_view::LogViewState;
 use crate::ui::widgets::outside_changes::{self, Choice, OutsideChange};
@@ -63,14 +63,21 @@ pub struct ProjectPageState {
     pub start_with_open: bool,
     /// Settings changed outside the page while the draft has unsaved edits (1.3k).
     pub outside_changes: Vec<OutsideChange>,
+    /// The project the page's own Save sent; the next change of the real project is that
+    /// save, not a change made elsewhere (roadmap 22.12).
+    pub saving: Option<Project>,
 }
 
 impl ProjectPageState {
-    /// Keeps the draft in step with the core: a new project starts over, and a saved
-    /// project that changed replaces a draft without edits.
+    /// Keeps the draft in step with the core (roadmap 22.12). `saved` is the page's starting
+    /// copy of the project. A new project starts over; the page's own Save becomes the new
+    /// starting copy; a change made elsewhere replaces a draft without edits, and with unsaved
+    /// edits it is listed in the band until the user picks Keep my edits or Load the new
+    /// values.
     ///
     /// * `view` - the project from the snapshot.
-    pub fn sync(&mut self, view: &ProjectView) {
+    /// * `components` - the installed builds, to name a changed build by its version.
+    pub fn sync(&mut self, view: &ProjectView, components: &Components) {
         let name = &view.project.name;
         if self.project.as_ref() != Some(name) {
             *self = ProjectPageState {
@@ -78,18 +85,59 @@ impl ProjectPageState {
                 ..ProjectPageState::default()
             };
         }
-        if self.saved.as_ref() == Some(&view.project) {
+        let real = &view.project;
+        if self.saved.as_ref() == Some(real) {
             return;
         }
-        let unedited = self.draft.is_none() || self.draft == self.saved;
-        self.saved = Some(view.project.clone());
-        if unedited {
-            self.draft = Some(view.project.clone());
-            self.fields.clear();
-        } else if let Some(draft) = &mut self.draft {
-            // Xdebug is switched at once, never through Save.
-            draft.xdebug = view.project.xdebug;
+        let (Some(saved), Some(draft)) = (&self.saved, &mut self.draft) else {
+            self.load_new_values(real);
+            return;
+        };
+        // What the page never edits follows the real project: Xdebug is switched at once,
+        // and the reinstall mark and the remembered builds are PenDevo's own.
+        draft.xdebug = real.xdebug;
+        draft.needs_reinstall = real.needs_reinstall;
+        draft.pinned_builds = real.pinned_builds.clone();
+        if let Some(sent) = self.saving.take() {
+            // The page's own Save arrived; edits made since it was sent stay.
+            if *draft == sent {
+                self.load_new_values(real);
+            } else {
+                self.saved = Some(real.clone());
+            }
+            return;
         }
+        let unedited = changes(saved, draft).is_empty();
+        let outside = pendevo_core::setting_changes::project_changes(saved, real, components);
+        if unedited {
+            self.load_new_values(real);
+        } else if outside.is_empty() {
+            self.saved = Some(real.clone());
+            self.outside_changes.clear();
+        } else {
+            self.outside_changes = outside;
+        }
+    }
+
+    /// Keep my edits: the band goes, the real project becomes the starting copy, and Save
+    /// writes the draft as it is.
+    ///
+    /// * `real` - the project as saved now.
+    pub fn keep_my_edits(&mut self, real: &Project) {
+        self.saved = Some(real.clone());
+        self.outside_changes.clear();
+    }
+
+    /// Load the new values: every unsaved edit is dropped and the real project becomes both
+    /// the draft and the starting copy, so Save is not lit.
+    ///
+    /// * `real` - the project as saved now.
+    pub fn load_new_values(&mut self, real: &Project) {
+        self.saved = Some(real.clone());
+        self.draft = Some(real.clone());
+        self.fields.clear();
+        self.keep_wordpress_address = false;
+        self.outside_changes.clear();
     }
 
     /// Throws the edits away.
@@ -391,7 +439,7 @@ pub fn show(
         state.navigate(Page::Projects);
         return;
     };
-    state.project.sync(view);
+    state.project.sync(view, &snapshot.components);
     let settings_tab = tab != ProjectTab::Logs;
     if settings_tab {
         footer(ui, state, view, snapshot, core);
@@ -412,6 +460,43 @@ pub fn show(
         .show(&mut page, |ui| {
             header::show(ui, state, view, snapshot, core);
         });
+    if let Some(warning) = view.http.warning() {
+        // No HTTP answer within the start timeout: the project runs on (1.3m).
+        let mut view_log = false;
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 32,
+                right: 32,
+                top: 0,
+                bottom: 12,
+            })
+            .show(&mut page, |ui| {
+                pen::warn_box(Margin::symmetric(14, 8)).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    pen::text_and_buttons(
+                        ui,
+                        |ui| {
+                            if tab != ProjectTab::Logs {
+                                view_log = ui
+                                    .add(PenButton::new("View log").size(ButtonSize::Small))
+                                    .clicked();
+                            }
+                        },
+                        |ui| {
+                            pen::wrapped(
+                                ui,
+                                format!("{warning} · PenDevo keeps checking"),
+                                theme().body(12.0),
+                                theme().warn_text,
+                            );
+                        },
+                    );
+                });
+            });
+        if view_log {
+            state.navigate(Page::Project(id.clone(), ProjectTab::Logs));
+        }
+    }
     if !state.project.outside_changes.is_empty() {
         let mut choice = None;
         egui::Frame::new()
@@ -425,11 +510,8 @@ pub fn show(
                 choice = outside_changes::show(ui, &state.project.outside_changes);
             });
         match choice {
-            Some(Choice::KeepMyEdits) => state.project.outside_changes.clear(),
-            Some(Choice::LoadTheNewValues) => {
-                state.project.outside_changes.clear();
-                state.project.cancel();
-            }
+            Some(Choice::KeepMyEdits) => state.project.keep_my_edits(&view.project),
+            Some(Choice::LoadTheNewValues) => state.project.load_new_values(&view.project),
             None => {}
         }
     }
@@ -703,6 +785,7 @@ fn footer(
                     let save = PenButton::primary(save_label).enabled(can_save);
                     if ui.add(save).clicked() || (save_shortcut && can_save) {
                         core.send(Command::SaveProject(Box::new(draft.clone())));
+                        page.saving = Some(draft.clone());
                         if wordpress_address_offered(view, &saved, &draft)
                             && !page.keep_wordpress_address
                         {
@@ -722,4 +805,96 @@ fn footer(
                 },
             );
         });
+}
+
+#[cfg(test)]
+mod outside_change_tests {
+    use super::*;
+
+    /// A project page opened on joomla-demo, and the project as the core shows it.
+    fn opened() -> (ProjectPageState, ProjectView, Components) {
+        let snapshot = crate::dev::fixtures::snapshot("1.3");
+        let view = snapshot
+            .projects
+            .iter()
+            .find(|view| view.name() == "joomla-demo")
+            .unwrap()
+            .clone();
+        let mut page = ProjectPageState::default();
+        page.sync(&view, &snapshot.components);
+        (page, view, snapshot.components.clone())
+    }
+
+    #[test]
+    fn without_edits_the_page_just_shows_the_new_values() {
+        let (mut page, mut view, components) = opened();
+        view.project.php.memory_limit = Some("1G".to_owned());
+        page.sync(&view, &components);
+        assert!(page.outside_changes.is_empty());
+        assert_eq!(page.draft.as_ref(), Some(&view.project));
+        assert_eq!(page.saved.as_ref(), Some(&view.project));
+    }
+
+    #[test]
+    fn with_edits_the_band_lists_the_change_and_keep_my_edits_keeps_the_draft() {
+        let (mut page, mut view, components) = opened();
+        page.draft.as_mut().unwrap().php.max_input_vars = Some(5000);
+        view.project.php.memory_limit = Some("1G".to_owned());
+        page.sync(&view, &components);
+        assert_eq!(page.outside_changes.len(), 1);
+        assert_eq!(page.outside_changes[0].setting, "PHP › memory_limit");
+        assert_eq!(page.outside_changes[0].new, "1G");
+        // Still there on the next frame.
+        page.sync(&view, &components);
+        assert_eq!(page.outside_changes.len(), 1);
+
+        page.keep_my_edits(&view.project);
+        page.sync(&view, &components);
+        assert!(page.outside_changes.is_empty());
+        let draft = page.draft.clone().unwrap();
+        assert_eq!(draft.php.max_input_vars, Some(5000));
+        // Save writes the draft as it is, over the change made elsewhere.
+        let fields: Vec<&str> = changes(page.saved.as_ref().unwrap(), &draft)
+            .iter()
+            .map(|change| change.field)
+            .collect();
+        assert_eq!(fields, ["memory_limit", "max_input_vars"]);
+    }
+
+    #[test]
+    fn load_the_new_values_drops_the_edits_and_leaves_save_unlit() {
+        let (mut page, mut view, components) = opened();
+        page.draft.as_mut().unwrap().php.max_input_vars = Some(5000);
+        view.project.php.memory_limit = Some("1G".to_owned());
+        page.sync(&view, &components);
+        page.load_new_values(&view.project);
+        assert!(page.outside_changes.is_empty());
+        let (saved, draft) = (page.saved.clone().unwrap(), page.draft.clone().unwrap());
+        assert_eq!(draft, view.project);
+        assert!(changes(&saved, &draft).is_empty(), "Save is not lit");
+    }
+
+    #[test]
+    fn the_page_s_own_save_is_not_a_change_made_elsewhere() {
+        let (mut page, mut view, components) = opened();
+        page.draft.as_mut().unwrap().php.max_input_vars = Some(5000);
+        page.saving = page.draft.clone();
+        view.project = page.draft.clone().unwrap();
+        page.sync(&view, &components);
+        assert!(page.outside_changes.is_empty());
+        assert_eq!(page.saved.as_ref(), Some(&view.project));
+        assert!(changes(page.saved.as_ref().unwrap(), page.draft.as_ref().unwrap()).is_empty());
+        assert!(page.saving.is_none());
+    }
+
+    #[test]
+    fn an_xdebug_switch_is_not_a_change_made_elsewhere() {
+        let (mut page, mut view, components) = opened();
+        page.draft.as_mut().unwrap().php.max_input_vars = Some(5000);
+        view.project.xdebug = !view.project.xdebug;
+        page.sync(&view, &components);
+        assert!(page.outside_changes.is_empty());
+        assert_eq!(page.draft.as_ref().unwrap().xdebug, view.project.xdebug);
+        assert_eq!(page.draft.as_ref().unwrap().php.max_input_vars, Some(5000));
+    }
 }

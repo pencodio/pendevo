@@ -12,8 +12,8 @@ use serde_json::Value;
 
 use super::{Core, Event, now_ms};
 use crate::api::{
-    FolderInfo, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus, ProjectView,
-    SuggestionView, TerminalProcess, TerminalWindow,
+    FolderInfo, HttpCheck, NoticeLevel, ProcessKind, ProcessState, ProcessView, ProjectStatus,
+    ProjectView, SuggestionView, TerminalProcess, TerminalWindow,
 };
 use crate::catalog::compare_versions;
 use crate::catalog::install::installed_versions;
@@ -61,7 +61,7 @@ pub(super) struct ProjectEntry {
     installs_finished_ms: Option<u64>,
     install_failed: Option<u32>,
     error: Option<String>,
-    last_started_ms: Option<u64>,
+    pub last_started_ms: Option<u64>,
     /// Set by Stop to end a running install.
     cancel: Arc<AtomicBool>,
     folder: FolderInfo,
@@ -87,6 +87,8 @@ pub(super) struct ProjectEntry {
     pub failed_link: Option<String>,
     /// The project's `public/hot` file and whether its dev server answers.
     pub hot: super::vite_hot::HotCheck,
+    /// The wait for the first HTTP answer after a start (roadmap 22.13).
+    pub http: super::http_wait::HttpWatch,
 }
 
 impl ProjectEntry {
@@ -117,6 +119,7 @@ impl ProjectEntry {
             waiting: None,
             failed_link: None,
             hot: Default::default(),
+            http: Default::default(),
         }
     }
 
@@ -300,8 +303,8 @@ impl ProjectEntry {
     /// A short text that changes when the project's state changes.
     pub fn signature(&self) -> String {
         let mut text = format!(
-            "{:?}{:?}{:?}{:?}",
-            self.phase, self.progress, self.terminal_process, self.wrong_port
+            "{:?}{:?}{:?}{:?}{:?}",
+            self.phase, self.progress, self.terminal_process, self.wrong_port, self.http.state
         );
         for status in self.statuses() {
             text.push_str(&format!(
@@ -330,6 +333,10 @@ impl ProjectEntry {
             return ProjectStatus::Crashed;
         }
         if !kinds.is_empty() && kinds.iter().all(|kind| *kind == StateKind::Running) {
+            // Starting until the address answers HTTP (roadmap 22.13).
+            if self.http.is_waiting() {
+                return ProjectStatus::Starting;
+            }
             return ProjectStatus::Running;
         }
         if kinds.contains(&StateKind::Starting) {
@@ -604,6 +611,7 @@ impl Core {
         entry.cancel.store(true, Ordering::SeqCst);
         entry.error = None;
         entry.failed_link = None;
+        entry.http.end();
         if entry.phase == Phase::WaitingForLinks {
             // Nothing of the project runs yet; the linked instances keep running or starting.
             entry.end_link_wait();
@@ -933,6 +941,7 @@ impl Core {
             return;
         };
         let stop_was_asked = self.projects[index].cancel.load(Ordering::SeqCst);
+        let mut begin_http_wait = false;
         let entry = &mut self.projects[index];
         if entry.phase == Phase::Starting {
             entry.phase = Phase::Idle;
@@ -944,6 +953,7 @@ impl Core {
                     entry.installs_finished_ms = Some(now_ms());
                 }
                 entry.install_step = None;
+                begin_http_wait = !stop_was_asked;
                 if outcome.reinstalled && entry.project.needs_reinstall {
                     entry.project.needs_reinstall = false;
                     let project = entry.project.clone();
@@ -969,6 +979,9 @@ impl Core {
         if stop_was_asked && let Some(runner) = self.projects[index].runner.clone() {
             std::thread::spawn(move || runner.stop());
         }
+        if begin_http_wait {
+            self.begin_http_wait(index);
+        }
         self.save_running();
         self.apply_pending_xdebug(name);
     }
@@ -983,6 +996,7 @@ impl Core {
         };
         let entry = &mut self.projects[index];
         entry.phase = Phase::Idle;
+        entry.http.end();
         if let Some(runner) = &entry.runner {
             for (path, _) in runner.watched_logs() {
                 self.log_watcher.unwatch(path);
@@ -1147,12 +1161,24 @@ impl Core {
         }
         self.add_hints(index, &mut processes);
         let entry = &self.projects[index];
+        let http = match status {
+            ProjectStatus::Starting | ProjectStatus::Running => entry.http.state.clone(),
+            _ => HttpCheck::Done,
+        };
+        let progress = match (&http, status) {
+            (HttpCheck::Waiting { url, .. }, ProjectStatus::Starting)
+                if entry.progress.is_none() =>
+            {
+                Some(format!("Waiting for {url} to answer"))
+            }
+            _ => entry.progress.clone(),
+        };
         ProjectView {
             project: entry.project.clone(),
             status,
             processes,
             error: entry.error.clone(),
-            progress: entry.progress.clone(),
+            progress,
             suggestion: entry.suggestion.clone(),
             terminal_process: entry.terminal_process.clone(),
             warning: entry
@@ -1186,7 +1212,31 @@ impl Core {
                 && entry.project.folder.join("public").join("hot").is_file(),
             waiting_for,
             failed_link: entry.failed_link.clone(),
+            http,
         }
+    }
+
+    /// Returns the log file PenDevo writes its own lines about a project's start in: the dev
+    /// server's log of a Node.js or Bun project, the web server's console log of a PHP one.
+    ///
+    /// * `index` - the project's place in the list.
+    pub(super) fn own_line_log(&self, index: usize) -> Option<PathBuf> {
+        let project = &self.projects[index].project;
+        let logs = self.paths.project_logs(project.name.as_str());
+        let definitions = definitions(project, &logs, &self.paths.bin());
+        let (kind, last) = match project.runtime {
+            Runtime::Js(_) => (ProcessKind::App, false),
+            Runtime::Php(_) => (ProcessKind::WebServer, true),
+        };
+        let definition = definitions
+            .iter()
+            .find(|definition| definition.kind == kind)?;
+        let file = if last {
+            definition.logs.last()
+        } else {
+            definition.logs.first()
+        };
+        file.map(|(path, _)| path.clone())
     }
 
     /// Fills the Hint box of each process from the newest lines of its log.
@@ -1292,5 +1342,51 @@ impl Core {
             }
         }
         list
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn running() -> ServiceStatus {
+        ServiceStatus {
+            state: crate::process::state::ServiceState::Running,
+            generation: 1,
+            pid: Some(4),
+        }
+    }
+
+    #[test]
+    fn a_running_project_is_starting_until_its_address_answers() {
+        let mut entry =
+            ProjectEntry::new(crate::project::tests::php_project("shop", 18_090, 18_091));
+        let statuses = [running(), running()];
+        assert_eq!(entry.status(&statuses), ProjectStatus::Running);
+
+        entry.http.state = HttpCheck::Waiting {
+            url: "http://shop.localhost".to_owned(),
+            since_ms: 1,
+        };
+        assert_eq!(entry.status(&statuses), ProjectStatus::Starting);
+
+        // No answer within the start timeout: it keeps running, with the warning.
+        entry.http.state = HttpCheck::NotAnswering {
+            url: "http://shop.localhost".to_owned(),
+            after_secs: 120,
+        };
+        assert_eq!(entry.status(&statuses), ProjectStatus::Running);
+
+        // A process that is down is not hidden by the wait.
+        entry.http.state = HttpCheck::Waiting {
+            url: "http://shop.localhost".to_owned(),
+            since_ms: 1,
+        };
+        let crashed = ServiceStatus {
+            state: crate::process::state::ServiceState::Stopped,
+            ..running()
+        };
+        assert_eq!(entry.status(&[running(), crashed]), ProjectStatus::Stopped);
+        entry.http.end();
     }
 }

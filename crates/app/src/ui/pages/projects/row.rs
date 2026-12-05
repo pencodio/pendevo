@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -6,7 +6,8 @@
 //! project that waits for a database instance it starts with shows that instance as its
 //! first chip; one whose instance did not start says so, with the instance's log (1.1m). A
 //! running row has a terminal icon left of Share, and a stale `public/hot` shows as a warning
-//! with Remove public/hot (1.1n).
+//! with Remove public/hot (1.1n). A started project waits for its address to answer HTTP,
+//! and one that gave no answer within its start timeout runs on with a warning (1.1o).
 
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui,
@@ -14,8 +15,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, MissingBuild, OpenTarget, ProcessKind, ProcessState, ProcessView,
-    ProjectStatus, ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
+    Command, CoreHandle, HttpCheck, MissingBuild, OpenTarget, ProcessKind, ProcessState,
+    ProcessView, ProjectStatus, ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::Runtime;
@@ -602,6 +603,7 @@ fn show_details(
 
     if let Some(progress) = &project.progress {
         let mut line = progress.clone();
+        let mut color = theme.ink2;
         if project.waiting_for.is_some()
             && let Some(started) = project.last_started_ms
         {
@@ -610,7 +612,29 @@ fn show_details(
                 duration(now_ms().saturating_sub(started))
             ));
         }
-        pen::wrapped(&mut details, line, small.clone(), theme.ink2);
+        if let HttpCheck::Waiting { since_ms, .. } = &project.http {
+            // Starting until the address answers HTTP (1.1o).
+            line.push_str(&format!(
+                " · {}",
+                duration(now_ms().saturating_sub(*since_ms))
+            ));
+            color = theme.primary_dark;
+        }
+        pen::wrapped(&mut details, line, small.clone(), color);
+    }
+    if let Some(warning) = project.http.warning() {
+        // No HTTP answer within the start timeout: it keeps running (1.1o).
+        let mut view_log = false;
+        details.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            pen::text(ui, warning, small.clone(), theme.warn_text);
+            view_log = ui
+                .add(PenButton::new("View log").size(ButtonSize::Tiny))
+                .clicked();
+        });
+        if view_log {
+            state.navigate(Page::Project(id.clone(), ProjectTab::Logs));
+        }
     }
     if let Some(error) = &project.error {
         match &project.failed_link {

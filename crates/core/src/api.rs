@@ -546,6 +546,50 @@ pub struct ProjectView {
     /// The linked instance that did not start, so the project was not started (1.1m); View
     /// log opens that instance's log. `error` holds the message.
     pub failed_link: Option<String>,
+    /// Whether the started project's address answers HTTP yet (roadmap 22.13, 1.1o).
+    pub http: HttpCheck,
+}
+
+/// Where the check for a started project's first HTTP answer stands (roadmap 22.13). After
+/// Start, Restart or Start with, a project whose processes run stays Starting until its
+/// address gives any HTTP answer; one that gives none within its start timeout keeps
+/// running with a warning, and PenDevo keeps checking.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum HttpCheck {
+    /// No check runs: the project answered, or it is not running.
+    #[default]
+    Done,
+    /// The processes run; the address has not answered yet.
+    Waiting {
+        /// The address checked, such as `http://shop.localhost`.
+        url: String,
+        /// When the check began, milliseconds since 1970.
+        since_ms: u64,
+    },
+    /// No answer within the start timeout; PenDevo checks again every few seconds.
+    NotAnswering {
+        url: String,
+        /// The start timeout that passed.
+        after_secs: u32,
+    },
+}
+
+impl HttpCheck {
+    /// Returns whether the first answer is still awaited within the start timeout.
+    pub fn is_waiting(&self) -> bool {
+        matches!(self, HttpCheck::Waiting { .. })
+    }
+
+    /// Returns the warning shown while the address gives no answer after the start timeout:
+    /// "No HTTP answer from http://shop.localhost after 120 s".
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            HttpCheck::NotAnswering { url, after_secs } => {
+                Some(format!("No HTTP answer from {url} after {after_secs} s"))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// What the user asks for when sharing a project.

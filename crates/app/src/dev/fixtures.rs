@@ -9,11 +9,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use pendevo_core::api::{
-    BackupInfo, BackupReason, Closing, DatabaseInfo, FolderInfo, Folders, Hint, IndexInfo,
-    InstalledComponent, InstanceStatus, InstanceView, Leftover, LogFile, Notice, NoticeAction,
-    NoticeLevel, PeclOffer, PhpExtension, ProcessKind, ProcessState, ProcessView, ProjectStatus,
-    ProjectView, ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
-    SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
+    BackupInfo, BackupReason, Closing, DatabaseInfo, FolderInfo, Folders, Hint, HttpCheck,
+    IndexInfo, InstalledComponent, InstanceStatus, InstanceView, Leftover, LogFile, Notice,
+    NoticeAction, NoticeLevel, PeclOffer, PhpExtension, ProcessKind, ProcessState, ProcessView,
+    ProjectStatus, ProjectView, ProjectWarning, SharedService, Snapshot, StartProgress, StartStage,
+    StillStarting, SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
 use pendevo_core::api::{
     FoundCommand, PathChoice, PathSlotView, PathWinner, PendevoCommandView, TerminalPathView,
@@ -47,7 +47,6 @@ use crate::ui::dialogs::{
 use crate::ui::pages::databases::BackupsCardState;
 use crate::ui::pages::databases::search::RestoreAsk;
 use crate::ui::pages::settings::{self, SettingsTab};
-use crate::ui::widgets::outside_changes::OutsideChange;
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -285,6 +284,12 @@ pub fn snapshot(screen: &str) -> Snapshot {
             // "sharing" is not a design screen: Web and domains down to the Sharing group.
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
+            if screen == "4.1e" {
+                // Changed elsewhere while the page had an unsaved edit (see set_up).
+                snapshot.settings.defaults.php =
+                    Some(build_id(&snapshot, ComponentKind::Php, "8.4.15"));
+                snapshot.settings.defaults.web_server = WebServerKind::Nginx;
+            }
             connect_cloudflare(&mut snapshot);
         }
         "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
@@ -432,6 +437,17 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
     }
     if screen == "1.3l" || screen == "1.3m" {
         http_wait(snapshot, screen, now);
+    }
+    if screen == "1.3k" {
+        // Changed by the pendevo command while the page was open (see set_up_project_page).
+        for view in &mut snapshot.projects {
+            if view.name() == "joomla-demo" {
+                if let Runtime::Php(runtime) = &mut view.project.runtime {
+                    runtime.php = "8.4.15".to_owned();
+                }
+                view.project.php.memory_limit = Some("1G".to_owned());
+            }
+        }
     }
     if screen == "1.3i" {
         // The PHP 7.4.33 build was deleted, and no other 7.4.33 build is installed.
@@ -878,6 +894,11 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         if (screen == "2.8" || screen == "2.8d") && view.instance.name == "mysql-8.4" {
             view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
             view.instance.config.max_connections = 300;
+        }
+        if screen == "2.8d" && view.instance.name == "mysql-8.4" {
+            // Changed elsewhere while Instance config was open (see set_up_databases).
+            view.instance.config.innodb_buffer_pool_size = "1G".to_owned();
+            view.instance.config.max_allowed_packet = "256M".to_owned();
         }
         if screen == "2.8b" && view.instance.name == "redis" {
             view.instance.config.maxmemory = "256M".to_owned();
@@ -1388,12 +1409,12 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
                 .iter()
                 .find(|view| view.instance.name == instance)
             {
-                let mut form = instance_config::Form::new(view);
+                // The dialog was opened before the two options changed elsewhere.
+                let mut opened = view.clone();
+                opened.instance.config.innodb_buffer_pool_size = "512M".to_owned();
+                opened.instance.config.max_allowed_packet = "64M".to_owned();
+                let mut form = instance_config::Form::new(&opened);
                 form.max_connections = "500".to_owned();
-                form.outside_changes = vec![
-                    OutsideChange::new("innodb_buffer_pool_size", "512M", "1G"),
-                    OutsideChange::new("max_allowed_packet", "64M", "256M"),
-                ];
                 state.dialogs.instance_config = Some(form);
             }
             Some(Dialog::InstanceConfig(instance.to_owned()))
@@ -2134,8 +2155,8 @@ fn node_starting(snapshot: &mut Snapshot, now: u64) {
 
 /// 1.1o, 1.3l and 1.3m: a start waits until the project's URL answers HTTP (roadmap 22.13).
 /// shop-next's dev server has opened its port and compiles its first page, so the project is
-/// still Starting (1.1o, 1.3l); in 1.3m it gave no answer within the start timeout, so the
-/// start failed. In 1.1o landing-nuxt is such a failed start.
+/// still Starting (1.1o, 1.3l); in 1.3m it gave no answer within the start timeout, so it runs
+/// on with a warning while PenDevo keeps checking. In 1.1o landing-nuxt is such a project.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -2145,15 +2166,16 @@ fn http_wait(snapshot: &mut Snapshot, screen: &str, now: u64) {
     const WHITE: Option<u8> = Some(15);
     const CYAN: Option<u8> = Some(14);
     const GREEN: Option<u8> = Some(10);
-    const RED: Option<u8> = Some(9);
     const YELLOW: Option<u8> = Some(11);
-    let failed = screen == "1.3m";
+    let late = screen == "1.3m";
     let paths = snapshot.folders.paths();
     for view in &mut snapshot.projects {
         match view.name() {
             "shop-next" => {
-                let started = if failed { now - 125_000 } else { now - 12_000 };
+                let started = if late { now - 125_000 } else { now - 12_000 };
+                let url = "http://shop-next.localhost".to_owned();
                 view.last_started_ms = Some(started);
+                view.error = None;
                 let mut lines: Vec<&[(&str, Option<u8>)]> = vec![
                     &[("[00:00:00] Starting app: npm run dev -- -p 3000", GREY)],
                     &[("> shop-next@0.1.0 dev", WHITE)],
@@ -2175,31 +2197,28 @@ fn http_wait(snapshot: &mut Snapshot, screen: &str, now: u64) {
                 ];
                 let mut app = running("app", "next dev", ProcessKind::App, Some(3000));
                 app.started_ms = Some(started);
-                if failed {
+                if late {
                     lines.push(&[(
-                        "[00:02:03] No HTTP answer from http://shop-next.localhost within 120 s.",
-                        RED,
-                    )]);
-                    lines.push(&[(
-                        "[00:02:03] Stopped app. A slow first build needs a longer start timeout (Node tab).",
+                        "[00:02:03] No HTTP answer from http://shop-next.localhost after 120 s. Still checking.",
                         YELLOW,
                     )]);
-                    view.status = ProjectStatus::Crashed;
+                    lines.push(&[(
+                        "[00:02:03] A slow first build needs a longer start timeout (Node tab).",
+                        YELLOW,
+                    )]);
+                    view.status = ProjectStatus::Running;
                     view.progress = None;
-                    view.error = Some(
-                        "No HTTP answer from http://shop-next.localhost within 120 s · the start was stopped"
-                            .to_owned(),
-                    );
-                    app.state = ProcessState::Crashed {
-                        reason: "no HTTP answer within 120 s".to_owned(),
-                        exit_code: None,
-                        will_restart: false,
+                    view.http = HttpCheck::NotAnswering {
+                        url,
+                        after_secs: 120,
                     };
                 } else {
                     view.status = ProjectStatus::Starting;
-                    view.error = None;
-                    view.progress =
-                        Some("Waiting for http://shop-next.localhost to answer · 12 s".to_owned());
+                    view.progress = Some(format!("Waiting for {url} to answer"));
+                    view.http = HttpCheck::Waiting {
+                        url,
+                        since_ms: now - 12_000,
+                    };
                 }
                 app.logs = vec![log_file(
                     paths.project_logs("shop-next").join("app.log"),
@@ -2210,23 +2229,14 @@ fn http_wait(snapshot: &mut Snapshot, screen: &str, now: u64) {
                 view.processes = vec![app];
             }
             "landing-nuxt" if screen == "1.1o" => {
-                view.status = ProjectStatus::Crashed;
+                view.status = ProjectStatus::Running;
                 view.last_started_ms = Some(now - 3 * 60_000);
-                view.error = Some(
-                    "No HTTP answer from http://landing-nuxt.localhost within 120 s · the start was stopped"
-                        .to_owned(),
-                );
-                let mut app = process(
-                    "app",
-                    "nuxt dev",
-                    ProcessKind::App,
-                    ProcessState::Crashed {
-                        reason: "no HTTP answer within 120 s".to_owned(),
-                        exit_code: None,
-                        will_restart: false,
-                    },
-                    Some(3004),
-                );
+                view.error = None;
+                view.http = HttpCheck::NotAnswering {
+                    url: "http://landing-nuxt.localhost".to_owned(),
+                    after_secs: 120,
+                };
+                let mut app = running("app", "nuxt dev", ProcessKind::App, Some(3004));
                 app.started_ms = Some(now - 3 * 60_000);
                 view.processes = vec![app];
             }
@@ -2234,14 +2244,7 @@ fn http_wait(snapshot: &mut Snapshot, screen: &str, now: u64) {
         }
     }
     if screen == "1.1o" {
-        snapshot.footer = Some(Notice {
-            id: 2,
-            level: NoticeLevel::Info,
-            text: "shop-next is up on :3000 and waits for http://shop-next.localhost to answer (start timeout 120 s)"
-                .to_owned(),
-            at_ms: now - 12_000,
-            action: None,
-        });
+        snapshot.footer = None;
     }
 }
 
@@ -3252,17 +3255,13 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.navigate(Page::Settings);
             state.settings.tab = SettingsTab::NewProjects;
             let snapshot = snapshot("4.1e");
-            let mut form = settings::Form::from_settings(&snapshot.settings, &snapshot);
+            let mut opened = snapshot.settings.clone();
+            opened.defaults.php = Some(build_id(&snapshot, ComponentKind::Php, "8.3.14"));
+            opened.defaults.web_server = WebServerKind::Apache;
+            let mut form = settings::Form::from_settings(&opened, &snapshot);
             form.memory_limit = "1G".to_owned();
             state.settings.form = Some(form);
-            state.settings.outside_changes = vec![
-                OutsideChange::new(
-                    "New projects › PHP",
-                    "php-8.3.14-nts-Win32-vs17-x64",
-                    "php-8.4.15-nts-Win32-vs17-x64",
-                ),
-                OutsideChange::new("New projects › Web server", "Apache", "Nginx"),
-            ];
+            state.settings.baseline = Some(opened);
         }
         "4.1c" | "https" | "sharing" | "dns" => {
             state.navigate(Page::Settings);
@@ -3378,7 +3377,15 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
     let Some(view) = snapshot.projects.iter().find(|view| view.name() == name) else {
         return;
     };
-    state.project.sync(view);
+    // 1.3k: the page was opened before the pendevo command changed the project.
+    let mut opened = view.clone();
+    if screen == "1.3k" {
+        if let Runtime::Php(runtime) = &mut opened.project.runtime {
+            runtime.php = "8.3.28".to_owned();
+        }
+        opened.project.php.memory_limit = Some("512M".to_owned());
+    }
+    state.project.sync(&opened, &snapshot.components);
     let Some(draft) = state.project.draft.as_mut() else {
         return;
     };
@@ -3419,11 +3426,8 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
         _ => {}
     }
     if screen == "1.3k" {
-        // Changed outside the page (the pendevo command) while the PHP tab has unsaved edits.
-        state.project.outside_changes = vec![
-            OutsideChange::new("Runtime › PHP", "8.3.28", "8.4.15"),
-            OutsideChange::new("PHP › memory_limit", "512M", "1G"),
-        ];
+        // The real project changed while the PHP tab has unsaved edits: the band lists it.
+        state.project.sync(view, &snapshot.components);
     }
 }
 
@@ -3517,6 +3521,7 @@ fn view(project: Project, status: ProjectStatus) -> ProjectView {
     ProjectView {
         waiting_for: None,
         failed_link: None,
+        http: Default::default(),
         project,
         status,
         processes: Vec::new(),

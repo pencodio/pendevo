@@ -1,5 +1,6 @@
-//! Whether a started project answers HTTP (roadmap 22.11): `pendevo start` and `restart` end
-//! only once the project's server gives an HTTP answer. Any status counts as an answer (a 404,
+//! Whether a started project answers HTTP (roadmap 22.11, 22.13): `pendevo start` and
+//! `restart` end only once the project's server gives an HTTP answer, and the app shows a
+//! started project as Starting until then. Any status counts as an answer (a 404,
 //! a 500 or a framework's error page still means the server is up); a refused connection, a
 //! closed one or a reply that is not HTTP does not.
 
@@ -23,7 +24,7 @@ const STATUS_LINE_LIMIT: usize = 1024;
 /// * `wait` - how long the answer may take; a dev server may build the page first.
 ///
 /// Returns the HTTP status, or `None` when nothing answered with HTTP in time.
-pub(super) fn http_status(address: SocketAddr, host: &str, wait: Duration) -> Option<u16> {
+pub(crate) fn http_status(address: SocketAddr, host: &str, wait: Duration) -> Option<u16> {
     let wait = wait.max(Duration::from_millis(1));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_WAIT.min(wait)).ok()?;
     stream.set_read_timeout(Some(wait)).ok()?;
@@ -74,7 +75,7 @@ fn status_of(received: &[u8]) -> Option<u16> {
 ///
 /// Returns the HTTP status, or `None` when nothing answered before the deadline or
 /// `keep_asking` said to stop.
-pub(super) fn wait_for_answer(
+pub(crate) fn wait_for_answer(
     address: SocketAddr,
     host: &str,
     deadline: Instant,

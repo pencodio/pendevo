@@ -2553,10 +2553,6 @@ pub(super) fn project_config(
 
     // The changed project.
     let mut changed = old.clone();
-    let mut list: Vec<String> = Vec::new();
-    let mut describe_build = |kind: ComponentKind, picked: &Picked| {
-        list.push(format!("{} {}", kind.display_name(), picked.version));
-    };
     for entry in &wanted {
         let pin = entry.picked.pin.clone();
         match (&mut changed.runtime, entry.kind) {
@@ -2578,14 +2574,11 @@ pub(super) fn project_config(
             }
             _ => {}
         }
-        describe_build(entry.kind, &entry.picked);
     }
     if node_none && let Runtime::Php(php) = &mut changed.runtime {
         php.node = None;
-        list.push("no Node.js".to_owned());
     }
     if let Some(domain) = domain {
-        list.push(format!("domain {domain}"));
         changed.domain = domain;
     }
     if let Some(port) = changes.port {
@@ -2593,28 +2586,17 @@ pub(super) fn project_config(
             Runtime::Php(php) => php.backend_port = Port(port),
             Runtime::Js(js) => js.app_port = Port(port),
         }
-        list.push(format!("port {port}"));
     }
     if let Some(names) = start_with {
-        list.push(if names.is_empty() {
-            "Start with nothing".to_owned()
-        } else {
-            format!("Start with {}", names.join(", "))
-        });
         changed.start_with = names;
     }
     if let Some(on) = changes.start_on_open {
         changed.behaviour.start_on_open = on;
-        list.push(format!(
-            "start when PenDevo opens {}",
-            if on { "on" } else { "off" }
-        ));
     }
     if let Some(command) = &changes.command {
         let command = command.trim();
         if command.is_empty() {
             changed.commands.processes.clear();
-            list.push("no app process".to_owned());
         } else {
             match changed.commands.processes.first_mut() {
                 Some(first) => first.command = command.to_owned(),
@@ -2624,7 +2606,6 @@ pub(super) fn project_config(
                     auto_restart: false,
                 }),
             }
-            list.push(format!("start command {command}"));
         }
     }
     if changed == old {
@@ -2644,6 +2625,12 @@ pub(super) fn project_config(
         view.status,
         ProjectStatus::Running | ProjectStatus::Starting
     );
+    // What changed, named as the project page names it (roadmap 22.12).
+    let list: Vec<String> =
+        crate::setting_changes::project_changes(&old, &changed, &core.snapshot().components)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     let message = save_project(core, changed, was_up, deadline, timeout)?;
     let snapshot = core.snapshot();
     let view = find_project(&snapshot, &name)?;

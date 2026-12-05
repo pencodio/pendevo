@@ -17,6 +17,7 @@ use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
 use pendevo_core::ports::Port;
+use pendevo_core::setting_changes::settings_changes;
 use pendevo_core::settings::{CloseAction, Settings, TerminalChoice, WebServerKind};
 
 use crate::app::{Dialog, UiState};
@@ -143,6 +144,68 @@ pub struct SettingsState {
     pub cloudflare_domain: String,
     /// Settings changed outside the page while the draft has unsaved edits (4.1e).
     pub outside_changes: Vec<OutsideChange>,
+    /// The settings as they were when the draft was filled, after the page's own Save, after
+    /// Keep my edits and after Load the new values; a change of the real settings is a change
+    /// made elsewhere (roadmap 22.12).
+    pub baseline: Option<Settings>,
+    /// The page's own Save is on its way to the engine: the settings before it, and when it
+    /// was sent (egui time, seconds). Until the snapshot moves away from them, a difference
+    /// is not a change made elsewhere.
+    pub pending_save: Option<(Settings, f64)>,
+}
+
+/// How long the page waits for its own Save to show in the snapshot before it looks for
+/// changes made elsewhere again.
+const SAVE_WAIT_SECS: f64 = 5.0;
+
+impl SettingsState {
+    /// Starts the draft over from settings the page has just sent to the engine with Save.
+    ///
+    /// * `settings` - the settings sent.
+    /// * `snapshot` - the snapshot before the save, for the folders.
+    /// * `now` - egui's clock, in seconds.
+    pub fn saved_by_page(&mut self, settings: &Settings, snapshot: &Snapshot, now: f64) {
+        self.form = Some(Form::from_settings(settings, snapshot));
+        self.baseline = Some(settings.clone());
+        self.pending_save = Some((snapshot.settings.clone(), now));
+        self.outside_changes.clear();
+    }
+
+    /// Compares the real settings with the page's starting copy: with no unsaved edits the
+    /// draft simply takes the new values; with unsaved edits the band lists what changed
+    /// elsewhere.
+    ///
+    /// * `form` - the draft.
+    /// * `snapshot` - the real settings.
+    /// * `now` - egui's clock, in seconds.
+    fn follow_real_settings(&mut self, form: &mut Form, snapshot: &Snapshot, now: f64) {
+        let current = &snapshot.settings;
+        let components = &snapshot.components;
+        if let Some((before, sent)) = &self.pending_save {
+            let landed = !settings_changes(before, current, components).is_empty();
+            if !landed && now - sent < SAVE_WAIT_SECS {
+                return;
+            }
+            self.pending_save = None;
+        }
+        let Some(baseline) = &self.baseline else {
+            self.baseline = Some(current.clone());
+            return;
+        };
+        let changes = settings_changes(baseline, current, components);
+        if changes.is_empty() {
+            self.baseline = Some(current.clone());
+            self.outside_changes.clear();
+            return;
+        }
+        if form.has_edits(baseline, snapshot) {
+            self.outside_changes = changes;
+        } else {
+            *form = Form::from_settings(current, snapshot);
+            self.baseline = Some(current.clone());
+            self.outside_changes.clear();
+        }
+    }
 }
 /// The draft: the settings, with the typed fields kept as text so a half-typed number is not
 /// lost.
@@ -341,6 +404,25 @@ impl Form {
         Ok(())
     }
 
+    /// Returns whether the draft differs from settings: a typed field, or a value the page
+    /// shows.
+    ///
+    /// * `settings` - the settings the draft started from.
+    /// * `snapshot` - the folders and installed builds.
+    pub fn has_edits(&self, settings: &Settings, snapshot: &Snapshot) -> bool {
+        let start = Form::from_settings(settings, snapshot);
+        if SettingsTab::ALL
+            .iter()
+            .any(|tab| self.tab_changed(&start, *tab))
+        {
+            return true;
+        }
+        match self.build(snapshot) {
+            Ok(built) => !settings_changes(settings, &built, &snapshot.components).is_empty(),
+            Err(_) => true,
+        }
+    }
+
     /// Returns whether a field of a tab differs from the saved settings. Typed fields are
     /// compared without the spaces around them.
     ///
@@ -453,11 +535,23 @@ fn size(name: &str, text: &str) -> Result<String, String> {
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
     let theme = theme();
     let save_shortcut = state.save_shortcut;
-    let mut form = state
+    let now = ui.input(|input| input.time);
+    let mut form = match state.settings.form.take() {
+        Some(form) => form,
+        None => {
+            state.settings.baseline = Some(snapshot.settings.clone());
+            state.settings.outside_changes.clear();
+            Form::from_settings(&snapshot.settings, snapshot)
+        }
+    };
+    state
         .settings
-        .form
-        .take()
-        .unwrap_or_else(|| Form::from_settings(&snapshot.settings, snapshot));
+        .follow_real_settings(&mut form, snapshot, now);
+    let baseline = state
+        .settings
+        .baseline
+        .clone()
+        .unwrap_or_else(|| snapshot.settings.clone());
     let full = ui.max_rect();
     let right = (full.left() + 32.0 + MAX_WIDTH).min(full.right() - 32.0);
     let rect = Rect::from_min_max(
@@ -476,11 +570,12 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         Ok(_) => &[],
         Err(errors) => errors,
     };
-    let saved = Form::from_settings(&snapshot.settings, snapshot);
+    let saved = Form::from_settings(&baseline, snapshot);
     let marks = SettingsTab::ALL.map(|tab| tab_mark(&form, &saved, errors, tab));
     let changed = match &built {
         Ok(settings) => {
-            settings != &snapshot.settings || marks.iter().any(|mark| *mark != TabMark::None)
+            !settings_changes(&baseline, settings, &snapshot.components).is_empty()
+                || marks.iter().any(|mark| *mark != TabMark::None)
         }
         Err(_) => true,
     };
@@ -521,7 +616,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
     ui.add_space(14.0);
     if !state.settings.outside_changes.is_empty() {
         match outside_changes::show(ui, &state.settings.outside_changes) {
-            Some(Choice::KeepMyEdits) => state.settings.outside_changes.clear(),
+            Some(Choice::KeepMyEdits) => {
+                // The draft stays; Save writes it over what changed elsewhere.
+                state.settings.outside_changes.clear();
+                state.settings.baseline = Some(snapshot.settings.clone());
+            }
             Some(Choice::LoadTheNewValues) => {
                 state.settings.outside_changes.clear();
                 reset = true;
@@ -579,13 +678,14 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         }
         // The engine applies the save a moment later; until then the snapshot still holds the
         // old settings, so the draft starts from what was just saved, not from the snapshot.
-        let saved = Form::from_settings(&settings, snapshot);
-        core.send(Command::SaveSettings(Box::new(settings)));
-        state.settings.form = Some(saved);
+        core.send(Command::SaveSettings(Box::new(settings.clone())));
+        state.settings.saved_by_page(&settings, snapshot, now);
         return;
     }
     if reset {
+        // The draft is filled again from the real settings, which become the new starting copy.
         state.settings.form = None;
+        state.settings.outside_changes.clear();
         return;
     }
     state.settings.form = Some(form);
@@ -1891,5 +1991,76 @@ mod tests {
     #[test]
     fn settings_open_on_general() {
         assert_eq!(SettingsState::default().tab, SettingsTab::General);
+    }
+}
+
+#[cfg(test)]
+mod outside_change_tests {
+    use super::*;
+
+    /// The Settings page state with a draft of the fixtures' settings, and their snapshot.
+    fn opened() -> (SettingsState, Form, Snapshot) {
+        let snapshot = crate::dev::fixtures::snapshot("4.1");
+        let state = SettingsState {
+            baseline: Some(snapshot.settings.clone()),
+            ..SettingsState::default()
+        };
+        let form = Form::from_settings(&snapshot.settings, &snapshot);
+        (state, form, snapshot)
+    }
+
+    #[test]
+    fn without_edits_the_page_just_shows_the_new_values() {
+        let (mut state, mut form, mut snapshot) = opened();
+        snapshot.settings.php.memory_limit = "1G".to_owned();
+        state.follow_real_settings(&mut form, &snapshot, 1.0);
+        assert!(state.outside_changes.is_empty());
+        assert_eq!(form.memory_limit, "1G");
+        assert_eq!(state.baseline.as_ref(), Some(&snapshot.settings));
+    }
+
+    #[test]
+    fn with_edits_the_band_lists_the_change() {
+        let (mut state, mut form, mut snapshot) = opened();
+        form.max_execution_time = "60".to_owned();
+        snapshot.settings.defaults.web_server = WebServerKind::Nginx;
+        state.follow_real_settings(&mut form, &snapshot, 1.0);
+        assert_eq!(
+            state.outside_changes,
+            [OutsideChange::new(
+                "New projects › Web server",
+                "Apache",
+                "Nginx"
+            )]
+        );
+        assert_eq!(form.max_execution_time, "60", "the edit stays");
+    }
+
+    #[test]
+    fn a_change_another_page_keeps_in_the_settings_file_is_not_shown() {
+        let (mut state, mut form, mut snapshot) = opened();
+        form.max_execution_time = "60".to_owned();
+        snapshot.settings.pendevo_command = !snapshot.settings.pendevo_command;
+        state.follow_real_settings(&mut form, &snapshot, 1.0);
+        assert!(state.outside_changes.is_empty());
+    }
+
+    #[test]
+    fn the_page_s_own_save_is_not_a_change_made_elsewhere() {
+        let (mut state, _, mut snapshot) = opened();
+        let mut saved = snapshot.settings.clone();
+        saved.php.memory_limit = "2G".to_owned();
+        state.saved_by_page(&saved, &snapshot, 1.0);
+        let mut form = state.form.take().unwrap();
+        // The snapshot has not caught up yet: nothing to show.
+        state.follow_real_settings(&mut form, &snapshot, 1.5);
+        assert!(state.outside_changes.is_empty());
+        assert_eq!(form.memory_limit, "2G");
+        // Now it has.
+        snapshot.settings = saved;
+        form.max_execution_time = "60".to_owned();
+        state.follow_real_settings(&mut form, &snapshot, 2.0);
+        assert!(state.outside_changes.is_empty());
+        assert!(state.pending_save.is_none());
     }
 }

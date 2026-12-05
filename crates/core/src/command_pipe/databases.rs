@@ -1241,6 +1241,7 @@ mod tests {
         ProjectView {
             waiting_for: None,
             failed_link: None,
+            http: Default::default(),
             project,
             status: ProjectStatus::Stopped,
             processes: Vec::new(),

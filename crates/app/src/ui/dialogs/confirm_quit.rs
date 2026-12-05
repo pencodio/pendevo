@@ -48,11 +48,9 @@ pub fn remember(state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle, act
     state.quit_dont_ask = false;
     let mut settings = snapshot.settings.clone();
     settings.close_action = action;
+    // An open Settings draft without edits takes the new choice; one with edits shows it in
+    // its band of changes made elsewhere (roadmap 22.12).
     core.send(Command::SaveSettings(Box::new(settings)));
-    // An open Settings draft would otherwise put the old choice back on its next Save.
-    if let Some(form) = &mut state.settings.form {
-        form.settings.close_action = action;
-    }
 }
 
 /// Returns what closing PenDevo would stop: running projects first, then database

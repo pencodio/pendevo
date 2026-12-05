@@ -69,6 +69,11 @@ impl ProxyEntry {
         self.running_server().is_some()
     }
 
+    /// Returns whether the proxy runs, or a start or stop of it is going on.
+    pub fn is_up_or_starting(&self) -> bool {
+        self.is_up() || self.busy
+    }
+
     /// Returns whether a start or stop of the proxy runs (tests).
     #[cfg(test)]
     pub fn is_busy(&self) -> bool {

@@ -12,40 +12,9 @@ use crate::ui::theme::theme;
 /// Below this width the buttons go under the list of changes instead of on its right.
 const NARROW: f32 = 640.0;
 
-/// One setting changed outside the open edit.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutsideChange {
-    /// The setting's name, with its tab first where the page has tabs ("PHP › memory_limit").
-    pub setting: String,
-    /// The value when the page or dialog was opened.
-    pub old: String,
-    /// The value it has now.
-    pub new: String,
-}
-
-impl OutsideChange {
-    /// Makes a change from its three texts.
-    ///
-    /// * `setting` - the setting's name.
-    /// * `old` - the value when the edit began.
-    /// * `new` - the value now.
-    ///
-    /// Returns the change.
-    #[cfg_attr(
-        not(any(test, feature = "design-preview")),
-        expect(
-            dead_code,
-            reason = "only the design previews make changes until step 22.12 lists real ones"
-        )
-    )]
-    pub fn new(setting: &str, old: &str, new: &str) -> OutsideChange {
-        OutsideChange {
-            setting: setting.to_owned(),
-            old: old.to_owned(),
-            new: new.to_owned(),
-        }
-    }
-}
+/// One setting changed outside the open edit: its name, the value when the edit began and
+/// the value now. The core lists them (roadmap 22.12).
+pub use pendevo_core::setting_changes::SettingChange as OutsideChange;
 
 /// What the user picked in the band.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

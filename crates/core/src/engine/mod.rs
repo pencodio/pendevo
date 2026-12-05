@@ -11,6 +11,7 @@ mod crashes;
 mod databases;
 mod dns_rule;
 mod folder_watch;
+mod http_wait;
 mod https;
 mod instances;
 mod links;
@@ -112,6 +113,15 @@ enum Event {
     ProjectStopped {
         name: ProjectId,
         then_start: bool,
+    },
+    /// A started project's address answered HTTP, or gave no answer within its start
+    /// timeout (roadmap 22.13).
+    HttpChecked {
+        name: ProjectId,
+        /// The check the report belongs to.
+        generation: u64,
+        /// It answered; `false` means the start timeout passed first.
+        answered: bool,
     },
     /// The changed processes of a project restarted after a save (`Err`: one did not start).
     ProjectPartsRestarted {
@@ -1114,6 +1124,11 @@ impl Core {
             Event::ProjectPartsRestarted { name, result } => {
                 self.on_project_parts_restarted(&name, result);
             }
+            Event::HttpChecked {
+                name,
+                generation,
+                answered,
+            } => self.on_http_checked(&name, generation, answered),
             Event::InstanceInitialized { name } => self.on_instance_initialized(&name),
             Event::InstanceDone {
                 name,

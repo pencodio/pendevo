@@ -72,9 +72,8 @@ pub fn show(
             core.send(Command::AddWordPressSiteAddress(names));
         }
         // The draft starts from what was just saved; the snapshot catches up a moment later.
-        state.settings.form = Some(crate::ui::pages::settings::Form::from_settings(
-            settings, snapshot,
-        ));
+        let now = ctx.input(|input| input.time);
+        state.settings.saved_by_page(settings, snapshot, now);
     }
     if confirm || cancel || closed {
         dialogs::close(state);

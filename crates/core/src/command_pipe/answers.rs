@@ -563,6 +563,9 @@ pub fn observe(snapshot: &Snapshot, target: &Resolved) -> Option<Observation> {
                 .find(|view| view.name() == target.name)?;
             let phase = match view.status {
                 _ if view.busy => Phase::Moving,
+                // The app's own wait for an HTTP answer (roadmap 22.13): the processes run, and
+                // the command makes its own HTTP check from here, as before.
+                ProjectStatus::Starting if view.http.is_waiting() => Phase::Up,
                 ProjectStatus::Running | ProjectStatus::InTerminal => Phase::Up,
                 ProjectStatus::Stopped | ProjectStatus::NotSetUp => Phase::Down,
                 ProjectStatus::Starting | ProjectStatus::Stopping => Phase::Moving,
@@ -743,6 +746,7 @@ mod tests {
         ProjectView {
             waiting_for: None,
             failed_link: None,
+            http: Default::default(),
             project: php_project(name, 8080, 9100),
             status,
             processes: Vec::new(),
@@ -953,6 +957,16 @@ mod tests {
             name: "shop".to_owned(),
         };
         assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Up);
+        // The app's own wait for an HTTP answer: the command checks HTTP itself from here.
+        snapshot.projects[0].status = ProjectStatus::Starting;
+        snapshot.projects[0].http = crate::api::HttpCheck::Waiting {
+            url: "http://shop.localhost".to_owned(),
+            since_ms: 1,
+        };
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Up);
+        snapshot.projects[0].http = crate::api::HttpCheck::Done;
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Moving);
+        snapshot.projects[0].status = ProjectStatus::Running;
         snapshot.projects[0].busy = true;
         assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Moving);
         let blog = Resolved {

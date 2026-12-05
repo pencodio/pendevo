@@ -9,12 +9,13 @@
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
-    Command, CoreHandle, InstanceView, PasswordChange, ProcessState, Snapshot,
+    Command, Components, CoreHandle, InstanceView, PasswordChange, ProcessState, Snapshot,
 };
 use pendevo_core::databases::config::{
     InstanceConfig, MAXMEMORY_POLICIES, Persistence, validate_redis_password,
 };
-use pendevo_core::databases::instance::{Engine, version_line};
+use pendevo_core::databases::instance::{Engine, Instance, version_line};
+use pendevo_core::setting_changes::instance_changes;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
@@ -68,6 +69,9 @@ pub struct Form {
     pub max_indexing_threads: String,
     /// Options changed outside the dialog while it has unsaved edits (2.8d).
     pub outside_changes: Vec<OutsideChange>,
+    /// The instance as it was when the dialog opened, after Keep my edits and after Load the
+    /// new values; a change of the real instance is a change made elsewhere (roadmap 22.12).
+    pub baseline: Instance,
 }
 
 impl Form {
@@ -75,7 +79,14 @@ impl Form {
     ///
     /// * `view` - the instance.
     pub fn new(view: &InstanceView) -> Form {
-        let config = &view.instance.config;
+        Form::from_instance(&view.instance)
+    }
+
+    /// Fills the draft from an instance.
+    ///
+    /// * `instance` - the instance as saved.
+    fn from_instance(instance: &Instance) -> Form {
+        let config = &instance.config;
         let stored_password = match &config.password {
             Some(secret) => secret.reveal().unwrap_or_default(),
             None => String::new(),
@@ -85,10 +96,10 @@ impl Form {
             .position(|name| *name == config.maxmemory_policy)
             .unwrap_or(0);
         Form {
-            instance: view.instance.name.clone(),
-            engine: view.instance.engine,
-            build: view.instance.version.clone(),
-            saved_build: view.instance.version.clone(),
+            instance: instance.name.clone(),
+            engine: instance.engine,
+            build: instance.version.clone(),
+            saved_build: instance.version.clone(),
             buffer_pool: config.innodb_buffer_pool_size.clone(),
             max_allowed_packet: config.max_allowed_packet.clone(),
             max_connections: config.max_connections.to_string(),
@@ -112,7 +123,66 @@ impl Form {
             max_indexing_memory: config.max_indexing_memory.clone(),
             max_indexing_threads: config.max_indexing_threads.clone(),
             outside_changes: Vec::new(),
+            baseline: instance.clone(),
         }
+    }
+
+    /// Returns whether a value of the dialog differs from another draft's.
+    ///
+    /// * `other` - the other draft.
+    fn differs_from(&self, other: &Form) -> bool {
+        self.build != other.build
+            || self.buffer_pool != other.buffer_pool
+            || self.max_allowed_packet != other.max_allowed_packet
+            || self.max_connections != other.max_connections
+            || self.sql_mode != other.sql_mode
+            || self.maxmemory != other.maxmemory
+            || self.policy != other.policy
+            || self.persistence != other.persistence
+            || self.password != other.password
+            || self.shared_buffers != other.shared_buffers
+            || self.work_mem != other.work_mem
+            || self.pg_max_connections != other.pg_max_connections
+            || self.log_min_duration != other.log_min_duration
+            || self.auth != other.auth
+            || self.cache_size_gb != other.cache_size_gb
+            || self.max_incoming_connections != other.max_incoming_connections
+            || self.slow_op_threshold_ms != other.slow_op_threshold_ms
+            || self.master_key != other.master_key
+            || self.max_indexing_memory != other.max_indexing_memory
+            || self.max_indexing_threads != other.max_indexing_threads
+    }
+
+    /// Compares the real instance with the dialog's starting copy: with no unsaved edits the
+    /// dialog simply takes the new values; with unsaved edits the band lists what changed
+    /// elsewhere (roadmap 22.12).
+    ///
+    /// * `real` - the instance as saved now.
+    /// * `components` - the installed builds, to name a build by its version.
+    pub fn follow(&mut self, real: &Instance, components: &Components) {
+        let changes = instance_changes(&self.baseline, real, components);
+        if changes.is_empty() {
+            self.baseline = real.clone();
+            self.outside_changes.clear();
+        } else if self.differs_from(&Form::from_instance(&self.baseline)) {
+            self.outside_changes = changes;
+        } else {
+            *self = Form::from_instance(real);
+        }
+    }
+
+    /// Keep my edits: the band goes and the real instance becomes the starting copy, so the
+    /// "changed" chips and Save compare the draft with what is saved now.
+    ///
+    /// * `real` - the instance as saved now.
+    pub fn keep_my_edits(&mut self, real: &Instance) {
+        let fresh = Form::from_instance(real);
+        self.saved_build = fresh.saved_build;
+        self.stored_password = fresh.stored_password;
+        self.saved_auth = fresh.saved_auth;
+        self.saved_master_key = fresh.saved_master_key;
+        self.baseline = real.clone();
+        self.outside_changes.clear();
     }
 
     /// Returns the config the draft makes, or why it cannot be saved.
@@ -235,6 +305,7 @@ pub fn show(
         Some(form) if form.instance == instance => form,
         _ => Form::new(view),
     };
+    form.follow(&view.instance, &snapshot.components);
     let request = form.request();
     let running = matches!(view.state, ProcessState::Running | ProcessState::Starting);
     let busy = view.busy.is_some();
@@ -297,7 +368,7 @@ pub fn show(
         },
     );
     match band_choice {
-        Some(Choice::KeepMyEdits) => form.outside_changes.clear(),
+        Some(Choice::KeepMyEdits) => form.keep_my_edits(&view.instance),
         Some(Choice::LoadTheNewValues) => form = Form::new(view),
         None => {}
     }
@@ -1112,4 +1183,49 @@ fn override_box(ui: &mut Ui, override_name: &str, engine: Engine) -> bool {
         }
     });
     clicked
+}
+
+#[cfg(test)]
+mod outside_change_tests {
+    use super::*;
+
+    /// MySQL 8.4 of the fixtures and the installed builds.
+    fn mysql() -> (Instance, Components) {
+        let snapshot = crate::dev::fixtures::snapshot("2.8");
+        let view = snapshot
+            .instances
+            .iter()
+            .find(|view| view.instance.name == "mysql-8.4")
+            .unwrap();
+        (view.instance.clone(), snapshot.components.clone())
+    }
+
+    #[test]
+    fn without_edits_the_dialog_just_shows_the_new_values() {
+        let (instance, components) = mysql();
+        let mut form = Form::from_instance(&instance);
+        let mut real = instance;
+        real.config.max_allowed_packet = "256M".to_owned();
+        form.follow(&real, &components);
+        assert!(form.outside_changes.is_empty());
+        assert_eq!(form.max_allowed_packet, "256M");
+    }
+
+    #[test]
+    fn with_an_edit_the_band_lists_the_change_until_a_choice() {
+        let (instance, components) = mysql();
+        let mut form = Form::from_instance(&instance);
+        form.max_connections = "500".to_owned();
+        let mut real = instance.clone();
+        real.config.max_allowed_packet = "256M".to_owned();
+        form.follow(&real, &components);
+        assert_eq!(form.outside_changes.len(), 1);
+        assert_eq!(form.outside_changes[0].setting, "max_allowed_packet");
+
+        form.keep_my_edits(&real);
+        form.follow(&real, &components);
+        assert!(form.outside_changes.is_empty());
+        assert_eq!(form.max_connections, "500");
+        assert_eq!(form.max_allowed_packet, instance.config.max_allowed_packet);
+    }
 }
