@@ -30,10 +30,43 @@ mod update;
 
 pub use server::{PipeServer, serve, serve_named};
 
+use crate::api::Snapshot;
+use crate::command_pipe::protocol::{Failure, FailureKind};
+
 /// Returns the name of the current Windows user's command pipe.
 ///
 /// Returns the name, or the OS error when the user's SID cannot be read.
 pub fn pipe_name() -> std::io::Result<String> {
     let sid = crate::platform::windows::current_user_sid()?;
     Ok(format!("\\\\.\\pipe\\PenDevo-{sid}"))
+}
+
+/// Makes a refusal: PenDevo does not do this, and the message says what to do instead.
+///
+/// * `message` - what is wrong and what to do.
+///
+/// Returns the failure to answer with.
+fn refused(message: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::Refused, message)
+}
+
+/// Makes the failure of work that ran and failed or did not end in time.
+///
+/// * `message` - what went wrong and what to do.
+///
+/// Returns the failure to answer with.
+fn failed(message: impl Into<String>) -> Failure {
+    Failure::new(FailureKind::Failed, message)
+}
+
+/// Returns the id of the newest notice, so later notices can be told apart.
+///
+/// * `snapshot` - the snapshot.
+fn newest_notice(snapshot: &Snapshot) -> u64 {
+    snapshot
+        .notices
+        .iter()
+        .map(|notice| notice.id)
+        .max()
+        .unwrap_or(0)
 }

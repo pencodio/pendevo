@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::plan::{CreateWork, InstanceStep, ServiceWork};
 use super::plan_create::plan_create;
 use super::versions::{create_versions, first_rule_fits};
-use super::{POLL, ProgressSender, SCAN_WAIT, failed, newest_notice, refused};
+use super::{POLL, ProgressSender, SCAN_WAIT};
 use crate::api::{Command, CoreHandle, InstanceStatus, NoticeLevel, Snapshot, TaskKind, TaskState};
 use crate::catalog::{ComponentKind, Release};
 use crate::command_pipe::answers::instance_version;
@@ -18,6 +18,7 @@ use crate::command_pipe::protocol::{
     Progress,
 };
 use crate::command_pipe::server::closing_failure;
+use crate::command_pipe::{failed, newest_notice, refused};
 use crate::databases::connection::{Login, login_for};
 use crate::databases::instance::Engine;
 use crate::project::Template;

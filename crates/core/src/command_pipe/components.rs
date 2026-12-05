@@ -18,6 +18,7 @@ use crate::builds::detect::Health;
 use crate::catalog::refresh::{REFRESHED_KINDS, source_site};
 use crate::catalog::{ComponentKind, compare_versions};
 use crate::command_pipe::answers::find_project;
+use crate::command_pipe::failed;
 use crate::command_pipe::projects::{install_release, save_project};
 use crate::command_pipe::protocol::{
     CatalogCheck, ComponentEntry, ComponentList, DownloadEntry, ExtensionChange, ExtensionEntry,
@@ -33,13 +34,6 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// How long the app may take to start a check or a scan it was sent.
 const START_WAIT: Duration = Duration::from_secs(10);
-
-/// Makes the failure of work that ran and failed or did not end in time.
-///
-/// * `message` - what went wrong and what to do.
-fn failed(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Failed, message)
-}
 
 /// Returns the word the components commands take for a component: `node`, `mongodb-tools`.
 ///

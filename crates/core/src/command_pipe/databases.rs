@@ -17,6 +17,7 @@ use crate::command_pipe::protocol::{
     DeletedBackup, EnvPlan, Failure, FailureKind, InstanceDatabases, NewDatabase, RestoreSource,
 };
 use crate::command_pipe::server::closing_failure;
+use crate::command_pipe::{failed, newest_notice, refused};
 use crate::databases::admin::{DEFAULT_CHARSET, DEFAULT_COLLATION, validate_password};
 use crate::databases::backup::{backup_suffix, backup_time, list_backups};
 use crate::databases::connection::{Login, env_lines, login_for, url};
@@ -94,20 +95,6 @@ impl TaskRequest {
             TaskRequest::Restore { .. } => format!("the restore of {database}"),
         }
     }
-}
-
-/// Makes a refusal: PenDevo does not do this, and the message says what to do instead.
-///
-/// * `message` - what is wrong and what to do.
-fn refused(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Refused, message)
-}
-
-/// Makes the failure of work that ran and failed or did not end in time.
-///
-/// * `message` - what went wrong and what to do.
-fn failed(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Failed, message)
 }
 
 /// Finds an instance by name, in any case.
@@ -301,18 +288,6 @@ fn choose_instance_of<'a>(
             )))
         }
     }
-}
-
-/// Returns the newest notice's id, so later notices can be told apart.
-///
-/// * `snapshot` - the snapshot.
-fn newest_notice(snapshot: &Snapshot) -> u64 {
-    snapshot
-        .notices
-        .iter()
-        .map(|notice| notice.id)
-        .max()
-        .unwrap_or(0)
 }
 
 /// Returns the notices that came after a mark.

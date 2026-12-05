@@ -89,7 +89,7 @@ pub fn service_status_word(service: &SharedService) -> &'static str {
 /// Returns a project's runtime as a word: `php`, `node` or `bun`.
 ///
 /// * `runtime` - the project's runtime.
-fn runtime_word(runtime: &Runtime) -> &'static str {
+pub(crate) fn runtime_word(runtime: &Runtime) -> &'static str {
     match runtime {
         Runtime::Php(_) => "php",
         Runtime::Js(js) => match js.engine {

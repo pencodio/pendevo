@@ -27,9 +27,10 @@ use std::time::{Duration, Instant};
 use crate::api::{Command, CoreHandle, NoticeLevel, ProjectStatus, Snapshot};
 use crate::catalog::ComponentKind;
 use crate::command_pipe::answers::find_project;
-use crate::command_pipe::protocol::{Failure, FailureKind, Progress};
+use crate::command_pipe::protocol::{Failure, Progress};
 use crate::command_pipe::server::closing_failure;
-use crate::project::{Commands, InstallStep, JsEngine, Project, ProjectId, Runtime};
+use crate::command_pipe::{failed, refused};
+use crate::project::{Commands, InstallStep, JsEngine, Project, ProjectId};
 use crate::settings::WebServerKind;
 use crate::templates::detect::PackageManager;
 
@@ -47,20 +48,6 @@ const SCAN_WAIT: Duration = Duration::from_secs(30);
 
 /// The process name a `--command` gets when the project has no app process yet.
 const COMMAND_NAME: &str = "dev";
-
-/// Makes a refusal: PenDevo does not do this, and the message says what to do instead.
-///
-/// * `message` - what is wrong and what to do.
-fn refused(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Refused, message)
-}
-
-/// Makes the failure of work that ran and failed or did not end in time.
-///
-/// * `message` - what went wrong and what to do.
-fn failed(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Failed, message)
-}
 
 /// Returns the component of a web server.
 ///
@@ -162,19 +149,6 @@ fn process_lines(commands: &Commands) -> Vec<String> {
         .collect()
 }
 
-/// Returns the runtime word of a project: `php`, `node` or `bun`.
-///
-/// * `runtime` - the runtime.
-fn runtime_word(runtime: &Runtime) -> &'static str {
-    match runtime {
-        Runtime::Php(_) => "php",
-        Runtime::Js(js) => match js.engine {
-            JsEngine::Node => "node",
-            JsEngine::Bun => "bun",
-        },
-    }
-}
-
 /// Returns the word of a package manager: `npm`, `pnpm`, `yarn` or `bun`.
 ///
 /// * `manager` - the package manager.
@@ -222,18 +196,6 @@ impl ProgressSender {
             source: None,
         });
     }
-}
-
-/// Returns the id of the newest notice, so later ones can be told apart.
-///
-/// * `snapshot` - the snapshot.
-fn newest_notice(snapshot: &Snapshot) -> u64 {
-    snapshot
-        .notices
-        .iter()
-        .map(|notice| notice.id)
-        .max()
-        .unwrap_or(0)
 }
 
 /// Saves a changed project as Save in the app does, and waits for the app's notice and, for a

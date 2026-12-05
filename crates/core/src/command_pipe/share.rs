@@ -13,8 +13,9 @@ use crate::api::{
 };
 use crate::catalog::ComponentKind;
 use crate::command_pipe::answers::{find_project, project_status_word, service_status_word};
-use crate::command_pipe::protocol::{Failure, FailureKind, ShareOutcome, ShareStopped};
+use crate::command_pipe::protocol::{Failure, ShareOutcome, ShareStopped};
 use crate::command_pipe::server::closing_failure;
+use crate::command_pipe::{failed, newest_notice, refused};
 use crate::wordpress::SiteAddress;
 
 /// How often the snapshot is read while a share starts or stops.
@@ -22,32 +23,6 @@ const POLL: Duration = Duration::from_millis(200);
 
 /// How long the app may take to take a share up (the share shows as starting) or refuse it.
 const TAKE_UP_WAIT: Duration = Duration::from_secs(15);
-
-/// Returns a refusal with what to do next.
-///
-/// * `message` - what is wrong and what to do.
-fn refused(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Refused, message)
-}
-
-/// Returns a failure of work that ran.
-///
-/// * `message` - what went wrong and what to do.
-fn failed(message: impl Into<String>) -> Failure {
-    Failure::new(FailureKind::Failed, message)
-}
-
-/// Returns the newest notice's id, so later notices can be told apart.
-///
-/// * `snapshot` - the snapshot.
-fn newest_notice(snapshot: &Snapshot) -> u64 {
-    snapshot
-        .notices
-        .iter()
-        .map(|notice| notice.id)
-        .max()
-        .unwrap_or(0)
-}
 
 /// Returns the newest error notice after a mark, preferring one that names the project.
 ///
@@ -486,6 +461,7 @@ pub(super) fn stop_share(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::command_pipe::protocol::FailureKind;
 
     #[test]
     fn a_share_without_a_hostname_matches_any_share_and_a_hostname_only_its_own() {

@@ -1,7 +1,7 @@
 //! Picking the build versions of a create or a config change: from the typed value, the
 //! repo's own rules or the default build, and the choices `pendevo create --list` prints.
 
-use super::{parse_web_server, refused, server_component};
+use super::{parse_web_server, server_component};
 use crate::api::Snapshot;
 use crate::catalog::{ComponentKind, Release};
 use crate::command_pipe::components::missing_version;
@@ -9,6 +9,7 @@ use crate::command_pipe::protocol::{
     BuildChoices, ConfigChanges, CreateChoices, CreateRequest, Failure, PlannedBuild,
     TemplateChoice,
 };
+use crate::command_pipe::refused;
 use crate::project::Template;
 use crate::templates::choices::{
     TEMPLATES, VersionMatch, default_pin, match_version, nearest_versions, pick_in_range,
