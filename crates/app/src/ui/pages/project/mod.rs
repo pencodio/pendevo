@@ -1,4 +1,4 @@
-// 1.3 to 1.3g: the project page.
+// 1.3 to 1.3m: the project page.
 
 //! The project page (spec: Project menu and Project settings): header, the tab list on the
 //! left, the open tab, and the Save footer shared by the settings tabs. Settings tabs edit a
@@ -27,6 +27,7 @@ use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::log_view::LogViewState;
+use crate::ui::widgets::outside_changes::{self, Choice, OutsideChange};
 
 /// The source shown in the Logs tab.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +61,8 @@ pub struct ProjectPageState {
     pub keep_wordpress_address: bool,
     /// The Start with list of the Runtime tab is open.
     pub start_with_open: bool,
+    /// Settings changed outside the page while the draft has unsaved edits (1.3k).
+    pub outside_changes: Vec<OutsideChange>,
 }
 
 impl ProjectPageState {
@@ -409,6 +412,27 @@ pub fn show(
         .show(&mut page, |ui| {
             header::show(ui, state, view, snapshot, core);
         });
+    if !state.project.outside_changes.is_empty() {
+        let mut choice = None;
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 32,
+                right: 32,
+                top: 0,
+                bottom: 12,
+            })
+            .show(&mut page, |ui| {
+                choice = outside_changes::show(ui, &state.project.outside_changes);
+            });
+        match choice {
+            Some(Choice::KeepMyEdits) => state.project.outside_changes.clear(),
+            Some(Choice::LoadTheNewValues) => {
+                state.project.outside_changes.clear();
+                state.project.cancel();
+            }
+            None => {}
+        }
+    }
     let body = Rect::from_min_max(
         Pos2::new(full.left() + 32.0, page.cursor().top()),
         Pos2::new(full.right() - 32.0, full.bottom() - 12.0),

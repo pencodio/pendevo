@@ -1,4 +1,4 @@
-// 2.8, 2.8b, 2.8c, 2.8m, 2.8s: Instance config.
+// 2.8, 2.8b, 2.8c, 2.8d, 2.8m, 2.8s: Instance config.
 
 //! Instance config (milestone 11): the build the instance runs (another build of the same
 //! version line, while it is stopped), the few options of one database instance, each with a
@@ -21,6 +21,7 @@ use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, PenButton, Segment};
 use crate::ui::theme::theme;
+use crate::ui::widgets::outside_changes::{self, Choice, OutsideChange};
 
 /// Width of the dialog.
 const WIDTH: f32 = 620.0;
@@ -65,6 +66,8 @@ pub struct Form {
     pub saved_master_key: bool,
     pub max_indexing_memory: String,
     pub max_indexing_threads: String,
+    /// Options changed outside the dialog while it has unsaved edits (2.8d).
+    pub outside_changes: Vec<OutsideChange>,
 }
 
 impl Form {
@@ -108,6 +111,7 @@ impl Form {
             saved_master_key: config.master_key,
             max_indexing_memory: config.max_indexing_memory.clone(),
             max_indexing_threads: config.max_indexing_threads.clone(),
+            outside_changes: Vec::new(),
         }
     }
 
@@ -245,6 +249,7 @@ pub fn show(
     let mut cancel = false;
     let mut open_override = false;
     let mut remove = false;
+    let mut band_choice = None;
     let closed = dialogs::frame(
         ctx,
         page,
@@ -253,6 +258,10 @@ pub fn show(
         WIDTH,
         &mut form,
         |ui, form| {
+            if !form.outside_changes.is_empty() {
+                band_choice = outside_changes::show(ui, &form.outside_changes);
+                ui.add_space(14.0);
+            }
             if body(ui, form, &builds, &instance_label, &override_name) {
                 open_override = true;
             }
@@ -287,6 +296,11 @@ pub fn show(
             });
         },
     );
+    match band_choice {
+        Some(Choice::KeepMyEdits) => form.outside_changes.clear(),
+        Some(Choice::LoadTheNewValues) => form = Form::new(view),
+        None => {}
+    }
     if open_override {
         core.send(Command::OpenInstanceOverride(instance.to_owned()));
     }

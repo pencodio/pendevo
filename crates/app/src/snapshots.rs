@@ -715,6 +715,36 @@ fn while_loading_the_sidebar_and_shortcuts_do_nothing() {
 }
 
 #[test]
+fn screen_1_1o_projects_http_wait() {
+    check("1.1o");
+}
+
+#[test]
+fn screen_1_3k_project_changed_outside() {
+    check("1.3k");
+}
+
+#[test]
+fn screen_1_3l_project_http_wait() {
+    check("1.3l");
+}
+
+#[test]
+fn screen_1_3m_project_no_http_answer() {
+    check("1.3m");
+}
+
+#[test]
+fn screen_2_8d_instance_config_changed_outside() {
+    check("2.8d");
+}
+
+#[test]
+fn screen_4_1e_settings_changed_outside() {
+    check("4.1e");
+}
+
+#[test]
 fn screen_1_2_project_menu() {
     check("1.2");
 }

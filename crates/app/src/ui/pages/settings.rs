@@ -1,4 +1,4 @@
-// 4.1, 4.1b, 4.1c, 4.1d: Settings in four tabs.
+// 4.1, 4.1b, 4.1c, 4.1d, 4.1e: Settings in four tabs.
 
 //! The Settings page (spec: 4.1; design updates V): four tabs under the title (General, New
 //! projects, Web and domains, Ports and network), each with its groups. Changes are kept in one
@@ -25,6 +25,7 @@ use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::cancel::{self, Cancelling};
+use crate::ui::widgets::outside_changes::{self, Choice, OutsideChange};
 
 /// Forms keep at most this width (spec: UI rules 14).
 const MAX_WIDTH: f32 = 1000.0;
@@ -140,6 +141,8 @@ pub struct SettingsState {
     pub keep_wordpress_address: bool,
     /// The domain typed in Sharing when Cloudflare did not say which one was picked.
     pub cloudflare_domain: String,
+    /// Settings changed outside the page while the draft has unsaved edits (4.1e).
+    pub outside_changes: Vec<OutsideChange>,
 }
 /// The draft: the settings, with the typed fields kept as text so a half-typed number is not
 /// lost.
@@ -516,6 +519,17 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
         },
     );
     ui.add_space(14.0);
+    if !state.settings.outside_changes.is_empty() {
+        match outside_changes::show(ui, &state.settings.outside_changes) {
+            Some(Choice::KeepMyEdits) => state.settings.outside_changes.clear(),
+            Some(Choice::LoadTheNewValues) => {
+                state.settings.outside_changes.clear();
+                reset = true;
+            }
+            None => {}
+        }
+        ui.add_space(12.0);
+    }
     tab_row(ui, &mut state.settings.tab, &marks);
     ui.add_space(14.0);
     let tab = state.settings.tab;

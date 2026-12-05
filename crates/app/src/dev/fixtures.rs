@@ -47,6 +47,7 @@ use crate::ui::dialogs::{
 use crate::ui::pages::databases::BackupsCardState;
 use crate::ui::pages::databases::search::RestoreAsk;
 use crate::ui::pages::settings::{self, SettingsTab};
+use crate::ui::widgets::outside_changes::OutsideChange;
 
 /// Returns the snapshot a screen is drawn from.
 ///
@@ -233,6 +234,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
             }
         }
         "1.1b" => node_starting(&mut snapshot, now),
+        "1.1o" => http_wait(&mut snapshot, "1.1o", now),
         "1.1l" => missing_builds(&mut snapshot, screen),
         "1.1g" => blank_states(&mut snapshot, now),
         "1.1n" => terminal_hot(&mut snapshot),
@@ -279,7 +281,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
                 }
             }
         }
-        "4.1" | "4.1b" | "4.1c" | "4.1d" | "sharing" => {
+        "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "sharing" => {
             // "sharing" is not a design screen: Web and domains down to the Sharing group.
             components(&mut snapshot, now);
             settings_page(&mut snapshot);
@@ -427,6 +429,9 @@ fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             "docs-vite" if screen == "1.3g" => docs_vite_terminal(view, &logs, now),
             _ => {}
         }
+    }
+    if screen == "1.3l" || screen == "1.3m" {
+        http_wait(snapshot, screen, now);
     }
     if screen == "1.3i" {
         // The PHP 7.4.33 build was deleted, and no other 7.4.33 build is installed.
@@ -870,7 +875,7 @@ fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         if screen == "2.9" && view.instance.name == "mysql-8.4" {
             view.linked_by = vec![id("shop-api"), id("blog-wp")];
         }
-        if screen == "2.8" && view.instance.name == "mysql-8.4" {
+        if (screen == "2.8" || screen == "2.8d") && view.instance.name == "mysql-8.4" {
             view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
             view.instance.config.max_connections = 300;
         }
@@ -1375,6 +1380,24 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             Some(Dialog::RootPassword(instance.to_owned()))
         }
         "2.8" => Some(Dialog::InstanceConfig(instance.to_owned())),
+        "2.8d" => {
+            // An unsaved edit, and two options changed outside the dialog meanwhile.
+            let snapshot = snapshot("2.8d");
+            if let Some(view) = snapshot
+                .instances
+                .iter()
+                .find(|view| view.instance.name == instance)
+            {
+                let mut form = instance_config::Form::new(view);
+                form.max_connections = "500".to_owned();
+                form.outside_changes = vec![
+                    OutsideChange::new("innodb_buffer_pool_size", "512M", "1G"),
+                    OutsideChange::new("max_allowed_packet", "64M", "256M"),
+                ];
+                state.dialogs.instance_config = Some(form);
+            }
+            Some(Dialog::InstanceConfig(instance.to_owned()))
+        }
         "2.9" => Some(Dialog::RemoveInstance(instance.to_owned())),
         "2.1p" => {
             state.databases.selected = Some("postgresql-18".to_owned());
@@ -2107,6 +2130,119 @@ fn node_starting(snapshot: &mut Snapshot, now: u64) {
         at_ms: now - 38_000,
         action: None,
     });
+}
+
+/// 1.1o, 1.3l and 1.3m: a start waits until the project's URL answers HTTP (roadmap 22.13).
+/// shop-next's dev server has opened its port and compiles its first page, so the project is
+/// still Starting (1.1o, 1.3l); in 1.3m it gave no answer within the start timeout, so the
+/// start failed. In 1.1o landing-nuxt is such a failed start.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn http_wait(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    const GREY: Option<u8> = Some(8);
+    const WHITE: Option<u8> = Some(15);
+    const CYAN: Option<u8> = Some(14);
+    const GREEN: Option<u8> = Some(10);
+    const RED: Option<u8> = Some(9);
+    const YELLOW: Option<u8> = Some(11);
+    let failed = screen == "1.3m";
+    let paths = snapshot.folders.paths();
+    for view in &mut snapshot.projects {
+        match view.name() {
+            "shop-next" => {
+                let started = if failed { now - 125_000 } else { now - 12_000 };
+                view.last_started_ms = Some(started);
+                let mut lines: Vec<&[(&str, Option<u8>)]> = vec![
+                    &[("[00:00:00] Starting app: npm run dev -- -p 3000", GREY)],
+                    &[("> shop-next@0.1.0 dev", WHITE)],
+                    &[("> next dev -p 3000", WHITE)],
+                    &[("", None)],
+                    &[("   ▲ Next.js 15.5.2", CYAN)],
+                    &[
+                        ("   - Local:        ", None),
+                        ("http://localhost:3000", CYAN),
+                    ],
+                    &[("", None)],
+                    &[(" ✓ ", GREEN), ("Starting...", None)],
+                    &[(" ✓ ", GREEN), ("Ready in 2.1s", None)],
+                    &[(
+                        "[00:00:03] Port 3000 is open · waiting for http://shop-next.localhost to answer",
+                        GREY,
+                    )],
+                    &[(" ○ Compiling / ...", None)],
+                ];
+                let mut app = running("app", "next dev", ProcessKind::App, Some(3000));
+                app.started_ms = Some(started);
+                if failed {
+                    lines.push(&[(
+                        "[00:02:03] No HTTP answer from http://shop-next.localhost within 120 s.",
+                        RED,
+                    )]);
+                    lines.push(&[(
+                        "[00:02:03] Stopped app. A slow first build needs a longer start timeout (Node tab).",
+                        YELLOW,
+                    )]);
+                    view.status = ProjectStatus::Crashed;
+                    view.progress = None;
+                    view.error = Some(
+                        "No HTTP answer from http://shop-next.localhost within 120 s · the start was stopped"
+                            .to_owned(),
+                    );
+                    app.state = ProcessState::Crashed {
+                        reason: "no HTTP answer within 120 s".to_owned(),
+                        exit_code: None,
+                        will_restart: false,
+                    };
+                } else {
+                    view.status = ProjectStatus::Starting;
+                    view.error = None;
+                    view.progress =
+                        Some("Waiting for http://shop-next.localhost to answer · 12 s".to_owned());
+                }
+                app.logs = vec![log_file(
+                    paths.project_logs("shop-next").join("app.log"),
+                    48_210,
+                    started,
+                    &lines,
+                )];
+                view.processes = vec![app];
+            }
+            "landing-nuxt" if screen == "1.1o" => {
+                view.status = ProjectStatus::Crashed;
+                view.last_started_ms = Some(now - 3 * 60_000);
+                view.error = Some(
+                    "No HTTP answer from http://landing-nuxt.localhost within 120 s · the start was stopped"
+                        .to_owned(),
+                );
+                let mut app = process(
+                    "app",
+                    "nuxt dev",
+                    ProcessKind::App,
+                    ProcessState::Crashed {
+                        reason: "no HTTP answer within 120 s".to_owned(),
+                        exit_code: None,
+                        will_restart: false,
+                    },
+                    Some(3004),
+                );
+                app.started_ms = Some(now - 3 * 60_000);
+                view.processes = vec![app];
+            }
+            _ => {}
+        }
+    }
+    if screen == "1.1o" {
+        snapshot.footer = Some(Notice {
+            id: 2,
+            level: NoticeLevel::Info,
+            text: "shop-next is up on :3000 and waits for http://shop-next.localhost to answer (start timeout 120 s)"
+                .to_owned(),
+            at_ms: now - 12_000,
+            action: None,
+        });
+    }
 }
 
 /// 1.1n: joomla-demo and shop-api (a new Laravel project, with no Vite process) have a
@@ -2913,6 +3049,9 @@ pub fn screen_size(screen: &str) -> [f32; 2] {
         [1100.0, 900.0]
     } else if screen == "1.4g" {
         [1100.0, 980.0]
+    } else if screen == "2.8d" {
+        // Instance config with the band: the whole dialog fits.
+        [1100.0, 760.0]
     } else if screen == "1.3j" {
         // The Runtime tab down to the second Connection details block.
         [1100.0, 1080.0]
@@ -2992,7 +3131,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             ];
         }
         // Sorted by name, the starting row would be below the fold.
-        "1.1b" | "1.1m" => view.sort = ProjectSort::LastStarted,
+        "1.1b" | "1.1m" | "1.1o" => view.sort = ProjectSort::LastStarted,
         "closing"
         | "closing-long"
         | "closing-starting"
@@ -3108,6 +3247,23 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             form.memory_limit = "1G".to_owned();
             state.settings.form = Some(form);
         }
+        "4.1e" => {
+            // 4.1b's unsaved edit, and two settings changed outside the page meanwhile.
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::NewProjects;
+            let snapshot = snapshot("4.1e");
+            let mut form = settings::Form::from_settings(&snapshot.settings, &snapshot);
+            form.memory_limit = "1G".to_owned();
+            state.settings.form = Some(form);
+            state.settings.outside_changes = vec![
+                OutsideChange::new(
+                    "New projects › PHP",
+                    "php-8.3.14-nts-Win32-vs17-x64",
+                    "php-8.4.15-nts-Win32-vs17-x64",
+                ),
+                OutsideChange::new("New projects › Web server", "Apache", "Nginx"),
+            ];
+        }
         "4.1c" | "https" | "sharing" | "dns" => {
             state.navigate(Page::Settings);
             state.settings.tab = SettingsTab::WebAndDomains;
@@ -3183,6 +3339,11 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
         _ => {}
     }
+    if screen == "1.1o" {
+        for name in ["shop-next", "landing-nuxt"] {
+            state.projects.open_rows.insert(id(name), true);
+        }
+    }
     if screen == "1.1m" {
         for name in ["wp-test", "blog-wp"] {
             state.projects.open_rows.insert(id(name), true);
@@ -3201,7 +3362,8 @@ pub fn set_up(screen: &str, state: &mut UiState) {
 /// * `state` - the UI state to change.
 fn set_up_project_page(screen: &str, state: &mut UiState) {
     let (name, tab) = match screen {
-        "1.3" | "1.3x" | "1.3h" | "1.3h-switch" => ("joomla-demo", ProjectTab::Php),
+        "1.3" | "1.3k" | "1.3x" | "1.3h" | "1.3h-switch" => ("joomla-demo", ProjectTab::Php),
+        "1.3l" | "1.3m" => ("shop-next", ProjectTab::Logs),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
         "1.3d" => ("shop-next", ProjectTab::Logs),
@@ -3221,7 +3383,7 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
         return;
     };
     match screen {
-        "1.3" => {
+        "1.3" | "1.3k" => {
             draft.php.upload_max_filesize = Some("256M".to_owned());
             draft.php.max_input_vars = Some(5000);
             draft.php.date_timezone = Some("Asia/Ho_Chi_Minh".to_owned());
@@ -3255,6 +3417,13 @@ fn set_up_project_page(screen: &str, state: &mut UiState) {
             draft.php.extensions.insert("ftp".to_owned(), false);
         }
         _ => {}
+    }
+    if screen == "1.3k" {
+        // Changed outside the page (the pendevo command) while the PHP tab has unsaved edits.
+        state.project.outside_changes = vec![
+            OutsideChange::new("Runtime › PHP", "8.3.28", "8.4.15"),
+            OutsideChange::new("PHP › memory_limit", "512M", "1G"),
+        ];
     }
 }
 
