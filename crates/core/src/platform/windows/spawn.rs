@@ -343,20 +343,7 @@ fn spawn_with_stdin(
     }
     let jobs: [HANDLE; 1] = [request.job.handle.raw()];
 
-    let attribute_count = if inherited.is_empty() { 1 } else { 2 };
-    let mut attributes = AttributeList::new(attribute_count)?;
-    attributes.set(
-        PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
-        jobs.as_ptr().cast::<c_void>(),
-        size_of::<HANDLE>() * jobs.len(),
-    )?;
-    if !inherited.is_empty() {
-        attributes.set(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            inherited.as_ptr().cast::<c_void>(),
-            size_of::<HANDLE>() * inherited.len(),
-        )?;
-    }
+    let mut attributes = AttributeList::with_job_and_handles(&jobs, &inherited)?;
 
     // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -489,20 +476,7 @@ pub fn run_in_console(request: &ConsoleRequest) -> io::Result<u32> {
 
     let job = Job::new()?;
     let jobs: [HANDLE; 1] = [job.handle.raw()];
-    let attribute_count = if inherited.is_empty() { 1 } else { 2 };
-    let mut attributes = AttributeList::new(attribute_count)?;
-    attributes.set(
-        PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
-        jobs.as_ptr().cast::<c_void>(),
-        size_of::<HANDLE>() * jobs.len(),
-    )?;
-    if !inherited.is_empty() {
-        attributes.set(
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-            inherited.as_ptr().cast::<c_void>(),
-            size_of::<HANDLE>() * inherited.len(),
-        )?;
-    }
+    let mut attributes = AttributeList::with_job_and_handles(&jobs, &inherited)?;
 
     // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
     let mut startup: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
@@ -833,6 +807,32 @@ impl AttributeList {
             return Err(io::Error::last_os_error());
         }
         Ok(AttributeList { buffer })
+    }
+
+    /// Makes the list every child gets: the Job Object it starts in and, when there are any,
+    /// the only handles it inherits.
+    ///
+    /// * `jobs` - the job handles; the slice must stay alive until the process is created.
+    /// * `inherited` - the handles the child inherits, each once, or empty to inherit none;
+    ///   the slice must stay alive until the process is created.
+    ///
+    /// Returns the list, or the OS error.
+    fn with_job_and_handles(jobs: &[HANDLE], inherited: &[HANDLE]) -> io::Result<AttributeList> {
+        let attribute_count = if inherited.is_empty() { 1 } else { 2 };
+        let mut attributes = AttributeList::new(attribute_count)?;
+        attributes.set(
+            PROC_THREAD_ATTRIBUTE_JOB_LIST as usize,
+            jobs.as_ptr().cast::<c_void>(),
+            std::mem::size_of_val(jobs),
+        )?;
+        if !inherited.is_empty() {
+            attributes.set(
+                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
+                inherited.as_ptr().cast::<c_void>(),
+                std::mem::size_of_val(inherited),
+            )?;
+        }
+        Ok(attributes)
     }
 
     /// Adds one attribute.
