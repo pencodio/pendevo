@@ -833,10 +833,11 @@ Decisions (owner, 2026-12-05):
 3. **When the app is not running, the CLI opens PenDevo hidden in the tray**, waits until it has
    loaded, then runs the command. Projects keep running after the command ends, as with a click
    in the app.
-4. **Two parts.** Part 1: `list`, `describe`, `start`, `stop`, `restart`, `poweroff`,
+4. **Two parts**, both in this milestone (owner, 2026-12-05: part 2 right after part 1). Part 1: `list`, `describe`, `start`, `stop`, `restart`, `poweroff`,
    `logs`, `exec` with `php`, `composer`, `npm`, `node` shortcuts, `launch`, `version`,
    and `--json` on every command. Part 2 (planned after part 1): `db list/create/drop/import/
    export/backup`, `create`, `config`, `delete`, `share`.
+5. **Starting a project starts the Web proxy** when it is installed but stopped, in the app too (owner, 2026-12-05).
 
 Commands (ddev → PenDevo):
 
@@ -870,7 +871,11 @@ run in the console they were typed in, passing the exit code back.
 | 22.3 | `logs [-f] [--tail N]`, `exec -- <command>` and the `php`, `composer`, `npm`, `node` shortcuts in the project's environment | ✅ Done: `runtime::exec` in core (the project's terminal environment, programs resolved on its PATH, `.cmd`/`.bat` through `cmd.exe` with quoted arguments, `platform::windows::run_in_console` with inherited handles, Ctrl+C left to the child, its own job); the data folder found from the app next to the command (`launcher::app_paths`); `--project` before the tool or after `exec`; `logs -f --json` prints JSON lines; exit code of the command passed back; unit tests and `real_exec` |
 | 22.4 | Terminal PATH row "PenDevo command" (the copy in `<data>\path\pendevo\`, refreshed at start), its design screen and preview; the release build makes both programs; design-updates entry | ✅ Done: `pendevo_command` module (copy with a `pendevo-app.txt` note naming the app, size and time compared first, a copy in use renamed to `.old`), `Command::SetPendevoCommand`, `engine::start_as`; the row is the first of 5.1 (off) and 5.1h (on), preview 5.1n without the CLI; design updates AQ; `scripts/check-release.ps1` checks `pendevo-cli.exe` next to `pendevo.exe`; real test `new_terminals_run_the_pendevo_command` |
 | 22.5 | Real tests: a real app started by the CLI in the tray, start/describe/stop of a PHP project, `exec php -v`, `--json` output; `pendevo help` text. Hand check by the owner in cmd, PowerShell, Git Bash and an AI tool | ✅ Done: real test `real_cli` (copies of the debug `pendevo.exe` and `pendevo-cli.exe` in `target\tmp\real-cli` with their own data folder, `bin` a junction to the real-config builds; refuses to run while a PenDevo is open or `PENDEVO_HOME` is set): `list` opens the app hidden in the tray, `start` in the project folder starts the PHP project and its Redis, the URL answers through the Web proxy, `describe --json` (URLs, ports, PHP build, linked Redis), `logs --tail`, `php -v`, `composer -V`, `exec`, exit codes 7 and 4, `stop`, `poweroff`, and the app is closed at the end, also on failure. `pendevo help <command>` and `<command> --help` show each command's options, `--json` result and examples; the general help shows the JSON shape and examples. Error messages without a next step fixed. Left to the owner: `pendevo` in cmd, PowerShell, Git Bash and an AI tool; Ctrl+C on `logs -f` and on `exec`; `pendevo php artisan tinker` interactive; the window drawn after `--tray` when opened from the tray icon |
-| 22.6 | Plan part 2 (db, create, config, delete, share) with the owner | |
+| 22.6 | Owner (2026-12-05): starting a project starts the Web proxy too when it is installed but stopped, in the app and in the CLI, so the project's URL answers; design-updates entry; engine tests | |
+| 22.7 | `pendevo db`: `list [instance]`, `create <name> [--instance I] [--user U [--password P]]` (no instance: the project's only Start with instance; a missing password is generated) printing the connection details and `.env` lines, `drop <name> --yes` (backup first, as in the app), `backup <name>`, `import <name> <file> [--no-backup] [--drop-tables]`, `export <name> <file>` | |
+| 22.8 | `pendevo create <name> --template T` with the New project choices (`--folder`, `--php`, `--web-server`, `--node`, `--js node\|bun VERSION`, `--domain`, `--port`, `--start-with`), `pendevo create --list` for templates and builds; missing builds are downloaded as in New project (the command is the user's action); `pendevo config [project]` prints the settings, or changes `--php`, `--node`, `--domain`, `--port`, `--start-with`, `--start-on-open`; `pendevo delete [project] --yes` does what Delete does in the app | |
+| 22.9 | `pendevo share [project] [--host NAME]` (a quick tunnel, or a named one when Cloudflare is connected) printing the public URL, `pendevo share --stop` | |
+| 22.10 | Real tests for part 2, help text, the Milestone 22 summary; the full suite | |
 
 ### Milestone 23: User guide (last)
 - Asked by the owner on 2026-12-02; widened on 2026-12-04 to a full user guide: how to use
