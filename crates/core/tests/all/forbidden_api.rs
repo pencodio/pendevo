@@ -27,7 +27,8 @@ const FORBIDDEN: &[&str] = &[
 
 /// DPAPI decryption is allowed only for PenDevo's own stored passwords, inside the platform module.
 const DPAPI_DECRYPT: &str = "CryptUnprotectData";
-const PLATFORM_FILE: &str = "windows.rs";
+/// The platform file that wraps DPAPI.
+const PLATFORM_FILE: &str = "platform/windows/files.rs";
 
 fn rust_files(folder: &Path, found: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(folder).unwrap();
@@ -60,7 +61,7 @@ fn no_forbidden_api_in_any_crate() {
                 problems.push(format!("{} uses {name}", path.display()));
             }
         }
-        let in_platform = path.file_name().is_some_and(|name| name == PLATFORM_FILE);
+        let in_platform = path.ends_with(PLATFORM_FILE);
         if text.contains(DPAPI_DECRYPT) && !in_platform {
             problems.push(format!(
                 "{} uses {DPAPI_DECRYPT} outside {PLATFORM_FILE}",

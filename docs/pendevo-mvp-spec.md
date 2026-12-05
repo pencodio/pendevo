@@ -289,7 +289,7 @@ This document is the spec for PenDevo. Implement it milestone by milestone; ever
 2. Work through the milestones in order. Do not start the next one until the current one meets its "done when" check.
 3. After every change run `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`. Fix every failure before moving on.
 4. Use only the crates listed in Stack and project setup. Ask before adding or upgrading one.
-5. Keep all `unsafe` and Win32 calls in `crates/core/src/platform/windows.rs`.
+5. Keep all `unsafe` and Win32 calls in `crates/core/src/platform/windows/` (the `platform::windows` module).
 6. For every bug: first add a failing test (usually with `fakesvc`), then fix it.
 7. Ask before deleting files, changing the folder layout under `PENDEVO_HOME`, or breaking a rule in this document.
 8. The earlier prototype (`pxdev.zip`, Slint UI) may be reused for the catalog, config templates and scaffolding. Its process layer does not meet the process-creation and state-machine rules and must be rewritten.
