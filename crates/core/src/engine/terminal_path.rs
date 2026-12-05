@@ -4,9 +4,7 @@
 //! command row (roadmap 22.4).
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use super::{Core, Event};
 use crate::api::{
@@ -16,16 +14,12 @@ use crate::api::{
 use crate::path_variable::{self, Origin};
 use crate::pendevo_command::{self, COMMAND, CopyOutcome};
 use crate::platform::windows::{
-    ElevatedOutcome, PathScope, broadcast_environment_change, expand_environment, read_path_value,
-    run_elevated, write_user_path,
+    PathScope, broadcast_environment_change, expand_environment, read_path_value, write_user_path,
 };
 use crate::terminal_path::{
     PHP_INI_MARK, PathSlot, PhpIni, link_target, path_entries, point_slot, slot_folder,
     user_path_change,
 };
-
-/// How long the elevated command may take after the UAC prompt was answered.
-const ELEVATED_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the engine last found on PATH, for the Terminal PATH page.
 #[derive(Debug, Default)]
@@ -473,25 +467,7 @@ impl Core {
         self.dirty = true;
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let parameters = crate::nrpt::cmd_parameters(&command);
-            let outcome = run_elevated(
-                OsStr::new("cmd.exe"),
-                OsStr::new(&parameters),
-                ELEVATED_TIMEOUT,
-            );
-            let result = match outcome {
-                Ok(ElevatedOutcome::Exited(0)) => Ok(()),
-                Ok(ElevatedOutcome::Exited(code)) => {
-                    Err(format!("The command ended with exit code {code}."))
-                }
-                Ok(ElevatedOutcome::Cancelled) => {
-                    Err("Nothing changed: the Windows prompt was cancelled.".to_owned())
-                }
-                Ok(ElevatedOutcome::TimedOut) => {
-                    Err("The command did not finish within two minutes.".to_owned())
-                }
-                Err(error) => Err(format!("The command did not start: {error}")),
-            };
+            let result = crate::nrpt::run_elevated_cmd(&command);
             let _ = events.send(Event::SystemPathDone { folder, result });
         });
     }

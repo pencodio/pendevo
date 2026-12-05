@@ -4,7 +4,11 @@
 //! needs administrator rights, and PenDevo never runs elevated: Set up and Remove start one
 //! elevated command (one UAC prompt) that the user can also read and run by hand.
 
+use std::ffi::OsStr;
 use std::path::Path;
+use std::time::Duration;
+
+use crate::platform::windows::{ElevatedOutcome, run_elevated};
 
 /// The rule's key below `HKEY_LOCAL_MACHINE`. The fixed name lets PenDevo find and remove its own
 /// rule without touching rules made by other programs.
@@ -115,6 +119,38 @@ pub fn remove_command() -> String {
 /// * `command` - [`setup_command`] or [`remove_command`].
 pub fn cmd_parameters(command: &str) -> String {
     format!("/d /s /c \"{command}\"")
+}
+
+/// How long the elevated command may take after the UAC prompt was answered.
+const ELEVATED_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// Runs a command in `cmd.exe` as administrator, through one UAC prompt, and waits for it
+/// (Set up and Remove of the DNS rule, Remove from system PATH). PenDevo itself stays
+/// unelevated. Call it on a worker thread: it waits up to two minutes.
+///
+/// * `command` - the command, such as [`setup_command`].
+///
+/// Returns `Ok(())` when it ended with exit code 0, or the message to show the user.
+pub fn run_elevated_cmd(command: &str) -> Result<(), String> {
+    let parameters = cmd_parameters(command);
+    let outcome = run_elevated(
+        OsStr::new("cmd.exe"),
+        OsStr::new(&parameters),
+        ELEVATED_TIMEOUT,
+    );
+    match outcome {
+        Ok(ElevatedOutcome::Exited(0)) => Ok(()),
+        Ok(ElevatedOutcome::Exited(code)) => {
+            Err(format!("The command ended with exit code {code}."))
+        }
+        Ok(ElevatedOutcome::Cancelled) => {
+            Err("Nothing changed: the Windows prompt was cancelled.".to_owned())
+        }
+        Ok(ElevatedOutcome::TimedOut) => {
+            Err("The command did not finish within two minutes.".to_owned())
+        }
+        Err(error) => Err(format!("The command did not start: {error}")),
+    }
 }
 
 #[cfg(test)]

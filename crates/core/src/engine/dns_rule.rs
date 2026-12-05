@@ -1,16 +1,10 @@
 //! The custom domain suffix in the engine (milestone 10): PenDevo's DNS server and the Windows
 //! NRPT rule that points at it.
 
-use std::ffi::OsStr;
-use std::time::Duration;
-
 use super::{Core, Event};
 use crate::api::NoticeLevel;
 use crate::nrpt::{self, RuleState};
-use crate::platform::windows::{ElevatedOutcome, read_machine_strings, run_elevated};
-
-/// How long the elevated command may take after the UAC prompt was answered.
-const ELEVATED_TIMEOUT: Duration = Duration::from_secs(120);
+use crate::platform::windows::read_machine_strings;
 
 /// Reads PenDevo's NRPT rule from the registry.
 ///
@@ -137,25 +131,7 @@ impl Core {
         self.dirty = true;
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let parameters = nrpt::cmd_parameters(&command);
-            let outcome = run_elevated(
-                OsStr::new("cmd.exe"),
-                OsStr::new(&parameters),
-                ELEVATED_TIMEOUT,
-            );
-            let result = match outcome {
-                Ok(ElevatedOutcome::Exited(0)) => Ok(()),
-                Ok(ElevatedOutcome::Exited(code)) => {
-                    Err(format!("The command ended with exit code {code}."))
-                }
-                Ok(ElevatedOutcome::Cancelled) => {
-                    Err("Nothing changed: the Windows prompt was cancelled.".to_owned())
-                }
-                Ok(ElevatedOutcome::TimedOut) => {
-                    Err("The command did not finish within two minutes.".to_owned())
-                }
-                Err(error) => Err(format!("The command did not start: {error}")),
-            };
+            let result = nrpt::run_elevated_cmd(&command);
             let _ = events.send(Event::DnsRuleDone { set_up, result });
         });
     }
