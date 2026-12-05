@@ -218,6 +218,7 @@ impl Form {
         let mut settings = self.settings.clone();
         // Other pages change these while the draft is open; the draft never holds them back.
         settings.terminal_path = snapshot.settings.terminal_path.clone();
+        settings.pendevo_command = snapshot.settings.pendevo_command;
         settings.projects_view = snapshot.settings.projects_view.clone();
         settings.databases_folded = snapshot.settings.databases_folded.clone();
         settings.mailpit_build = snapshot.settings.mailpit_build.clone();

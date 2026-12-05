@@ -68,6 +68,8 @@ pub struct Settings {
     pub close_action: CloseAction,
     /// The build each Terminal PATH slot points at (a build id); a slot that is not here is None.
     pub terminal_path: BTreeMap<PathSlot, String>,
+    /// The `pendevo` command is on the Terminal PATH (roadmap 22.4). Off until turned on.
+    pub pendevo_command: bool,
     /// The engine groups folded in the Databases list (design updates AP.2).
     pub databases_folded: Vec<Engine>,
 }
@@ -91,6 +93,7 @@ impl Default for Settings {
             projects_view: ProjectsView::default(),
             close_action: CloseAction::default(),
             terminal_path: BTreeMap::new(),
+            pendevo_command: false,
             databases_folded: Vec::new(),
         }
     }

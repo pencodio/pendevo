@@ -15,7 +15,9 @@ use pendevo_core::api::{
     ProjectView, ProjectWarning, SharedService, Snapshot, StartProgress, StartStage, StillStarting,
     SuggestionView, Task, TaskKind, TaskState, TerminalProcess, TerminalWindow,
 };
-use pendevo_core::api::{FoundCommand, PathChoice, PathSlotView, PathWinner, TerminalPathView};
+use pendevo_core::api::{
+    FoundCommand, PathChoice, PathSlotView, PathWinner, PendevoCommandView, TerminalPathView,
+};
 use pendevo_core::builds::Arch;
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::VcRuntime;
@@ -280,8 +282,9 @@ pub fn snapshot(screen: &str) -> Snapshot {
             connect_cloudflare(&mut snapshot);
         }
         "1.8" | "1.8b" | "1.1i" => share_screens(&mut snapshot, screen),
-        // "5.1g" is not a design screen: 5.1 in a taller window, down to the Git row.
-        "5.1" | "5.1g" => terminal_path_page(&mut snapshot),
+        // "5.1g" is not a design screen: 5.1 in a taller window, down to the Git row. "5.1n"
+        // is not one either: the PenDevo command row without pendevo-cli.exe.
+        "5.1" | "5.1g" | "5.1h" | "5.1n" => terminal_path_page(&mut snapshot, screen),
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
         "https" => {
@@ -2615,12 +2618,26 @@ fn share_screens(snapshot: &mut Snapshot, screen: &str) {
     }
 }
 
-/// Screen 5.1: PHP 8.4.15 chosen but XAMPP's PHP wins on the system PATH, Composer, Node.js
-/// and MariaDB from PenDevo, Bun not found, PostgreSQL from its own installer.
+/// Screen 5.1: the PenDevo command off, PHP 8.4.15 chosen but XAMPP's PHP wins on the system
+/// PATH, Composer, Node.js and MariaDB from PenDevo, Bun not found, PostgreSQL from its own
+/// installer. 5.1h has the PenDevo command on; 5.1n has no `pendevo-cli.exe`.
 ///
 /// * `snapshot` - the snapshot to change.
-fn terminal_path_page(snapshot: &mut Snapshot) {
+/// * `screen` - 5.1, 5.1g, 5.1h or 5.1n.
+fn terminal_path_page(snapshot: &mut Snapshot, screen: &str) {
     let folder = snapshot.folders.paths().terminal_path();
+    let root = snapshot.folders.paths().root().to_path_buf();
+    let command_on = screen == "5.1h";
+    let command = PendevoCommandView {
+        on: command_on,
+        cli_found: screen != "5.1n",
+        cli: root.join("pendevo-cli.exe"),
+        found: command_on.then(|| FoundCommand {
+            file: folder.join(r"pendevo\pendevo.exe"),
+            folder: folder.join("pendevo"),
+            winner: PathWinner::PenDevo,
+        }),
+    };
     let choice = |id: &str, kind: ComponentKind, version: &str, folder_name: &str| PathChoice {
         id: id.to_owned(),
         kind,
@@ -2771,6 +2788,7 @@ fn terminal_path_page(snapshot: &mut Snapshot) {
         first_on_user_path: true,
         busy: false,
         folder,
+        command,
     };
 }
 
@@ -3006,7 +3024,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             form.https_port = form.proxy_port.clone();
             state.settings.form = Some(form);
         }
-        "5.1" | "5.1g" => state.navigate(Page::TerminalPath),
+        "5.1" | "5.1g" | "5.1h" | "5.1n" => state.navigate(Page::TerminalPath),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
         "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),

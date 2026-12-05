@@ -22,6 +22,7 @@ pub mod node;
 pub mod nrpt;
 pub mod path_variable;
 pub mod paths;
+pub mod pendevo_command;
 pub mod platform;
 pub mod ports;
 pub mod power;

@@ -1,6 +1,7 @@
 //! The Terminal PATH page in the engine (roadmap milestone 21): pointing slots at builds,
 //! keeping PenDevo's folders on the user PATH, finding which folder answers each command, and
-//! removing another folder from the system PATH through one UAC prompt.
+//! removing another folder from the system PATH through one UAC prompt. Also the PenDevo
+//! command row (roadmap 22.4).
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -9,9 +10,11 @@ use std::time::Duration;
 
 use super::{Core, Event};
 use crate::api::{
-    FoundCommand, NoticeLevel, PathChoice, PathSlotView, PathWinner, TerminalPathView,
+    FoundCommand, NoticeLevel, PathChoice, PathSlotView, PathWinner, PendevoCommandView,
+    TerminalPathView,
 };
 use crate::path_variable::{self, Origin};
+use crate::pendevo_command::{self, COMMAND, CopyOutcome};
 use crate::platform::windows::{
     ElevatedOutcome, PathScope, broadcast_environment_change, expand_environment, read_path_value,
     run_elevated, write_user_path,
@@ -33,6 +36,12 @@ pub(super) struct PathState {
     first: bool,
     /// Remove from system PATH waits for its elevated command.
     busy: bool,
+    /// The app's own exe, next to which `pendevo-cli.exe` is looked for; `None` when unknown.
+    pub(super) app: Option<PathBuf>,
+    /// `pendevo-cli.exe` was found next to the app at the last check.
+    cli_found: bool,
+    /// What a new terminal runs for `pendevo`.
+    command_found: Option<FoundCommand>,
 }
 
 impl Core {
@@ -138,13 +147,13 @@ impl Core {
     }
 
     /// Writes the user PATH when it is not right: PenDevo's folders in front while a slot is
-    /// set, gone when none is. Tells Windows about the change so new terminals see it.
+    /// set or the PenDevo command is on, gone otherwise. Tells Windows about the change so new terminals see it.
     fn sync_user_path(&mut self) {
         let entries: Vec<String> = path_entries(&self.paths)
             .iter()
             .map(|entry| entry.display().to_string())
             .collect();
-        let any_set = !self.settings.terminal_path.is_empty();
+        let any_set = !self.settings.terminal_path.is_empty() || self.settings.pendevo_command;
         let current = match read_path_value(PathScope::User) {
             Ok(current) => current,
             Err(error) => {
@@ -215,10 +224,133 @@ impl Core {
                 },
             );
         }
-        if found != self.path.found || first != self.path.first {
+        let command_found =
+            path_variable::find_command(&system, &user, COMMAND, &extensions, Path::is_file).map(
+                |hit| {
+                    let ours = pendevo_command::folder(&self.paths);
+                    let winner = if path_variable::same_folder(
+                        &hit.folder.to_string_lossy(),
+                        &ours.to_string_lossy(),
+                    ) {
+                        PathWinner::PenDevo
+                    } else {
+                        match hit.origin {
+                            Origin::System => PathWinner::System,
+                            Origin::User => PathWinner::User,
+                        }
+                    };
+                    FoundCommand {
+                        file: hit.file,
+                        folder: hit.folder,
+                        winner,
+                    }
+                },
+            );
+        let cli_found = self.cli_source().is_some_and(|cli| cli.is_file());
+        if found != self.path.found
+            || first != self.path.first
+            || command_found != self.path.command_found
+            || cli_found != self.path.cli_found
+        {
             self.path.found = found;
             self.path.first = first;
+            self.path.command_found = command_found;
+            self.path.cli_found = cli_found;
             self.dirty = true;
+        }
+    }
+
+    /// Returns where `pendevo-cli.exe` belongs: next to the app.
+    fn cli_source(&self) -> Option<PathBuf> {
+        self.path.app.as_deref().map(pendevo_command::cli_next_to)
+    }
+
+    /// Turns the PenDevo command row on or off: the copy of `pendevo-cli.exe` named
+    /// `pendevo.exe` in `<data>\path\pendevo`, and that folder on the user PATH.
+    ///
+    /// * `on` - whether the command goes on the Terminal PATH.
+    pub(super) fn set_pendevo_command(&mut self, on: bool) {
+        let folder = pendevo_command::folder(&self.paths);
+        if on {
+            let (Some(app), Some(cli)) = (self.path.app.clone(), self.cli_source()) else {
+                self.notify(
+                    NoticeLevel::Error,
+                    "PenDevo cannot tell where it runs from, so the pendevo command cannot be turned on.".to_owned(),
+                );
+                return;
+            };
+            if !cli.is_file() {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!(
+                        "{} is missing next to pendevo.exe, so the pendevo command cannot be turned on. Put it back from the PenDevo download.",
+                        cli.display()
+                    ),
+                );
+                self.refresh_terminal_path();
+                return;
+            }
+            if let Err(error) = pendevo_command::install(&cli, &folder, &app) {
+                self.notify(NoticeLevel::Error, format!("Terminal PATH: {error}"));
+                return;
+            }
+        } else if let Err(error) = pendevo_command::remove(&folder) {
+            self.notify(NoticeLevel::Error, format!("Terminal PATH: {error}"));
+            return;
+        }
+        let mut settings = self.settings.clone();
+        settings.pendevo_command = on;
+        if let Err(error) = settings.save(self.paths.data()) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.settings = settings;
+        self.dirty = true;
+        self.sync_user_path();
+        self.refresh_terminal_path();
+        if on {
+            self.notify(
+                NoticeLevel::Success,
+                "New terminals now run pendevo. Terminals and editors that are already open keep the old PATH until they are reopened.".to_owned(),
+            );
+        } else {
+            self.notify(
+                NoticeLevel::Success,
+                "The pendevo command is off the Terminal PATH.".to_owned(),
+            );
+        }
+    }
+
+    /// Keeps the PenDevo command's copy in step at start: made again when it differs from
+    /// `pendevo-cli.exe` (after an update), old copies that were in use removed. Only file
+    /// sizes and times are read when nothing changed.
+    pub(super) fn check_pendevo_command(&mut self) {
+        let folder = pendevo_command::folder(&self.paths);
+        if !self.settings.pendevo_command {
+            // Left from turning it off while a command ran.
+            if folder.exists() {
+                let _ = pendevo_command::remove(&folder);
+            }
+            return;
+        }
+        pendevo_command::remove_old_copies(&folder);
+        let (Some(app), Some(cli)) = (self.path.app.clone(), self.cli_source()) else {
+            return;
+        };
+        if !cli.is_file() {
+            tracing::warn!(
+                "{} is missing, so the pendevo command on PATH is not updated",
+                cli.display()
+            );
+            return;
+        }
+        match pendevo_command::install(&cli, &folder, &app) {
+            Ok(CopyOutcome::Unchanged) => {}
+            Ok(outcome) => tracing::info!("the pendevo command on PATH was updated ({outcome:?})"),
+            Err(error) => self.notify(
+                NoticeLevel::Warning,
+                format!("The pendevo command on PATH could not be updated: {error}"),
+            ),
         }
     }
 
@@ -437,6 +569,12 @@ impl Core {
             first_on_user_path: self.path.first,
             busy: self.path.busy,
             folder: self.paths.terminal_path(),
+            command: PendevoCommandView {
+                on: self.settings.pendevo_command,
+                cli_found: self.path.cli_found,
+                cli: self.cli_source().unwrap_or_default(),
+                found: self.path.command_found.clone(),
+            },
         }
     }
 

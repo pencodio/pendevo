@@ -1454,6 +1454,17 @@ fn screen_5_1_terminal_path() {
     check("5.1");
 }
 
+#[test]
+fn screen_5_1h_terminal_path_command_on() {
+    check("5.1h");
+}
+
+/// Not a design screen: the PenDevo command row without `pendevo-cli.exe` (roadmap 22.4).
+#[test]
+fn terminal_path_without_the_cli() {
+    check("5.1n");
+}
+
 /// Not a design screen: 5.1 in a taller window, down to the Git row (roadmap milestone 31).
 #[test]
 fn terminal_path_down_to_git() {

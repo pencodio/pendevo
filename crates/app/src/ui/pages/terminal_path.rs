@@ -1,8 +1,9 @@
-// 5.1
+// 5.1, 5.1h
 
 //! The Terminal PATH page (roadmap milestone 21): one row per group of commands, the build the
-//! user's own terminals and editors get for it, and what a new terminal runs today. The page
-//! only reads the snapshot and sends `SetPathSlot`, `PutPathFirst` and `RemoveFromSystemPath`.
+//! user's own terminals and editors get for it, and what a new terminal runs today. The first
+//! row turns the `pendevo` command on or off (roadmap 22.4). The page only reads the snapshot
+//! and sends `SetPendevoCommand`, `SetPathSlot`, `PutPathFirst` and `RemoveFromSystemPath`.
 
 use std::path::Path;
 
@@ -12,7 +13,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, FoundCommand, PathSlotView, PathWinner, Snapshot, TerminalPathView,
+    Command, CoreHandle, FoundCommand, PathSlotView, PathWinner, PendevoCommandView, Snapshot,
+    TerminalPathView,
 };
 use pendevo_core::terminal_path::PathSlot;
 
@@ -174,6 +176,7 @@ fn slot_table(ui: &mut Ui, view: &TerminalPathView, core: &CoreHandle) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         header_row(ui);
+        command_row(ui, view, &view.command, core);
         for row in &view.slots {
             slot_row(ui, view, row, php_on_path, core);
         }
@@ -251,10 +254,85 @@ fn slot_row(
         f32::from(ROW_PADDING_X),
         f32::from(ROW_PADDING_Y),
     )));
-    commands_cell(ui, commands, row);
+    commands_cell(ui, commands, row.slot.label(), &row.commands.join(" · "));
     build_cell(ui, build, row, core);
-    let problem = runs_cell(ui, runs, row);
+    let problem = runs_cell(ui, runs, row.found.as_ref(), row.chosen.is_some());
     let notes = row_notes(row, php_on_path);
+    below_row(ui, view.busy, Some(row.slot), problem, notes, core);
+}
+
+/// Draws the PenDevo command row: `pendevo`, its switch, and what a new terminal runs for
+/// it. Without `pendevo-cli.exe` next to `pendevo.exe` the switch cannot be turned on and the
+/// row says so.
+///
+/// * `ui` - the card.
+/// * `view` - the Terminal PATH view, for the busy flag.
+/// * `command` - the row.
+/// * `core` - for sending commands.
+fn command_row(
+    ui: &mut Ui,
+    view: &TerminalPathView,
+    command: &PendevoCommandView,
+    core: &CoreHandle,
+) {
+    let theme = theme();
+    let (rect, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    ui.painter().line_segment(
+        [rect.left_top(), rect.right_top()],
+        Stroke::new(theme.stroke_line, theme.divider),
+    );
+    let [commands, switch_cell, runs] = cells(rect.shrink2(Vec2::new(
+        f32::from(ROW_PADDING_X),
+        f32::from(ROW_PADDING_Y),
+    )));
+    commands_cell(ui, commands, "PenDevo command", "pendevo");
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(switch_cell)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    child.spacing_mut().item_spacing.x = 10.0;
+    let enabled = command.on || command.cli_found;
+    if pen::switch(&mut child, command.on, enabled, "PenDevo command").clicked() {
+        core.send(Command::SetPendevoCommand(!command.on));
+    }
+    let (word, color) = if command.on {
+        ("On", theme.ink)
+    } else {
+        ("Off", theme.muted)
+    };
+    pen::text(&mut child, word, theme.body(13.0), color);
+    let problem = runs_cell(ui, runs, command.found.as_ref(), command.on);
+    let mut notes = Vec::new();
+    if !command.cli_found {
+        let text = if command.on {
+            "pendevo-cli.exe is missing next to pendevo.exe, so the copy on PATH is not updated."
+        } else {
+            "pendevo-cli.exe is missing next to pendevo.exe, so the command cannot be turned on."
+        };
+        notes.push((text, theme.warn_text));
+    }
+    below_row(ui, view.busy, None, problem, notes, core);
+}
+
+/// Draws what a row needs below it: the box when another program wins, and its notes.
+///
+/// * `ui` - the card.
+/// * `busy` - Remove from system PATH waits for Windows.
+/// * `slot` - the slot, or `None` for the PenDevo command row.
+/// * `problem` - why the row's program is not what new terminals run.
+/// * `notes` - small lines and their colours.
+/// * `core` - for sending commands.
+fn below_row(
+    ui: &mut Ui,
+    busy: bool,
+    slot: Option<PathSlot>,
+    problem: Option<Problem<'_>>,
+    notes: Vec<(&'static str, Color32)>,
+    core: &CoreHandle,
+) {
+    let theme = theme();
     if problem.is_none() && notes.is_empty() {
         return;
     }
@@ -269,7 +347,7 @@ fn slot_row(
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             match problem {
-                Some(Problem::System(found)) => system_box(ui, row.slot, found, view.busy, core),
+                Some(Problem::System(found)) => system_box(ui, slot, found, busy, core),
                 Some(Problem::User(found)) => user_box(ui, found, core),
                 None => {}
             }
@@ -282,23 +360,24 @@ fn slot_row(
         });
 }
 
-/// Draws the slot's name in SemiBold with its commands in mono below.
+/// Draws a row's name in SemiBold with its commands in mono below.
 ///
 /// * `ui` - the card.
 /// * `cell` - the Commands cell.
-/// * `row` - the slot with the commands its chosen build gives.
-fn commands_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView) {
+/// * `label` - the row's name.
+/// * `commands` - the commands, as typed in a terminal, joined by " · ".
+fn commands_cell(ui: &mut Ui, cell: Rect, label: &str, commands: &str) {
     let theme = theme();
     let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
     painter.text(
         Pos2::new(cell.left(), cell.center().y + 2.0),
         Align2::LEFT_BOTTOM,
-        row.slot.label(),
+        label,
         theme.bold(14.0),
         theme.ink,
     );
     let mut job = egui::text::LayoutJob::simple_singleline(
-        row.commands.join(" · "),
+        commands.to_owned(),
         theme.mono(11.0),
         theme.muted,
     );
@@ -383,17 +462,23 @@ fn build_cell(ui: &mut Ui, cell: Rect, row: &PathSlotView, core: &CoreHandle) {
     }
 }
 
-/// Draws what a new terminal runs for the slot: a label on the first line (PenDevo, Not from
-/// PenDevo, or why the chosen build loses) and the program's path below it.
+/// Draws what a new terminal runs for a row: a label on the first line (PenDevo, Not from
+/// PenDevo, or why the row's program loses) and the program's path below it.
 ///
 /// * `ui` - the card.
 /// * `cell` - the New terminals run cell.
-/// * `row` - the slot.
+/// * `found` - what a new terminal runs, if anything.
+/// * `chosen` - the row is set (a build picked, or the command on).
 ///
-/// Returns the problem to explain below the row, if the chosen build does not win.
-fn runs_cell<'a>(ui: &mut Ui, cell: Rect, row: &'a PathSlotView) -> Option<Problem<'a>> {
+/// Returns the problem to explain below the row, if the row's program does not win.
+fn runs_cell<'a>(
+    ui: &mut Ui,
+    cell: Rect,
+    found: Option<&'a FoundCommand>,
+    chosen: bool,
+) -> Option<Problem<'a>> {
     let theme = theme();
-    let Some(found) = &row.found else {
+    let Some(found) = found else {
         let mut line = ui.new_child(
             UiBuilder::new()
                 .max_rect(cell)
@@ -417,7 +502,7 @@ fn runs_cell<'a>(ui: &mut Ui, cell: Rect, row: &'a PathSlotView) -> Option<Probl
     let (problem, path_color) = if found.winner == PathWinner::PenDevo {
         pen::colored_chip(ui, "PenDevo", theme.ok_tint, theme.ok);
         (None, theme.ink2)
-    } else if row.chosen.is_none() {
+    } else if !chosen {
         pen::text(ui, "Not from PenDevo", theme.body(12.0), theme.muted);
         (None, theme.muted)
     } else if found.winner == PathWinner::System {
@@ -511,15 +596,21 @@ fn row_notes(row: &PathSlotView, php_on_path: bool) -> Vec<(&'static str, Color3
 /// with Remove from system PATH.
 ///
 /// * `ui` - the area below the row.
-/// * `slot` - the slot.
+/// * `slot` - the slot, or `None` for the PenDevo command row.
 /// * `found` - what new terminals run instead.
 /// * `busy` - Remove from system PATH waits for Windows.
 /// * `core` - for sending the command.
-fn system_box(ui: &mut Ui, slot: PathSlot, found: &FoundCommand, busy: bool, core: &CoreHandle) {
+fn system_box(
+    ui: &mut Ui,
+    slot: Option<PathSlot>,
+    found: &FoundCommand,
+    busy: bool,
+    core: &CoreHandle,
+) {
     let theme = theme();
     let folder = found.folder.display().to_string();
     let file = found.file.display().to_string();
-    let xampp_php = slot == PathSlot::Php && folder.to_ascii_lowercase().contains("xampp");
+    let xampp_php = slot == Some(PathSlot::Php) && folder.to_ascii_lowercase().contains("xampp");
     let (who, who_font) = if xampp_php {
         ("XAMPP's PHP".to_owned(), theme.body(12.0))
     } else {

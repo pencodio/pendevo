@@ -178,8 +178,9 @@ pub enum PhpIni {
     OwnFileKept,
 }
 
-/// Returns the folders PenDevo adds to the user's PATH, in order. They are the same whatever
-/// the slots point at; a slot set to None leaves its folder missing, which Windows skips.
+/// Returns the folders PenDevo adds to the user's PATH, in order: the slot folders, then the
+/// folder of the `pendevo` command (roadmap 22.4). They are the same whatever the slots point
+/// at; a slot set to None leaves its folder missing, which Windows skips.
 ///
 /// * `paths` - the app folders.
 pub fn path_entries(paths: &Paths) -> Vec<PathBuf> {
@@ -195,6 +196,7 @@ pub fn path_entries(paths: &Paths) -> Vec<PathBuf> {
             entries.push(root.join(name).join("global"));
         }
     }
+    entries.push(crate::pendevo_command::folder(paths));
     entries
 }
 
@@ -525,10 +527,11 @@ mod tests {
             .position(|entry| entry.ends_with("\\node"))
             .expect("node");
         assert!(entries[node + 1].ends_with("\\node\\global"));
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 11);
+        assert_eq!(entries[9], "D:\\PenDevo\\data\\path\\git");
         assert_eq!(
             entries.last().map(String::as_str),
-            Some("D:\\PenDevo\\data\\path\\git")
+            Some("D:\\PenDevo\\data\\path\\pendevo")
         );
     }
 

@@ -299,6 +299,23 @@ enum Event {
 ///
 /// Returns the handle, or the error when the thread could not be started.
 pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
+    start_as(paths, repaint, std::env::current_exe().ok())
+}
+
+/// Starts the engine as [`start`] does, for an app at a given place: `pendevo-cli.exe` is
+/// looked for next to it for the PenDevo command on the Terminal PATH. Tests pass a folder of
+/// their own.
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+/// * `app` - the app's exe; `None` when unknown, which keeps the PenDevo command off.
+///
+/// Returns the handle, or the error when the thread could not be started.
+pub fn start_as(
+    paths: Paths,
+    repaint: Repaint,
+    app: Option<PathBuf>,
+) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
@@ -312,7 +329,7 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
     std::thread::Builder::new()
         .name("pendevo-engine".to_owned())
         .spawn(move || {
-            load_and_run(paths, engine_slot, repaint, &engine_gate, &receiver);
+            load_and_run(paths, app, engine_slot, repaint, &engine_gate, &receiver);
             engine_gate.end();
         })?;
     Ok(CoreHandle::with_gate(sender, slot, gate))
@@ -322,12 +339,14 @@ pub fn start(paths: Paths, repaint: Repaint) -> std::io::Result<CoreHandle> {
 /// during the load, nothing is started (design updates W).
 ///
 /// * `paths` - the app folders.
+/// * `app` - the app's exe, for the PenDevo command.
 /// * `slot` - where snapshots are published.
 /// * `repaint` - asks the UI to draw again.
 /// * `gate` - tells whether the window closed during the load.
 /// * `commands` - the UI's commands.
 fn load_and_run(
     paths: Paths,
+    app: Option<PathBuf>,
     slot: Arc<RwLock<Arc<Snapshot>>>,
     repaint: Repaint,
     gate: &Arc<LoadGate>,
@@ -361,6 +380,7 @@ fn load_and_run(
             return;
         }
     };
+    core.path.app = app;
     if !gate.finish_load() {
         tracing::info!(
             "{}; the window closed during the start, so nothing was started",
@@ -796,6 +816,7 @@ impl Core {
     fn run(mut self, commands: &Receiver<Command>) {
         self.rescan_compass();
         self.sync_dns();
+        self.check_pendevo_command();
         self.refresh_terminal_path();
         // Services left from the last session wait for Re-attach or Stop first.
         if self.leftovers.is_empty() {
@@ -1001,6 +1022,7 @@ impl Core {
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetPathSlot { slot, build } => self.set_path_slot(slot, build),
             Command::PutPathFirst => self.put_path_first(),
+            Command::SetPendevoCommand(on) => self.set_pendevo_command(on),
             Command::RemoveFromSystemPath(folder) => self.remove_from_system_path(folder),
             Command::SetUpDnsRule => self.change_dns_rule(true),
             Command::RemoveDnsRule => self.change_dns_rule(false),
@@ -1216,6 +1238,7 @@ impl Core {
         }
         // The Terminal PATH page owns its choices; a Settings save never changes them.
         settings.terminal_path = self.settings.terminal_path.clone();
+        settings.pendevo_command = self.settings.pendevo_command;
         if let Err(error) = settings.save(self.paths.data()) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;
@@ -1484,7 +1507,7 @@ mod tests {
         assert!(handle.stop_loading(), "nothing runs yet");
 
         // The command channel stays open: an engine that went on to run would never return.
-        load_and_run(paths, Arc::clone(&slot), repaint, &gate, &receiver);
+        load_and_run(paths, None, Arc::clone(&slot), repaint, &gate, &receiver);
 
         let snapshot = handle.snapshot();
         assert!(snapshot.loading.is_some(), "no full snapshot was published");

@@ -297,6 +297,21 @@ pub struct TerminalPathView {
     pub busy: bool,
     /// `<data>\path`, the folder PenDevo adds to the user PATH.
     pub folder: PathBuf,
+    /// The PenDevo command row (roadmap 22.4).
+    pub command: PendevoCommandView,
+}
+
+/// The PenDevo command row of the Terminal PATH page: `pendevo` in the user's own terminals.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PendevoCommandView {
+    /// The row is on: the copy is in `<data>\path\pendevo` and that folder is on the user PATH.
+    pub on: bool,
+    /// `pendevo-cli.exe` is next to `pendevo.exe`; without it the row cannot be turned on.
+    pub cli_found: bool,
+    /// Where `pendevo-cli.exe` is looked for.
+    pub cli: PathBuf,
+    /// What a new terminal runs for `pendevo`; `None` when nothing answers.
+    pub found: Option<FoundCommand>,
 }
 
 /// One row of the Terminal PATH page.
@@ -1905,6 +1920,8 @@ pub enum Command {
     },
     /// Puts PenDevo's folders back at the front of the user PATH.
     PutPathFirst,
+    /// Turns the PenDevo command row of the Terminal PATH page on or off.
+    SetPendevoCommand(bool),
     /// Removes a folder from the system PATH through one UAC prompt.
     RemoveFromSystemPath(PathBuf),
     /// The window got focus: re-check folders and terminal processes now.

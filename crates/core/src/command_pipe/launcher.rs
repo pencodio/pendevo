@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use crate::command_pipe::client::{ClientError, connect_to};
 use crate::command_pipe::protocol::{Answer, Hello, Request};
+use crate::pendevo_command::{app_from_note, root_of_copy};
 use crate::platform::windows::{ChildProcess, start_on_its_own};
 
 /// The app's file name.
@@ -18,19 +19,33 @@ pub const TRAY_ARGUMENT: &str = "--tray";
 /// How often the wait asks the app whether it has loaded.
 const POLL: Duration = Duration::from_millis(200);
 
-/// Returns where the app may be, the most likely place first: next to the command.
+/// Returns where the app may be, the most likely place first: next to the command. For the
+/// copy on the Terminal PATH (`<root>\data\path\pendevo\pendevo.exe`, roadmap 22.4) also the
+/// app named in the note next to it, then `<root>\pendevo.exe`.
 ///
 /// Places that are the command itself are left out, so a copy of the command named
 /// `pendevo.exe` never starts itself.
 ///
-/// * `command` - the running command's own exe (`pendevo-cli.exe`).
+/// * `command` - the running command's own exe (`pendevo-cli.exe`, or its copy on PATH).
 pub fn app_candidates(command: &Path) -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Some(folder) = command.parent() {
         candidates.push(folder.join(APP_FILE));
     }
-    candidates.retain(|candidate| !same_file_name(candidate, command));
-    candidates
+    if let Some(root) = root_of_copy(command) {
+        if let Some(app) = app_from_note(command) {
+            candidates.push(app);
+        }
+        candidates.push(root.join(APP_FILE));
+    }
+    let mut kept: Vec<PathBuf> = Vec::new();
+    for candidate in candidates {
+        let repeated = kept.iter().any(|known| same_file_name(known, &candidate));
+        if !repeated && !same_file_name(&candidate, command) {
+            kept.push(candidate);
+        }
+    }
+    kept
 }
 
 /// Finds the app.
@@ -47,12 +62,16 @@ pub fn find_app(command: &Path) -> Option<PathBuf> {
 /// Returns PenDevo's folders as the app next to the command finds them, so a command that
 /// needs no running app (`pendevo exec`) reads the same data folder: `PENDEVO_HOME`, else the
 /// app's folder when writable, else `%LOCALAPPDATA%\PenDevo`. When no app is found, the
-/// command's own folder stands in for it.
+/// command's own folder stands in for it. The copy on the Terminal PATH lives inside the data
+/// folder, so it uses that one.
 ///
 /// * `command` - the running command's own exe.
 ///
 /// Returns the folders, or an error when no usable folder was found.
 pub fn app_paths(command: &Path) -> std::io::Result<crate::paths::Paths> {
+    if let Some(root) = root_of_copy(command) {
+        return Ok(crate::paths::Paths::at(&root));
+    }
     let app_folder = match find_app(command) {
         Some(app) => app.parent().map(Path::to_path_buf),
         None => command.parent().map(Path::to_path_buf),
@@ -193,9 +212,40 @@ mod tests {
             app_candidates(command),
             [PathBuf::from("D:\\PenDevo\\pendevo.exe")]
         );
-        // A copy of the command named pendevo.exe (the PATH copy of 22.4).
-        let copy = Path::new("D:\\PenDevo\\data\\path\\pendevo\\PenDevo.exe");
+        // A copy of the command named pendevo.exe, in a folder that is not the PATH copy's.
+        let copy = Path::new("D:\\Tools\\PenDevo.exe");
         assert!(app_candidates(copy).is_empty());
+    }
+
+    #[test]
+    fn the_copy_on_the_terminal_path_finds_the_app_and_its_data_folder() {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-launcher-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        let folder = crate::pendevo_command::folder(&paths);
+        std::fs::create_dir_all(&folder).unwrap();
+        let source = root.join("pendevo-cli.exe");
+        std::fs::write(&source, "cli").unwrap();
+        // The app lives elsewhere, as when the data folder is in %LOCALAPPDATA%.
+        let app = std::env::temp_dir()
+            .join(format!("pendevo-launcher-app-{}", std::process::id()))
+            .join("pendevo.exe");
+        crate::pendevo_command::install(&source, &folder, &app).unwrap();
+        let copy = crate::pendevo_command::copy_file(&paths);
+        assert_eq!(app_candidates(&copy), [app, root.join(APP_FILE)]);
+        assert_eq!(app_paths(&copy).unwrap(), paths);
+        assert_eq!(find_app(&copy), None, "neither app exists");
+        std::fs::write(root.join(APP_FILE), "app").unwrap();
+        assert_eq!(find_app(&copy), Some(root.join(APP_FILE)));
+
+        // Without the note, the root's app is next.
+        let no_note = Path::new("Q:\\NoPenDevo\\data\\path\\pendevo\\pendevo.exe");
+        assert_eq!(
+            app_candidates(no_note),
+            [PathBuf::from("Q:\\NoPenDevo\\pendevo.exe")]
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

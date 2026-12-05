@@ -373,6 +373,46 @@ pub fn chip_with_dot(ui: &mut Ui, dot: Option<Color32>, text: &str) -> Response 
     response
 }
 
+/// Draws a 36 × 20 switch: `primary` when on, `control` when off, `line` when it cannot be
+/// used.
+///
+/// * `ui` - where to draw.
+/// * `on` - whether it is on.
+/// * `enabled` - whether it can be clicked.
+/// * `name` - the switch's name for screen readers.
+///
+/// Returns its response; a click means "toggle".
+pub fn switch(ui: &mut Ui, on: bool, enabled: bool, name: &str) -> Response {
+    let theme = theme();
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(36.0, 20.0), sense);
+    let painter = ui.painter();
+    let fill = if !enabled {
+        theme.line
+    } else if on {
+        theme.primary
+    } else {
+        theme.control
+    };
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
+    let knob_x = if on {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 10.0
+    };
+    painter.circle_filled(Pos2::new(knob_x, rect.center().y), 8.0, theme.surface);
+    let response = response.accessible_name(name);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
 /// Draws a chip in its own colours, such as the green "PenDevo" or the red "System PATH wins":
 /// 22 points high, radius 5, 12 pt text.
 ///

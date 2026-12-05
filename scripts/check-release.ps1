@@ -4,6 +4,7 @@
 
 .DESCRIPTION
     Fails when any of these is not true:
+    - pendevo-cli.exe (the pendevo command) is next to pendevo.exe, as the release must ship it;
     - the version info names the company, the product and the version from Cargo.toml;
     - the C runtime is linked statically (no vcruntime, msvcp, ucrtbase or api-ms-win-crt import),
       so the app starts without the Visual C++ Redistributable;
@@ -65,6 +66,12 @@ if (-not (Test-Path $Exe)) {
     throw "Not found: $Exe. Build it first with cargo build --release -p pendevo."
 }
 $Exe = (Resolve-Path $Exe).Path
+
+# The pendevo command ships next to the app (roadmap 22.4).
+$cli = Join-Path (Split-Path -Parent $Exe) 'pendevo-cli.exe'
+if (-not (Test-Path $cli)) {
+    $problems.Add("pendevo-cli.exe is missing next to $Exe; build it with cargo build --release")
+}
 
 # Version info.
 $info = (Get-Item $Exe).VersionInfo

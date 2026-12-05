@@ -196,6 +196,55 @@ fn a_build_that_is_not_installed_cannot_go_on_the_terminal_path() {
 }
 
 #[test]
+fn the_pendevo_command_cannot_be_turned_on_without_the_cli() {
+    let (core, root) = start_engine("pendevo-command-missing");
+    let snapshot = wait_for(&core, |snapshot| snapshot.version >= 1);
+    let command = &snapshot.terminal_path.command;
+    assert!(!command.on, "off by default");
+    // The test exe has no pendevo-cli.exe next to it.
+    assert!(!command.cli_found);
+    core.send(Command::SetPendevoCommand(true));
+    let snapshot = wait_for(&core, |snapshot| !snapshot.notices.is_empty());
+    let notice = snapshot.notices.last().unwrap();
+    assert_eq!(notice.level, NoticeLevel::Error);
+    assert!(notice.text.contains("pendevo-cli.exe"), "{}", notice.text);
+    assert!(!snapshot.settings.pendevo_command);
+    assert!(!root.join("data\\path\\pendevo").exists());
+}
+
+#[test]
+fn the_pendevo_command_row_sees_the_cli_next_to_the_app() {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        "engine-pendevo-command-{}-{number}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("pendevo-cli.exe"), "cli").unwrap();
+    let app = root.join("pendevo.exe");
+    let core = engine::start_as(Paths::at(&root), Arc::new(|| {}), Some(app)).unwrap();
+    let snapshot = wait_for(&core, |snapshot| snapshot.terminal_path.command.cli_found);
+    let command = &snapshot.terminal_path.command;
+    assert!(!command.on);
+    assert_eq!(command.cli, root.join("pendevo-cli.exe"));
+    // Nothing is copied while the row is off.
+    assert!(!root.join("data\\path\\pendevo").exists());
+}
+
+#[test]
+fn a_settings_save_never_changes_the_pendevo_command() {
+    let (core, _) = start_engine("pendevo-command-settings");
+    let mut settings = core.snapshot().settings.clone();
+    settings.max_log_size_mb = 8;
+    settings.pendevo_command = true;
+    core.send(Command::SaveSettings(Box::new(settings)));
+    let snapshot = wait_for(&core, |snapshot| snapshot.settings.max_log_size_mb == 8);
+    assert!(!snapshot.settings.pendevo_command);
+}
+
+#[test]
 fn a_settings_save_never_changes_the_terminal_path() {
     let (core, _) = start_engine("terminal-path-settings");
     let mut settings = core.snapshot().settings.clone();
