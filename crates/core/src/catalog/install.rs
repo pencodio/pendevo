@@ -662,15 +662,11 @@ pub fn unpack_zip(
             return Err(InstallError::Cancelled);
         }
         progress(Step::Unpacking { done: index, total });
-        let relative = match &strip {
-            Some(prefix) => match name.strip_prefix(prefix) {
-                Ok(relative) => relative.to_path_buf(),
-                // Outside the chosen root (a ReadMe next to Apache24): not installed.
-                Err(_) => continue,
-            },
-            None => name.clone(),
+        // Outside the chosen root (a ReadMe next to Apache24): not installed.
+        let Some(relative) = inside_root(name, strip.as_deref()) else {
+            continue;
         };
-        if relative.as_os_str().is_empty() || is_skipped(&relative, skip) {
+        if is_skipped(&relative, skip) {
             continue;
         }
         let output = destination.join(&relative);
@@ -689,20 +685,7 @@ pub fn unpack_zip(
         if let Some(parent) = output.parent() {
             create_dir(parent)?;
         }
-        let mut writer = match std::fs::File::create(&output) {
-            Ok(writer) => writer,
-            Err(source) => return Err(io_error("create", &output, source)),
-        };
-        match copy_unless_cancelled(&mut entry, &mut writer, cancel) {
-            Ok(true) => {}
-            Ok(false) => return Err(InstallError::Cancelled),
-            Err(source) => {
-                return Err(InstallError::Unpack {
-                    archive: archive.to_path_buf(),
-                    message: format!("{}: {source}", name.display()),
-                });
-            }
-        }
+        write_entry(archive, name, &mut entry, &output, cancel)?;
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
@@ -873,23 +856,40 @@ pub fn unpack_tar_bz2(
         // A file unpacked before under this name may be a hard link: writing into it would
         // change the file it shares its content with.
         remove_existing_file(&output)?;
-        let mut writer = match std::fs::File::create(&output) {
-            Ok(writer) => writer,
-            Err(source) => return Err(io_error("create", &output, source)),
-        };
-        match copy_unless_cancelled(&mut entry, &mut writer, cancel) {
-            Ok(true) => {}
-            Ok(false) => return Err(InstallError::Cancelled),
-            Err(source) => {
-                return Err(InstallError::Unpack {
-                    archive: archive.to_path_buf(),
-                    message: format!("{}: {source}", name.display()),
-                });
-            }
-        }
+        write_entry(archive, &name, &mut entry, &output, cancel)?;
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
+}
+
+/// Writes one file of an archive.
+///
+/// * `archive` - the archive, for the error message.
+/// * `name` - the entry's path inside the archive, for the error message.
+/// * `entry` - the entry's content.
+/// * `output` - the file to create; its folder exists.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns nothing on success, `Cancelled` after a Cancel, or why the file was not written.
+fn write_entry(
+    archive: &Path,
+    name: &Path,
+    entry: &mut dyn io::Read,
+    output: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    let mut writer = match std::fs::File::create(output) {
+        Ok(writer) => writer,
+        Err(source) => return Err(io_error("create", output, source)),
+    };
+    match copy_unless_cancelled(entry, &mut writer, cancel) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(InstallError::Cancelled),
+        Err(source) => Err(InstallError::Unpack {
+            archive: archive.to_path_buf(),
+            message: format!("{}: {source}", name.display()),
+        }),
+    }
 }
 
 /// Makes `link` a hard link to `target`, a file unpacked before; copies it where the drive
