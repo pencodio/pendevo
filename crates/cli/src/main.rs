@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+/// Runs the command with this process's arguments and ends with its exit code.
 fn main() {
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
