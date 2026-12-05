@@ -29,6 +29,12 @@
 //! cloudflared in the shared builds (`real_share::` installs it) and the internet; without
 //! either it skips with a message.
 //!
+//! A sixth test (roadmap 22.11) scaffolds an Astro site with `pendevo npm create astro`
+//! (non-interactive flags) on the installed Node.js, adds it with `pendevo create` on a
+//! `.test` domain and starts it: `pendevo start` returns only once its URL answers, so the
+//! page is fetched through the Web proxy right after. It needs the npm registry; offline it
+//! skips with a message.
+//!
 //! Build both programs first, then run:
 //! `cargo build -p pendevo -p pendevo-cli`,
 //! `cargo test -p pendevo-core --test all real_cli:: -- --ignored --nocapture`.
@@ -136,6 +142,17 @@ impl Cli {
     ///
     /// Returns the exit code and the output.
     fn run(&self, arguments: &[&str], folder: &Path) -> Ran {
+        self.run_for(arguments, folder, Duration::from_secs(300))
+    }
+
+    /// Runs the command in a folder and waits for it as long as given.
+    ///
+    /// * `arguments` - the arguments after the program name.
+    /// * `folder` - the current folder.
+    /// * `wait` - how long it may take.
+    ///
+    /// Returns the exit code and the output.
+    fn run_for(&self, arguments: &[&str], folder: &Path, wait: Duration) -> Ran {
         let run = self.runs.fetch_add(1, Ordering::SeqCst);
         let log = app_root().join(format!("cli-run-{run}.log"));
         let _ = std::fs::remove_file(&log);
@@ -149,10 +166,13 @@ impl Cli {
             window: Window::Hidden,
         })
         .unwrap();
-        let code = child
-            .wait(Some(Duration::from_secs(300)))
-            .unwrap()
-            .unwrap_or_else(|| panic!("pendevo {} did not end in 300 s", arguments.join(" ")));
+        let code = child.wait(Some(wait)).unwrap().unwrap_or_else(|| {
+            panic!(
+                "pendevo {} did not end in {} s",
+                arguments.join(" "),
+                wait.as_secs()
+            )
+        });
         let output = std::fs::read_to_string(&log).unwrap_or_default();
         println!(
             "> pendevo {} (in {}, exit {code})\n{}",
@@ -1221,6 +1241,169 @@ fn share_gives_a_public_url_and_stop_ends_it() {
         Value::Null
     );
 
+    let ran = cli.run(&["poweroff"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    drop(cli);
+    assert!(
+        wait_until(Duration::from_secs(10), &|| running_app().is_none()),
+        "the test's PenDevo did not close"
+    );
+}
+
+/// The Astro site's own port (its dev server).
+const ASTRO_PORT: u16 = 18995;
+
+/// Returns whether the npm registry answers, so a test offline skips.
+fn npm_registry_reachable() -> bool {
+    let output = std::process::Command::new("curl.exe")
+        .args([
+            "-s",
+            "-o",
+            "NUL",
+            "--max-time",
+            "10",
+            "-w",
+            "%{http_code}",
+            "https://registry.npmjs.org/create-astro",
+        ])
+        .output();
+    match output {
+        Ok(output) => String::from_utf8_lossy(&output.stdout).trim() == "200",
+        Err(_) => false,
+    }
+}
+
+/// Picks the Node.js build for the Astro site: the newest 24.x or 22.x (LTS lines Astro
+/// supports), else the newest build.
+///
+/// * `bin` - the builds folder.
+fn astro_node(bin: &Path) -> Option<Build> {
+    let lts = list_builds(bin, ComponentKind::Node)
+        .into_iter()
+        .filter(|build| {
+            build.main_file_exists()
+                && (build.manifest.version.starts_with("24.")
+                    || build.manifest.version.starts_with("22."))
+        })
+        .max_by(|first, second| {
+            pendevo_core::catalog::compare_versions(
+                &first.manifest.version,
+                &second.manifest.version,
+            )
+        });
+    lts.or_else(|| newest_build(bin, ComponentKind::Node))
+}
+
+#[test]
+#[ignore = "opens a real PenDevo in the tray and downloads an Astro site from npm"]
+fn an_astro_site_scaffolded_with_npm_answers_once_start_returns() {
+    let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
+    refuse_a_running_pendevo();
+    let builds_bin = Paths::at(&builds_root()).bin();
+    let builds = (
+        php_build(&builds_bin),
+        newest_build(&builds_bin, ComponentKind::Nginx),
+        astro_node(&builds_bin),
+    );
+    let (Some(php), Some(nginx), Some(node)) = builds else {
+        println!(
+            "SKIPPED: no PHP, Nginx or Node.js build in {}. Run real_services:: and \
+             real_templates:: first to install them.",
+            builds_bin.display()
+        );
+        return;
+    };
+    if !npm_registry_reachable() {
+        println!("SKIPPED: https://registry.npmjs.org cannot be reached (offline?).");
+        return;
+    }
+    for port in [PROXY_PORT, PROXY_HTTPS_PORT, ASTRO_PORT] {
+        assert!(is_free(Port(port)), "port {port} is in use; free it first");
+    }
+    println!("Node.js {}", node.manifest.version);
+    let paths = make_test_copy(&builds_bin, &php, &nginx, None);
+    // New projects get .test names, served by PenDevo's own DNS server; the test reaches
+    // them through the Web proxy's port with the name in the Host header.
+    let mut settings = Settings::load(paths.data()).unwrap();
+    settings.proxy.domain_suffix = "test".to_owned();
+    settings.save(paths.data()).unwrap();
+    let mut cli = Cli {
+        exe: app_root().join("pendevo-cli.exe"),
+        job: Job::new().unwrap(),
+        app_pid: None,
+        runs: AtomicU32::new(0),
+    };
+
+    // Scaffold with the framework's own tool, through pendevo, without questions.
+    let code = app_root().join("code");
+    std::fs::create_dir_all(&code).unwrap();
+    let node_version = node.manifest.version.as_str();
+    let ran = cli.run_for(
+        &[
+            "--node",
+            node_version,
+            "npm",
+            "create",
+            "--yes",
+            "astro@latest",
+            "astrocli",
+            "--",
+            "--template",
+            "minimal",
+            "--install",
+            "--no-git",
+            "--skip-houston",
+            "--yes",
+        ],
+        &code,
+        Duration::from_secs(900),
+    );
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let site = code.join("astrocli");
+    assert!(site.join("package.json").is_file(), "{}", ran.output);
+    assert!(site.join("node_modules").is_dir(), "{}", ran.output);
+
+    // create reads the folder: a Node.js app with Astro's dev script.
+    let js = format!("node@{node_version}");
+    let port = ASTRO_PORT.to_string();
+    let create_site = ["create", "--js", js.as_str(), "--port", port.as_str()];
+    let mut dry_run: Vec<&str> = create_site.to_vec();
+    dry_run.extend(["--dry-run", "--json"]);
+    let ran = cli.run(&dry_run, &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    cli.app_pid = running_app().map(|hello| hello.pid);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["folder_kind"], "node", "{plan}");
+    assert_eq!(plan["framework"], "Astro", "{plan}");
+    let mut create: Vec<&str> = create_site.to_vec();
+    create.push("--json");
+    let ran = cli.run(&create, &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let plan = ran.json()["result"].clone();
+    assert_eq!(plan["created"], true, "{plan}");
+    assert_eq!(plan["domain"]["value"], "astrocli.test", "{plan}");
+
+    // start returns once the URL answers: the page is there at once, with no retries.
+    let ran = cli.run(&["start", "--timeout", "300", "--json"], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let started = ran.json();
+    let astro = target(&started, "astrocli");
+    assert_eq!(astro["ok"], true, "{started}");
+    assert_eq!(
+        astro["url"],
+        format!("http://astrocli.test:{PROXY_PORT}/"),
+        "{started}"
+    );
+    let response = http_get(Port(PROXY_PORT), "astrocli.test", "/")
+        .expect("the Web proxy gives no answer for astrocli.test");
+    assert_eq!(response.status, 200, "{}", response.text);
+    assert!(response.text.contains("Astro"), "{}", response.text);
+
+    let ran = cli.run(&["stop"], &site);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let ran = cli.run(&["delete", "astrocli", "--yes"], &app_root());
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    assert!(site.join("package.json").is_file(), "delete keeps the code");
     let ran = cli.run(&["poweroff"], &app_root());
     assert_eq!(ran.code, 0, "{}", ran.output);
     drop(cli);

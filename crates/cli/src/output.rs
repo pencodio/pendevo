@@ -1095,7 +1095,8 @@ Commands:
   list                  Projects, databases, Web proxy and Mailpit, with status and URL
   describe [project]    A project's URLs, ports, builds, linked databases and log files
   start [name]          Start a project, a database or a service (proxy, mailpit),
-                        and wait until it runs or fails
+                        and wait until it runs or fails; a project also until
+                        its URL answers HTTP
   stop [name]           Stop it and wait until it has stopped
   restart [name]        Restart it and wait until it runs again
   poweroff              Stop every project, database and service; PenDevo stays open
@@ -1125,6 +1126,8 @@ Commands:
   ext enable|disable N  ext disable NAME turn one on or off, as its PHP tab does
   version               This command's version, and the running PenDevo's
   help [command]        This text, or one command's
+  help ai               A short block of rules for an AI tool's instructions
+                        (paste it into CLAUDE.md, AGENTS.md or the like)
 
   Without a name, a command acts on the project of the current folder
   (the project folder itself or any folder inside it).
@@ -1173,8 +1176,9 @@ scaffold it with its own tool, then add the folder:
 
 Exit codes:
   0  Done
-  1  It did not work: a project did not start or stop in time, crashed, or
-     PenDevo does not do this for it. The output says why and what to do.
+  1  It did not work: a project did not start or stop in time, crashed,
+     gave no HTTP answer in time, or PenDevo does not do this for it. The
+     output says why and what to do.
   2  The command line is wrong
   3  PenDevo cannot be reached: it could not be opened, is still loading,
      is closing, or is another version
@@ -1198,8 +1202,11 @@ that component's official source once before they give up. Then, in this order:
   An error kind of offline or source_failed means the source could not be
   read: check the connection, or try again later.
 
+AI tools: pendevo help ai prints the rules to follow (use --json, report
+warnings, ask the user before share, db restore, db drop and delete).
+
 Examples (in a project folder):
-  pendevo start                  Start this project and wait until it runs
+  pendevo start                  Start this project and wait until it answers
   pendevo describe --json        Its URLs, ports, builds and database logins
   pendevo logs --tail 50         Its last 50 log lines
   pendevo php artisan migrate    Run artisan on the project's PHP
@@ -1240,6 +1247,7 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "share" => "share",
         "version" => "version",
         "help" => "help",
+        "ai" => "ai",
         "db" | "database" | "databases" => "db",
         "db list" | "db ls" => "db list",
         "db create" => "db create",
@@ -1275,7 +1283,8 @@ const CONTROL_RESULT: &str = "\
   \"ok\", \"status\", \"message\", \"url\", \"direct_url\", \"url_note\",
   \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
 Exit code 1 when a target did not get there: its message says why and what to do,
-and log_lines holds the last lines of a crash.
+and log_lines holds the last lines of a crash or of a project that gave no HTTP
+answer in time.
 ";
 
 /// How a db command picks its instance, for the db help texts.
@@ -1373,6 +1382,39 @@ Examples (in a project folder):
   pendevo db export shop shop.sql.gz
 ";
 
+/// What `pendevo help ai` prints: rules for an AI coding tool, which the user pastes where
+/// the tool reads its instructions (a global CLAUDE.md, AGENTS.md, ...). PenDevo writes it
+/// into no file (owner, 2026-12-05).
+pub const AI_HELP: &str = "\
+## Local development: PenDevo
+
+This PC runs its web projects, databases and services with PenDevo. Use the
+`pendevo` command for them instead of starting servers, databases, PHP or
+Node.js by other means.
+
+- In a project folder, start with `pendevo describe --json`: URLs, ports,
+  builds, database logins and log files. `pendevo help <command>` gives each
+  command's options and --json result.
+- Add --json to pendevo commands and read \"ok\", \"result\" and \"error\".
+  Exit codes: 0 done; 1 it did not work (the message says why and what to do
+  next); 2 wrong command line; 3 PenDevo cannot be reached; 4 not found.
+  pendevo exec and the tools end with the tool's own exit code.
+- Run the project's tools through pendevo so its own builds are used:
+  `pendevo php artisan migrate`, `pendevo composer install`,
+  `pendevo npm run build`, `pendevo exec -- <command>`.
+- `pendevo start` returns once the project's URL answers. On exit code 1, read
+  log_lines or run `pendevo logs --tail 50`, fix the cause and start again.
+- A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
+  first, then `pendevo create`. Use the choices it reads from the repo without
+  asking; tell the user which ones are defaults and how to change them.
+- Tell the user every entry of \"warnings\" in a result.
+- Never run `pendevo share` unless the user asked to share the project: it puts
+  the project on the internet. End it with `pendevo share --stop`.
+- Ask the user before `pendevo db restore`, `pendevo db drop`,
+  `pendevo db import --drop-tables` and `pendevo delete`, and add --yes only
+  after the user agreed.
+";
+
 /// Returns the character sets offered with their default collations, for the help.
 fn charset_choices() -> String {
     let sets: Vec<&str> = pendevo_core::databases::create::CHARSETS
@@ -1404,6 +1446,8 @@ Usage: pendevo list [--json]
 A status is running, starting, stopping, stopped or crashed; a project can also
 be not_set_up or in_terminal, a service not_installed.
 
+Next: pendevo start NAME, or pendevo describe NAME --json for one project.
+
 Examples:
   pendevo list
   pendevo list --json
@@ -1425,6 +1469,9 @@ Usage: pendevo describe [project] [--json]
   \"logs\": [{\"process\", \"label\", \"path\"}]}
 url_note says why the urls do not answer and what to open instead, when the Web
 proxy is not installed or not running; otherwise it is null.
+
+Next: pendevo start when the status is stopped or crashed; pendevo logs when it
+crashed; the databases' user and password go into the project's .env.
 
 Examples:
   pendevo describe
@@ -1470,6 +1517,9 @@ Usage: pendevo logs [name] [--tail N] [-f] [--json]
 --json result: {\"lines\": [{\"time_ms\", \"source\", \"text\"}]}, oldest first.
 With -f --json: one {\"time_ms\", \"source\", \"text\"} object per line instead.
 
+Next: fix what the lines show, then pendevo restart. AI tools: -f runs until
+Ctrl+C, so use --tail instead.
+
 Examples:
   pendevo logs --tail 20
   pendevo logs mysql-8.4 -f
@@ -1487,9 +1537,9 @@ Usage: pendevo create [--dry-run] [options]
   Without --template: the current folder (or --folder) as it is. PHP code
   (composer.json or .php files) runs on PHP; a package.json app on Node.js (Bun
   with a Bun lockfile or packageManager) with its dev or start script; HTML files
-  are served as static files. A Python, Go, Ruby, Rust, Java or .NET folder is refused (exit 1),
-  and so is a package.json without a dev or start script unless --command is
-  given. An unknown framework is created with a warning: the app must listen on
+  are served as static files. A Python, Go, Ruby, Rust, Java or .NET folder is
+  refused (exit 1), and so is a package.json without a dev or start script
+  unless --command is given. An unknown framework is created with a warning: the app must listen on
   the port in the PORT variable.
   --template T      {templates}; the folder
                     (default <projects folder>\\<name>) must be empty or new
@@ -1551,8 +1601,12 @@ config). Ask the user only when (1) a build the repo needs cannot be installed
 (exit 4), (2) several instances fit (the plan's questions; a create is refused
 until --start-with names one), or (3) the repo needs something PenDevo does not
 provide (not_provided, or a missing extension): create goes on without it, so
-ask after a --dry-run, or tell the user the warnings. Framework steps (composer install, php artisan
-key:generate, php artisan migrate, npm install) are yours to run after it.
+ask after a --dry-run, or tell the user the warnings. Framework steps
+(composer install, php artisan key:generate, php artisan migrate, npm install)
+are yours to run after it, through pendevo (pendevo composer install).
+
+Next: pendevo start (it returns once the URL answers), then pendevo describe
+--json for the URL and database logins.
 
 A version PenDevo does not list makes it check that component's official source
 once (pendevo components refresh); one the source does not offer either is
@@ -1619,6 +1673,9 @@ version line (MySQL 8.4.3 to 8.4.6) in its Config on PenDevo's Databases page.
 To another line (8.0 to 8.4), add a new instance of that version, then
 pendevo db export from the old one and pendevo db import into the new one.
 
+Next: pendevo start (or restart) when it was stopped, then pendevo describe
+--json for the new address and builds.
+
 --json result: {{\"name\", \"status\", \"folder\", \"web_root\", \"runtime\",
   \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
   \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\", \"install\",
@@ -1661,8 +1718,10 @@ Usage: pendevo share [project] --yes [--host NAME] [--timeout SECS] [--json]
                    code is 2. --stop needs no --yes
   --host NAME      share at a hostname on your own domain through the Cloudflare
                    account connected in PenDevo's Settings (the address stays the
-                   same next time); without it: a quick, random
-                   https://....trycloudflare.com address that changes every time
+                   same next time; PenDevo adds the DNS record)
+  Without --host it is always a quick tunnel at a random
+  https://....trycloudflare.com address that changes every time, even when a
+  Cloudflare account is connected.
   --timeout SECS   how long to wait for the public URL (default 120); a share
                    that has no URL by then is stopped
   AI tools: share only when the user asked for it, and tell the user the URL.
@@ -1889,6 +1948,7 @@ Example:
 "
         ),
         "components" => COMPONENTS_HELP.to_owned(),
+        "ai" => AI_HELP.to_owned(),
         "components list" => "\
 pendevo components list: the installed builds of each component and the
 versions PenDevo can download, newest first, with end of life, LTS and size.
@@ -2026,6 +2086,8 @@ examples.
 
 Usage: pendevo help [command]
        pendevo <command> --help
+       pendevo help ai     rules for an AI tool's instructions, to paste where
+                           the tool reads them (PenDevo writes no file)
 "
         .to_owned(),
         _ => HELP.to_owned(),
@@ -2039,7 +2101,7 @@ fn control_help(word: &str) -> String {
     let (what, note) = match word {
         "start" => (
             "start a project, a database instance or a service, and wait until it\nruns or fails",
-            "A project starts the instances in its Start with first, and the Web proxy\nwhen it is installed but stopped. Without the Web proxy the project still runs\non its own port: the output names that address (direct_url, url_note).\n",
+            "A project starts the instances in its Start with first, and the Web proxy\nwhen it is installed but stopped. Without the Web proxy the project still runs\non its own port: the output names that address (direct_url, url_note).\nA project counts as started only once its own server and the Web proxy (when\nit runs) give an HTTP answer at its address; any status counts, so a 500 page\nis an answer: open the URL or read pendevo logs to check the page itself.\nA dev server that builds on its first request may need a longer --timeout.\n\nNext: pendevo describe --json for the URLs and database logins; on exit code\n1, pendevo logs --tail 50.\n",
         ),
         "stop" => (
             "stop a project, a database instance or a service, and wait until it\nhas stopped",
@@ -2047,7 +2109,7 @@ fn control_help(word: &str) -> String {
         ),
         _ => (
             "restart a project, a database instance or a service, and wait until it\nruns again",
-            "A stopped one is started.\n",
+            "A stopped one is started. A project counts as running again once its address\ngives an HTTP answer, as with pendevo start.\n",
         ),
     };
     format!(
@@ -2533,6 +2595,36 @@ mod tests {
                 assert!(line.chars().count() <= 90, "too long for a console: {line}");
             }
         }
+    }
+
+    #[test]
+    fn help_ai_gives_the_rules_for_an_ai_tool() {
+        assert_eq!(help_topic("AI"), Some("ai"));
+        let text = command_help("ai");
+        assert_eq!(text, AI_HELP);
+        for rule in [
+            "--json",
+            "Exit codes",
+            "pendevo share",
+            "pendevo db restore",
+            "pendevo db drop",
+            "pendevo create --dry-run --json",
+            "\"warnings\"",
+        ] {
+            assert!(text.contains(rule), "{rule} is missing:\n{text}");
+        }
+        for line in text.lines() {
+            assert!(line.chars().count() <= 90, "too long for a console: {line}");
+        }
+        assert!(HELP.contains("help ai"));
+        assert!(command_help("help").contains("pendevo help ai"));
+    }
+
+    #[test]
+    fn start_waits_for_http_and_share_without_host_is_a_quick_tunnel() {
+        assert!(command_help("start").contains("HTTP answer"));
+        assert!(command_help("restart").contains("HTTP answer"));
+        assert!(command_help("share").contains("Without --host it is always a quick tunnel"));
     }
 
     #[test]

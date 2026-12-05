@@ -1,7 +1,9 @@
 //! Start, stop and restart over the command pipe, and poweroff (roadmap 22.1). Each sends the
 //! command the UI sends for the same button and then watches the snapshot until the target
-//! is Running, Stopped or Crashed, or the time is up.
+//! is Running, Stopped or Crashed, or the time is up. A project that was started or restarted
+//! is reported only once its address answers HTTP (roadmap 22.11).
 
+use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
 use crate::api::{Command, CoreHandle, Snapshot};
@@ -9,8 +11,9 @@ use std::sync::Arc;
 
 use crate::command_pipe::answers::{
     MAILPIT, Observation, PROXY, Phase, Resolved, direct_url, failure_log_files, find_project,
-    last_lines, observe, resolve, target_url, url_note,
+    last_lines, observe, resolve, service_status_word, target_url, url_note,
 };
+use crate::command_pipe::http_check::wait_for_answer;
 use crate::command_pipe::protocol::{
     Action, ControlOutcome, Failure, Target, TargetKind, TargetOutcome,
 };
@@ -466,7 +469,7 @@ fn control_one(
             );
             let snapshot = wait_for_proxy(core, deadline);
             add_addresses(&snapshot, target, &mut done);
-            return done;
+            return wait_until_answering(core, target, deadline, timeout, done);
         }
         (Action::Stop, Phase::Down) => {
             return outcome(
@@ -540,7 +543,11 @@ fn control_one(
                 } else {
                     snapshot
                 };
-                return reached(&snapshot, target, action, &now);
+                let done = reached(&snapshot, target, action, &now);
+                if action == Action::Stop {
+                    return done;
+                }
+                return wait_until_answering(core, target, deadline, timeout, done);
             }
             Decision::Failed => return failed(core, target, &now),
             Decision::Wait => {}
@@ -572,6 +579,92 @@ fn reached(
     if action != Action::Stop {
         add_addresses(snapshot, target, &mut done);
     }
+    done
+}
+
+/// Waits until a project that runs answers HTTP: first its own web server or dev server,
+/// then the Web proxy when it runs, so the address the command prints opens at once. Any
+/// HTTP status counts as an answer. Other targets and failed outcomes pass through.
+///
+/// * `core` - the handle to the engine.
+/// * `target` - the target.
+/// * `deadline` - when the wait ends.
+/// * `timeout` - the whole wait, for messages.
+/// * `done` - the outcome of the start or restart.
+///
+/// Returns the outcome, turned into a failure with the last log lines when an address gave
+/// no HTTP answer in time.
+fn wait_until_answering(
+    core: &CoreHandle,
+    target: &Resolved,
+    deadline: Instant,
+    timeout: Duration,
+    done: TargetOutcome,
+) -> TargetOutcome {
+    if target.kind != TargetKind::Project || !done.ok {
+        return done;
+    }
+    let snapshot = core.snapshot();
+    let Ok(view) = find_project(&snapshot, &target.name) else {
+        return done;
+    };
+    let host = view.project.domain.clone();
+    let direct = direct_url(&view.project);
+    let backend = SocketAddr::from(([127, 0, 0, 1], view.project.backend_port().0));
+    // A project that crashes or stops meanwhile ends the wait; a short busy spell does not.
+    let runs = || {
+        observe(&core.snapshot(), target).is_some_and(|observation| {
+            observation.phase != Phase::Crashed && observation.phase != Phase::Down
+        })
+    };
+    if wait_for_answer(backend, &host, deadline, &runs).is_none() {
+        if let Some(now) = observe(&core.snapshot(), target)
+            && (now.phase == Phase::Crashed || now.phase == Phase::Down)
+        {
+            return failed(core, target, &now);
+        }
+        let message = format!(
+            "{name} runs, but {direct} gave no HTTP answer within {seconds} s. Run \
+             `pendevo logs {name}` to see what it does. A dev server that builds the page \
+             on its first request may need longer: `pendevo start {name} --timeout 300`.",
+            name = target.name,
+            seconds = timeout.as_secs()
+        );
+        return not_answering(&snapshot, target, done, message);
+    }
+    if service_status_word(&snapshot.proxy) == "running" {
+        let proxy = SocketAddr::from(([127, 0, 0, 1], snapshot.settings.proxy.port.0));
+        if wait_for_answer(proxy, &host, deadline, &runs).is_none() {
+            let url = done.url.clone().unwrap_or_else(|| host.clone());
+            let message = format!(
+                "{name} answers on {direct}, but {url} through the Web proxy gave no HTTP \
+                 answer within {seconds} s. Open {direct} instead, and run \
+                 `pendevo logs proxy` to see why.",
+                name = target.name,
+                seconds = timeout.as_secs()
+            );
+            return not_answering(&snapshot, target, done, message);
+        }
+    }
+    done
+}
+
+/// Turns the outcome of a project that runs into a failure because an address gave no HTTP
+/// answer, with the last log lines.
+///
+/// * `snapshot` - the snapshot, for the log files.
+/// * `target` - the target.
+/// * `done` - the outcome so far.
+/// * `message` - what did not answer and what to do next.
+fn not_answering(
+    snapshot: &Snapshot,
+    target: &Resolved,
+    mut done: TargetOutcome,
+    message: String,
+) -> TargetOutcome {
+    done.ok = false;
+    done.message = message;
+    done.log_lines = last_lines(&failure_log_files(snapshot, target), FAILURE_LOG_LINES);
     done
 }
 

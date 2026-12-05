@@ -12,6 +12,7 @@
 //! - [`components`]: the component and PHP extension commands, and the failures of a version
 //!   PenDevo does not list.
 //! - [`share`]: sharing a project on the internet and ending the share.
+//! - `http_check`: whether a started project answers HTTP, so `start` ends only then.
 //!
 //! The pipe is `\\.\pipe\PenDevo-<user SID>`. Only that Windows user can open it, and
 //! clients on other computers are refused.
@@ -21,6 +22,7 @@ pub mod client;
 pub mod components;
 mod control;
 mod databases;
+mod http_check;
 pub mod launcher;
 pub mod projects;
 pub mod protocol;

@@ -2016,6 +2016,7 @@ mod tests {
         assert_eq!(read("help LS").unwrap().command, topic("list"));
         assert_eq!(read("logs -h").unwrap().command, topic("logs"));
         assert_eq!(read("help composer").unwrap().command, topic("composer"));
+        assert_eq!(read("help ai").unwrap().command, topic("ai"));
         // Help of the pendevo command itself, not the tool's: before the tool word only.
         assert_eq!(read("--help php").unwrap().command, topic("php"));
         let error = read("help dance").unwrap_err();
