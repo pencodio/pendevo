@@ -1384,6 +1384,20 @@ the owner before work starts.
 - No change in behaviour: fmt, clippy and the full suite (and the snapshots) pass before and after
   each step; one area per commit so a step is easy to review and to revert.
 
+Plan agreed with the owner on 2026-12-05:
+- No hard file-size limit: a file is split only when it holds several jobs; files over about
+  1,500 lines are put on the list to look at.
+- The real test files (`real_*.rs`) come last, and only their repeated parts are merged.
+
+| Step | What | Status |
+|---|---|---|
+| 35.1 | Survey, no code change: long files, functions over 100 lines, repeated code; a short report (`docs/maintainability-review.md`) with a proposed split for each file, for the owner | |
+| 35.2 | Core: `engine/databases.rs`, `api.rs`, `command_pipe/projects.rs` | |
+| 35.3 | Windows and sources: `platform/windows.rs`, `catalog/refresh.rs` | |
+| 35.4 | CLI: `output.rs`, `args.rs` | |
+| 35.5 | UI: `settings.rs`, `new_project.rs`, `dev/fixtures.rs` | |
+| 35.6 | Full suite and real tests; repeated parts of the real tests; summary | |
+
 ## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
