@@ -370,7 +370,7 @@ fn start_engine_with_catalog(
     paths.create_folders().unwrap();
     // The releases go in the user's extra file: the cache keeps only components that Check
     // for new versions reads, and these tests also install MySQL.
-    pendevo_core::catalog::save_cache(paths.data(), releases, 1_796_083_200).unwrap();
+    pendevo_core::catalog::save_cache(paths.data(), releases, Some(1_796_083_200)).unwrap();
     std::fs::rename(
         paths.data().join(pendevo_core::catalog::CACHE_FILE),
         paths.data().join(pendevo_core::catalog::EXTRA_FILE),

@@ -17,6 +17,7 @@ use crate::api::{
 };
 use crate::catalog::{ComponentKind, Release};
 use crate::command_pipe::answers::{describe, find_project, project_status_word, proxy_url};
+use crate::command_pipe::components::{missing_version, refresh_missing};
 use crate::command_pipe::protocol::{
     BuildChoices, Choice, ConfigChanges, CreateChoices, CreatePlan, CreateRequest, Failure,
     FailureKind, PlannedBuild, Progress, ProjectConfig, TemplateChoice,
@@ -24,8 +25,8 @@ use crate::command_pipe::protocol::{
 use crate::command_pipe::server::closing_failure;
 use crate::ports::Port;
 use crate::project::{
-    Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProcessCommand, ProjectId, Runtime,
-    Template, WebServer,
+    Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProcessCommand, Project, ProjectId,
+    Runtime, Template, WebServer,
 };
 use crate::settings::WebServerKind;
 use crate::templates::choices::{
@@ -179,51 +180,68 @@ fn pick_typed(
             download: Some(*release),
             from: option.to_owned(),
         }),
-        VersionMatch::NotFound { nearest } => Err(Failure::new(
-            FailureKind::NotFound,
-            not_found_message(snapshot, kind, typed, &nearest),
-        )),
+        VersionMatch::NotFound { nearest } => Err(missing_version(snapshot, kind, typed, &nearest)),
     }
 }
 
-/// Returns the message of a version PenDevo has neither installed nor in its catalog.
+/// Returns the versions a create names, with their component, for the check of the ones
+/// PenDevo does not list yet.
 ///
-/// * `snapshot` - the components and folders.
-/// * `kind` - the component.
-/// * `typed` - what the user typed.
-/// * `nearest` - the nearest versions PenDevo has.
-pub fn not_found_message(
-    snapshot: &Snapshot,
-    kind: ComponentKind,
-    typed: &str,
-    nearest: &[String],
-) -> String {
-    let name = kind.display_name();
-    let installed = snapshot.components.installed_versions(kind);
-    let listed: Vec<String> = nearest
-        .iter()
-        .map(|version| {
-            if installed.contains(version) {
-                format!("{version} (installed)")
-            } else {
-                version.clone()
-            }
-        })
-        .collect();
-    let nearest_text = if listed.is_empty() {
-        format!("PenDevo has no {name} build at all.")
-    } else {
-        format!("The nearest PenDevo has: {}.", listed.join(", "))
-    };
-    let bin = snapshot.folders.data.join("bin").join(kind.folder_name());
-    format!(
-        "{name} {typed} is not installed and not in PenDevo's catalog. {nearest_text} Use \
-         one of these (pendevo create --list shows them all), or update PenDevo for newer \
-         builds. If the official site offers {name} {typed} for Windows without a checksum \
-         PenDevo can check, it can be added by hand (ask the user first): unpack it into a \
-         folder of its own in {}, then click Rescan on PenDevo's Components page.",
-        bin.display()
-    )
+/// * `request` - what `pendevo create` asked for.
+fn create_versions(request: &CreateRequest) -> Vec<(ComponentKind, String)> {
+    let mut versions = Vec::new();
+    if let Some(php) = &request.php {
+        versions.push((ComponentKind::Php, php.clone()));
+    }
+    if let Some(node) = &request.node
+        && !node.eq_ignore_ascii_case("none")
+    {
+        versions.push((ComponentKind::Node, node.clone()));
+    }
+    if let Some(bun) = &request.bun {
+        versions.push((ComponentKind::Bun, bun.clone()));
+    }
+    if let Some(js) = &request.js
+        && let Some(version) = &js.version
+    {
+        let kind = if js.engine.eq_ignore_ascii_case("bun") {
+            ComponentKind::Bun
+        } else {
+            ComponentKind::Node
+        };
+        versions.push((kind, version.clone()));
+    }
+    if let Some(typed) = &request.web_server
+        && let Ok((kind, Some(version))) = parse_web_server(typed)
+    {
+        versions.push((server_component(kind), version));
+    }
+    versions
+}
+
+/// Returns the versions a config change names, with their component, for the check of the
+/// ones PenDevo does not list yet.
+///
+/// * `changes` - what `pendevo config` changes.
+fn config_versions(changes: &ConfigChanges) -> Vec<(ComponentKind, String)> {
+    let mut versions = Vec::new();
+    if let Some(php) = &changes.php {
+        versions.push((ComponentKind::Php, php.clone()));
+    }
+    if let Some(node) = &changes.node
+        && !node.eq_ignore_ascii_case("none")
+    {
+        versions.push((ComponentKind::Node, node.clone()));
+    }
+    if let Some(bun) = &changes.bun {
+        versions.push((ComponentKind::Bun, bun.clone()));
+    }
+    if let Some(typed) = &changes.web_server
+        && let Ok((kind, Some(version))) = parse_web_server(typed)
+    {
+        versions.push((server_component(kind), version));
+    }
+    versions
 }
 
 /// Picks the build a project gets when no version is typed: the one Settings › Defaults
@@ -341,13 +359,18 @@ fn same_folder(first: &Path, second: &Path) -> bool {
     text(first) == text(second)
 }
 
-/// Returns the words of the install steps, as On start runs them.
+/// Returns the words of the install steps, as On start runs them. `composer install` is
+/// left out for a folder without `composer.json`, where On start skips it.
 ///
 /// * `commands` - the On start commands.
-fn install_words(commands: &Commands) -> Vec<String> {
+/// * `folder` - the project folder, when its files are there to look at; `None` for a
+///   template that writes them.
+fn install_words(commands: &Commands, folder: Option<&Path>) -> Vec<String> {
+    let has_composer = folder.is_none_or(|folder| folder.join("composer.json").is_file());
     commands
         .install
         .iter()
+        .filter(|step| **step != InstallStep::Composer || has_composer)
         .map(|step| {
             match step {
                 InstallStep::Composer => "composer install",
@@ -938,6 +961,7 @@ pub(super) fn plan_create(
         start_with: start_with.value.clone(),
         web_root: request.web_root.as_ref().map(|_| web_root.clone()),
     };
+    let plan_folder = folder.clone();
     let plan = CreatePlan {
         created: false,
         name: Choice::new(id.to_string(), name_from_where),
@@ -958,7 +982,7 @@ pub(super) fn plan_create(
             },
         ),
         web_root: Choice::new(web_root, web_root_from),
-        install: install_words(&commands),
+        install: install_words(&commands, existing.then_some(plan_folder.as_path())),
         processes: Choice::new(process_lines(&commands), processes_from),
         start_with,
         warnings,
@@ -1000,6 +1024,7 @@ impl ProgressSender {
             step: step.to_owned(),
             done_bytes: done,
             total_bytes: total,
+            source: None,
         });
     }
 }
@@ -1019,6 +1044,10 @@ pub(super) fn create_project(
     request: &CreateRequest,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<CreatePlan, Failure> {
+    // A version PenDevo does not list yet: its source is checked once first (roadmap 22.8a).
+    let wait = Duration::from_secs(request.timeout_secs.max(1));
+    let fresh = refresh_missing(core, snapshot, &create_versions(request), wait, progress)?;
+    let snapshot = &fresh;
     let (mut plan, create, downloads) = plan_create(snapshot, request)?;
     let name = plan.name.value.clone();
     if request.dry_run {
@@ -1161,7 +1190,7 @@ fn without_dry_run(request: &CreateRequest) -> String {
 /// * `progress` - where progress lines go.
 ///
 /// Returns the new build's id, or why it was not installed.
-fn install_release(
+pub(super) fn install_release(
     core: &CoreHandle,
     release: &Release,
     deadline: Instant,
@@ -1283,7 +1312,7 @@ fn config_of(
         port,
         start_with: project.start_with.clone(),
         start_on_open: project.behaviour.start_on_open,
-        install: install_words(&project.commands),
+        install: install_words(&project.commands, Some(&project.folder)),
         processes: process_lines(&project.commands),
         changed,
         message,
@@ -1321,6 +1350,10 @@ pub(super) fn project_config(
     if changes.is_empty() {
         return Ok(config_of(snapshot, view, Vec::new(), None));
     }
+    // A version PenDevo does not list yet: its source is checked once first (roadmap 22.8a).
+    let fresh = refresh_missing(core, snapshot, &config_versions(changes), timeout, progress)?;
+    let snapshot = &fresh;
+    let view = find_project(snapshot, project)?;
     let old = view.project.clone();
     let is_php = matches!(old.runtime, Runtime::Php(_));
 
@@ -1543,6 +1576,30 @@ pub(super) fn project_config(
         view.status,
         ProjectStatus::Running | ProjectStatus::Starting
     );
+    let message = save_project(core, changed, was_up, deadline, timeout)?;
+    let snapshot = core.snapshot();
+    let view = find_project(&snapshot, &name)?;
+    Ok(config_of(&snapshot, view, list, Some(message)))
+}
+
+/// Saves a changed project as Save in the app does, and waits for the app's notice and, for a
+/// project that was running, until it runs again with what changed.
+///
+/// * `core` - the handle to the engine.
+/// * `changed` - the project with its changes.
+/// * `was_up` - it was running or starting before the change.
+/// * `deadline` - when the wait for the restart ends.
+/// * `timeout` - the time the deadline was set from, for the message.
+///
+/// Returns what was done, or why it was not saved.
+pub(super) fn save_project(
+    core: &CoreHandle,
+    changed: Project,
+    was_up: bool,
+    deadline: Instant,
+    timeout: Duration,
+) -> Result<String, Failure> {
+    let name = changed.name.to_string();
     let notice_mark = core
         .snapshot()
         .notices
@@ -1616,9 +1673,7 @@ pub(super) fn project_config(
             std::thread::sleep(POLL);
         }
     }
-    let snapshot = core.snapshot();
-    let view = find_project(&snapshot, &name)?;
-    Ok(config_of(&snapshot, view, list, Some(message)))
+    Ok(message)
 }
 
 /// Deletes a project as Delete in the app does (a running one is stopped first) and waits
@@ -1686,6 +1741,24 @@ pub(super) fn delete_project(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn composer_install_is_listed_only_with_a_composer_json() {
+        let commands = Commands {
+            install: vec![InstallStep::Composer, InstallStep::Node],
+            ..Commands::default()
+        };
+        let folder = std::env::temp_dir().join(format!("pendevo-words-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let node_only = vec!["npm install (or pnpm, yarn by the lockfile)".to_owned()];
+        assert_eq!(install_words(&commands, Some(&folder)), node_only);
+        std::fs::write(folder.join("composer.json"), "{}").unwrap();
+        assert_eq!(install_words(&commands, Some(&folder)).len(), 2);
+        // A template writes composer.json itself.
+        assert_eq!(install_words(&commands, None).len(), 2);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn web_servers_are_read_with_or_without_a_version() {

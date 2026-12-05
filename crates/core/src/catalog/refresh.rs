@@ -7,15 +7,18 @@
 //! (design updates AB, AD, AN and AO); Composer, MongoDB Shell and MongoDB Database Tools offer
 //! only their newest release.
 //!
-//! Runs only when the user presses Check for new versions. The parsers are plain functions,
-//! tested with saved samples; [`refresh`] does the network part.
+//! Runs only when the user presses Check for new versions (or runs `pendevo components refresh`, or
+//! a command needs a version PenDevo does not list yet). Every source is read at the same time.
+//! The parsers are plain functions, tested with saved samples; [`refresh_kinds`] does the network
+//! part.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::catalog::download::Downloader;
+use crate::catalog::download::{DownloadError, Downloader};
 use crate::catalog::{ArchiveKind, ComponentKind, Release, compare_versions, validate};
 
 /// PHP release series and the last day of their security support (php.net/supported-versions).
@@ -151,172 +154,311 @@ pub const REFRESHED_KINDS: [ComponentKind; 14] = [
     ComponentKind::Meilisearch,
 ];
 
+/// Reads version lists over HTTPS. The real one is [`Downloader`]; unit tests give saved
+/// answers instead of the network.
+pub trait TextSource: Sync {
+    /// Reads a small text document, giving up as soon as `cancel` is set.
+    ///
+    /// * `url` - the HTTPS address.
+    /// * `cancel` - set to `true` to stop.
+    ///
+    /// Returns the text, or why it could not be read.
+    fn get_text(&self, url: &str, cancel: &AtomicBool) -> Result<String, DownloadError>;
+}
+
+impl TextSource for Downloader {
+    fn get_text(&self, url: &str, cancel: &AtomicBool) -> Result<String, DownloadError> {
+        self.get_text_unless_cancelled(url, cancel)
+    }
+}
+
+/// Why one official source could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceError {
+    /// What went wrong and what to do next.
+    pub message: String,
+    /// The source could not be reached at all (no connection, a name that does not resolve, a
+    /// server that sends nothing), as against a source that answered with an error or with
+    /// something PenDevo cannot read.
+    pub offline: bool,
+}
+
+impl From<DownloadError> for SourceError {
+    fn from(error: DownloadError) -> SourceError {
+        let offline = matches!(
+            error,
+            DownloadError::Network { .. } | DownloadError::Stalled { .. }
+        );
+        SourceError {
+            message: error.to_string(),
+            offline,
+        }
+    }
+}
+
+impl From<String> for SourceError {
+    fn from(message: String) -> SourceError {
+        SourceError {
+            message,
+            offline: false,
+        }
+    }
+}
+
+impl std::fmt::Display for SourceError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+/// What one official source gave.
+#[derive(Debug, Clone)]
+pub struct SourceOutcome {
+    pub kind: ComponentKind,
+    /// How long reading it took.
+    pub elapsed: Duration,
+    /// The releases it lists that keep the catalog rules, or why it could not be read.
+    pub result: Result<Vec<Release>, SourceError>,
+}
+
 /// What a refresh found.
 #[derive(Debug, Default)]
 pub struct RefreshReport {
-    pub releases: Vec<Release>,
-    /// Sources that could not be read, with the reason. The other sources still count.
-    pub failures: Vec<(ComponentKind, String)>,
-    /// The refresh was cancelled; the releases found so far must not be used.
+    /// Each source that was read, in the order they finished.
+    pub sources: Vec<SourceOutcome>,
+    /// The refresh was cancelled; nothing it found may be used.
     pub cancelled: bool,
 }
 
-/// Reads every official version list.
+impl RefreshReport {
+    /// Returns every release the sources that were read gave.
+    pub fn releases(&self) -> Vec<Release> {
+        let mut releases = Vec::new();
+        for source in &self.sources {
+            if let Ok(found) = &source.result {
+                releases.extend(found.iter().cloned());
+            }
+        }
+        releases
+    }
+
+    /// Returns the sources that could not be read, with the reason.
+    pub fn failures(&self) -> Vec<(ComponentKind, SourceError)> {
+        let mut failures = Vec::new();
+        for source in &self.sources {
+            if let Err(error) = &source.result {
+                failures.push((source.kind, error.clone()));
+            }
+        }
+        failures
+    }
+
+    /// Returns the components whose source was read.
+    pub fn read_kinds(&self) -> Vec<ComponentKind> {
+        self.sources
+            .iter()
+            .filter(|source| source.result.is_ok())
+            .map(|source| source.kind)
+            .collect()
+    }
+}
+
+/// Reads every official version list, all at the same time.
 ///
-/// * `downloader` - the HTTPS client.
-/// * `now_unix` - the current time in Unix seconds, for PHP end-of-life dates.
-/// * `cancel` - set to `true` to stop; the request under way gives up at once.
+/// * `source` - the HTTPS client.
+/// * `now_unix` - the current time in Unix seconds, for end-of-life dates.
+/// * `cancel` - set to `true` to stop; the requests under way give up at once.
 ///
 /// Returns the releases found and the sources that failed, or a report marked cancelled.
-pub fn refresh(downloader: &Downloader, now_unix: u64, cancel: &AtomicBool) -> RefreshReport {
-    let cancelled = RefreshReport {
-        cancelled: true,
-        ..RefreshReport::default()
-    };
-    let mut report = RefreshReport::default();
+pub fn refresh(source: &dyn TextSource, now_unix: u64, cancel: &AtomicBool) -> RefreshReport {
+    refresh_kinds(source, &REFRESHED_KINDS, now_unix, cancel, &mut |_| {})
+}
+
+/// Reads the official version lists of some components, all at the same time (roadmap
+/// 22.8a). Components no refresh reads (see [`REFRESHED_KINDS`]) are left out.
+///
+/// * `source` - the HTTPS client.
+/// * `kinds` - the components to read.
+/// * `now_unix` - the current time in Unix seconds, for end-of-life dates.
+/// * `cancel` - set to `true` to stop; the requests under way give up at once.
+/// * `on_source` - called on this thread with each source as soon as it is read, in the
+///   order they finish; not called after a Cancel.
+///
+/// Returns every source's outcome, or a report marked cancelled.
+pub fn refresh_kinds(
+    source: &dyn TextSource,
+    kinds: &[ComponentKind],
+    now_unix: u64,
+    cancel: &AtomicBool,
+    on_source: &mut dyn FnMut(&SourceOutcome),
+) -> RefreshReport {
     let today = date_from_unix(now_unix);
-
-    let php = downloader
-        .get_text_unless_cancelled(
-            "https://windows.php.net/downloads/releases/releases.json",
-            cancel,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_php_releases(&text, &today));
-    add(&mut report, ComponentKind::Php, php);
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
-    }
-
-    add(
-        &mut report,
-        ComponentKind::Node,
-        refresh_node(downloader, &today, cancel),
-    );
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
-    }
-
-    let github_sources = [
-        (ComponentKind::Redis, "redis-windows/redis-windows"),
-        (ComponentKind::Mailpit, "axllent/mailpit"),
-        (ComponentKind::Adminer, "vrana/adminer"),
-        (ComponentKind::Cloudflared, "cloudflare/cloudflared"),
-        (ComponentKind::Mongosh, "mongodb-js/mongosh"),
-    ];
-    for (kind, repository) in github_sources {
-        let url = format!("https://api.github.com/repos/{repository}/releases?per_page=10");
-        let releases = downloader
-            .get_text_unless_cancelled(&url, cancel)
-            .map_err(|error| error.to_string())
-            .and_then(|text| parse_github_releases(&text, kind));
-        add(&mut report, kind, releases);
-        if cancel.load(Ordering::SeqCst) {
-            return cancelled;
+    let mut wanted: Vec<ComponentKind> = Vec::new();
+    for kind in kinds {
+        if REFRESHED_KINDS.contains(kind) && !wanted.contains(kind) {
+            wanted.push(*kind);
         }
     }
-
-    let git = downloader
-        .get_text_unless_cancelled(
-            "https://api.github.com/repos/git-for-windows/git/releases?per_page=100",
-            cancel,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_git_releases(&text));
-    add(&mut report, ComponentKind::Git, git);
+    let mut sources = Vec::new();
+    std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        for kind in &wanted {
+            let sender = sender.clone();
+            let today = today.as_str();
+            let kind = *kind;
+            scope.spawn(move || {
+                let started = Instant::now();
+                let result = read_source(source, kind, today, cancel).map(|releases| {
+                    releases
+                        .into_iter()
+                        .filter(|release| validate(release).is_ok())
+                        .collect()
+                });
+                let _ = sender.send(SourceOutcome {
+                    kind,
+                    elapsed: started.elapsed(),
+                    result,
+                });
+            });
+        }
+        drop(sender);
+        for outcome in receiver {
+            if !cancel.load(Ordering::SeqCst) {
+                on_source(&outcome);
+            }
+            sources.push(outcome);
+        }
+    });
     if cancel.load(Ordering::SeqCst) {
-        return cancelled;
+        return RefreshReport {
+            sources: Vec::new(),
+            cancelled: true,
+        };
     }
+    RefreshReport {
+        sources,
+        cancelled: false,
+    }
+}
 
-    let meilisearch = downloader
-        .get_text_unless_cancelled(
-            "https://api.github.com/repos/meilisearch/meilisearch/releases?per_page=100",
-            cancel,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_meilisearch_releases(&text));
-    add(&mut report, ComponentKind::Meilisearch, meilisearch);
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
+/// Returns the GitHub repository whose release list a component's versions come from, for
+/// the components read from one GitHub list without anything else.
+///
+/// * `kind` - the component.
+fn github_repository(kind: ComponentKind) -> Option<&'static str> {
+    match kind {
+        ComponentKind::Redis => Some("redis-windows/redis-windows"),
+        ComponentKind::Mailpit => Some("axllent/mailpit"),
+        ComponentKind::Adminer => Some("vrana/adminer"),
+        ComponentKind::Cloudflared => Some("cloudflare/cloudflared"),
+        ComponentKind::Mongosh => Some("mongodb-js/mongosh"),
+        _ => None,
     }
+}
 
-    add(
-        &mut report,
-        ComponentKind::Bun,
-        refresh_bun(downloader, cancel),
-    );
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
+/// Returns the site a component's version list comes from, for messages: "nodejs.org".
+///
+/// * `kind` - the component.
+pub fn source_site(kind: ComponentKind) -> &'static str {
+    match kind {
+        ComponentKind::Php => "windows.php.net",
+        ComponentKind::Node => "nodejs.org",
+        ComponentKind::Composer => "getcomposer.org",
+        ComponentKind::Mariadb => "downloads.mariadb.org",
+        ComponentKind::Mongodb | ComponentKind::MongodbTools => "downloads.mongodb.org",
+        _ => "github.com",
     }
+}
 
-    add(
-        &mut report,
-        ComponentKind::Composer,
-        refresh_composer(downloader, &today, cancel),
-    );
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
+/// Reads one component's official version list.
+///
+/// * `source` - the HTTPS client.
+/// * `kind` - the component, one of [`REFRESHED_KINDS`].
+/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
+/// * `cancel` - set to `true` to stop.
+///
+/// Returns the releases, or why the list could not be read.
+fn read_source(
+    source: &dyn TextSource,
+    kind: ComponentKind,
+    today: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<Release>, SourceError> {
+    if let Some(repository) = github_repository(kind) {
+        let url = format!("https://api.github.com/repos/{repository}/releases?per_page=10");
+        let text = source.get_text(&url, cancel)?;
+        return Ok(parse_github_releases(&text, kind)?);
     }
-
-    add(
-        &mut report,
-        ComponentKind::Mariadb,
-        refresh_mariadb(downloader, &today, cancel),
-    );
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
+    match kind {
+        ComponentKind::Php => {
+            let text = source.get_text(
+                "https://windows.php.net/downloads/releases/releases.json",
+                cancel,
+            )?;
+            Ok(parse_php_releases(&text, today)?)
+        }
+        ComponentKind::Node => refresh_node(source, today, cancel),
+        ComponentKind::Git => {
+            let text = source.get_text(
+                "https://api.github.com/repos/git-for-windows/git/releases?per_page=100",
+                cancel,
+            )?;
+            Ok(parse_git_releases(&text)?)
+        }
+        ComponentKind::Meilisearch => {
+            let text = source.get_text(
+                "https://api.github.com/repos/meilisearch/meilisearch/releases?per_page=100",
+                cancel,
+            )?;
+            Ok(parse_meilisearch_releases(&text)?)
+        }
+        ComponentKind::Bun => refresh_bun(source, cancel),
+        ComponentKind::Composer => refresh_composer(source, today, cancel),
+        ComponentKind::Mariadb => refresh_mariadb(source, today, cancel),
+        ComponentKind::Mongodb => {
+            let text = source.get_text("https://downloads.mongodb.org/current.json", cancel)?;
+            Ok(parse_mongodb_releases(&text, today)?)
+        }
+        ComponentKind::MongodbTools => {
+            let text = source.get_text(
+                "https://downloads.mongodb.org/tools/db/release.json",
+                cancel,
+            )?;
+            Ok(parse_mongodb_tools(&text)?)
+        }
+        other => Err(SourceError::from(format!(
+            "{} comes from PenDevo's built-in list, not from an official source.",
+            other.display_name()
+        ))),
     }
-
-    let mongodb = downloader
-        .get_text_unless_cancelled("https://downloads.mongodb.org/current.json", cancel)
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_mongodb_releases(&text, &today));
-    add(&mut report, ComponentKind::Mongodb, mongodb);
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
-    }
-
-    let tools = downloader
-        .get_text_unless_cancelled(
-            "https://downloads.mongodb.org/tools/db/release.json",
-            cancel,
-        )
-        .map_err(|error| error.to_string())
-        .and_then(|text| parse_mongodb_tools(&text));
-    add(&mut report, ComponentKind::MongodbTools, tools);
-    if cancel.load(Ordering::SeqCst) {
-        return cancelled;
-    }
-    report
 }
 
 /// Reads several texts at the same time, so a check that needs one small file per line
 /// takes about as long as one file.
 ///
-/// * `downloader` - the HTTPS client.
+/// * `source` - the HTTPS client.
 /// * `urls` - the addresses to read.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns one result per address, in the same order.
 fn fetch_all(
-    downloader: &Downloader,
+    source: &dyn TextSource,
     urls: &[String],
     cancel: &AtomicBool,
-) -> Vec<Result<String, String>> {
+) -> Vec<Result<String, SourceError>> {
     std::thread::scope(|scope| {
         let mut workers = Vec::new();
         for url in urls {
-            workers.push(scope.spawn(move || {
-                downloader
-                    .get_text_unless_cancelled(url, cancel)
-                    .map_err(|error| error.to_string())
-            }));
+            workers
+                .push(scope.spawn(move || source.get_text(url, cancel).map_err(SourceError::from)));
         }
         let mut results = Vec::new();
         for worker in workers {
             let result = match worker.join() {
                 Ok(result) => result,
-                Err(_) => Err("reading a version list failed".to_owned()),
+                Err(_) => Err(SourceError::from(
+                    "reading a version list failed".to_owned(),
+                )),
             };
             results.push(result);
         }
@@ -324,38 +466,22 @@ fn fetch_all(
     })
 }
 
-/// Adds one source's result to the report, dropping entries that break the catalog rules.
-fn add(report: &mut RefreshReport, kind: ComponentKind, result: Result<Vec<Release>, String>) {
-    match result {
-        Ok(releases) => {
-            for release in releases {
-                if validate(&release).is_ok() {
-                    report.releases.push(release);
-                }
-            }
-        }
-        Err(message) => report.failures.push((kind, message)),
-    }
-}
-
 /// Reads the Node.js index and the official SHA-256 of each chosen version. The
 /// `SHASUMS256.txt` files (one per major) are read at the same time, so a check with every
 /// major from 10 up takes about as long as one file.
 ///
-/// * `downloader` - the HTTPS client.
+/// * `source` - the HTTPS client.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error; one unreadable list fails the whole source, so
 /// the releases found by the last check are kept.
 fn refresh_node(
-    downloader: &Downloader,
+    source: &dyn TextSource,
     today: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<Release>, String> {
-    let index = downloader
-        .get_text_unless_cancelled("https://nodejs.org/dist/index.json", cancel)
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<Release>, SourceError> {
+    let index = source.get_text("https://nodejs.org/dist/index.json", cancel)?;
     let choices = choose_node_versions(&index)?;
     let mut urls = Vec::new();
     for choice in &choices {
@@ -364,7 +490,7 @@ fn refresh_node(
             choice.version
         ));
     }
-    let shasums = fetch_all(downloader, &urls, cancel);
+    let shasums = fetch_all(source, &urls, cancel);
     let mut releases = Vec::new();
     for (choice, shasums) in choices.into_iter().zip(shasums) {
         let shasums = shasums?;
@@ -412,24 +538,20 @@ pub fn node_release(choice: NodeChoice, sha256: String, today: &str) -> Release 
 
 /// Reads the Composer versions and the official `.sha256sum` of the chosen version.
 ///
-/// * `downloader` - the HTTPS client.
+/// * `source` - the HTTPS client.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error, so the releases of the last check are kept.
 fn refresh_composer(
-    downloader: &Downloader,
+    source: &dyn TextSource,
     today: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<Release>, String> {
-    let versions = downloader
-        .get_text_unless_cancelled("https://getcomposer.org/versions", cancel)
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<Release>, SourceError> {
+    let versions = source.get_text("https://getcomposer.org/versions", cancel)?;
     let choice = choose_composer_version(&versions, today)?;
     let sum_url = format!("{}.sha256sum", composer_url(&choice.version));
-    let sum = downloader
-        .get_text_unless_cancelled(&sum_url, cancel)
-        .map_err(|error| error.to_string())?;
+    let sum = source.get_text(&sum_url, cancel)?;
     let Some(sha256) = find_checksum(&sum, "composer.phar") else {
         return Ok(Vec::new());
     };
@@ -472,23 +594,21 @@ pub fn composer_release(choice: ComposerChoice, sha256: String) -> Release {
 /// Reads the Bun release list (one request, so the unauthenticated GitHub limit is not a
 /// worry) and the official `SHASUMS256.txt` of each chosen release.
 ///
-/// * `downloader` - the HTTPS client.
+/// * `source` - the HTTPS client.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error, so the releases of the last check are kept.
-fn refresh_bun(downloader: &Downloader, cancel: &AtomicBool) -> Result<Vec<Release>, String> {
-    let list = downloader
-        .get_text_unless_cancelled(
-            "https://api.github.com/repos/oven-sh/bun/releases?per_page=100",
-            cancel,
-        )
-        .map_err(|error| error.to_string())?;
+fn refresh_bun(source: &dyn TextSource, cancel: &AtomicBool) -> Result<Vec<Release>, SourceError> {
+    let list = source.get_text(
+        "https://api.github.com/repos/oven-sh/bun/releases?per_page=100",
+        cancel,
+    )?;
     let choices = choose_bun_versions(&list)?;
     let mut urls = Vec::new();
     for choice in &choices {
         urls.push(choice.shasums_url.clone());
     }
-    let shasums = fetch_all(downloader, &urls, cancel);
+    let shasums = fetch_all(source, &urls, cancel);
     let mut releases = Vec::new();
     for (choice, shasums) in choices.into_iter().zip(shasums) {
         let shasums = shasums?;
@@ -534,25 +654,21 @@ pub fn bun_release(choice: BunChoice, sha256: String) -> Release {
 /// Reads the MariaDB release lists from the REST API and the files of the newest release of
 /// each series, whose official SHA-256 the API gives.
 ///
-/// * `downloader` - the HTTPS client.
+/// * `source` - the HTTPS client.
 /// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error, so the releases of the last check are kept.
 fn refresh_mariadb(
-    downloader: &Downloader,
+    source: &dyn TextSource,
     today: &str,
     cancel: &AtomicBool,
-) -> Result<Vec<Release>, String> {
-    let all_releases = downloader
-        .get_text_unless_cancelled(
-            "https://downloads.mariadb.org/rest-api/mariadb/all-releases/?olderReleases=true",
-            cancel,
-        )
-        .map_err(|error| error.to_string())?;
-    let maintained = downloader
-        .get_text_unless_cancelled("https://downloads.mariadb.org/rest-api/mariadb/", cancel)
-        .map_err(|error| error.to_string())?;
+) -> Result<Vec<Release>, SourceError> {
+    let all_releases = source.get_text(
+        "https://downloads.mariadb.org/rest-api/mariadb/all-releases/?olderReleases=true",
+        cancel,
+    )?;
+    let maintained = source.get_text("https://downloads.mariadb.org/rest-api/mariadb/", cancel)?;
     let choices = choose_mariadb_versions(&all_releases, &maintained, today)?;
     let mut urls = Vec::new();
     for choice in &choices {
@@ -561,7 +677,7 @@ fn refresh_mariadb(
             choice.version
         ));
     }
-    let details = fetch_all(downloader, &urls, cancel);
+    let details = fetch_all(source, &urls, cancel);
     let mut releases = Vec::new();
     for (choice, details) in choices.into_iter().zip(details) {
         let details = details?;
@@ -1670,13 +1786,154 @@ pub fn date_from_unix(seconds: u64) -> String {
 mod tests {
     use super::*;
 
+    /// A source for tests: answers every address with `answer`, after `delay`, and counts
+    /// the addresses asked.
+    struct FakeSource {
+        delay: Duration,
+        answer: fn(&str) -> Result<String, DownloadError>,
+        asked: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl FakeSource {
+        fn new(delay_ms: u64, answer: fn(&str) -> Result<String, DownloadError>) -> Self {
+            FakeSource {
+                delay: Duration::from_millis(delay_ms),
+                answer,
+                asked: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl TextSource for FakeSource {
+        fn get_text(&self, url: &str, _cancel: &AtomicBool) -> Result<String, DownloadError> {
+            self.asked.lock().unwrap().push(url.to_owned());
+            std::thread::sleep(self.delay);
+            (self.answer)(url)
+        }
+    }
+
+    fn unreachable(url: &str) -> Result<String, DownloadError> {
+        Err(DownloadError::Network {
+            url: url.to_owned(),
+            message: "no route to host".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_refresh_by_kind_reads_only_those_sources() {
+        let source = FakeSource::new(0, |_| Ok(PHP_SAMPLE.to_owned()));
+        let mut seen = Vec::new();
+        let report = refresh_kinds(
+            &source,
+            &[ComponentKind::Php, ComponentKind::Php, ComponentKind::Nginx],
+            1_796_083_200,
+            &AtomicBool::new(false),
+            &mut |outcome| seen.push(outcome.kind),
+        );
+        // Nginx has no source to read, and PHP is read once.
+        assert_eq!(seen, vec![ComponentKind::Php]);
+        assert_eq!(report.read_kinds(), vec![ComponentKind::Php]);
+        assert_eq!(report.releases().len(), 2);
+        assert!(report.failures().is_empty());
+        let asked = source.asked.lock().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("windows.php.net"), "{asked:?}");
+    }
+
+    #[test]
+    fn the_sources_are_read_at_the_same_time() {
+        let source = FakeSource::new(300, unreachable);
+        let kinds = [
+            ComponentKind::Php,
+            ComponentKind::Composer,
+            ComponentKind::Redis,
+            ComponentKind::Mailpit,
+            ComponentKind::Adminer,
+        ];
+        let started = Instant::now();
+        let report = refresh_kinds(
+            &source,
+            &kinds,
+            1_796_083_200,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        // One after the other they would take 1.5 s.
+        assert!(
+            started.elapsed() < Duration::from_millis(1_200),
+            "{:?}",
+            started.elapsed()
+        );
+        assert_eq!(report.sources.len(), kinds.len());
+        assert!(
+            report
+                .sources
+                .iter()
+                .all(|outcome| outcome.elapsed >= Duration::from_millis(300))
+        );
+    }
+
+    #[test]
+    fn a_source_out_of_reach_is_told_apart_from_a_broken_list() {
+        let source = FakeSource::new(0, |url| {
+            if url.contains("getcomposer.org") {
+                Ok("this is not a version list".to_owned())
+            } else {
+                unreachable(url)
+            }
+        });
+        let report = refresh_kinds(
+            &source,
+            &[ComponentKind::Composer, ComponentKind::Node],
+            1_796_083_200,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        );
+        let failure = |kind: ComponentKind| {
+            report
+                .sources
+                .iter()
+                .find(|outcome| outcome.kind == kind)
+                .and_then(|outcome| outcome.result.as_ref().err())
+                .unwrap()
+                .clone()
+        };
+        assert!(failure(ComponentKind::Node).offline);
+        assert!(!failure(ComponentKind::Composer).offline);
+        assert_eq!(report.failures().len(), 2);
+        assert!(report.read_kinds().is_empty());
+    }
+
+    #[test]
+    fn a_refresh_cancelled_while_it_reads_reports_nothing() {
+        let cancel = AtomicBool::new(false);
+        let source = FakeSource::new(200, unreachable);
+        let mut reported = 0;
+        let report = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(50));
+                cancel.store(true, Ordering::SeqCst);
+            });
+            refresh_kinds(
+                &source,
+                &REFRESHED_KINDS,
+                1_796_083_200,
+                &cancel,
+                &mut |_| reported += 1,
+            )
+        });
+        assert!(report.cancelled);
+        assert!(report.sources.is_empty());
+        assert_eq!(reported, 0);
+    }
+
     #[test]
     fn a_cancelled_refresh_reads_nothing_and_says_so() {
         let cancel = AtomicBool::new(true);
         let started = std::time::Instant::now();
         let report = refresh(&Downloader::new(), 1_796_083_200, &cancel);
         assert!(report.cancelled);
-        assert!(report.releases.is_empty());
+        assert!(report.sources.is_empty());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 

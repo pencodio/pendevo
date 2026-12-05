@@ -301,8 +301,8 @@ pub fn tool_program(
             }
             composer_command(paths, project).ok_or_else(|| {
                 ExecError::NoBuild(
-                    "No Composer is installed. Install Composer on PenDevo's Components page, \
-                     then run the command again."
+                    "No Composer is installed. Install it with pendevo components install \
+                     composer 2 (or on PenDevo's Components page), then run the command again."
                         .to_owned(),
                 )
             })
@@ -568,10 +568,16 @@ pub fn prepare_outside(
         environment.prepend_path(&folders);
     }
     let missing = |what: &str, option: &str| {
+        let word = match what {
+            "Node.js" => "node",
+            other => other,
+        };
         ExecError::NoBuild(format!(
-            "No {what} is installed, and this folder is not in a project. Install one on \
-             PenDevo's Components page, or run the command in a project folder (pendevo list \
-             shows them). {option} picks an installed version."
+            "No {what} is installed, and this folder is not in a project. Install one with \
+             pendevo components install {} VERSION (or on PenDevo's Components page), or run \
+             the command in a project folder (pendevo list shows them). {option} picks an \
+             installed version.",
+            word.to_lowercase()
         ))
     };
     let (program, arguments) = match command {

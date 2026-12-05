@@ -14,6 +14,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::catalog::ComponentKind;
+
 /// The version of this protocol. Raise it when a request or an answer changes in a way the
 /// other side would misread. New optional fields read with a default need no raise, and
 /// neither do new requests: an older app answers a request it does not know with a bad
@@ -153,6 +155,45 @@ pub enum Request {
     /// Delete a project as Delete in the app does (stopped first when it runs) and wait until
     /// it is gone.
     DeleteProject { project: String, timeout_secs: u64 },
+    /// The installed builds and the versions to download, of one component or of all
+    /// (`pendevo components list`).
+    ComponentList { kind: Option<ComponentKind> },
+    /// Install a version as Install component does, and wait until its build can be used
+    /// (`pendevo components install`). A version PenDevo does not list makes it check that
+    /// component's source once first. Downloads are reported as [`Reply::Progress`] lines.
+    InstallComponent {
+        kind: ComponentKind,
+        /// A version or a version line (`24` is the newest 24.x).
+        version: String,
+        timeout_secs: u64,
+    },
+    /// Scan `<data>\bin` again, as Rescan does, and wait for the end
+    /// (`pendevo components rescan`).
+    RescanComponents { timeout_secs: u64 },
+    /// Check for new versions of some components, or of all of them, and wait for the end.
+    /// Each source is reported as a [`Reply::Progress`] line as soon as it is read
+    /// (`pendevo components refresh`).
+    RefreshCatalog {
+        /// Empty checks every component PenDevo refreshes.
+        kinds: Vec<ComponentKind>,
+        timeout_secs: u64,
+    },
+    /// A project's PHP extensions, or one turned on or off and saved as the PHP tab does
+    /// (`pendevo ext`).
+    PhpExtensions {
+        project: String,
+        /// The change; none lists the extensions.
+        change: Option<ExtensionChange>,
+        timeout_secs: u64,
+    },
+}
+
+/// One extension to turn on or off.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionChange {
+    /// The name used in `php.ini` (`redis`, `intl`).
+    pub name: String,
+    pub on: bool,
 }
 
 /// What `pendevo create` asks for. Every choice left out is made as New project makes it;
@@ -358,6 +399,179 @@ pub enum Answer {
         /// What was done and what was kept.
         message: String,
     },
+    /// The installed builds and the versions to download.
+    Components(ComponentList),
+    /// A build that was installed, or was installed already.
+    ComponentInstalled(InstalledBuild),
+    /// The end of a scan of `bin`.
+    Rescanned(RescanOutcome),
+    /// The end of a check for new versions.
+    CatalogChecked(CatalogCheck),
+    /// A project's PHP extensions after `pendevo ext`.
+    Extensions(ExtensionList),
+}
+
+/// The builds and versions of each component, for `pendevo components list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentList {
+    pub components: Vec<ComponentEntry>,
+    /// When every source was last checked, Unix seconds; `None` when never.
+    pub checked_at: Option<u64>,
+}
+
+/// One component's builds and versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentEntry {
+    /// The word the components commands take: `php`, `node`, `mongodb-tools`.
+    pub kind: String,
+    /// The name shown in PenDevo: `Node.js`.
+    pub name: String,
+    /// Its versions come from an official source that `pendevo components refresh` reads;
+    /// otherwise only from PenDevo's built-in list, which an update of PenDevo brings.
+    pub refreshed: bool,
+    /// The build folders in `<data>\bin`, newest first.
+    pub installed: Vec<InstalledEntry>,
+    /// The versions that can be downloaded and are not installed, newest first.
+    pub downloadable: Vec<DownloadEntry>,
+}
+
+/// One build folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledEntry {
+    /// Empty when the version is not known.
+    pub version: String,
+    /// `NTS x64`, `x64`, or empty.
+    pub build: String,
+    pub folder: PathBuf,
+    /// The build id projects pin; `None` for a folder that cannot be used.
+    pub id: Option<String>,
+    pub usable: bool,
+    /// Why it cannot be used, and what to do.
+    pub problem: Option<String>,
+    pub added_by_hand: bool,
+    pub end_of_life: bool,
+    /// The projects, instances and services that use it.
+    pub used_by: Vec<String>,
+}
+
+/// One version to download.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadEntry {
+    pub version: String,
+    pub build: String,
+    /// `x64` or `x86`.
+    pub arch: String,
+    pub lts: bool,
+    pub end_of_life: bool,
+    /// An older build from the source's archive.
+    pub archived: bool,
+    pub size_bytes: Option<u64>,
+    /// A short note, such as the Node.js LTS name.
+    pub note: Option<String>,
+}
+
+/// A build `pendevo components install` installed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstalledBuild {
+    pub kind: String,
+    pub name: String,
+    pub version: String,
+    /// The build id projects pin.
+    pub id: String,
+    pub folder: Option<PathBuf>,
+    /// It was installed before the command; nothing was downloaded.
+    pub already_installed: bool,
+    /// What was done.
+    pub message: String,
+}
+
+/// The end of a scan of `bin`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RescanOutcome {
+    /// Usable builds, per component, as `PHP 8.4.15`.
+    pub builds: Vec<String>,
+    /// Folders that cannot be used, with why.
+    pub attention: Vec<String>,
+    /// What was found.
+    pub message: String,
+}
+
+/// The end of a check for new versions.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CatalogCheck {
+    /// Each source, in the order they finished.
+    pub sources: Vec<SourceLine>,
+    /// How long the whole check took.
+    pub millis: u64,
+    /// How many versions PenDevo did not list before.
+    pub new_versions: usize,
+    /// How many sources could not be read.
+    pub failed: usize,
+}
+
+/// One source of a check for new versions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceLine {
+    /// The component word: `node`.
+    pub kind: String,
+    /// `Node.js`.
+    pub name: String,
+    /// `new`, `up_to_date` or `failed`.
+    pub status: String,
+    /// How long reading it took.
+    pub millis: u64,
+    /// Versions PenDevo did not list before, newest first.
+    pub new_versions: Vec<String>,
+    /// The newest version it lists.
+    pub newest: Option<String>,
+    /// Why it could not be read: `offline` or `source_failed`, with what to do next.
+    pub error: Option<SourceFailure>,
+}
+
+/// Why one source could not be read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SourceFailure {
+    /// `offline` (the source could not be reached) or `source_failed` (it answered with an
+    /// error or something PenDevo cannot read).
+    pub kind: String,
+    pub message: String,
+}
+
+/// A project's PHP extensions, for `pendevo ext`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionList {
+    pub project: String,
+    /// The version of the project's PHP build.
+    pub php: String,
+    /// The extensions of that build, in name order.
+    pub extensions: Vec<ExtensionEntry>,
+    /// PECL extensions that `pendevo ext enable` downloads into the build first.
+    pub pecl_offers: Vec<PeclEntry>,
+    /// What was turned on or off; `None` when it only listed.
+    pub changed: Option<String>,
+    /// What was done.
+    pub message: Option<String>,
+}
+
+/// One extension of a PHP build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtensionEntry {
+    pub name: String,
+    /// On for this project.
+    pub on: bool,
+    /// On for a project that has not changed it.
+    pub on_by_default: bool,
+    /// A PECL extension PenDevo installed into the build.
+    pub pecl: bool,
+}
+
+/// A PECL extension PenDevo can download into a PHP build.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeclEntry {
+    pub name: String,
+    pub version: String,
+    pub description: String,
+    pub size_bytes: u64,
 }
 
 /// One choice of `pendevo create` and where it came from.
@@ -501,6 +715,9 @@ pub struct Progress {
     pub step: String,
     pub done_bytes: u64,
     pub total_bytes: Option<u64>,
+    /// A source of a check for new versions that was just read.
+    #[serde(default)]
+    pub source: Option<SourceLine>,
 }
 
 /// The backups of an instance, for `pendevo db backups`.
@@ -849,6 +1066,11 @@ pub enum FailureKind {
     Refused,
     /// The work ran and failed, or did not end in time.
     Failed,
+    /// A version PenDevo does not list, and its official source answered with an error or
+    /// with something PenDevo cannot read.
+    SourceFailed,
+    /// A version PenDevo does not list, and its official source could not be reached.
+    Offline,
 }
 
 impl Failure {

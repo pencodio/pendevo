@@ -1082,10 +1082,82 @@ pub struct Components {
     pub bin: PathBuf,
     /// A scan of `bin` runs (Rescan).
     pub scanning: bool,
+    /// How many scans of `bin` have ended since PenDevo opened, so a waiting `pendevo
+    /// components rescan` sees its own end.
+    pub scans: u64,
+    /// Check for new versions, per source (roadmap 22.8a).
+    pub check: VersionCheck,
     /// What projects, instances and the Web proxy remember of the builds they pin: the
     /// component, the build id, and the build's version and folder name. Names a build whose
     /// folder is gone ("PHP 8.4.15 missing").
     pub pinned: Vec<(ComponentKind, String, crate::builds::PinnedBuild)>,
+}
+
+/// Check for new versions, per official source (roadmap 22.8a): what the running check reads
+/// and the latest result of each source checked since PenDevo opened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionCheck {
+    /// Counts the checks since PenDevo opened; the running or latest check has this number.
+    pub run: u64,
+    /// The sources the running check reads; empty while no check runs.
+    pub running: Vec<ComponentKind>,
+    /// The latest result of each source checked since PenDevo opened.
+    pub sources: Vec<SourceCheck>,
+}
+
+impl VersionCheck {
+    /// Returns the latest result of one source, if it was checked since PenDevo opened.
+    ///
+    /// * `kind` - the component.
+    pub fn source(&self, kind: ComponentKind) -> Option<&SourceCheck> {
+        self.sources.iter().find(|source| source.kind == kind)
+    }
+
+    /// Returns how many sources of the running check are done, and how many it reads.
+    pub fn progress(&self) -> (usize, usize) {
+        let done = self
+            .running
+            .iter()
+            .filter(|kind| {
+                self.source(**kind)
+                    .is_some_and(|source| source.state != SourceState::Checking)
+            })
+            .count();
+        (done, self.running.len())
+    }
+}
+
+/// One official source in Check for new versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceCheck {
+    pub kind: ComponentKind,
+    /// The check this result comes from ([`VersionCheck::run`]).
+    pub run: u64,
+    pub state: SourceState,
+}
+
+/// Where one source of Check for new versions stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceState {
+    /// It is being read.
+    Checking,
+    /// It was read.
+    Done {
+        /// Versions PenDevo did not list before, newest first.
+        new_versions: Vec<String>,
+        /// The newest version it lists.
+        newest: Option<String>,
+        /// How long reading it took.
+        millis: u64,
+    },
+    /// It could not be read; PenDevo keeps the versions of the last check.
+    Failed {
+        /// What went wrong and what to do next.
+        reason: String,
+        /// The source could not be reached at all (see [`crate::catalog::refresh::SourceError`]).
+        offline: bool,
+        millis: u64,
+    },
 }
 
 /// Finds the build a pin names among the installed builds: by id, or a usable build of the
@@ -1894,7 +1966,11 @@ pub enum Command {
         php: String,
         extension: String,
     },
-    RefreshCatalog,
+    /// Check for new versions: read the official version lists of these components, all at the
+    /// same time; empty reads every one (roadmap 22.8a).
+    RefreshCatalog {
+        kinds: Vec<ComponentKind>,
+    },
 
     SaveSettings(Box<Settings>),
     /// Set up the NRPT rule for the domain suffix (one UAC prompt).

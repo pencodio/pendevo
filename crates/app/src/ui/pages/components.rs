@@ -1,4 +1,4 @@
-// 3.2: Components.
+// 3.2, 3.2c, 3.2d: Components.
 
 //! The Components page (design updates B, C and E): the builds in `<data>\bin`, one row each,
 //! with tabs per component on the left. PHP rows are grouped by series with the Xdebug of the
@@ -6,6 +6,11 @@
 //! is greyed out while a project, an instance or the Web proxy uses the build. MongoDB Shell
 //! and MongoDB Database Tools, which PenDevo installs for MongoDB, are listed in the MongoDB tab
 //! under their own titles.
+//!
+//! Check for new versions reads every official source at the same time (roadmap 22.8a, design
+//! updates AT): the button counts the sources done, each tab shows a spinner until its source
+//! is read, then how many new versions it found (until the tab is opened), or a warning when
+//! it could not be read; the open tab then says why, with Try again.
 
 use std::cmp::Ordering;
 
@@ -15,7 +20,8 @@ use eframe::egui::{
 };
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, InstalledComponent, OpenTarget, Snapshot, Task, TaskKind, TaskState,
+    Command, CoreHandle, InstalledComponent, OpenTarget, Snapshot, SourceState, Task, TaskKind,
+    TaskState, VersionCheck,
 };
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::DOWNLOAD_PAGE;
@@ -83,6 +89,87 @@ pub struct ComponentsState {
     pub tab: Option<ComponentKind>,
     /// The text of the search box.
     pub search: String,
+    /// The sources whose new versions were seen, with the check they come from: a tab shows
+    /// "N new" until it is opened.
+    pub seen: Vec<(ComponentKind, u64)>,
+}
+
+/// What a tab shows of Check for new versions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TabCheck {
+    /// Not checked, up to date, or new versions already seen.
+    Nothing,
+    /// Its source is being read.
+    Checking,
+    /// Versions PenDevo did not list before, not seen yet.
+    New(usize),
+    /// Its source could not be read; the reasons, one per source.
+    Failed(Vec<(ComponentKind, String)>),
+}
+
+/// Returns the components whose versions a tab shows: its own, and for MongoDB also MongoDB
+/// Shell and MongoDB Database Tools.
+///
+/// * `tab` - the tab's component.
+fn tab_kinds(tab: ComponentKind) -> Vec<ComponentKind> {
+    ComponentKind::ALL
+        .into_iter()
+        .filter(|kind| tab_of(*kind) == Some(tab))
+        .collect()
+}
+
+/// Returns what a tab shows of Check for new versions: a spinner while one of its sources is
+/// read, else a warning when one failed, else the new versions not seen yet.
+///
+/// * `check` - the sources' results.
+/// * `tab` - the tab's component.
+/// * `seen` - the sources whose new versions were seen.
+pub fn tab_check(
+    check: &VersionCheck,
+    tab: ComponentKind,
+    seen: &[(ComponentKind, u64)],
+) -> TabCheck {
+    let mut checking = false;
+    let mut failed = Vec::new();
+    let mut new = 0;
+    for kind in tab_kinds(tab) {
+        let Some(source) = check.source(kind) else {
+            continue;
+        };
+        match &source.state {
+            SourceState::Checking => checking = true,
+            SourceState::Failed { reason, .. } => failed.push((kind, reason.clone())),
+            SourceState::Done { new_versions, .. } => {
+                if !seen.contains(&(kind, source.run)) {
+                    new += new_versions.len();
+                }
+            }
+        }
+    }
+    if checking {
+        TabCheck::Checking
+    } else if !failed.is_empty() {
+        TabCheck::Failed(failed)
+    } else if new > 0 {
+        TabCheck::New(new)
+    } else {
+        TabCheck::Nothing
+    }
+}
+
+/// Marks a tab's new versions as seen.
+///
+/// * `state` - the page's state.
+/// * `check` - the sources' results.
+/// * `tab` - the tab that was opened.
+fn mark_seen(state: &mut ComponentsState, check: &VersionCheck, tab: ComponentKind) {
+    for kind in tab_kinds(tab) {
+        if let Some(source) = check.source(kind)
+            && !state.seen.contains(&(kind, source.run))
+        {
+            state.seen.push((kind, source.run));
+        }
+    }
 }
 
 /// Returns the running install task of a build: the x64 and x86 builds of one version are
@@ -400,6 +487,7 @@ fn tab_counts(snapshot: &Snapshot) -> Vec<(usize, usize)> {
         let state = ComponentsState {
             tab: Some(kind),
             search: String::new(),
+            seen: Vec::new(),
         };
         let mut rows = 0;
         let mut attention = 0;
@@ -486,12 +574,18 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
                 state.dialog = Some(Dialog::InstallComponent(state.components.tab));
             }
             let check = if components.refreshing {
-                PenButton::new("Checking…").enabled(false)
+                let (done, total) = components.check.progress();
+                let text = if total > 0 {
+                    format!("Checking… {done} of {total}")
+                } else {
+                    "Checking…".to_owned()
+                };
+                PenButton::new(text).enabled(false)
             } else {
                 PenButton::new("Check for new versions")
             };
             if ui.add(check).clicked() {
-                core.send(Command::RefreshCatalog);
+                core.send(Command::RefreshCatalog { kinds: Vec::new() });
             }
             let refresh = snapshot.tasks.iter().find(|task| {
                 task.state == TaskState::Running && task.kind == TaskKind::RefreshCatalog
@@ -548,11 +642,13 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
 fn tabs(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot) {
     let counts = tab_counts(snapshot);
     let all_count: usize = counts.iter().map(|(rows, _)| rows).sum();
-    let mut entries: Vec<(Option<ComponentKind>, &str, usize, usize)> =
-        vec![(None, "All", all_count, 0)];
+    let check = &snapshot.components.check;
+    let mut entries: Vec<(Option<ComponentKind>, &str, usize, usize, TabCheck)> =
+        vec![(None, "All", all_count, 0, TabCheck::Nothing)];
     for (index, kind) in TABS.iter().enumerate() {
         let (rows, attention) = counts[index];
-        entries.push((Some(*kind), kind.display_name(), rows, attention));
+        let shown = tab_check(check, *kind, &state.components.seen);
+        entries.push((Some(*kind), kind.display_name(), rows, attention, shown));
     }
     // The tabs scroll inside a frame like the table's when they do not fit (design updates
     // AO.11).
@@ -575,23 +671,48 @@ fn tabs(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot) {
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
                     let width = ui.available_width();
-                    for (kind, label, count, attention) in entries {
+                    for (kind, label, count, attention, shown) in entries {
                         let (tab_rect, response) =
                             ui.allocate_exact_size(Vec2::new(width, TAB_HEIGHT), Sense::click());
                         let response = response.accessible_name(label);
                         if response.clicked() {
                             state.components.tab = kind;
+                            if let Some(kind) = kind {
+                                mark_seen(&mut state.components, check, kind);
+                            }
                         }
-                        paint_tab(
-                            ui,
-                            tab_rect,
+                        let look = TabLook {
                             label,
                             count,
                             attention,
-                            state.components.tab == kind,
-                            response.hovered(),
-                        );
-                        response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            check: &shown,
+                            selected: state.components.tab == kind,
+                            hovered: response.hovered(),
+                        };
+                        paint_tab(ui, tab_rect, &look);
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        match &shown {
+                            TabCheck::Failed(reasons) => {
+                                let lines: Vec<String> = reasons
+                                    .iter()
+                                    .map(|(kind, reason)| {
+                                        format!(
+                                            "Could not check {} versions: {reason}",
+                                            kind.display_name()
+                                        )
+                                    })
+                                    .collect();
+                                response.on_hover_text(lines.join("\n"));
+                            }
+                            TabCheck::New(count) => {
+                                response.on_hover_text(format!(
+                                    "{} new {} to install",
+                                    count,
+                                    if *count == 1 { "version" } else { "versions" }
+                                ));
+                            }
+                            _ => {}
+                        }
                     }
                 });
         });
@@ -599,32 +720,37 @@ fn tabs(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot) {
         .rect_stroke(rect, radius, theme.line_stroke(), StrokeKind::Inside);
 }
 
-/// Paints one tab.
+/// How one tab looks.
+struct TabLook<'a> {
+    /// The component name, or All.
+    label: &'a str,
+    /// The rows in the tab.
+    count: usize,
+    /// The builds that need attention; 0 hides the badge.
+    attention: usize,
+    /// What it shows of Check for new versions.
+    check: &'a TabCheck,
+    /// The tab is open.
+    selected: bool,
+    /// The pointer is over it.
+    hovered: bool,
+}
+
+/// Paints one tab: its name, the count, the red badge of builds that need attention, and
+/// left of them what Check for new versions found (a spinner, "2 new" or a warning).
 ///
 /// * `ui` - the page.
 /// * `rect` - the tab.
-/// * `label` - the component name, or All.
-/// * `count` - the rows in the tab.
-/// * `attention` - the builds that need attention; 0 hides the badge.
-/// * `selected` - the tab is open.
-/// * `hovered` - the pointer is over it.
-fn paint_tab(
-    ui: &Ui,
-    rect: Rect,
-    label: &str,
-    count: usize,
-    attention: usize,
-    selected: bool,
-    hovered: bool,
-) {
+/// * `look` - what it shows.
+fn paint_tab(ui: &mut Ui, rect: Rect, look: &TabLook<'_>) {
     let theme = theme();
-    let painter = ui.painter();
-    if selected {
+    let painter = ui.painter().clone();
+    if look.selected {
         painter.rect_filled(rect, CornerRadius::same(6), theme.chip);
-    } else if hovered {
+    } else if look.hovered {
         painter.rect_filled(rect, CornerRadius::same(6), theme.subtle);
     }
-    let font = if selected {
+    let font = if look.selected {
         theme.bold(13.0)
     } else {
         theme.body(13.0)
@@ -632,23 +758,27 @@ fn paint_tab(
     painter.text(
         Pos2::new(rect.left() + 10.0, rect.center().y),
         Align2::LEFT_CENTER,
-        label,
+        look.label,
         font,
         theme.ink,
     );
     let count_rect = painter.text(
         Pos2::new(rect.right() - 10.0, rect.center().y),
         Align2::RIGHT_CENTER,
-        count.to_string(),
+        look.count.to_string(),
         theme.body(11.0),
         theme.disabled,
     );
-    if attention > 0 {
-        let badge =
-            painter.layout_no_wrap(attention.to_string(), theme.bold(10.0), theme.on_primary);
+    let mut right = count_rect.left() - 6.0;
+    if look.attention > 0 {
+        let badge = painter.layout_no_wrap(
+            look.attention.to_string(),
+            theme.bold(10.0),
+            theme.on_primary,
+        );
         let width = badge.size().x + 10.0;
         let badge_rect = Rect::from_min_size(
-            Pos2::new(count_rect.left() - 6.0 - width, rect.center().y - 8.0),
+            Pos2::new(right - width, rect.center().y - 8.0),
             Vec2::new(width, 16.0),
         );
         painter.rect_filled(badge_rect, CornerRadius::same(8), theme.error_dot);
@@ -657,6 +787,47 @@ fn paint_tab(
             badge,
             theme.on_primary,
         );
+        right = badge_rect.left() - 5.0;
+    }
+    match look.check {
+        TabCheck::Nothing => {}
+        TabCheck::Checking => {
+            let spinner_rect =
+                Rect::from_center_size(Pos2::new(right - 6.0, rect.center().y), Vec2::splat(12.0));
+            let mut cell = ui.new_child(
+                UiBuilder::new()
+                    .max_rect(spinner_rect)
+                    .layout(Layout::left_to_right(Align::Center)),
+            );
+            pen::spinner(&mut cell, 12.0, theme.primary);
+        }
+        TabCheck::New(count) => {
+            let pill = painter.layout_no_wrap(
+                format!("{count} new"),
+                theme.bold(10.0),
+                theme.primary_dark,
+            );
+            let width = pill.size().x + 10.0;
+            let pill_rect = Rect::from_min_size(
+                Pos2::new(right - width, rect.center().y - 8.0),
+                Vec2::new(width, 16.0),
+            );
+            painter.rect_filled(pill_rect, CornerRadius::same(8), theme.primary_tint);
+            painter.galley(
+                pill_rect.center() - pill.size() / 2.0,
+                pill,
+                theme.primary_dark,
+            );
+        }
+        TabCheck::Failed(_) => {
+            painter.text(
+                Pos2::new(right, rect.center().y),
+                Align2::RIGHT_CENTER,
+                icon::WARNING,
+                theme.body(14.0),
+                theme.warn_text,
+            );
+        }
     }
 }
 
@@ -674,6 +845,12 @@ fn builds_column(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &C
     let (toolbar_rect, _) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
     toolbar(ui, toolbar_rect, state, snapshot, core);
     if let Some(kind) = state.components.tab {
+        if let TabCheck::Failed(reasons) =
+            tab_check(&snapshot.components.check, kind, &state.components.seen)
+        {
+            ui.add_space(8.0);
+            check_failed(ui, &reasons, snapshot.components.refreshing, core);
+        }
         ui.add_space(8.0);
         hint(ui, kind);
     }
@@ -781,6 +958,59 @@ fn toolbar(ui: &mut Ui, rect: Rect, state: &mut UiState, snapshot: &Snapshot, co
                 .desired_width(field_rect.width()),
         )
         .accessible_name("Find a component or version");
+}
+
+/// Draws the amber box of a source that could not be read: why, and Try again for it.
+///
+/// * `ui` - the column.
+/// * `reasons` - each failed source and why.
+/// * `refreshing` - a check runs, so Try again waits.
+/// * `core` - for sending commands.
+fn check_failed(
+    ui: &mut Ui,
+    reasons: &[(ComponentKind, String)],
+    refreshing: bool,
+    core: &CoreHandle,
+) {
+    let theme = theme();
+    pen::warn_box(Margin::symmetric(10, 7))
+        .corner_radius(CornerRadius::same(theme.radius_control))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    let button = PenButton::new("Try again")
+                        .size(ButtonSize::Row)
+                        .enabled(!refreshing);
+                    if ui.add(button).clicked() {
+                        let kinds = reasons.iter().map(|(kind, _)| *kind).collect();
+                        core.send(Command::RefreshCatalog { kinds });
+                    }
+                },
+                |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for (kind, reason) in reasons {
+                            pen::spans(
+                                ui,
+                                &[
+                                    (
+                                        &format!(
+                                            "Could not check {} versions: ",
+                                            kind.display_name()
+                                        ),
+                                        theme.bold(12.0),
+                                        theme.warn_text,
+                                    ),
+                                    (reason, theme.body(12.0), theme.warn_text),
+                                ],
+                            );
+                        }
+                    });
+                },
+            );
+        });
 }
 
 /// Draws the grey hint on how to add a build by hand.
@@ -1565,6 +1795,7 @@ mod tests {
         let state = ComponentsState {
             tab,
             search: String::new(),
+            seen: Vec::new(),
         };
         let mut found = Vec::new();
         for line in lines(snapshot, &state) {

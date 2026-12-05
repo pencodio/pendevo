@@ -1392,6 +1392,16 @@ fn screen_3_2_components() {
     check("3.2");
 }
 
+#[test]
+fn screen_3_2c_components_checking() {
+    check("3.2c");
+}
+
+#[test]
+fn screen_3_2d_components_check_failed() {
+    check("3.2d");
+}
+
 /// Not a design screen: the Git tab of Components (roadmap milestone 31).
 #[test]
 fn components_git_tab() {

@@ -241,6 +241,11 @@ enum Event {
         id: u64,
         state: TaskState,
     },
+    /// One source of a running Check for new versions was read.
+    CatalogSourceChecked {
+        id: u64,
+        outcome: crate::catalog::refresh::SourceOutcome,
+    },
     CatalogRefreshed {
         id: u64,
         report: crate::catalog::refresh::RefreshReport,
@@ -526,6 +531,12 @@ struct Core {
     catalog: Catalog,
     installed: Vec<crate::api::InstalledComponent>,
     refreshing: bool,
+    /// Check for new versions, per source, as the snapshot shows it.
+    version_check: crate::api::VersionCheck,
+    /// The sources' results before the running check, put back when it is cancelled.
+    check_before: Vec<crate::api::SourceCheck>,
+    /// How many scans of `bin` have ended.
+    scans: u64,
     /// The Visual C++ runtimes found in Windows at the last scan.
     vc_runtimes: Vec<(crate::builds::vcruntime::VcRuntime, crate::builds::Arch)>,
     /// Instances added before their version was installed; started once the install ends.
@@ -732,6 +743,9 @@ impl Core {
             catalog,
             installed: Vec::new(),
             refreshing: false,
+            version_check: crate::api::VersionCheck::default(),
+            check_before: Vec::new(),
+            scans: 0,
             vc_runtimes: Vec::new(),
             waiting_for_install: Vec::new(),
             proxy_install: None,
@@ -1026,7 +1040,7 @@ impl Core {
             Command::RemovePeclExtension { php, extension } => {
                 self.remove_pecl_extension(&php, &extension);
             }
-            Command::RefreshCatalog => self.refresh_catalog(),
+            Command::RefreshCatalog { kinds } => self.refresh_catalog(&kinds),
             Command::SaveSettings(settings) => self.save_settings(*settings),
             Command::SetPathSlot { slot, build } => self.set_path_slot(slot, build),
             Command::PutPathFirst => self.put_path_first(),
@@ -1166,6 +1180,9 @@ impl Core {
                 total,
             } => self.on_task_progress(id, step, done, total),
             Event::TaskFinished { id, state } => self.on_task_finished(id, state),
+            Event::CatalogSourceChecked { id, outcome } => {
+                self.on_catalog_source_checked(id, &outcome);
+            }
             Event::CatalogRefreshed {
                 id,
                 report,

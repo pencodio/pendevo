@@ -266,6 +266,10 @@ pub fn snapshot(screen: &str) -> Snapshot {
             components(&mut snapshot, now);
             git_builds(&mut snapshot);
         }
+        "3.2c" | "3.2d" => {
+            components(&mut snapshot, now);
+            version_check(&mut snapshot, screen == "3.2c");
+        }
         "3.2a" => {
             // Not a design screen: the Adminer tab while Adminer is open.
             components(&mut snapshot, now);
@@ -2496,6 +2500,91 @@ fn node_majors(snapshot: &mut Snapshot) {
     }
 }
 
+/// Fills in Check for new versions (roadmap 22.8a): for 3.2c a check that has read 5 of its
+/// 14 sources, for 3.2d one that has ended with MariaDB's source out of reach.
+///
+/// * `snapshot` - the snapshot to fill in.
+/// * `running` - the check still runs (3.2c).
+fn version_check(snapshot: &mut Snapshot, running: bool) {
+    use pendevo_core::api::{SourceCheck, SourceState, VersionCheck};
+    use pendevo_core::catalog::refresh::REFRESHED_KINDS;
+    let done = |new: &[&str], newest: &str, millis: u64| SourceState::Done {
+        new_versions: new.iter().map(|version| (*version).to_owned()).collect(),
+        newest: Some(newest.to_owned()),
+        millis,
+    };
+    let mut results: Vec<(ComponentKind, SourceState)> = vec![
+        (ComponentKind::Php, done(&[], "8.5.13", 820)),
+        (ComponentKind::Redis, done(&[], "8.4.0", 640)),
+        (
+            ComponentKind::Node,
+            done(&["24.12.0", "22.21.1"], "25.2.1", 1240),
+        ),
+        (ComponentKind::Mailpit, done(&["1.28.1"], "1.28.1", 700)),
+        (ComponentKind::Composer, done(&[], "2.9.2", 930)),
+    ];
+    if !running {
+        results.extend([
+            (ComponentKind::Bun, done(&["1.3.4"], "1.3.4", 1610)),
+            (ComponentKind::Adminer, done(&[], "5.4.1", 590)),
+            (ComponentKind::Cloudflared, done(&[], "2025.11.1", 610)),
+            (ComponentKind::Mongosh, done(&[], "2.5.10", 650)),
+            (ComponentKind::Git, done(&[], "2.52.0", 1020)),
+            (ComponentKind::Meilisearch, done(&[], "1.28.2", 990)),
+            (ComponentKind::Mongodb, done(&[], "8.2.2", 1430)),
+            (ComponentKind::MongodbTools, done(&[], "100.13.0", 1380)),
+            (
+                ComponentKind::Mariadb,
+                SourceState::Failed {
+                    reason: "Cannot download https://downloads.mariadb.org/rest-api/mariadb/: \
+                             the server sent nothing for 30 seconds. Check the internet \
+                             connection and try again."
+                        .to_owned(),
+                    offline: true,
+                    millis: 30_000,
+                },
+            ),
+        ]);
+    }
+    let mut sources: Vec<SourceCheck> = results
+        .into_iter()
+        .map(|(kind, state)| SourceCheck {
+            kind,
+            run: 1,
+            state,
+        })
+        .collect();
+    for kind in REFRESHED_KINDS {
+        if !sources.iter().any(|source| source.kind == kind) {
+            sources.push(SourceCheck {
+                kind,
+                run: 1,
+                state: SourceState::Checking,
+            });
+        }
+    }
+    snapshot.components.check = VersionCheck {
+        run: 1,
+        running: if running {
+            REFRESHED_KINDS.to_vec()
+        } else {
+            Vec::new()
+        },
+        sources,
+    };
+    snapshot.components.refreshing = running;
+    if running {
+        snapshot.tasks.push(Task {
+            id: 70,
+            kind: TaskKind::RefreshCatalog,
+            step: "Checking for new versions".to_owned(),
+            done_bytes: 0,
+            total_bytes: None,
+            state: TaskState::Running,
+        });
+    }
+}
+
 /// Adds the archived PHP builds of Install component: 8.5.8 to 8.5.12 for 3.3 and 3.3c (with
 /// 8.5.12 downloading), and the PHP 5.6 builds with only a SHA-1 for 3.3b. The PC has every
 /// Visual C++ runtime but 2012 x86.
@@ -3000,6 +3089,14 @@ pub fn set_up(screen: &str, state: &mut UiState) {
         "3.2g" => {
             state.navigate(Page::Components);
             state.components.tab = Some(ComponentKind::Git);
+        }
+        "3.2c" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Php);
+        }
+        "3.2d" => {
+            state.navigate(Page::Components);
+            state.components.tab = Some(ComponentKind::Mariadb);
         }
         "4.1" => state.navigate(Page::Settings),
         "4.1b" => {

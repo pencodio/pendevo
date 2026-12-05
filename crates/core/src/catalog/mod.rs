@@ -140,6 +140,37 @@ impl ComponentKind {
     }
 }
 
+impl ComponentKind {
+    /// Reads a component as a command line names it: its folder name (`node`,
+    /// `mongodb-tools`), its name in any case (`Node.js`, `nodejs`) or its JSON word
+    /// (`mongodb_tools`).
+    ///
+    /// * `word` - what was typed.
+    ///
+    /// Returns the component, or `None` for a word that names none.
+    pub fn from_word(word: &str) -> Option<ComponentKind> {
+        let typed = word.trim().to_lowercase();
+        let squeezed: String = typed
+            .chars()
+            .filter(|character| character.is_ascii_alphanumeric())
+            .collect();
+        ComponentKind::ALL.into_iter().find(|kind| {
+            let name: String = kind
+                .display_name()
+                .to_lowercase()
+                .chars()
+                .filter(|character| character.is_ascii_alphanumeric())
+                .collect();
+            let folder: String = kind
+                .folder_name()
+                .chars()
+                .filter(|character| character.is_ascii_alphanumeric())
+                .collect();
+            typed == kind.folder_name() || squeezed == name || squeezed == folder
+        })
+    }
+}
+
 impl fmt::Display for ComponentKind {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}", self.display_name())
@@ -399,19 +430,20 @@ pub fn read_cache(data_dir: &Path) -> Vec<Release> {
 }
 
 /// Returns what a refresh saves in the cache: the releases it found in the official sources,
-/// plus the cached releases of the components whose source could not be read this time.
+/// plus the cached releases of the components whose source was not read this time (it failed,
+/// or the refresh read only some components).
 ///
 /// * `found` - the releases the refresh found.
-/// * `failed` - the components whose source failed.
+/// * `read` - the components whose source was read.
 /// * `cached` - the releases in the cache before the refresh.
 pub fn cache_after_refresh(
     found: Vec<Release>,
-    failed: &[ComponentKind],
+    read: &[ComponentKind],
     cached: Vec<Release>,
 ) -> Vec<Release> {
     let mut releases = found;
     for release in cached {
-        if failed.contains(&release.kind) && refresh::REFRESHED_KINDS.contains(&release.kind) {
+        if !read.contains(&release.kind) && refresh::REFRESHED_KINDS.contains(&release.kind) {
             releases.push(release);
         }
     }
@@ -422,17 +454,17 @@ pub fn cache_after_refresh(
 ///
 /// * `data_dir` - `<data>`.
 /// * `releases` - the releases found by the refresh.
-/// * `checked_at` - when the refresh ran, Unix seconds.
+/// * `checked_at` - when every source was last checked, Unix seconds, if ever.
 ///
 /// Returns an error naming the file when it could not be written.
 pub fn save_cache(
     data_dir: &Path,
     releases: &[Release],
-    checked_at: u64,
+    checked_at: Option<u64>,
 ) -> Result<(), CatalogError> {
     let file = CatalogFile {
         schema: 1,
-        checked_at: Some(checked_at),
+        checked_at,
         releases: releases.to_vec(),
     };
     let path = data_dir.join(CACHE_FILE);
@@ -646,6 +678,29 @@ pub fn compare_versions(first: &str, second: &str) -> Ordering {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_component_is_found_by_its_folder_or_its_name() {
+        assert_eq!(ComponentKind::from_word("php"), Some(ComponentKind::Php));
+        assert_eq!(
+            ComponentKind::from_word("Node.js"),
+            Some(ComponentKind::Node)
+        );
+        assert_eq!(ComponentKind::from_word("NODE"), Some(ComponentKind::Node));
+        assert_eq!(
+            ComponentKind::from_word("mariadb"),
+            Some(ComponentKind::Mariadb)
+        );
+        assert_eq!(
+            ComponentKind::from_word("PostgreSQL"),
+            Some(ComponentKind::Postgresql)
+        );
+        for kind in ComponentKind::ALL {
+            assert_eq!(ComponentKind::from_word(kind.folder_name()), Some(kind));
+            assert_eq!(ComponentKind::from_word(kind.display_name()), Some(kind));
+        }
+        assert_eq!(ComponentKind::from_word("caddy"), None);
+    }
 
     fn release(kind: ComponentKind, version: &str) -> Release {
         Release {
@@ -968,7 +1023,7 @@ mod tests {
         save_cache(
             &folder,
             &[release(ComponentKind::Bun, "9.9.9")],
-            1_800_000_000,
+            Some(1_800_000_000),
         )
         .unwrap();
         let catalog = Catalog::load(&folder).unwrap();
@@ -986,7 +1041,12 @@ mod tests {
         let nginx = built_in.releases(ComponentKind::Nginx)[0].clone();
         let mut stale = nginx.clone();
         stale.build = "stale copy".to_owned();
-        save_cache(&folder, &[stale, release(ComponentKind::Mysql, "9.9.1")], 1).unwrap();
+        save_cache(
+            &folder,
+            &[stale, release(ComponentKind::Mysql, "9.9.1")],
+            Some(1),
+        )
+        .unwrap();
         let catalog = Catalog::load(&folder).unwrap();
         assert_eq!(
             catalog
@@ -1001,14 +1061,15 @@ mod tests {
     }
 
     #[test]
-    fn the_cache_keeps_what_the_refresh_found_and_the_failed_sources() {
+    fn the_cache_keeps_what_the_refresh_found_and_the_sources_it_did_not_read() {
         let found = vec![release(ComponentKind::Php, "8.5.2")];
         let cached = vec![
             release(ComponentKind::Php, "8.5.1"),
             release(ComponentKind::Bun, "1.3.1"),
             release(ComponentKind::Nginx, "1.30.8"),
         ];
-        let saved = cache_after_refresh(found, &[ComponentKind::Bun, ComponentKind::Nginx], cached);
+        // PHP was read; Bun failed; Nginx is never refreshed.
+        let saved = cache_after_refresh(found, &[ComponentKind::Php], cached);
         let names: Vec<(ComponentKind, &str)> = saved
             .iter()
             .map(|release| (release.kind, release.version.as_str()))

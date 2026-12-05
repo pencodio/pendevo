@@ -9,7 +9,8 @@ use std::time::Instant;
 use super::start_times::{Stage, StartReporter, StartTimes};
 use super::{Core, Event, TASK_KEEP, folder_size};
 use crate::api::{
-    Components, DROPPING_STEP, InstalledComponent, NoticeLevel, Task, TaskKind, TaskState,
+    Components, DROPPING_STEP, InstalledComponent, NoticeLevel, SourceCheck, SourceState, Task,
+    TaskKind, TaskState, VersionCheck,
 };
 use crate::builds::detect::SystemDetector;
 use crate::builds::manifest::Source;
@@ -18,9 +19,11 @@ use crate::builds::resolve::{
 };
 use crate::builds::scan::{ScanReport, clean_temporary_folders, scan_reporting};
 use crate::catalog::install::{Step, install_replacing, is_installed, remove_folder};
-use crate::catalog::refresh::{RefreshReport, refresh};
+use crate::catalog::refresh::{REFRESHED_KINDS, RefreshReport, SourceOutcome, refresh_kinds};
 use crate::catalog::xdebug::installed_dll;
-use crate::catalog::{Catalog, ComponentKind, cache_after_refresh, read_cache, save_cache};
+use crate::catalog::{
+    Catalog, ComponentKind, Release, cache_after_refresh, compare_versions, read_cache, save_cache,
+};
 use crate::project::ProjectId;
 
 /// How many ended creates, and how many ended imports, the snapshot keeps after their task
@@ -732,24 +735,103 @@ impl Core {
         );
     }
 
-    /// Reads the official version lists on a worker thread.
-    pub(super) fn refresh_catalog(&mut self) {
+    /// Reads the official version lists of some components on a worker thread, every source
+    /// at the same time; the snapshot shows each source as it finishes (roadmap 22.8a).
+    ///
+    /// * `kinds` - the components to check; empty checks every one PenDevo refreshes.
+    pub(super) fn refresh_catalog(&mut self, kinds: &[ComponentKind]) {
         if self.refreshing {
             return;
         }
+        let kinds: Vec<ComponentKind> = if kinds.is_empty() {
+            REFRESHED_KINDS.to_vec()
+        } else {
+            REFRESHED_KINDS
+                .iter()
+                .copied()
+                .filter(|kind| kinds.contains(kind))
+                .collect()
+        };
+        if kinds.is_empty() {
+            return;
+        }
         self.refreshing = true;
+        self.check_before = self.version_check.sources.clone();
+        self.version_check.run += 1;
+        let run = self.version_check.run;
+        for kind in &kinds {
+            let checking = SourceCheck {
+                kind: *kind,
+                run,
+                state: SourceState::Checking,
+            };
+            match self
+                .version_check
+                .sources
+                .iter_mut()
+                .find(|source| source.kind == *kind)
+            {
+                Some(source) => *source = checking,
+                None => self.version_check.sources.push(checking),
+            }
+        }
+        self.version_check.running.clone_from(&kinds);
+        self.dirty = true;
         let (id, cancel) = self.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
         let downloader = self.downloader.clone();
         let events = self.events.clone();
         std::thread::spawn(move || {
             let checked_at = now_unix();
-            let report = refresh(&downloader, checked_at, &cancel);
+            let mut on_source = |outcome: &SourceOutcome| {
+                let _ = events.send(Event::CatalogSourceChecked {
+                    id,
+                    outcome: outcome.clone(),
+                });
+            };
+            let report = refresh_kinds(&downloader, &kinds, checked_at, &cancel, &mut on_source);
             let _ = events.send(Event::CatalogRefreshed {
                 id,
                 report,
                 checked_at,
             });
         });
+    }
+
+    /// Shows one source of a running check as done: the versions it lists that PenDevo did
+    /// not list before, or why it could not be read.
+    ///
+    /// * `id` - the check's task.
+    /// * `outcome` - what the source gave.
+    pub(super) fn on_catalog_source_checked(&mut self, id: u64, outcome: &SourceOutcome) {
+        if self.is_cancel_asked(id) {
+            return;
+        }
+        let millis = u64::try_from(outcome.elapsed.as_millis()).unwrap_or(u64::MAX);
+        let state = match &outcome.result {
+            Ok(releases) => {
+                let (new_versions, newest) = new_versions(&self.catalog, releases);
+                SourceState::Done {
+                    new_versions,
+                    newest,
+                    millis,
+                }
+            }
+            Err(error) => SourceState::Failed {
+                reason: error.message.clone(),
+                offline: error.offline,
+                millis,
+            },
+        };
+        let run = self.version_check.run;
+        if let Some(source) = self
+            .version_check
+            .sources
+            .iter_mut()
+            .find(|source| source.kind == outcome.kind && source.run == run)
+        {
+            source.state = state;
+            self.dirty = true;
+        }
     }
 
     /// Applies a finished catalog refresh: merges and saves the new releases.
@@ -759,28 +841,40 @@ impl Core {
     /// * `checked_at` - when the refresh ran, Unix seconds.
     pub(super) fn on_catalog_refreshed(&mut self, id: u64, report: RefreshReport, checked_at: u64) {
         self.refreshing = false;
+        let asked = std::mem::take(&mut self.version_check.running);
+        self.dirty = true;
         // A Cancel that came after the worker's last check still keeps the saved list.
         if report.cancelled || self.is_cancel_asked(id) {
-            // Nothing found before the Cancel is kept; the saved version list stays as it was.
+            // Nothing found before the Cancel is kept; the saved version list stays as it was,
+            // and so do the tabs.
+            self.version_check.sources = std::mem::take(&mut self.check_before);
             self.finish_task_quietly(id, TaskState::Cancelled);
             return;
         }
+        // A source whose event did not arrive yet is shown from the report.
+        for outcome in &report.sources {
+            self.on_catalog_source_checked(id, outcome);
+        }
+        let found = report.releases();
         let mut catalog = self.catalog.clone();
-        catalog.merge(report.releases.clone());
-        // Only what the official sources returned is saved; a source that failed keeps its
-        // releases from the last refresh.
-        let failed: Vec<ComponentKind> = report.failures.iter().map(|(kind, _)| *kind).collect();
-        let cached = cache_after_refresh(report.releases, &failed, read_cache(self.paths.data()));
-        if let Err(error) = save_cache(self.paths.data(), &cached, checked_at) {
+        catalog.merge(found.clone());
+        // Only what the official sources returned is saved; a source that failed, or was not
+        // asked, keeps its releases from the last refresh.
+        let read = report.read_kinds();
+        let cached = cache_after_refresh(found, &read, read_cache(self.paths.data()));
+        // Only a check of every source counts as "checked"; one of a few kinds keeps the time.
+        let every_source = REFRESHED_KINDS.iter().all(|kind| asked.contains(kind));
+        let saved_at = if every_source {
+            Some(checked_at)
+        } else {
+            self.catalog.checked_at()
+        };
+        if let Err(error) = save_cache(self.paths.data(), &cached, saved_at) {
             self.notify(NoticeLevel::Error, error.to_string());
         }
         self.catalog = Catalog::load(self.paths.data()).unwrap_or(catalog);
-        for (kind, reason) in report.failures {
-            self.notify(
-                NoticeLevel::Warning,
-                format!("Could not check {} versions: {reason}", kind.display_name()),
-            );
-        }
+        let (level, text) = check_summary(&self.version_check, &asked);
+        self.notify(level, text);
         self.on_task_finished(id, TaskState::Done);
     }
 
@@ -855,6 +949,7 @@ impl Core {
         reporter.stage(Stage::PathSlots);
         self.check_path_slots();
         times.add(Stage::PathSlots, mark.elapsed());
+        self.scans += 1;
     }
 
     /// Returns the size counted last time for a component folder, or 0 before the first count.
@@ -1273,14 +1368,257 @@ impl Core {
             vc_runtimes: self.vc_runtimes.clone(),
             bin: self.paths.bin(),
             scanning: false,
+            scans: self.scans,
+            check: self.version_check.clone(),
             pinned: self.pinned_builds(),
         }
+    }
+}
+
+/// Returns the versions a source lists that a catalog does not, newest first, and the newest
+/// version it lists.
+///
+/// * `catalog` - the catalog before the check.
+/// * `releases` - what the source gave.
+pub(super) fn new_versions(
+    catalog: &Catalog,
+    releases: &[Release],
+) -> (Vec<String>, Option<String>) {
+    let mut new: Vec<String> = Vec::new();
+    let mut newest: Option<String> = None;
+    for release in releases {
+        if catalog.find(release.kind, &release.version).is_none() && !new.contains(&release.version)
+        {
+            new.push(release.version.clone());
+        }
+        let newer = newest.as_ref().is_none_or(|known| {
+            compare_versions(&release.version, known) == std::cmp::Ordering::Greater
+        });
+        if newer {
+            newest = Some(release.version.clone());
+        }
+    }
+    new.sort_by(|first, second| compare_versions(second, first));
+    (new, newest)
+}
+
+/// Returns the notice at the end of Check for new versions: "Checked 14 sources: 5 new
+/// versions." or, when a source failed, a warning naming it.
+///
+/// * `check` - the sources' results.
+/// * `asked` - the sources the check read.
+pub(super) fn check_summary(
+    check: &VersionCheck,
+    asked: &[ComponentKind],
+) -> (NoticeLevel, String) {
+    let mut new = 0;
+    let mut failed: Vec<&str> = Vec::new();
+    for kind in asked {
+        match check.source(*kind).map(|source| &source.state) {
+            Some(SourceState::Done { new_versions, .. }) => new += new_versions.len(),
+            Some(SourceState::Failed { .. }) => failed.push(kind.display_name()),
+            _ => {}
+        }
+    }
+    let sources = if asked.len() == 1 {
+        format!("{} versions", asked[0].display_name())
+    } else {
+        format!("{} sources", asked.len())
+    };
+    let found = match new {
+        0 => "no new versions".to_owned(),
+        1 => "1 new version".to_owned(),
+        count => format!("{count} new versions"),
+    };
+    if failed.is_empty() {
+        (NoticeLevel::Success, format!("Checked {sources}: {found}."))
+    } else {
+        (
+            NoticeLevel::Warning,
+            format!(
+                "Checked {sources}: {found}; could not check {}. Open its tab to see why and \
+                 try again.",
+                failed.join(", ")
+            ),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::catalog::refresh::SourceError;
+
+    /// Returns a core on an empty data folder, and the folder to remove afterwards.
+    fn test_core(name: &str) -> (Core, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("pendevo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (core, _) = Core::load(paths, slot, std::sync::Arc::new(|| {}));
+        (core, root)
+    }
+
+    /// Puts the core in a running check of these sources, as `refresh_catalog` does without
+    /// reading anything; returns the task.
+    fn start_check(core: &mut Core, kinds: &[ComponentKind]) -> u64 {
+        core.refreshing = true;
+        core.check_before = core.version_check.sources.clone();
+        core.version_check.run += 1;
+        let run = core.version_check.run;
+        core.version_check
+            .sources
+            .retain(|source| !kinds.contains(&source.kind));
+        for kind in kinds {
+            core.version_check.sources.push(SourceCheck {
+                kind: *kind,
+                run,
+                state: SourceState::Checking,
+            });
+        }
+        core.version_check.running = kinds.to_vec();
+        core.add_task(TaskKind::RefreshCatalog, "Checking for new versions")
+            .0
+    }
+
+    #[test]
+    fn a_check_shows_each_source_and_ends_with_one_notice() {
+        let (mut core, root) = test_core("check-sources");
+        let checked_before = core.catalog.checked_at();
+        let id = start_check(&mut core, &[ComponentKind::Php, ComponentKind::Node]);
+        let mut found = core.catalog.releases(ComponentKind::Php)[0].clone();
+        found.version = "99.0.0".to_owned();
+        let php = SourceOutcome {
+            kind: ComponentKind::Php,
+            elapsed: std::time::Duration::from_millis(800),
+            result: Ok(vec![found]),
+        };
+        core.on_catalog_source_checked(id, &php);
+        let node_state = core.version_check.source(ComponentKind::Node).unwrap();
+        assert_eq!(node_state.state, SourceState::Checking);
+        assert_eq!(core.version_check.progress(), (1, 2));
+        let node = SourceOutcome {
+            kind: ComponentKind::Node,
+            elapsed: std::time::Duration::from_millis(30_000),
+            result: Err(SourceError {
+                message: "Cannot download https://nodejs.org/dist/index.json".to_owned(),
+                offline: true,
+            }),
+        };
+        let report = RefreshReport {
+            sources: vec![php, node],
+            cancelled: false,
+        };
+        core.on_catalog_refreshed(id, report, 1_796_083_200);
+        match &core.version_check.source(ComponentKind::Php).unwrap().state {
+            SourceState::Done {
+                new_versions,
+                millis,
+                ..
+            } => {
+                assert_eq!(new_versions, &vec!["99.0.0".to_owned()]);
+                assert_eq!(*millis, 800);
+            }
+            other => panic!("PHP shows {other:?}"),
+        }
+        assert!(matches!(
+            core.version_check
+                .source(ComponentKind::Node)
+                .unwrap()
+                .state,
+            SourceState::Failed { offline: true, .. }
+        ));
+        assert!(core.version_check.running.is_empty());
+        assert!(core.catalog.find(ComponentKind::Php, "99.0.0").is_some());
+        // A check of two sources does not count as a check of the whole list.
+        assert_eq!(core.catalog.checked_at(), checked_before);
+        let notices: Vec<&crate::api::Notice> = core
+            .notices
+            .iter()
+            .filter(|notice| notice.text.starts_with("Checked"))
+            .collect();
+        assert_eq!(notices.len(), 1);
+        assert_eq!(notices[0].level, NoticeLevel::Warning);
+        assert_eq!(
+            notices[0].text,
+            "Checked 2 sources: 1 new version; could not check Node.js. Open its tab to see \
+             why and try again."
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_cancelled_check_puts_the_tabs_back() {
+        let (mut core, root) = test_core("check-cancel");
+        core.version_check.sources = vec![SourceCheck {
+            kind: ComponentKind::Node,
+            run: 0,
+            state: SourceState::Done {
+                new_versions: vec!["24.1.0".to_owned()],
+                newest: Some("24.1.0".to_owned()),
+                millis: 900,
+            },
+        }];
+        let before = core.version_check.sources.clone();
+        let id = start_check(&mut core, &[ComponentKind::Node]);
+        core.on_catalog_refreshed(
+            id,
+            RefreshReport {
+                sources: Vec::new(),
+                cancelled: true,
+            },
+            1_796_083_200,
+        );
+        assert_eq!(core.version_check.sources, before);
+        assert!(core.version_check.running.is_empty());
+        assert!(!core.refreshing);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_summary_counts_new_versions_of_every_source() {
+        let check = VersionCheck {
+            run: 1,
+            running: Vec::new(),
+            sources: vec![
+                SourceCheck {
+                    kind: ComponentKind::Node,
+                    run: 1,
+                    state: SourceState::Done {
+                        new_versions: vec!["24.2.0".to_owned(), "22.9.1".to_owned()],
+                        newest: Some("24.2.0".to_owned()),
+                        millis: 1,
+                    },
+                },
+                SourceCheck {
+                    kind: ComponentKind::Php,
+                    run: 1,
+                    state: SourceState::Done {
+                        new_versions: Vec::new(),
+                        newest: Some("8.5.1".to_owned()),
+                        millis: 1,
+                    },
+                },
+            ],
+        };
+        assert_eq!(
+            check_summary(&check, &[ComponentKind::Node, ComponentKind::Php]),
+            (
+                NoticeLevel::Success,
+                "Checked 2 sources: 2 new versions.".to_owned()
+            )
+        );
+        assert_eq!(
+            check_summary(&check, &[ComponentKind::Php]),
+            (
+                NoticeLevel::Success,
+                "Checked PHP versions: no new versions.".to_owned()
+            )
+        );
+    }
 
     /// A Cancel of Check for new versions that comes after the worker's last check keeps the
     /// saved version list and ends the task as Cancelled.
@@ -1304,8 +1642,11 @@ mod tests {
         core.refreshing = true;
         core.cancel_task(id);
         let report = RefreshReport {
-            releases: found,
-            failures: Vec::new(),
+            sources: vec![SourceOutcome {
+                kind: ComponentKind::Php,
+                elapsed: std::time::Duration::ZERO,
+                result: Ok(found),
+            }],
             cancelled: false,
         };
         core.on_catalog_refreshed(id, report, 1);
@@ -1340,8 +1681,11 @@ mod tests {
         let (id, _) = core.add_task(TaskKind::RefreshCatalog, "Checking for new versions");
         core.refreshing = true;
         let report = RefreshReport {
-            releases: vec![found],
-            failures: Vec::new(),
+            sources: vec![SourceOutcome {
+                kind: ComponentKind::Php,
+                elapsed: std::time::Duration::ZERO,
+                result: Ok(vec![found]),
+            }],
             cancelled: false,
         };
         core.on_catalog_refreshed(id, report, 1);

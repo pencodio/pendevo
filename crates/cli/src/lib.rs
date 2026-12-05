@@ -24,15 +24,15 @@ use pendevo_core::command_pipe::launcher::{
     wait_until_ready,
 };
 use pendevo_core::command_pipe::protocol::{
-    Answer, DatabaseTarget, FailureKind, Hello, LogEntry, PROTOCOL, Progress, Request,
-    RestoreSource, Target, TargetKind,
+    Answer, CatalogCheck, DatabaseTarget, ExtensionChange, FailureKind, Hello, LogEntry, PROTOCOL,
+    Progress, Request, RestoreSource, SourceLine, Target, TargetKind,
 };
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{ConsoleOutput, exit_on_ctrl_c};
 use pendevo_core::runtime::exec::{self, ExecCommand, ExecError, LooseBuilds};
 use serde_json::{Value, json};
 
-use crate::args::{Command, DbCommand, Invocation};
+use crate::args::{Command, ComponentsCommand, DbCommand, ExtAction, Invocation};
 
 /// The exit codes, as `pendevo help` lists them. `exec` and the shortcuts end with the exit
 /// code of the command they ran once it has started.
@@ -157,6 +157,10 @@ pub fn run(arguments: &[String], setup: &Setup, out: &mut dyn Write, err: &mut d
                 Ok(code) => code,
                 Err(failed) => report(Some(word), invocation.json, false, Err(failed), out, err),
             };
+        }
+        Command::Components(ComponentsCommand::Refresh { kinds }) => {
+            let outcome = refresh(&invocation, kinds, setup, out, err);
+            return report(Some(word), invocation.json, false, outcome, out, err);
         }
         Command::Logs {
             name,
@@ -364,6 +368,34 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             })
         }
         Command::Db(db) => run_db(invocation, db, setup, err),
+        Command::Components(components) => run_components(invocation, components, setup, err),
+        Command::Ext { project, action } => {
+            ensure_app(setup, json, err)?;
+            let project = project_or_folder(setup, project.as_deref())?;
+            let change = match action {
+                ExtAction::List => None,
+                ExtAction::Enable(name) => Some(ExtensionChange {
+                    name: name.clone(),
+                    on: true,
+                }),
+                ExtAction::Disable(name) => Some(ExtensionChange {
+                    name: name.clone(),
+                    on: false,
+                }),
+            };
+            let request = Request::PhpExtensions {
+                project,
+                change,
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::Extensions(list) = ask_with_progress(setup, &request, json, err)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::extensions(&list),
+                result: to_json(&list),
+            })
+        }
         Command::Create(create) => {
             ensure_app(setup, json, err)?;
             if create.list {
@@ -450,6 +482,191 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
             control_answer(ask(setup, &request)?)
         }
     }
+}
+
+/// Carries out `pendevo components list`, `install` and `rescan` (`refresh` prints as it
+/// goes, see [`refresh`]).
+///
+/// * `invocation` - the command line.
+/// * `components` - the components command.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+fn run_components(
+    invocation: &Invocation,
+    components: &ComponentsCommand,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    match components {
+        ComponentsCommand::List { kind } => {
+            let Answer::Components(list) = ask(setup, &Request::ComponentList { kind: *kind })?
+            else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::components(&list, kind.is_some()),
+                result: to_json(&list),
+            })
+        }
+        ComponentsCommand::Install { kind, version } => {
+            if !json {
+                let _ = writeln!(
+                    err,
+                    "Installing {} {version} (waiting up to {} s)...",
+                    kind.display_name(),
+                    invocation.timeout_secs
+                );
+            }
+            let request = Request::InstallComponent {
+                kind: *kind,
+                version: version.clone(),
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::ComponentInstalled(installed) =
+                ask_with_progress(setup, &request, json, err)?
+            else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::installed_build(&installed),
+                result: to_json(&installed),
+            })
+        }
+        ComponentsCommand::Rescan => {
+            let request = Request::RescanComponents {
+                timeout_secs: invocation.timeout_secs,
+            };
+            let Answer::Rescanned(outcome) = ask(setup, &request)? else {
+                return Err(unexpected());
+            };
+            Ok(Done {
+                text: output::rescanned(&outcome),
+                result: to_json(&outcome),
+            })
+        }
+        // `run` carries refresh out itself: it prints each source as it is read.
+        ComponentsCommand::Refresh { .. } => Err(Failed::new(
+            exit::FAILED,
+            "failed",
+            "components refresh runs in `run`; this is a bug in the pendevo command.",
+        )),
+    }
+}
+
+/// Returns a source of a check as `--json` gives it, with `seconds` instead of
+/// milliseconds.
+///
+/// * `line` - the source.
+fn source_json(line: &SourceLine) -> Value {
+    json!({
+        "kind": line.kind,
+        "name": line.name,
+        "status": line.status,
+        "seconds": seconds(line.millis),
+        "new_versions": line.new_versions,
+        "newest": line.newest,
+        "error": line.error.as_ref().map(to_json),
+    })
+}
+
+/// Returns milliseconds as seconds with one decimal, for `--json`.
+///
+/// * `millis` - the time.
+fn seconds(millis: u64) -> f64 {
+    (millis / 100) as f64 / 10.0
+}
+
+/// Carries out `pendevo components refresh`: prints each source on stdout as soon as it is
+/// read (not with `--json`), and returns the summary, or a failure when a source could not
+/// be read.
+///
+/// * `invocation` - the command line.
+/// * `kinds` - the components; empty checks every one.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `out` - stdout, for the source lines.
+/// * `err` - stderr, for progress lines.
+fn refresh(
+    invocation: &Invocation,
+    kinds: &[pendevo_core::catalog::ComponentKind],
+    setup: &Setup,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    let json = invocation.json;
+    ensure_app(setup, json, err)?;
+    let request = Request::RefreshCatalog {
+        kinds: kinds.to_vec(),
+        timeout_secs: invocation.timeout_secs,
+    };
+    let mut print = |progress: &Progress| {
+        if json {
+            return;
+        }
+        let _ = writeln!(out, "{}", progress.step);
+    };
+    let answer = connect_to(pipe(setup)?)
+        .and_then(|mut connection| connection.send_with_progress(&request, &mut print))
+        .map_err(client_failure)?;
+    let Answer::CatalogChecked(check) = answer else {
+        return Err(unexpected());
+    };
+    check_outcome(&check)
+}
+
+/// Turns the end of a check into the command's outcome: the summary line and the `--json`
+/// result, and exit code 1 when a source could not be read.
+///
+/// * `check` - the end of the check.
+fn check_outcome(check: &CatalogCheck) -> Result<Done, Failed> {
+    let text = output::check_summary(check);
+    let sources: Vec<Value> = check.sources.iter().map(source_json).collect();
+    let result = json!({
+        "sources": sources,
+        "seconds": seconds(check.millis),
+        "new_versions": check.new_versions,
+        "failed": check.failed,
+    });
+    let failures: Vec<&SourceLine> = check
+        .sources
+        .iter()
+        .filter(|line| line.error.is_some())
+        .collect();
+    if failures.is_empty() {
+        return Ok(Done { text, result });
+    }
+    let all_offline = failures.iter().all(|line| {
+        line.error
+            .as_ref()
+            .is_some_and(|error| error.kind == "offline")
+    });
+    let messages: Vec<String> = failures
+        .iter()
+        .map(|line| {
+            let reason = line
+                .error
+                .as_ref()
+                .map(|error| error.message.clone())
+                .unwrap_or_default();
+            format!("{}: {reason}", line.name)
+        })
+        .collect();
+    Err(Failed {
+        code: exit::FAILED,
+        kind: if all_offline {
+            "offline"
+        } else {
+            "source_failed"
+        },
+        message: format!(
+            "Could not check {} of the sources; the others were saved. {}",
+            failures.len(),
+            messages.join(" ")
+        ),
+        text: Some(text),
+        result: Some(result),
+    })
 }
 
 /// Carries out a `pendevo db` command: sends its request and waits for the answer, which
@@ -1001,6 +1218,8 @@ fn client_failure(error: ClientError) -> Failed {
                 FailureKind::NotFound => (exit::NOT_FOUND, "not_found"),
                 FailureKind::Refused => (exit::FAILED, "refused"),
                 FailureKind::Failed => (exit::FAILED, "failed"),
+                FailureKind::SourceFailed => (exit::FAILED, "source_failed"),
+                FailureKind::Offline => (exit::FAILED, "offline"),
                 FailureKind::NotLoaded => (exit::UNREACHABLE, "not_loaded"),
                 FailureKind::Closing => (exit::UNREACHABLE, "closing"),
                 FailureKind::ProtocolMismatch | FailureKind::BadRequest => {

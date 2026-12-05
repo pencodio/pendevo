@@ -130,6 +130,13 @@ fn start_with(name: &str, instances: Value, links: &[&str]) -> Engine {
         serde_json::json!({ "schema": 1, "instances": instances }).to_string(),
     )
     .unwrap();
+    // Downloads go through a proxy that is not there, so no test reaches the internet: a
+    // check for new versions fails at once, as it does offline.
+    std::fs::write(
+        paths.data().join("settings.json"),
+        serde_json::json!({ "schema": 1, "download_proxy": "http://127.0.0.1:9" }).to_string(),
+    )
+    .unwrap();
     let core = engine::start(paths, Arc::new(|| {})).unwrap();
     let pipe = format!(
         "\\\\.\\pipe\\PenDevo-test-cli-{name}-{}-{number}",
@@ -606,9 +613,14 @@ fn config_prints_changes_and_refuses_unknown_versions() {
     let again = engine.run_in("config shop --json", engine.root.clone());
     assert_eq!(again.json()["result"]["start_on_open"], true);
 
-    let ran = engine.run_in("config shop --php 99.1", engine.root.clone());
-    assert_eq!(ran.code, exit::NOT_FOUND, "{}{}", ran.out, ran.err);
-    assert!(ran.err.contains("99.1"), "{}", ran.err);
+    // PHP 99.1 is not listed, so windows.php.net is checked first; the test engine is offline.
+    let ran = engine.run_in("config shop --php 99.1 --json", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["error"]["kind"], "offline", "{document}");
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("99.1"), "{message}");
+    assert!(message.contains("pendevo components rescan"), "{message}");
 }
 
 #[test]
@@ -622,4 +634,49 @@ fn delete_needs_yes_and_keeps_the_folder() {
     assert!(engine.shop().is_dir());
     let list = engine.run_in("list --json", engine.root.clone());
     assert_eq!(list.json()["result"]["projects"], serde_json::json!([]));
+}
+
+#[test]
+fn components_list_rescan_and_an_offline_refresh() {
+    let engine = start("components");
+    let ran = engine.run_in("components list php --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["command"], "components list");
+    assert_eq!(document["result"]["components"][0]["kind"], "php");
+    assert!(
+        document["result"]["components"][0]["installed"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+
+    let ran = engine.run_in("components list", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert!(ran.out.contains("Node.js (node)"), "{}", ran.out);
+
+    let ran = engine.run_in("components rescan", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+
+    let ran = engine.run_in("components refresh nginx", engine.root.clone());
+    assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
+
+    // The test engine is offline: the source fails, and the command says so.
+    let ran = engine.run_in("components refresh node", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    assert!(ran.out.starts_with("Node.js"), "{}", ran.out);
+    assert!(ran.out.contains("failed: "), "{}", ran.out);
+    assert!(ran.out.contains("Checked 1 source in"), "{}", ran.out);
+    let ran = engine.run_in("components refresh node --json", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["error"]["kind"], "offline", "{document}");
+    assert_eq!(document["result"]["failed"], 1, "{document}");
+    assert_eq!(document["result"]["sources"][0]["status"], "failed");
+    assert_eq!(document["result"]["sources"][0]["error"]["kind"], "offline");
+
+    let ran = engine.run_in("components install node 99 --json", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["error"]["kind"], "offline", "{document}");
 }

@@ -2,8 +2,9 @@
 //! plain text, no colours.
 
 use pendevo_core::command_pipe::protocol::{
-    BackupList, ControlOutcome, CreateChoices, CreatePlan, DatabaseList, DatabaseTaskOutcome,
-    Hello, List, LogEntry, NewDatabase, ProjectConfig, ProjectDetails, TargetKind,
+    BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
+    DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
+    NewDatabase, ProjectConfig, ProjectDetails, RescanOutcome, TargetKind,
 };
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -535,8 +536,230 @@ pub fn version(app: Option<&Hello>) -> String {
     text
 }
 
-/// The help text: every command, the options, the JSON shape, the exit codes and examples.
-/// `pendevo help <command>` shows [`command_help`].
+/// Returns the text of `pendevo components list`: per component, its installed builds,
+/// then the versions to download. Without a component, older builds from the sources'
+/// archives are counted instead of listed.
+///
+/// * `list` - the answer.
+/// * `one` - one component was asked for.
+pub fn components(list: &ComponentList, one: bool) -> String {
+    let mut text = String::new();
+    if list.components.is_empty() {
+        return "Nothing installed and nothing to download.\n".to_owned();
+    }
+    for (index, component) in list.components.iter().enumerate() {
+        if index > 0 {
+            text.push('\n');
+        }
+        let source = if component.refreshed {
+            format!(
+                "versions from {}; pendevo components refresh {} checks for new ones",
+                pendevo_core::catalog::refresh::source_site(
+                    pendevo_core::catalog::ComponentKind::from_word(&component.kind)
+                        .unwrap_or(pendevo_core::catalog::ComponentKind::Php)
+                ),
+                component.kind
+            )
+        } else {
+            "versions from PenDevo's built-in list".to_owned()
+        };
+        text.push_str(&format!(
+            "{} ({}): {source}\n",
+            component.name, component.kind
+        ));
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for build in &component.installed {
+            let mut notes: Vec<String> = Vec::new();
+            if let Some(problem) = &build.problem {
+                notes.push(problem.clone());
+            }
+            if build.end_of_life {
+                notes.push("end of life".to_owned());
+            }
+            if build.added_by_hand {
+                notes.push("added by hand".to_owned());
+            }
+            if !build.used_by.is_empty() {
+                notes.push(format!("used by {}", build.used_by.join(", ")));
+            }
+            notes.push(build.folder.display().to_string());
+            rows.push(vec![
+                if build.usable {
+                    "installed"
+                } else {
+                    "attention"
+                }
+                .to_owned(),
+                if build.version.is_empty() {
+                    "?".to_owned()
+                } else {
+                    build.version.clone()
+                },
+                build.build.clone(),
+                notes.join(", "),
+            ]);
+        }
+        let mut older = 0;
+        for release in &component.downloadable {
+            if release.archived && !one {
+                older += 1;
+                continue;
+            }
+            let mut notes: Vec<String> = Vec::new();
+            if let Some(note) = &release.note {
+                notes.push(note.clone());
+            } else if release.lts {
+                notes.push("LTS".to_owned());
+            }
+            if release.end_of_life {
+                notes.push("end of life".to_owned());
+            }
+            if release.archived {
+                notes.push("older build".to_owned());
+            }
+            if let Some(size) = release.size_bytes {
+                notes.push(size_text(size));
+            }
+            let build = if release.arch == "x86" && !release.build.contains("x86") {
+                format!("{} x86", release.build)
+            } else {
+                release.build.clone()
+            };
+            rows.push(vec![
+                "download".to_owned(),
+                release.version.clone(),
+                build,
+                notes.join(", "),
+            ]);
+        }
+        if rows.is_empty() {
+            text.push_str("  nothing installed, nothing to download\n");
+        } else {
+            for line in table(&["", "VERSION", "BUILD", "NOTE"], &rows)
+                .lines()
+                .skip(1)
+            {
+                text.push_str("  ");
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+        if older > 0 {
+            text.push_str(&format!(
+                "  and {older} older builds: pendevo components list {}\n",
+                component.kind
+            ));
+        }
+    }
+    text
+}
+
+/// Returns the text of `pendevo components install`.
+///
+/// * `installed` - the answer.
+pub fn installed_build(installed: &InstalledBuild) -> String {
+    let mut text = format!("{}\n", installed.message);
+    if let Some(folder) = &installed.folder {
+        text.push_str(&format!("Folder    {}\n", folder.display()));
+    }
+    text.push_str(&format!("Build id  {}\n", installed.id));
+    text
+}
+
+/// Returns the text of `pendevo components rescan`.
+///
+/// * `outcome` - the answer.
+pub fn rescanned(outcome: &RescanOutcome) -> String {
+    let mut text = format!("{}\n", outcome.message);
+    if !outcome.attention.is_empty() {
+        text.push_str("Need attention:\n");
+        for line in &outcome.attention {
+            text.push_str(&format!("  {line}\n"));
+        }
+    }
+    text
+}
+
+/// Returns the last line of `pendevo components refresh`: `Checked 14 sources in 3.2 s: 5
+/// new versions, 1 failed`.
+///
+/// * `check` - the answer.
+pub fn check_summary(check: &CatalogCheck) -> String {
+    let sources = if check.sources.len() == 1 {
+        "1 source".to_owned()
+    } else {
+        format!("{} sources", check.sources.len())
+    };
+    let new = match check.new_versions {
+        1 => "1 new version".to_owned(),
+        count => format!("{count} new versions"),
+    };
+    let mut text = format!(
+        "Checked {sources} in {:.1} s: {new}",
+        check.millis as f64 / 1000.0
+    );
+    if check.failed > 0 {
+        text.push_str(&format!(", {} failed", check.failed));
+    }
+    text.push('\n');
+    text
+}
+
+/// Returns the text of `pendevo ext`: what was done, then the extensions in columns.
+///
+/// * `list` - the answer.
+pub fn extensions(list: &ExtensionList) -> String {
+    let mut text = String::new();
+    if let Some(message) = &list.message {
+        text.push_str(message);
+        text.push_str("\n\n");
+    }
+    text.push_str(&format!(
+        "PHP {} extensions of {}\n",
+        list.php, list.project
+    ));
+    let rows: Vec<Vec<String>> = list
+        .extensions
+        .iter()
+        .map(|extension| {
+            let mut note = Vec::new();
+            if extension.on != extension.on_by_default {
+                note.push(if extension.on_by_default {
+                    "turned off (on by default)"
+                } else {
+                    "turned on (off by default)"
+                });
+            }
+            if extension.pecl {
+                note.push("PECL");
+            }
+            vec![
+                extension.name.clone(),
+                if extension.on { "on" } else { "off" }.to_owned(),
+                note.join(", "),
+            ]
+        })
+        .collect();
+    text.push_str(&table(&["NAME", "STATE", "NOTE"], &rows));
+    if !list.pecl_offers.is_empty() {
+        text.push_str("\nPECL extensions pendevo ext enable downloads into this PHP first:\n");
+        let offers: Vec<Vec<String>> = list
+            .pecl_offers
+            .iter()
+            .map(|offer| {
+                vec![
+                    offer.name.clone(),
+                    offer.version.clone(),
+                    size_text(offer.size_bytes),
+                    offer.description.clone(),
+                ]
+            })
+            .collect();
+        text.push_str(&table(&["NAME", "VERSION", "SIZE", "WHAT"], &offers));
+    }
+    text
+}
+
 /// Returns a choice with where it came from: `8.4.15  (--php)`.
 ///
 /// * `value` - the value as shown.
@@ -769,6 +992,8 @@ pub fn config(config: &ProjectConfig) -> String {
     text
 }
 
+/// The help text: every command, the options, the JSON shape, the exit codes and examples.
+/// `pendevo help <command>` shows [`command_help`].
 pub const HELP: &str = "\
 pendevo: manage PenDevo's projects from a terminal or an AI tool.
 
@@ -801,6 +1026,10 @@ Commands:
                         import and export on the MySQL, MariaDB, PostgreSQL and
                         MongoDB instances
                         (pendevo help db)
+  components <command>  Builds: list, install, rescan, refresh (check the official
+                        sources for new versions) (pendevo help components)
+  ext [list]            The project's PHP extensions; ext enable NAME and
+  ext enable|disable N  ext disable NAME turn one on or off, as its PHP tab does
   version               This command's version, and the running PenDevo's
   help [command]        This text, or one command's
 
@@ -857,10 +1086,23 @@ Exit codes:
      is closing, or is another version
   4  Not found: no project, database or service has that name, the
      current folder is not inside a project, or a version is neither
-     installed nor in PenDevo's catalog (the output names the nearest)
+     installed nor offered by its official source (error kind not_found;
+     the output names the nearest). When the source could not be read the
+     exit code is 1 and the error kind is source_failed or offline
   exec and the tools end with the command's own exit code once it has
   started; before that, pendevo's own codes above apply and it prints
   Error: and what went wrong
+
+A version PenDevo does not list: components install, create and config check
+that component's official source once before they give up. Then, in this order:
+  1. use a build that is installed and that the repo allows
+     (pendevo components list node)
+  2. update PenDevo, which lists newer builds
+  3. only after asking the user: add the build by hand (unpack it into a
+     folder of its own in <data>\\bin\\<component>, then pendevo components
+     rescan)
+  An error kind of offline or source_failed means the source could not be
+  read: check the connection, or try again later.
 
 Examples (in a project folder):
   pendevo start                  Start this project and wait until it runs
@@ -912,6 +1154,12 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "db export" => "db export",
         "db backups" => "db backups",
         "db restore" => "db restore",
+        "components" | "component" => "components",
+        "components list" | "components ls" => "components list",
+        "components install" => "components install",
+        "components rescan" => "components rescan",
+        "components refresh" | "components check" => "components refresh",
+        "ext" | "extension" | "extensions" => "ext",
         _ => return None,
     };
     Some(topic)
@@ -962,6 +1210,31 @@ backup back whole, and loads the file into a temporary <name>__restore_check
 database (not with --quick). A load that fails puts the backup back. The last 5
 safety backups of each database are kept (pendevo db backups lists them).
 AI tools: run this only when the user asked for it.
+";
+
+/// The help of `pendevo components` itself.
+const COMPONENTS_HELP: &str = "\
+pendevo components: the builds PenDevo runs projects and databases on: PHP,
+Node.js, Bun, MariaDB, MySQL, PostgreSQL, MongoDB, Redis, Nginx, Apache and the
+rest. Each command does what the Components page does.
+
+Usage: pendevo components <command> [arguments] [options]
+       pendevo help components <command>
+
+Commands:
+  list [component]              Installed builds and versions to download
+  install <component> <version> Download and install a build
+  rescan                        Look at <data>\\bin again (builds added by hand)
+  refresh [component ...]       Check the official sources for new versions
+
+A version PenDevo does not list: install, create and config check its source
+once first. AI tools then try, in this order: an installed build the repo
+allows, updating PenDevo, and only after asking the user a build added by hand.
+
+Examples:
+  pendevo components list node
+  pendevo components install node 24
+  pendevo components refresh
 ";
 
 /// The help of `pendevo db` itself.
@@ -1147,10 +1420,12 @@ Usage: pendevo create [--dry-run] [options]
   --timeout SECS    how long to wait for downloads and the template (default
                     {create_timeout})
 
-A version that is neither installed nor in the catalog is refused (exit 4) with
-the nearest versions PenDevo has. AI tools: use an installed build the repo
-allows first, then one to download; adding a build by hand (the steps are in
-the message) needs the user's yes.
+A version PenDevo does not list makes it check that component's official source
+once (pendevo components refresh); one the source does not offer either is
+refused (exit 4, not_found) with the nearest versions, and a source that cannot
+be read gives exit 1 (source_failed or offline). AI tools, in this order: an
+installed build the repo allows, then updating PenDevo, then adding the build
+by hand (the steps are in the message) only after asking the user.
 
 A framework without a template (Astro, SvelteKit, Remix, Symfony, ...):
 scaffold it with its own tool in a new folder, then run pendevo create in it:
@@ -1430,6 +1705,128 @@ Example:
   pendevo db export shop D:\\dumps\\shop.sql.gz
 "
         ),
+        "components" => COMPONENTS_HELP.to_owned(),
+        "components list" => "\
+pendevo components list: the installed builds of each component and the
+versions PenDevo can download, newest first, with end of life, LTS and size.
+
+Usage: pendevo components list [component] [--json]
+  component        php, node, bun, mariadb, mysql, postgresql, mongodb, redis,
+                   mailpit, composer, nginx, apache, git, meilisearch, ...;
+                   without one every component, with the older builds of the
+                   sources' archives counted instead of listed
+
+--json result: {\"components\": [{\"kind\", \"name\", \"refreshed\",
+  \"installed\": [{\"version\", \"build\", \"folder\", \"id\", \"usable\", \"problem\",
+  \"added_by_hand\", \"end_of_life\", \"used_by\"}],
+  \"downloadable\": [{\"version\", \"build\", \"arch\", \"lts\", \"end_of_life\",
+  \"archived\", \"size_bytes\", \"note\"}]}], \"checked_at\"}
+refreshed says the versions come from an official source that pendevo
+components refresh reads; the others come with PenDevo's updates.
+
+Examples:
+  pendevo components list
+  pendevo components list node --json
+"
+        .to_owned(),
+        "components install" => format!(
+            "\
+pendevo components install: download and install a build as Install component
+does, and wait until it can be used. The command is the user's action.
+
+Usage: pendevo components install <component> <version> [--timeout SECS] [--json]
+  version          an exact version, or a version line: 24 is the newest 24.x,
+                   8.3 the newest 8.3.x; an installed build of the line is kept
+  --timeout SECS   how long to wait for the download (default {create_timeout})
+
+A version PenDevo does not list makes it check that component's source once
+first. Then a version the source does not offer either gives exit 4
+(not_found) with the nearest versions; a source that cannot be read gives
+exit 1 (source_failed or offline). AI tools, in this order: an installed build
+the repo allows, then updating PenDevo, then adding the build by hand only
+after asking the user.
+
+--json result: {{\"kind\", \"name\", \"version\", \"id\", \"folder\",
+  \"already_installed\", \"message\"}}
+
+Examples:
+  pendevo components install node 24
+  pendevo components install php 8.4.15 --json
+",
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
+        "components rescan" => "\
+pendevo components rescan: look at <data>\\bin again, as Rescan on the Components
+page does: builds copied in by hand are picked up, and folders that could not
+run are tried again (after a Visual C++ runtime was installed, say).
+
+Usage: pendevo components rescan [--json]
+
+--json result: {\"builds\", \"attention\", \"message\"}
+attention lists the folders that cannot be used, with why.
+
+Example:
+  pendevo components rescan
+"
+        .to_owned(),
+        "components refresh" => format!(
+            "\
+pendevo components refresh: check the official sources for new versions, as
+Check for new versions on the Components page does. Every source is read at
+the same time; each prints one line as soon as it is done, then a summary.
+
+Usage: pendevo components refresh [component ...] [--timeout SECS] [--json]
+  component        only these: {words}
+                   (without one: all of them)
+  --timeout SECS   how long to wait (default {refresh_timeout})
+
+Output:
+  Node.js                   1.2 s   2 new: 24.24.0, 22.22.1
+  PHP                       0.8 s   up to date (newest 8.5.1)
+  MariaDB                   3.1 s   failed: <reason and next step>
+  Checked 3 sources in 3.1 s: 2 new versions, 1 failed
+
+Exit code 1 when a source failed; the sources that were read are still saved.
+
+--json result: {{\"sources\": [{{\"kind\", \"name\", \"status\" (new, up_to_date,
+  failed), \"seconds\", \"new_versions\", \"newest\", \"error\": {{\"kind\" (offline,
+  source_failed), \"message\"}}}}], \"seconds\", \"new_versions\", \"failed\"}}
+
+Examples:
+  pendevo components refresh
+  pendevo components refresh node php --json
+",
+            words = pendevo_core::command_pipe::components::refreshed_words(),
+            refresh_timeout = crate::args::DEFAULT_REFRESH_TIMEOUT_SECS
+        ),
+        "ext" => format!(
+            "\
+pendevo ext: the PHP extensions of a project, as its PHP tab shows them, and
+turn one on or off. The change is saved as Save on the tab does; a running
+project restarts with it.
+
+Usage: pendevo ext [list] [--project NAME] [--json]
+       pendevo ext enable <name> [--project NAME] [--timeout SECS] [--json]
+       pendevo ext disable <name> [--project NAME] [--timeout SECS] [--json]
+  Without --project: the project of the current folder.
+  name             as in php.ini: intl, gd, redis (php_intl.dll and ext-intl
+                   are read too)
+  enable of a PECL extension PenDevo offers for the build (redis, apcu,
+  imagick, ...) downloads it into the PHP build first.
+  --timeout SECS   how long to wait for a download and the restart (default
+                   {create_timeout})
+
+--json result: {{\"project\", \"php\", \"extensions\": [{{\"name\", \"on\",
+  \"on_by_default\", \"pecl\"}}], \"pecl_offers\": [{{\"name\", \"version\",
+  \"description\", \"size_bytes\"}}], \"changed\", \"message\"}}
+
+Examples:
+  pendevo ext
+  pendevo ext enable intl
+  pendevo ext disable xdebug --project shop --json
+",
+            create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
+        ),
         "version" => "\
 pendevo version: this command's version, and the version, process ID and
 folder of the running PenDevo. Does not open PenDevo.
@@ -1500,6 +1897,93 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn the_check_summary_counts_sources_and_failures() {
+        use pendevo_core::command_pipe::protocol::{CatalogCheck, SourceLine};
+        let line = |kind: &str| SourceLine {
+            kind: kind.to_owned(),
+            name: kind.to_owned(),
+            status: "up_to_date".to_owned(),
+            millis: 100,
+            new_versions: Vec::new(),
+            newest: None,
+            error: None,
+        };
+        let check = CatalogCheck {
+            sources: vec![line("node"), line("php"), line("mariadb")],
+            millis: 3_140,
+            new_versions: 2,
+            failed: 1,
+        };
+        assert_eq!(
+            check_summary(&check),
+            "Checked 3 sources in 3.1 s: 2 new versions, 1 failed\n"
+        );
+        let one = CatalogCheck {
+            sources: vec![line("node")],
+            millis: 800,
+            new_versions: 1,
+            failed: 0,
+        };
+        assert_eq!(
+            check_summary(&one),
+            "Checked 1 source in 0.8 s: 1 new version\n"
+        );
+    }
+
+    #[test]
+    fn the_components_list_shows_builds_then_downloads() {
+        use pendevo_core::command_pipe::protocol::{
+            ComponentEntry, ComponentList, DownloadEntry, InstalledEntry,
+        };
+        let download = |version: &str, archived: bool| DownloadEntry {
+            version: version.to_owned(),
+            build: "x64".to_owned(),
+            arch: "x64".to_owned(),
+            lts: true,
+            end_of_life: false,
+            archived,
+            size_bytes: Some(32 * 1024 * 1024),
+            note: None,
+        };
+        let list = ComponentList {
+            components: vec![ComponentEntry {
+                kind: "node".to_owned(),
+                name: "Node.js".to_owned(),
+                refreshed: true,
+                installed: vec![InstalledEntry {
+                    version: "24.11.1".to_owned(),
+                    build: "x64".to_owned(),
+                    folder: PathBuf::from("D:\\data\\bin\\node\\node-v24.11.1-win-x64"),
+                    id: Some("node-1234abcd".to_owned()),
+                    usable: true,
+                    problem: None,
+                    added_by_hand: false,
+                    end_of_life: false,
+                    used_by: vec!["shop".to_owned()],
+                }],
+                downloadable: vec![download("24.12.0", false), download("16.20.2", true)],
+            }],
+            checked_at: None,
+        };
+        let text = components(&list, false);
+        assert!(
+            text.starts_with("Node.js (node): versions from nodejs.org"),
+            "{text}"
+        );
+        assert!(text.contains("installed  24.11.1"), "{text}");
+        assert!(text.contains("used by shop"), "{text}");
+        assert!(text.contains("download   24.12.0"), "{text}");
+        assert!(!text.contains("16.20.2"), "{text}");
+        assert!(
+            text.contains("and 1 older builds: pendevo components list node"),
+            "{text}"
+        );
+        let one = components(&list, true);
+        assert!(one.contains("16.20.2"), "{one}");
+        assert!(one.contains("older build"), "{one}");
+    }
 
     #[test]
     fn a_table_aligns_its_columns_without_trailing_spaces() {

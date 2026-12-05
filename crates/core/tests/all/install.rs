@@ -747,7 +747,7 @@ fn the_official_version_lists_can_be_read() {
         1_796_083_200,
         &std::sync::atomic::AtomicBool::new(false),
     );
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
     for kind in [
         ComponentKind::Php,
         ComponentKind::Node,
@@ -763,10 +763,39 @@ fn the_official_version_lists_can_be_read() {
         ComponentKind::Meilisearch,
     ] {
         assert!(
-            report.releases.iter().any(|release| release.kind == kind),
+            report.releases().iter().any(|release| release.kind == kind),
             "nothing for {kind}"
         );
     }
+}
+
+/// Reads only nodejs.org, as `pendevo components refresh node` does. Run with `--ignored`.
+#[test]
+#[ignore = "uses the network; run with --ignored"]
+fn node_alone_can_be_checked() {
+    let downloader = Downloader::new();
+    let mut seen = Vec::new();
+    let report = pendevo_core::catalog::refresh::refresh_kinds(
+        &downloader,
+        &[ComponentKind::Node],
+        1_796_083_200,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |outcome| seen.push(outcome.kind),
+    );
+    assert_eq!(seen, vec![ComponentKind::Node]);
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
+    let releases = report.releases();
+    assert!(!releases.is_empty());
+    assert!(
+        releases
+            .iter()
+            .all(|release| release.kind == ComponentKind::Node)
+    );
+    println!(
+        "nodejs.org read in {:.1} s: {} releases",
+        report.sources[0].elapsed.as_secs_f64(),
+        releases.len()
+    );
 }
 
 /// Runs the same refresh as Check for new versions and writes what it found to
@@ -784,13 +813,13 @@ fn write_the_refreshed_releases_for_the_built_in_catalog() {
         now,
         &std::sync::atomic::AtomicBool::new(false),
     );
-    assert!(report.failures.is_empty(), "{:?}", report.failures);
+    assert!(report.failures().is_empty(), "{:?}", report.failures());
     let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("catalog-refresh.json");
-    let text = serde_json::to_string_pretty(&report.releases).unwrap();
+    let text = serde_json::to_string_pretty(&report.releases()).unwrap();
     std::fs::write(&path, text).unwrap();
     println!(
         "wrote {} releases to {}",
-        report.releases.len(),
+        report.releases().len(),
         path.display()
     );
 }
@@ -812,11 +841,11 @@ fn every_built_in_release_downloads_and_matches_its_checksum() {
         &downloader,
         1_796_083_200,
         &std::sync::atomic::AtomicBool::new(false),
-    );
+    )
+    .releases();
     for release in catalog.all() {
         let name = format!("{} {}", release.kind, release.version);
         let source = published
-            .releases
             .iter()
             .find(|found| found.kind == release.kind && found.version == release.version);
         match (

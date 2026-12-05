@@ -13,6 +13,9 @@ use crate::api::{Command, CoreHandle, OpenTarget, Snapshot};
 use crate::command_pipe::answers::{
     describe, find_project, last_lines, list, log_files, project_for_folder, proxy_url, resolve,
 };
+use crate::command_pipe::components::{
+    component_list, install_component, php_extensions, refresh_catalog, rescan,
+};
 use crate::command_pipe::control::{control, poweroff};
 use crate::command_pipe::databases::{
     NewDatabaseRequest, TaskRequest, create_database, database_backups, database_list,
@@ -463,6 +466,41 @@ pub(super) fn answer_with_progress(
             timeout_secs,
         } => delete_project(core, &snapshot, &project, Duration::from_secs(timeout_secs))
             .map(|(project, message)| Answer::ProjectDeleted { project, message }),
+        Request::ComponentList { kind } => Ok(Answer::Components(component_list(&snapshot, kind))),
+        Request::InstallComponent {
+            kind,
+            version,
+            timeout_secs,
+        } => install_component(
+            core,
+            &snapshot,
+            kind,
+            &version,
+            Duration::from_secs(timeout_secs),
+            progress,
+        )
+        .map(Answer::ComponentInstalled),
+        Request::RescanComponents { timeout_secs } => {
+            rescan(core, Duration::from_secs(timeout_secs)).map(Answer::Rescanned)
+        }
+        Request::RefreshCatalog {
+            kinds,
+            timeout_secs,
+        } => refresh_catalog(core, &kinds, Duration::from_secs(timeout_secs), progress)
+            .map(Answer::CatalogChecked),
+        Request::PhpExtensions {
+            project,
+            change,
+            timeout_secs,
+        } => php_extensions(
+            core,
+            &snapshot,
+            &project,
+            change.as_ref(),
+            Duration::from_secs(timeout_secs),
+            progress,
+        )
+        .map(Answer::Extensions),
         Request::Launch { project } => {
             let view = find_project(&snapshot, &project)?;
             let url = proxy_url(&snapshot, &view.project.domain);

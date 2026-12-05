@@ -9,12 +9,15 @@
 //! - [`client`]: the command's side: connect, ask, read the answer, and a clear "PenDevo is
 //!   not running".
 //! - [`launcher`]: the command opens PenDevo in the tray when it is not running.
+//! - [`components`]: the component and PHP extension commands, and the failures of a version
+//!   PenDevo does not list.
 //!
 //! The pipe is `\\.\pipe\PenDevo-<user SID>`. Only that Windows user can open it, and
 //! clients on other computers are refused.
 
 pub mod answers;
 pub mod client;
+pub mod components;
 mod control;
 mod databases;
 pub mod launcher;
