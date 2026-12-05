@@ -1,0 +1,279 @@
+//! The `pendevo` command against a real engine served on a test-only pipe (roadmap 22.2): an
+//! empty data folder with one PHP project, `shop`, and no components installed, so a start
+//! fails the way a missing build does. The tests never open or meet a real PenDevo.
+
+#![cfg(windows)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "a test stops at the first failure"
+)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Duration;
+
+use pendevo_cli::{Setup, exit, run};
+use pendevo_core::api::CoreHandle;
+use pendevo_core::command_pipe::{PipeServer, serve_named};
+use pendevo_core::engine;
+use pendevo_core::paths::Paths;
+use pendevo_core::project::Project;
+use serde_json::Value;
+
+/// An engine with the project `shop` and its command pipe.
+struct Engine {
+    _core: CoreHandle,
+    _server: PipeServer,
+    pipe: String,
+    root: PathBuf,
+}
+
+/// What one run of the command printed and returned.
+struct Ran {
+    code: u8,
+    out: String,
+    err: String,
+}
+
+impl Ran {
+    /// Reads stdout as the one JSON document of `--json`.
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap()
+    }
+}
+
+impl Engine {
+    /// Runs the command in a folder.
+    ///
+    /// * `line` - the arguments, split at spaces.
+    /// * `folder` - the current folder.
+    fn run_in(&self, line: &str, folder: PathBuf) -> Ran {
+        let setup = Setup {
+            pipe: Ok(self.pipe.clone()),
+            folder: Some(folder),
+            command_exe: None,
+            ready_wait: Duration::from_secs(30),
+        };
+        run_with(line, &setup)
+    }
+
+    /// The project's folder.
+    fn shop(&self) -> PathBuf {
+        self.root.join("www").join("shop")
+    }
+}
+
+/// Runs the command with a setup.
+///
+/// * `line` - the arguments, split at spaces.
+/// * `setup` - the setup.
+fn run_with(line: &str, setup: &Setup) -> Ran {
+    let arguments: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = run(&arguments, setup, &mut out, &mut err);
+    Ran {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    }
+}
+
+/// Starts an engine on a fresh root folder with `shop` in `<root>\\www\\shop`, served on a
+/// pipe of its own.
+///
+/// * `name` - a name for the folder and the pipe.
+fn start(name: &str) -> Engine {
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let number = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-{name}-{}-{number}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let folder = root.join("www").join("shop");
+    std::fs::create_dir_all(folder.join("public")).unwrap();
+    let paths = Paths::at(&root);
+    paths.create_folders().unwrap();
+    let project: Project = serde_json::from_value(serde_json::json!({
+        "name": "shop",
+        "folder": folder,
+        "domain": "shop.localhost",
+        "aliases": [],
+        "template": "blank",
+        "runtime": {
+            "kind": "php",
+            "php": "8.4.28",
+            "web_server": { "kind": "nginx", "version": "1.30.8" },
+            "backend_port": 18080,
+            "fastcgi_port": 19100,
+            "workers": 1
+        }
+    }))
+    .unwrap();
+    pendevo_core::project::save(paths.data(), &project).unwrap();
+    let core = engine::start(paths, Arc::new(|| {})).unwrap();
+    let pipe = format!(
+        "\\\\.\\pipe\\PenDevo-test-cli-{name}-{}-{number}",
+        std::process::id()
+    );
+    let server = serve_named(&pipe, core.clone()).unwrap();
+    Engine {
+        _core: core,
+        _server: server,
+        pipe,
+        root,
+    }
+}
+
+#[test]
+fn list_and_describe_print_tables_and_json() {
+    let engine = start("answers");
+    let list = engine.run_in("list", engine.root.clone());
+    assert_eq!(list.code, exit::OK, "{}{}", list.out, list.err);
+    assert!(list.out.starts_with("Projects\nNAME"), "{}", list.out);
+    assert!(list.out.contains("http://shop.localhost/"), "{}", list.out);
+    assert!(list.out.contains("\nServices\n"), "{}", list.out);
+
+    let list = engine.run_in("list --json", engine.root.clone());
+    assert_eq!(list.code, exit::OK);
+    let document = list.json();
+    assert_eq!(document["ok"], true);
+    assert_eq!(document["command"], "list");
+    assert_eq!(document["result"]["projects"][0]["name"], "shop");
+
+    // No name: the project of the current folder, also from a folder inside it.
+    let inside = engine.shop().join("public");
+    let details = engine.run_in("describe", inside.clone());
+    assert_eq!(details.code, exit::OK, "{}{}", details.out, details.err);
+    assert!(
+        details.out.starts_with("Project     shop\n"),
+        "{}",
+        details.out
+    );
+    assert!(
+        details.out.contains("Direct URL  http://127.0.0.1:18080/"),
+        "{}",
+        details.out
+    );
+    let details = engine.run_in("describe --json", inside);
+    assert_eq!(
+        details.json()["result"]["direct_url"],
+        "http://127.0.0.1:18080/"
+    );
+
+    let named = engine.run_in("describe SHOP --json", engine.root.clone());
+    assert_eq!(named.code, exit::OK, "{}", named.out);
+}
+
+#[test]
+fn a_folder_outside_every_project_and_an_unknown_name_are_not_found() {
+    let engine = start("missing");
+    let outside = engine.run_in("describe", engine.root.join("www"));
+    assert_eq!(outside.code, exit::NOT_FOUND);
+    assert!(outside.out.is_empty(), "{}", outside.out);
+    assert!(
+        outside.err.starts_with("Error: No PenDevo project holds"),
+        "{}",
+        outside.err
+    );
+    assert!(outside.err.contains("pendevo list"), "{}", outside.err);
+
+    let unknown = engine.run_in("start blog --json", engine.shop());
+    assert_eq!(unknown.code, exit::NOT_FOUND);
+    let document = unknown.json();
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["exit_code"], 4);
+    assert_eq!(document["error"]["kind"], "not_found");
+    assert!(
+        unknown.err.is_empty(),
+        "--json prints no progress: {}",
+        unknown.err
+    );
+}
+
+#[test]
+fn a_failed_start_exits_with_one_and_a_stop_of_everything_works() {
+    let engine = start("control");
+    let started = engine.run_in("start --timeout 30", engine.shop());
+    assert_eq!(started.code, exit::FAILED, "{}{}", started.out, started.err);
+    assert!(started.err.starts_with("Starting shop"), "{}", started.err);
+    assert!(
+        started.out.contains("shop  project  crashed"),
+        "{}",
+        started.out
+    );
+    assert!(
+        started.out.contains("pendevo start shop"),
+        "{}",
+        started.out
+    );
+
+    let started = engine.run_in("start shop --json --timeout 30", engine.root.clone());
+    assert_eq!(started.code, exit::FAILED);
+    let document = started.json();
+    assert_eq!(document["ok"], false);
+    assert_eq!(document["error"]["kind"], "failed");
+    assert_eq!(document["result"]["targets"][0]["name"], "shop");
+
+    let stopped = engine.run_in("stop --all", engine.root.clone());
+    assert_eq!(stopped.code, exit::OK, "{}{}", stopped.out, stopped.err);
+    assert!(
+        stopped.out.contains("shop  project  stopped"),
+        "{}",
+        stopped.out
+    );
+
+    let off = engine.run_in("poweroff --json", engine.root.clone());
+    assert_eq!(off.code, exit::OK, "{}", off.out);
+    assert_eq!(off.json()["result"]["action"], "poweroff");
+}
+
+#[test]
+fn without_a_running_app_the_command_says_what_to_do() {
+    let setup = Setup {
+        pipe: Ok(format!(
+            "\\\\.\\pipe\\PenDevo-test-cli-none-{}",
+            std::process::id()
+        )),
+        folder: None,
+        command_exe: None,
+        ready_wait: Duration::from_secs(1),
+    };
+    let list = run_with("list", &setup);
+    assert_eq!(list.code, exit::UNREACHABLE);
+    assert!(list.err.contains("PenDevo is not running"), "{}", list.err);
+    assert!(list.err.contains("run the command again"), "{}", list.err);
+
+    // A command exe with no pendevo.exe next to it says where it looked.
+    let lonely = Setup {
+        command_exe: Some(
+            std::env::temp_dir()
+                .join("no-app-here")
+                .join("pendevo-cli.exe"),
+        ),
+        ..setup.clone()
+    };
+    let list = run_with("list --json", &lonely);
+    assert_eq!(list.code, exit::UNREACHABLE);
+    let message = list.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(message.contains("cannot find pendevo.exe"), "{message}");
+    assert!(message.contains("no-app-here"), "{message}");
+
+    // version and help need no app.
+    let version = run_with("version", &setup);
+    assert_eq!(version.code, exit::OK);
+    assert!(
+        version.out.contains("PenDevo is not running."),
+        "{}",
+        version.out
+    );
+    let help = run_with("help", &setup);
+    assert_eq!(help.code, exit::OK);
+    assert!(help.out.contains("Exit codes:"), "{}", help.out);
+
+    let wrong = run_with("dance", &setup);
+    assert_eq!(wrong.code, exit::USAGE);
+    assert!(wrong.err.contains("Unknown command"), "{}", wrong.err);
+}

@@ -41,7 +41,7 @@ const CLOSING_WAIT: Duration = Duration::from_secs(10);
 
 /// The argument that opens PenDevo hidden in the tray (roadmap 22.1): the `pendevo` command
 /// starts the app this way when it is not running.
-const TRAY_ARGUMENT: &str = "--tray";
+const TRAY_ARGUMENT: &str = pendevo_core::command_pipe::launcher::TRAY_ARGUMENT;
 
 fn main() -> eframe::Result {
     let mut start_log = start_log::StartLog::new();

@@ -550,6 +550,134 @@ fn spawn_with_stdin(
     })
 }
 
+/// Starts a program on its own, the way Explorer starts it: with the user's own environment
+/// (not the caller's), no console window and no inherited handles, and outside the caller's
+/// Job Object when Windows allows it, so it keeps running after the caller has ended. The
+/// `pendevo` command opens the app in the tray this way (roadmap 22.2).
+///
+/// When the caller's job does not allow a process to leave it, the program starts inside that
+/// job; it then ends when that job is closed (for example when the terminal that holds the
+/// job closes).
+///
+/// * `program` - full path of the executable; its folder becomes the working directory.
+/// * `arguments` - the arguments after the program.
+///
+/// Returns the started process, or the OS error that stopped it.
+pub fn start_on_its_own(program: &Path, arguments: &[OsString]) -> io::Result<ChildProcess> {
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+    use windows_sys::Win32::System::Threading::{CREATE_BREAKAWAY_FROM_JOB, STARTUPINFOW};
+
+    let environment = UserEnvironment::new().ok();
+    let environment_pointer = match &environment {
+        Some(block) => block.pointer.cast_const(),
+        // Without the user's own environment block the program gets the caller's.
+        None => null(),
+    };
+    let application = to_wide_null(program.as_os_str());
+    let working_dir = match program.parent() {
+        Some(folder) => to_wide_null(folder.as_os_str()),
+        None => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the program has no folder",
+            ));
+        }
+    };
+    let line = build_command_line(program, &CommandLine::Arguments(arguments.to_vec()));
+    let base_flags = CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
+    let mut last_error = io::Error::other("the program was not started");
+    for flags in [base_flags | CREATE_BREAKAWAY_FROM_JOB, base_flags] {
+        let mut command_line = to_wide_null(&line);
+        // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+        let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        startup.cb = size_of_u32::<STARTUPINFOW>();
+        // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
+        let mut info: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
+        // SAFETY: every pointer refers to a buffer that outlives the call: null-terminated
+        // UTF-16 strings, a writable command line, the user's environment block (or null for
+        // the caller's) and a STARTUPINFOW with its size set. No handles are inherited.
+        let ok = unsafe {
+            CreateProcessW(
+                application.as_ptr(),
+                command_line.as_mut_ptr(),
+                null(),
+                null(),
+                0,
+                flags,
+                environment_pointer,
+                working_dir.as_ptr(),
+                &raw const startup,
+                &raw mut info,
+            )
+        };
+        if ok != 0 {
+            // The thread handle is never used; close it right away so it cannot leak.
+            let _thread = OwnedHandle::from_raw(info.hThread)?;
+            let process = OwnedHandle::from_raw(info.hProcess)?;
+            return Ok(ChildProcess {
+                process,
+                pid: info.dwProcessId,
+            });
+        }
+        last_error = io::Error::last_os_error();
+        // Access denied with the breakaway flag: the caller's job keeps its processes, so
+        // the second round starts the program inside it.
+        if last_error.raw_os_error() != Some(ERROR_ACCESS_DENIED.cast_signed()) {
+            break;
+        }
+    }
+    Err(last_error)
+}
+
+/// The current user's own environment block, as Explorer gives it to the programs it starts.
+struct UserEnvironment {
+    pointer: *mut c_void,
+}
+
+impl UserEnvironment {
+    /// Builds the block from the user's settings (`CreateEnvironmentBlock`).
+    ///
+    /// Returns the block, or the OS error when the token or the block cannot be read.
+    fn new() -> io::Result<UserEnvironment> {
+        use windows_sys::Win32::Security::{TOKEN_DUPLICATE, TOKEN_IMPERSONATE};
+        use windows_sys::Win32::System::Environment::CreateEnvironmentBlock;
+
+        let mut raw_token: HANDLE = null_mut();
+        // SAFETY: plain call; the pseudo handle it returns needs no closing.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: `process` is this process; `raw_token` is a valid place for the new handle.
+        let opened = unsafe {
+            OpenProcessToken(
+                process,
+                TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE,
+                &raw mut raw_token,
+            )
+        };
+        if opened == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let token = OwnedHandle::from_raw(raw_token)?;
+        let mut pointer: *mut c_void = null_mut();
+        // SAFETY: `pointer` receives a block that Windows allocates; the token is valid with
+        // the access the call needs. FALSE: nothing of this process's environment is added.
+        let built = unsafe { CreateEnvironmentBlock(&raw mut pointer, token.raw(), 0) };
+        if built == 0 || pointer.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(UserEnvironment { pointer })
+    }
+}
+
+impl Drop for UserEnvironment {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Environment::DestroyEnvironmentBlock;
+        // SAFETY: the block came from CreateEnvironmentBlock and is freed exactly once here.
+        unsafe {
+            DestroyEnvironmentBlock(self.pointer.cast_const());
+        }
+    }
+}
+
 /// A local date and time, to the minute.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalTime {

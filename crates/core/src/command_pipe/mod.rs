@@ -8,6 +8,7 @@
 //!   sends too, so the command does nothing the app cannot do.
 //! - [`client`]: the command's side: connect, ask, read the answer, and a clear "PenDevo is
 //!   not running".
+//! - [`launcher`]: the command opens PenDevo in the tray when it is not running.
 //!
 //! The pipe is `\\.\pipe\PenDevo-<user SID>`. Only that Windows user can open it, and
 //! clients on other computers are refused.
@@ -15,6 +16,7 @@
 pub mod answers;
 pub mod client;
 mod control;
+pub mod launcher;
 pub mod protocol;
 mod server;
 

@@ -2916,6 +2916,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pendevo-cli"
+version = "0.1.0"
+dependencies = [
+ "pendevo-core",
+ "serde",
+ "serde_json",
+ "winresource",
+]
+
+[[package]]
 name = "pendevo-core"
 version = "0.1.0"
 dependencies = [
