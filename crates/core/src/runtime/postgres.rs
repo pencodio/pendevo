@@ -21,6 +21,9 @@ use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
+use crate::runtime::database_helpers::{
+    import_log, is_empty_folder, log_tail_since, parse_database_sizes, write,
+};
 use crate::runtime::env::Environment;
 use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
@@ -459,26 +462,6 @@ WHERE NOT datistemplate AND datname <> 'postgres'
 ORDER BY datname;
 ";
 
-/// Reads the rows of the database list: a name and a size, separated by a tab. Lines
-/// without a tab (output of other statements) are skipped.
-pub fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
-    let mut list = Vec::new();
-    for line in output.lines() {
-        let mut columns = line.split('\t');
-        let (Some(name), Some(size)) = (columns.next(), columns.next()) else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        list.push(DatabaseSize {
-            name: name.to_owned(),
-            size_bytes: size.trim().parse().unwrap_or(0),
-        });
-    }
-    list
-}
-
 /// Dumps one database with `pg_dump` into a plain `.sql` file, without owners and grants, so
 /// it can be imported into a database of any name on any instance.
 ///
@@ -542,12 +525,6 @@ pub fn dump_database(
         });
     }
     Ok(())
-}
-
-/// Returns `<data>\logs\instances\<instance>\import.log`, where the output of `psql` for each
-/// import is kept.
-pub fn import_log(paths: &Paths, instance: &Instance) -> PathBuf {
-    paths.instance_logs(&instance.name).join("import.log")
 }
 
 /// What an import reads and how it reports.
@@ -682,20 +659,6 @@ pub fn import_sql(
     Ok(skipped)
 }
 
-/// Returns the last lines a log got after `start`, joined into one line.
-fn log_tail_since(log: &Path, start: u64) -> String {
-    let text = std::fs::read(log).unwrap_or_default();
-    let start = usize::try_from(start).unwrap_or(0).min(text.len());
-    let added = String::from_utf8_lossy(&text[start..]).into_owned();
-    let lines: Vec<&str> = added
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let first = lines.len().saturating_sub(3);
-    lines[first..].join(" ")
-}
-
 fn postgres_bin(paths: &Paths, instance: &Instance) -> PathBuf {
     component_dir(&paths.bin(), instance.engine.component(), &instance.version).join("bin")
 }
@@ -727,24 +690,6 @@ fn environment(paths: &Paths, instance: &Instance) -> Environment {
     environment.set("PGOPTIONS", "-c client_min_messages=warning");
     environment.prepend_path(&[postgres_bin(paths, instance)]);
     environment
-}
-
-fn is_empty_folder(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
-    }
-}
-
-fn write(path: &Path, text: &str) -> Result<(), RunError> {
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    std::fs::write(path, text).map_err(|source| RunError::Io {
-        action: "write",
-        path: path.to_path_buf(),
-        source,
-    })
 }
 
 #[cfg(test)]

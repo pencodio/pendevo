@@ -39,6 +39,7 @@ use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
+use crate::runtime::database_helpers::is_empty_folder;
 use crate::runtime::env::Environment;
 use crate::runtime::project::arguments;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
@@ -455,13 +456,6 @@ fn last_error(log: &Path, start: u64) -> Option<String> {
 /// Returns whether a data folder holds files Meilisearch made.
 fn holds_meilisearch_data(folder: &Path) -> bool {
     DATA_FILES.iter().any(|name| folder.join(name).exists())
-}
-
-fn is_empty_folder(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
-    }
 }
 
 /// Checks the data folder's `VERSION` against the build before a start (see [`data_step`]).

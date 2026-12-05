@@ -16,11 +16,14 @@ use std::time::Duration;
 use crate::catalog::install::component_dir;
 use crate::databases::admin::{ADMIN_USER, first_start_init_file, root_recovery_init_file};
 use crate::databases::instance::{Engine, Instance};
-use crate::databases::secret::{Secret, generate_password};
+use crate::databases::secret::generate_password;
 use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
+use crate::runtime::database_helpers::{
+    import_log, is_empty_folder, log_tail_since, parse_database_sizes, protect, write,
+};
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
@@ -502,25 +505,6 @@ ORDER BY s.SCHEMA_NAME;
     Ok(parse_database_sizes(&output))
 }
 
-/// Reads the rows of the database list: a name and a size, separated by a tab.
-pub(crate) fn parse_database_sizes(output: &str) -> Vec<DatabaseSize> {
-    let mut list = Vec::new();
-    for line in output.lines() {
-        let mut columns = line.split('\t');
-        let (Some(name), Some(size)) = (columns.next(), columns.next()) else {
-            continue;
-        };
-        if name.is_empty() {
-            continue;
-        }
-        list.push(DatabaseSize {
-            name: name.to_owned(),
-            size_bytes: size.trim().parse().unwrap_or(0),
-        });
-    }
-    list
-}
-
 /// Dumps one database with the instance's `mysqldump --single-transaction --routines
 /// --triggers` into a plain `.sql` file (spec: "Backups"). The dump has no `CREATE
 /// DATABASE` or `USE` line, so it can be imported into a database of any name.
@@ -641,12 +625,6 @@ pub fn database_defaults(
             message: format!("{} has no database named {database}.", instance.name),
         }),
     }
-}
-
-/// Returns `<data>\logs\instances\<instance>\import.log`, where the `mysql` client's output
-/// of each import is kept.
-pub fn import_log(paths: &Paths, instance: &Instance) -> PathBuf {
-    paths.instance_logs(&instance.name).join("import.log")
 }
 
 /// What an import reads and how it reports.
@@ -784,20 +762,6 @@ pub fn import_sql(
     Ok(changes)
 }
 
-/// Returns the last lines a log got after `start`, joined into one line.
-fn log_tail_since(log: &Path, start: u64) -> String {
-    let text = std::fs::read(log).unwrap_or_default();
-    let start = usize::try_from(start).unwrap_or(0).min(text.len());
-    let added = String::from_utf8_lossy(&text[start..]).into_owned();
-    let lines: Vec<&str> = added
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect();
-    let first = lines.len().saturating_sub(3);
-    lines[first..].join(" ")
-}
-
 /// Deletes the one-time init file, retrying for a few seconds while MySQL still closes it.
 ///
 /// * `path` - the init file.
@@ -903,33 +867,10 @@ fn admin_password(instance: &Instance) -> Result<String, RunError> {
     })
 }
 
-fn protect(password: &str) -> Result<Secret, RunError> {
-    Secret::protect(password).map_err(|error| RunError::Database {
-        message: format!("Cannot encrypt the password with Windows DPAPI: {error}"),
-    })
-}
-
-fn is_empty_folder(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
-    }
-}
-
-fn write(path: &Path, text: &str) -> Result<(), RunError> {
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    std::fs::write(path, text).map_err(|source| RunError::Io {
-        action: "write",
-        path: path.to_path_buf(),
-        source,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::databases::secret::Secret;
 
     #[test]
     fn database_sizes_are_read_from_tab_separated_rows() {

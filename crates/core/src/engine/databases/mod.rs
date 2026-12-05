@@ -201,7 +201,7 @@ impl Core {
                 }
                 match run_statements(&paths, &job.instance, &text, password) {
                     Ok(output) if list_here => {
-                        let list = crate::runtime::postgres::parse_database_sizes(&output);
+                        let list = crate::runtime::database_helpers::parse_database_sizes(&output);
                         let _ = events.send(Event::DatabasesRead {
                             instance: job.instance.name.clone(),
                             result: Ok(list),

@@ -36,13 +36,16 @@ use crate::databases::mongodb::{
     self, AUTH_SOURCE, LIST_DATABASES_SCRIPT, NEW_PASSWORD_VARIABLE, PASSWORD_VARIABLE,
     SCRIPT_PRELUDE, SHUTDOWN_SCRIPT, SYSTEM_DATABASES, USER_VARIABLE,
 };
-use crate::databases::secret::{Secret, generate_password};
+use crate::databases::secret::generate_password;
 use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
 use crate::process::supervisor::{GracefulStop, Service, ServiceSpec, ServiceStatus};
+use crate::runtime::database_helpers::{
+    import_log, is_empty_folder, parse_database_sizes, protect, write,
+};
 use crate::runtime::env::Environment;
-use crate::runtime::mysql::{DatabaseSize, parse_database_sizes};
+use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
 use crate::runtime::temp_files::TempFile;
@@ -376,13 +379,6 @@ fn mongod_bin(paths: &Paths, instance: &Instance) -> PathBuf {
 /// Returns whether a data folder holds files `mongod` made.
 fn holds_mongodb_data(folder: &Path) -> bool {
     DATA_FILES.iter().any(|name| folder.join(name).exists())
-}
-
-fn is_empty_folder(folder: &Path) -> bool {
-    match std::fs::read_dir(folder) {
-        Ok(mut entries) => entries.next().is_none(),
-        Err(_) => true,
-    }
 }
 
 /// Returns the URI `mongosh` connects with: the instance's `admin` database on 127.0.0.1,
@@ -776,12 +772,6 @@ pub fn delete_user(paths: &Paths, instance: &Instance, user: &str) -> Result<(),
 /// Turns a refused name or password into a runtime error.
 fn invalid(error: crate::databases::admin::InvalidInput) -> RunError {
     RunError::Database { message: error.0 }
-}
-
-/// Returns `<data>\logs\instances\<instance>\import.log`, where the output of `mongodump` and
-/// `mongorestore` is kept.
-pub fn import_log(paths: &Paths, instance: &Instance) -> PathBuf {
-    paths.instance_logs(&instance.name).join("import.log")
 }
 
 /// The arguments that connect a Database Tool to the instance: host and port, and with
@@ -1300,23 +1290,6 @@ fn admin_password(instance: &Instance) -> Result<String, RunError> {
             "Cannot read the stored pendevo_admin password of {} ({error}). It was saved by another Windows account.",
             instance.name
         ),
-    })
-}
-
-fn protect(password: &str) -> Result<Secret, RunError> {
-    Secret::protect(password).map_err(|error| RunError::Database {
-        message: format!("Cannot encrypt the password with Windows DPAPI: {error}"),
-    })
-}
-
-fn write(path: &Path, text: &str) -> Result<(), RunError> {
-    if let Some(folder) = path.parent() {
-        let _ = std::fs::create_dir_all(folder);
-    }
-    std::fs::write(path, text).map_err(|source| RunError::Io {
-        action: "write",
-        path: path.to_path_buf(),
-        source,
     })
 }
 

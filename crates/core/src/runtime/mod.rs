@@ -2,6 +2,7 @@
 //! the Web proxy, on top of the supervisor in `process`.
 
 pub mod cloudflare;
+pub mod database_helpers;
 pub mod env;
 pub mod exec;
 pub mod external;
