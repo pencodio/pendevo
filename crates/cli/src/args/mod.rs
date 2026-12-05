@@ -87,6 +87,48 @@ fn takes_value(option: &str) -> bool {
         || EXEC_VALUE_OPTIONS.contains(&option)
 }
 
+/// Splits `--name=value` into the option and its value; any other argument comes back
+/// whole, with no value.
+///
+/// * `argument` - the argument as typed.
+fn split_option(argument: &str) -> (&str, Option<&str>) {
+    match argument.split_once('=') {
+        Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+        _ => (argument, None),
+    }
+}
+
+/// Returns the value of an option that takes one: the part after `=`, or else the next
+/// argument, which is then used up.
+///
+/// * `arguments` - the arguments after the program name.
+/// * `index` - where the next argument is; moved past the value when it is read from there.
+/// * `inline` - the value given after `=`, if any.
+///
+/// Returns the value, or `None` when the option is the last argument.
+fn option_value(arguments: &[String], index: &mut usize, inline: Option<&str>) -> Option<String> {
+    if let Some(value) = inline {
+        return Some(value.to_owned());
+    }
+    let value = arguments.get(*index)?;
+    *index += 1;
+    Some(value.clone())
+}
+
+/// Reads the value of `--timeout`: a whole number of seconds above 0.
+///
+/// * `text` - the value as typed.
+///
+/// Returns the seconds, or the message that says what is wrong.
+fn timeout_seconds(text: &str) -> Result<u64, String> {
+    match text.parse::<u64>() {
+        Ok(seconds) if seconds > 0 => Ok(seconds),
+        _ => Err(format!(
+            "--timeout needs a whole number of seconds above 0, not \"{text}\"."
+        )),
+    }
+}
+
 /// What the user asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -437,14 +479,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             continue;
         }
         if let Some(text) = timeout_text {
-            match text.parse::<u64>() {
-                Ok(seconds) if seconds > 0 => timeout = Some(seconds),
-                _ => {
-                    return Err(usage(format!(
-                        "--timeout needs a whole number of seconds above 0, not \"{text}\"."
-                    )));
-                }
-            }
+            timeout = Some(timeout_seconds(text).map_err(usage)?);
             continue;
         }
         match argument {

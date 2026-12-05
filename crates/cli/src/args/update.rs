@@ -1,6 +1,9 @@
 //! Reading `pendevo update`.
 
-use super::{Command, DEFAULT_TIMEOUT_SECS, DEFAULT_UPDATE_TIMEOUT_SECS, Invocation, UsageError};
+use super::{
+    Command, DEFAULT_TIMEOUT_SECS, DEFAULT_UPDATE_TIMEOUT_SECS, Invocation, UsageError,
+    option_value, split_option, timeout_seconds,
+};
 
 /// Reads `pendevo update`, `pendevo update --check` and `pendevo update --yes`. Options may
 /// come before or after the command word. Without `--check` or `--yes` nothing happens: the
@@ -30,29 +33,12 @@ pub(super) fn parse_update(
         if index - 1 == word_index {
             continue;
         }
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (argument, None),
-        };
+        let (name, inline) = split_option(argument);
         if name == "--timeout" {
-            let value = match inline {
-                Some(value) => value.to_owned(),
-                None => match arguments.get(index) {
-                    Some(value) => {
-                        index += 1;
-                        value.clone()
-                    }
-                    None => return Err(usage("--timeout needs a value.".to_owned())),
-                },
+            let Some(value) = option_value(arguments, &mut index, inline) else {
+                return Err(usage("--timeout needs a value.".to_owned()));
             };
-            match value.parse::<u64>() {
-                Ok(seconds) if seconds > 0 => timeout = Some(seconds),
-                _ => {
-                    return Err(usage(format!(
-                        "--timeout needs a whole number of seconds above 0, not \"{value}\"."
-                    )));
-                }
-            }
+            timeout = Some(timeout_seconds(&value).map_err(usage)?);
             continue;
         }
         match argument {

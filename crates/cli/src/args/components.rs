@@ -4,7 +4,8 @@ use pendevo_core::catalog::ComponentKind;
 
 use super::{
     Command, ComponentsCommand, DEFAULT_CREATE_TIMEOUT_SECS, DEFAULT_REFRESH_TIMEOUT_SECS,
-    DEFAULT_TIMEOUT_SECS, ExtAction, Invocation, UsageError,
+    DEFAULT_TIMEOUT_SECS, ExtAction, Invocation, UsageError, option_value, split_option,
+    timeout_seconds,
 };
 
 /// Reads a component word, or says which words there are.
@@ -59,33 +60,16 @@ fn group_options<'a>(
         if index - 1 == word_index {
             continue;
         }
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (argument, None),
-        };
+        let (name, inline) = split_option(argument);
         if name == "--timeout" || (name == "--project" && group == "ext") {
-            let value = match inline {
-                Some(value) => value.to_owned(),
-                None => match arguments.get(index) {
-                    Some(value) => {
-                        index += 1;
-                        value.clone()
-                    }
-                    None => return Err(usage(format!("{name} needs a value."))),
-                },
+            let Some(value) = option_value(arguments, &mut index, inline) else {
+                return Err(usage(format!("{name} needs a value.")));
             };
             if name == "--project" {
                 options.project = Some(value);
                 continue;
             }
-            match value.parse::<u64>() {
-                Ok(seconds) if seconds > 0 => options.timeout = Some(seconds),
-                _ => {
-                    return Err(usage(format!(
-                        "--timeout needs a whole number of seconds above 0, not \"{value}\"."
-                    )));
-                }
-            }
+            options.timeout = Some(timeout_seconds(&value).map_err(usage)?);
             continue;
         }
         match argument {

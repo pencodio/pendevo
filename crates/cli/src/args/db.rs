@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use super::{Command, DB_VALUE_OPTIONS, DEFAULT_TIMEOUT_SECS, DbCommand, Invocation, UsageError};
+use super::{
+    Command, DB_VALUE_OPTIONS, DEFAULT_TIMEOUT_SECS, DbCommand, Invocation, UsageError,
+    option_value, split_option, timeout_seconds,
+};
 
 /// The options of `pendevo db` read so far.
 #[derive(Debug, Default)]
@@ -45,39 +48,20 @@ pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invoca
         if index - 1 == word_index {
             continue;
         }
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (argument, None),
-        };
+        let (name, inline) = split_option(argument);
         if DB_VALUE_OPTIONS.contains(&name) {
-            let value = match inline {
-                Some(value) => value.to_owned(),
-                None => match arguments.get(index) {
-                    Some(value) => {
-                        index += 1;
-                        value.clone()
-                    }
-                    None => {
-                        return Err(usage(format!("{name} needs a value."), "db"));
-                    }
-                },
+            let Some(value) = option_value(arguments, &mut index, inline) else {
+                return Err(usage(format!("{name} needs a value."), "db"));
             };
             if value.is_empty() {
                 return Err(usage(format!("{name} needs a value."), "db"));
             }
             match name {
-                "--timeout" => match value.parse::<u64>() {
-                    Ok(seconds) if seconds > 0 => options.timeout = Some(seconds),
-                    _ => {
-                        return Err(usage(
-                            format!(
-                                "--timeout needs a whole number of seconds above 0, not \
-                                 \"{value}\"."
-                            ),
-                            "db",
-                        ));
-                    }
-                },
+                "--timeout" => {
+                    let seconds =
+                        timeout_seconds(&value).map_err(|message| usage(message, "db"))?;
+                    options.timeout = Some(seconds);
+                }
                 "--instance" => options.instance = Some(value),
                 "--user" => options.user = Some(value),
                 "--password" => options.password = Some(value),

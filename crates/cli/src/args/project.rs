@@ -6,7 +6,7 @@ use pendevo_core::command_pipe::protocol::{ConfigChanges, CreateRequest, JsChoic
 
 use super::{
     Command, CreateArgs, DEFAULT_CREATE_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS, Invocation,
-    PROJECT_VALUE_OPTIONS, UsageError,
+    PROJECT_VALUE_OPTIONS, UsageError, option_value, split_option, timeout_seconds,
 };
 
 /// Reads `pendevo create`, `pendevo config` and `pendevo delete`. Options may come before or after the
@@ -44,20 +44,10 @@ pub(super) fn parse_project_command(
         if index - 1 == word_index {
             continue;
         }
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (argument, None),
-        };
+        let (name, inline) = split_option(argument);
         if let Some(option) = PROJECT_VALUE_OPTIONS.iter().find(|option| **option == name) {
-            let mut value = match inline {
-                Some(value) => value.to_owned(),
-                None => match arguments.get(index) {
-                    Some(value) => {
-                        index += 1;
-                        value.clone()
-                    }
-                    None => return Err(usage(format!("{option} needs a value."))),
-                },
+            let Some(mut value) = option_value(arguments, &mut index, inline) else {
+                return Err(usage(format!("{option} needs a value.")));
             };
             // `--js bun 1.3`: the version may follow as its own word.
             if *option == "--js"
@@ -136,14 +126,7 @@ pub(super) fn parse_project_command(
             .map(|(_, value)| value.clone())
     };
     let timeout = match value("--timeout") {
-        Some(text) => match text.parse::<u64>() {
-            Ok(seconds) if seconds > 0 => Some(seconds),
-            _ => {
-                return Err(usage(format!(
-                    "--timeout needs a whole number of seconds above 0, not \"{text}\"."
-                )));
-            }
-        },
+        Some(text) => Some(timeout_seconds(&text).map_err(usage)?),
         None => None,
     };
     let port = match value("--port") {

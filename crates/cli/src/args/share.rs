@@ -1,6 +1,9 @@
 //! Reading `pendevo share`.
 
-use super::{Command, DEFAULT_TIMEOUT_SECS, Invocation, UsageError};
+use super::{
+    Command, DEFAULT_TIMEOUT_SECS, Invocation, UsageError, option_value, split_option,
+    timeout_seconds,
+};
 
 /// Reads `pendevo share` and `pendevo share --stop`. Options may come before or after the
 /// command word. A share without `--yes` is refused (exit code 2): a shared project is open
@@ -32,20 +35,10 @@ pub(super) fn parse_share(
         if index - 1 == word_index {
             continue;
         }
-        let (name, inline) = match argument.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value)),
-            _ => (argument, None),
-        };
+        let (name, inline) = split_option(argument);
         if name == "--host" || name == "--timeout" {
-            let value = match inline {
-                Some(value) => value.to_owned(),
-                None => match arguments.get(index) {
-                    Some(value) => {
-                        index += 1;
-                        value.clone()
-                    }
-                    None => return Err(usage(format!("{name} needs a value."))),
-                },
+            let Some(value) = option_value(arguments, &mut index, inline) else {
+                return Err(usage(format!("{name} needs a value.")));
             };
             if name == "--host" {
                 if value.trim().is_empty() {
@@ -55,14 +48,7 @@ pub(super) fn parse_share(
                 }
                 hostname = Some(value.trim().to_owned());
             } else {
-                match value.parse::<u64>() {
-                    Ok(seconds) if seconds > 0 => timeout = Some(seconds),
-                    _ => {
-                        return Err(usage(format!(
-                            "--timeout needs a whole number of seconds above 0, not \"{value}\"."
-                        )));
-                    }
-                }
+                timeout = Some(timeout_seconds(&value).map_err(usage)?);
             }
             continue;
         }
