@@ -1,0 +1,637 @@
+//! Start, stop and restart over the command pipe, and poweroff (roadmap 22.1). Each sends the
+//! command the UI sends for the same button and then watches the snapshot until the target
+//! is Running, Stopped or Crashed, or the time is up.
+
+use std::time::{Duration, Instant};
+
+use crate::api::{Command, CoreHandle, Snapshot};
+use crate::command_pipe::answers::{
+    MAILPIT, Observation, PROXY, Phase, Resolved, failure_log_files, last_lines, observe, resolve,
+    target_url,
+};
+use crate::command_pipe::protocol::{
+    Action, ControlOutcome, Failure, Target, TargetKind, TargetOutcome,
+};
+use crate::project::ProjectId;
+
+/// How often the snapshot is checked while waiting.
+const POLL: Duration = Duration::from_millis(100);
+
+/// How many log lines a failed start sends along.
+const FAILURE_LOG_LINES: usize = 20;
+
+/// How long a failure waits before it reads the logs, so the log tails have read the last
+/// lines the process wrote.
+const LOG_SETTLE: Duration = Duration::from_millis(300);
+
+/// What the wait makes of one snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decision {
+    /// Not there yet.
+    Wait,
+    /// Reached the state asked for.
+    Reached,
+    /// Crashed or failed to start.
+    Failed,
+}
+
+/// Decides whether a start, stop or restart has ended.
+///
+/// * `action` - what was asked; a restart of something not running counts as a start.
+/// * `before` - the target before the command was sent.
+/// * `now` - the target now.
+/// * `changed` - something about the target changed since the command was sent (its
+///   state, start time or error, or a new notice names it), so a crash now is not an old one.
+/// * `seen_moving` - the target was seen starting or stopping since the command was sent.
+///
+/// Returns the decision.
+pub(super) fn decide(
+    action: Action,
+    before: &Observation,
+    now: &Observation,
+    changed: bool,
+    seen_moving: bool,
+) -> Decision {
+    match action {
+        Action::Start => match now.phase {
+            Phase::Up => Decision::Reached,
+            Phase::Crashed if changed => Decision::Failed,
+            // Stopped again before it ran: a failed start, or someone pressed Stop.
+            Phase::Down if seen_moving => Decision::Failed,
+            _ => Decision::Wait,
+        },
+        Action::Restart => match now.phase {
+            Phase::Up if seen_moving || now.started_ms != before.started_ms => Decision::Reached,
+            Phase::Crashed if changed => Decision::Failed,
+            _ => Decision::Wait,
+        },
+        Action::Stop => match now.phase {
+            Phase::Down => Decision::Reached,
+            _ => Decision::Wait,
+        },
+    }
+}
+
+/// Carries out a control request.
+///
+/// * `core` - the handle to the engine.
+/// * `snapshot` - the snapshot the request was read against.
+/// * `action` - start, stop or restart.
+/// * `target` - one name, or every project.
+/// * `timeout` - how long to wait for the outcome.
+///
+/// Returns one outcome per target, or a not-found failure for an unknown name.
+pub(super) fn control(
+    core: &CoreHandle,
+    snapshot: &Snapshot,
+    action: Action,
+    target: &Target,
+    timeout: Duration,
+) -> Result<ControlOutcome, Failure> {
+    let targets = match target {
+        Target::Named { name, kind } => vec![resolve(snapshot, name, *kind)?],
+        Target::AllProjects => snapshot
+            .projects
+            .iter()
+            .map(|view| Resolved {
+                kind: TargetKind::Project,
+                name: view.name().to_owned(),
+            })
+            .collect(),
+    };
+    let deadline = Instant::now() + timeout;
+    Ok(ControlOutcome {
+        action: action.word().to_owned(),
+        targets: run_all(core, &targets, action, deadline, timeout),
+    })
+}
+
+/// Stops every project, then every database instance, Mailpit and the Web proxy, as Stop
+/// does for each; the app stays open. Only what is not stopped yet is listed.
+///
+/// * `core` - the handle to the engine.
+/// * `snapshot` - the snapshot the request was read against.
+/// * `timeout` - how long to wait for everything to stop.
+///
+/// Returns one outcome per project, instance or service that was stopped.
+pub(super) fn poweroff(
+    core: &CoreHandle,
+    snapshot: &Snapshot,
+    timeout: Duration,
+) -> ControlOutcome {
+    let deadline = Instant::now() + timeout;
+    let mut projects = Vec::new();
+    for view in &snapshot.projects {
+        // A process started from a terminal is not PenDevo's to stop.
+        if view.status == crate::api::ProjectStatus::InTerminal {
+            continue;
+        }
+        projects.push(Resolved {
+            kind: TargetKind::Project,
+            name: view.name().to_owned(),
+        });
+    }
+    let projects = still_up(snapshot, projects);
+    let mut targets = run_all(core, &projects, Action::Stop, deadline, timeout);
+
+    let snapshot = core.snapshot();
+    let mut others = Vec::new();
+    for view in &snapshot.instances {
+        others.push(Resolved {
+            kind: TargetKind::Instance,
+            name: view.name().to_owned(),
+        });
+    }
+    for name in [MAILPIT, PROXY] {
+        others.push(Resolved {
+            kind: TargetKind::Service,
+            name: name.to_owned(),
+        });
+    }
+    let others = still_up(&snapshot, others);
+    targets.extend(run_all(core, &others, Action::Stop, deadline, timeout));
+    ControlOutcome {
+        action: "poweroff".to_owned(),
+        targets,
+    }
+}
+
+/// Keeps the targets that are not stopped.
+///
+/// * `snapshot` - the snapshot.
+/// * `targets` - the targets.
+fn still_up(snapshot: &Snapshot, targets: Vec<Resolved>) -> Vec<Resolved> {
+    targets
+        .into_iter()
+        .filter(|target| {
+            observe(snapshot, target).is_some_and(|observation| observation.phase != Phase::Down)
+        })
+        .collect()
+}
+
+/// Acts on several targets at once and waits for all of them.
+///
+/// * `core` - the handle to the engine.
+/// * `targets` - the targets.
+/// * `action` - start, stop or restart.
+/// * `deadline` - when the wait ends.
+/// * `timeout` - the whole wait, for messages.
+///
+/// Returns the outcomes in the order of `targets`.
+fn run_all(
+    core: &CoreHandle,
+    targets: &[Resolved],
+    action: Action,
+    deadline: Instant,
+    timeout: Duration,
+) -> Vec<TargetOutcome> {
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for target in targets {
+            handles.push(scope.spawn(move || control_one(core, target, action, deadline, timeout)));
+        }
+        let mut outcomes = Vec::new();
+        for (handle, target) in handles.into_iter().zip(targets) {
+            match handle.join() {
+                Ok(outcome) => outcomes.push(outcome),
+                Err(_) => outcomes.push(outcome(
+                    target,
+                    false,
+                    "unknown",
+                    format!("PenDevo could not {} {}.", action.word(), target.name),
+                )),
+            }
+        }
+        outcomes
+    })
+}
+
+/// Makes an outcome without an address or log lines.
+///
+/// * `target` - the target.
+/// * `ok` - it reached the state asked for.
+/// * `status` - its status.
+/// * `message` - what happened.
+fn outcome(target: &Resolved, ok: bool, status: &str, message: String) -> TargetOutcome {
+    TargetOutcome {
+        name: target.name.clone(),
+        kind: target.kind,
+        ok,
+        status: status.to_owned(),
+        message,
+        url: None,
+        log_lines: Vec::new(),
+    }
+}
+
+/// Returns why the app does not do this for the target, as the UI's disabled buttons say.
+///
+/// * `snapshot` - the snapshot.
+/// * `target` - the target.
+/// * `action` - start, stop or restart.
+///
+/// Returns the reason, or `None` when the action can go ahead.
+fn refusal(snapshot: &Snapshot, target: &Resolved, action: Action) -> Option<String> {
+    let starts = action != Action::Stop;
+    match target.kind {
+        TargetKind::Project => {
+            let view = snapshot
+                .projects
+                .iter()
+                .find(|view| view.name() == target.name)?;
+            match view.status {
+                crate::api::ProjectStatus::NotSetUp if starts => Some(format!(
+                    "{} has no start command yet. Open it in PenDevo and choose one.",
+                    target.name
+                )),
+                crate::api::ProjectStatus::InTerminal if action != Action::Start => {
+                    let process = match &view.terminal_process {
+                        Some(process) => format!(" ({}, PID {})", process.image, process.pid),
+                        None => String::new(),
+                    };
+                    Some(format!(
+                        "{} is served by a process started from a terminal{process}. Stop it in \
+                         that terminal.",
+                        target.name
+                    ))
+                }
+                _ => None,
+            }
+        }
+        TargetKind::Instance => None,
+        TargetKind::Service => {
+            let service = if target.name == PROXY {
+                &snapshot.proxy
+            } else {
+                &snapshot.mailpit
+            };
+            if service.version.is_some() || !starts {
+                return None;
+            }
+            let label = if target.name == PROXY {
+                "The Web proxy"
+            } else {
+                "Mailpit"
+            };
+            Some(format!(
+                "{label} is not installed. Install it on the Components page of PenDevo."
+            ))
+        }
+    }
+}
+
+/// Returns the commands the UI sends for an action on a target.
+///
+/// * `target` - the target.
+/// * `action` - start, stop or restart (a restart of the Web proxy is a stop and a start,
+///   handled by the caller).
+fn commands(target: &Resolved, action: Action) -> Vec<Command> {
+    match target.kind {
+        TargetKind::Project => {
+            let Ok(id) = ProjectId::new(&target.name) else {
+                return Vec::new();
+            };
+            vec![match action {
+                Action::Start => Command::StartProject(id),
+                Action::Stop => Command::StopProject(id),
+                Action::Restart => Command::RestartProject(id),
+            }]
+        }
+        TargetKind::Instance => {
+            let name = target.name.clone();
+            vec![match action {
+                Action::Start => Command::StartInstance(name),
+                Action::Stop => Command::StopInstance(name),
+                Action::Restart => Command::RestartInstance(name),
+            }]
+        }
+        TargetKind::Service if target.name == PROXY => match action {
+            Action::Start => vec![Command::StartProxy],
+            Action::Stop => vec![Command::StopProxy],
+            Action::Restart => Vec::new(),
+        },
+        TargetKind::Service => vec![match action {
+            Action::Start => Command::StartMailpit,
+            Action::Stop => Command::StopMailpit,
+            Action::Restart => Command::RestartMailpit,
+        }],
+    }
+}
+
+/// Waits until a target that starts, stops or is busy has settled.
+///
+/// * `core` - the handle to the engine.
+/// * `target` - the target.
+/// * `deadline` - when the wait ends.
+/// * `timeout` - the whole wait, for messages.
+///
+/// Returns where it stands, or the outcome when it is gone or did not settle in time.
+fn settle(
+    core: &CoreHandle,
+    target: &Resolved,
+    deadline: Instant,
+    timeout: Duration,
+) -> Result<Observation, Box<TargetOutcome>> {
+    loop {
+        let snapshot = core.snapshot();
+        let Some(observation) = observe(&snapshot, target) else {
+            return Err(Box::new(outcome(
+                target,
+                false,
+                "missing",
+                format!("{} is gone: it was deleted or removed.", target.name),
+            )));
+        };
+        if observation.phase != Phase::Moving {
+            return Ok(observation);
+        }
+        if Instant::now() >= deadline {
+            return Err(Box::new(timed_out(target, &observation, timeout)));
+        }
+        std::thread::sleep(POLL);
+    }
+}
+
+/// Returns the outcome of a wait that ran out of time.
+///
+/// * `target` - the target.
+/// * `observation` - where it stands.
+/// * `timeout` - the whole wait.
+fn timed_out(target: &Resolved, observation: &Observation, timeout: Duration) -> TargetOutcome {
+    outcome(
+        target,
+        false,
+        &observation.status,
+        format!(
+            "{} is still {} after {} s. Run `pendevo logs {}` to see what it does, or wait \
+             and check `pendevo list`.",
+            target.name,
+            observation.status.replace('_', " "),
+            timeout.as_secs(),
+            target.name
+        ),
+    )
+}
+
+/// Starts, stops or restarts one target and waits for the outcome.
+///
+/// * `core` - the handle to the engine.
+/// * `target` - the target.
+/// * `action` - start, stop or restart.
+/// * `deadline` - when the wait ends.
+/// * `timeout` - the whole wait, for messages.
+///
+/// Returns the outcome.
+fn control_one(
+    core: &CoreHandle,
+    target: &Resolved,
+    action: Action,
+    deadline: Instant,
+    timeout: Duration,
+) -> TargetOutcome {
+    if let Some(reason) = refusal(&core.snapshot(), target, action) {
+        let status = observe(&core.snapshot(), target)
+            .map(|observation| observation.status)
+            .unwrap_or_default();
+        return outcome(target, false, &status, reason);
+    }
+    let before = match settle(core, target, deadline, timeout) {
+        Ok(before) => before,
+        Err(outcome) => return *outcome,
+    };
+    let action = if action == Action::Restart && before.phase != Phase::Up {
+        Action::Start
+    } else {
+        action
+    };
+    match (action, before.phase) {
+        (Action::Start, Phase::Up) => {
+            let mut done = outcome(
+                target,
+                true,
+                &before.status,
+                format!("{} was already running.", target.name),
+            );
+            done.url = target_url(&core.snapshot(), target);
+            return done;
+        }
+        (Action::Stop, Phase::Down) => {
+            return outcome(
+                target,
+                true,
+                &before.status,
+                format!("{} was already stopped.", target.name),
+            );
+        }
+        _ => {}
+    }
+    // The Web proxy has no Restart button: it is stopped and started again.
+    if action == Action::Restart && target.kind == TargetKind::Service && target.name == PROXY {
+        let stopped = control_one(core, target, Action::Stop, deadline, timeout);
+        if !stopped.ok {
+            return stopped;
+        }
+        let mut started = control_one(core, target, Action::Start, deadline, timeout);
+        if started.ok {
+            started.message = format!("{} restarted and is running.", target.name);
+        }
+        return started;
+    }
+
+    let notice_mark = core
+        .snapshot()
+        .notices
+        .iter()
+        .map(|notice| notice.id)
+        .max()
+        .unwrap_or(0);
+    for command in commands(target, action) {
+        core.send(command);
+    }
+    let mut changed = false;
+    let mut seen_moving = false;
+    loop {
+        std::thread::sleep(POLL);
+        let snapshot = core.snapshot();
+        if snapshot.closing.is_some() {
+            return outcome(
+                target,
+                false,
+                &before.status,
+                "PenDevo is closing and stops its services.".to_owned(),
+            );
+        }
+        let Some(now) = observe(&snapshot, target) else {
+            return outcome(
+                target,
+                false,
+                "missing",
+                format!("{} is gone: it was deleted or removed.", target.name),
+            );
+        };
+        let noticed = snapshot
+            .notices
+            .iter()
+            .any(|notice| notice.id > notice_mark && notice.text.contains(&target.name));
+        changed = changed || now != before || noticed;
+        seen_moving = seen_moving || now.phase == Phase::Moving;
+        match decide(action, &before, &now, changed, seen_moving) {
+            Decision::Reached => return reached(&snapshot, target, action, &now),
+            Decision::Failed => return failed(core, target, &now),
+            Decision::Wait => {}
+        }
+        if Instant::now() >= deadline {
+            return timed_out(target, &now, timeout);
+        }
+    }
+}
+
+/// Returns the outcome of a target that reached the state asked for.
+///
+/// * `snapshot` - the snapshot that shows it.
+/// * `target` - the target.
+/// * `action` - what was asked.
+/// * `now` - where it stands.
+fn reached(
+    snapshot: &Snapshot,
+    target: &Resolved,
+    action: Action,
+    now: &Observation,
+) -> TargetOutcome {
+    let message = match action {
+        Action::Start => format!("{} is running.", target.name),
+        Action::Restart => format!("{} restarted and is running.", target.name),
+        Action::Stop => format!("{} is stopped.", target.name),
+    };
+    let mut done = outcome(target, true, &now.status, message);
+    if action != Action::Stop {
+        done.url = target_url(snapshot, target);
+    }
+    done
+}
+
+/// Returns the outcome of a crash or a failed start, with the last log lines.
+///
+/// * `core` - the handle to the engine.
+/// * `target` - the target.
+/// * `now` - where it stands.
+fn failed(core: &CoreHandle, target: &Resolved, now: &Observation) -> TargetOutcome {
+    std::thread::sleep(LOG_SETTLE);
+    let snapshot = core.snapshot();
+    let what = match &now.error {
+        Some(error) => format!("{} did not start: {error}", target.name),
+        None => format!("{} crashed.", target.name),
+    };
+    let mut done = outcome(
+        target,
+        false,
+        &now.status,
+        format!(
+            "{what} The last log lines are below; fix the cause and run `pendevo start {}` \
+             again.",
+            target.name
+        ),
+    );
+    done.log_lines = last_lines(&failure_log_files(&snapshot, target), FAILURE_LOG_LINES);
+    done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(phase: Phase, started_ms: Option<u64>) -> Observation {
+        Observation {
+            phase,
+            status: String::new(),
+            started_ms,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn a_start_ends_running_or_with_a_new_crash() {
+        let stopped = seen(Phase::Down, None);
+        assert_eq!(
+            decide(
+                Action::Start,
+                &stopped,
+                &seen(Phase::Up, Some(5)),
+                true,
+                true
+            ),
+            Decision::Reached
+        );
+        assert_eq!(
+            decide(Action::Start, &stopped, &stopped, false, false),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(Action::Start, &stopped, &stopped, true, true),
+            Decision::Failed,
+            "stopped again after it started"
+        );
+        // A crash from before the command is not this start's outcome.
+        let crashed = seen(Phase::Crashed, Some(1));
+        assert_eq!(
+            decide(Action::Start, &crashed, &crashed, false, false),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(Action::Start, &crashed, &crashed, true, false),
+            Decision::Failed
+        );
+    }
+
+    #[test]
+    fn a_restart_ends_only_after_a_new_start() {
+        let running = seen(Phase::Up, Some(1));
+        assert_eq!(
+            decide(Action::Restart, &running, &running, false, false),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(
+                Action::Restart,
+                &running,
+                &seen(Phase::Up, Some(2)),
+                true,
+                false
+            ),
+            Decision::Reached
+        );
+        assert_eq!(
+            decide(Action::Restart, &running, &running, true, true),
+            Decision::Reached
+        );
+        assert_eq!(
+            decide(
+                Action::Restart,
+                &running,
+                &seen(Phase::Crashed, Some(2)),
+                true,
+                true
+            ),
+            Decision::Failed
+        );
+    }
+
+    #[test]
+    fn a_stop_ends_once_stopped() {
+        let running = seen(Phase::Up, Some(1));
+        assert_eq!(
+            decide(Action::Stop, &running, &running, false, false),
+            Decision::Wait
+        );
+        assert_eq!(
+            decide(
+                Action::Stop,
+                &running,
+                &seen(Phase::Down, Some(1)),
+                true,
+                true
+            ),
+            Decision::Reached
+        );
+    }
+}

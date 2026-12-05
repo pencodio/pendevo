@@ -322,6 +322,9 @@ pub struct PenDevoApp {
     /// Set when the window closes through Close anyway: `main` then exits without waiting
     /// for the services.
     closed_anyway: Arc<AtomicBool>,
+    /// PenDevo was opened in the tray (`--tray`): the first frame hides the window, which
+    /// eframe always shows once it has drawn it.
+    hide_at_start: bool,
 }
 
 impl PenDevoApp {
@@ -348,7 +351,17 @@ impl PenDevoApp {
             tray_quit: Arc::new(AtomicBool::new(false)),
             start_log: None,
             closed_anyway: Arc::new(AtomicBool::new(false)),
+            hide_at_start: false,
         }
+    }
+
+    /// Opens the app hidden in the tray (`pendevo.exe --tray`, roadmap 22.1): the window is
+    /// hidden after its first frame, and the tray icon shows it again.
+    ///
+    /// Returns the app.
+    pub fn with_hidden_start(mut self) -> PenDevoApp {
+        self.hide_at_start = true;
+        self
     }
 
     /// Hands the app the start's times; the first frame adds its own and writes the line.
@@ -609,6 +622,12 @@ impl PenDevoApp {
 
 impl eframe::App for PenDevoApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // eframe shows the window after drawing this frame; this command is carried out right
+        // after that, before Windows draws the window on screen.
+        if std::mem::take(&mut self.hide_at_start) {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         let snapshot = self.core.snapshot();
         if let Some(clipboard) = &snapshot.clipboard
             && clipboard.id != self.copied_clipboard

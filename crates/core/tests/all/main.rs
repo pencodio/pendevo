@@ -8,6 +8,7 @@
 mod common;
 
 mod applog;
+mod command_pipe;
 mod engine;
 mod forbidden_api;
 mod install;

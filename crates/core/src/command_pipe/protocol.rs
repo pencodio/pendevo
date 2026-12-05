@@ -1,0 +1,454 @@
+//! What the `pendevo` command and the running app say to each other over the command pipe
+//! (roadmap 22.1).
+//!
+//! The shape is JSON lines: the client opens the pipe, writes one [`RequestLine`] and reads
+//! [`ReplyLine`]s. Most requests get one reply, after which the app closes the connection.
+//! A log request with `follow` gets its answer first and then one reply per new log line
+//! until the client closes the pipe.
+//!
+//! Every line carries [`PROTOCOL`]. The app refuses a request of another protocol with a
+//! [`FailureKind::ProtocolMismatch`], and the client refuses a reply of another protocol, so
+//! an older or newer `pendevo` command says clearly what to do instead of misreading answers.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// The version of this protocol. Raise it whenever a request or an answer changes shape.
+pub const PROTOCOL: u32 = 1;
+
+/// The one line a client sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestLine {
+    pub protocol: u32,
+    pub request: Request,
+}
+
+/// What a client asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// Which PenDevo answers and whether it has loaded. Answered at once, also while the
+    /// app still loads, so a client can wait for the load.
+    Hello,
+    /// Projects, database instances, the Web proxy and Mailpit, with state and URL.
+    List,
+    /// One project's details.
+    Describe { project: String },
+    /// The project whose folder holds this folder (the folder itself or a subfolder).
+    FindProject { folder: PathBuf },
+    /// Start, stop or restart a project, an instance or a service, or every project, and
+    /// wait until each is Running, Stopped or Crashed.
+    Control {
+        action: Action,
+        target: Target,
+        /// How long to wait for the outcome.
+        timeout_secs: u64,
+    },
+    /// Stop every project, instance and service; the app stays open.
+    Poweroff { timeout_secs: u64 },
+    /// The last log lines of a project, an instance or a service, and with `follow` every
+    /// new line after them.
+    Logs {
+        name: String,
+        /// Which kind of thing `name` is, when the client knows; otherwise projects are
+        /// looked up first, then instances, then services.
+        #[serde(default)]
+        kind: Option<TargetKind>,
+        /// How many of the last lines to send first.
+        tail: usize,
+        follow: bool,
+    },
+    /// Open a project's address in the browser.
+    Launch { project: String },
+}
+
+/// Start, stop or restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Start,
+    Stop,
+    Restart,
+}
+
+impl Action {
+    /// Returns the action as a word: "start", "stop" or "restart".
+    pub fn word(self) -> &'static str {
+        match self {
+            Action::Start => "start",
+            Action::Stop => "stop",
+            Action::Restart => "restart",
+        }
+    }
+}
+
+/// What a control request acts on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    /// One project, instance or service by name.
+    Named {
+        name: String,
+        /// Which kind of thing `name` is, when the client knows; otherwise projects are
+        /// looked up first, then instances, then services.
+        #[serde(default)]
+        kind: Option<TargetKind>,
+    },
+    /// Every project (`--all`).
+    AllProjects,
+}
+
+/// The kinds of things a name can stand for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetKind {
+    Project,
+    Instance,
+    /// The Web proxy (`proxy`) or Mailpit (`mailpit`).
+    Service,
+}
+
+/// One line the app sends.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplyLine {
+    pub protocol: u32,
+    pub reply: Reply,
+}
+
+/// An answer, a failure, or one followed log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reply {
+    Answer(Answer),
+    Failure(Failure),
+    /// A new log line of a followed log.
+    Log(LogEntry),
+}
+
+/// The answer to a request that was carried out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Answer {
+    Hello(Hello),
+    List(List),
+    Project(Box<ProjectDetails>),
+    /// The project of a folder.
+    Found {
+        project: String,
+    },
+    /// The outcome of a control request or a poweroff, one entry per project, instance or
+    /// service it acted on.
+    Control(ControlOutcome),
+    Logs(LogLines),
+    /// The address that was opened in the browser.
+    Launched {
+        url: String,
+    },
+}
+
+/// Which PenDevo answers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Hello {
+    pub protocol: u32,
+    /// PenDevo's version, such as `0.1.0`.
+    pub version: String,
+    pub pid: u32,
+    /// The folder PenDevo runs from (where `data\\` lives).
+    pub root: PathBuf,
+    /// The app has loaded its projects and services and takes every request.
+    pub loaded: bool,
+    /// Why the load failed, when it did.
+    pub load_failed: Option<String>,
+}
+
+/// Everything PenDevo runs, for `pendevo list`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct List {
+    pub projects: Vec<ProjectSummary>,
+    pub instances: Vec<InstanceSummary>,
+    /// The Web proxy and Mailpit.
+    pub services: Vec<ServiceSummary>,
+}
+
+/// One project in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectSummary {
+    pub name: String,
+    /// `running`, `starting`, `stopping`, `stopped`, `crashed`, `not_set_up` or
+    /// `in_terminal`.
+    pub status: String,
+    /// `php`, `node` or `bun`.
+    pub runtime: String,
+    /// The address through the Web proxy.
+    pub url: String,
+    pub folder: PathBuf,
+}
+
+/// One database instance in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceSummary {
+    pub name: String,
+    /// `MySQL`, `MariaDB`, `PostgreSQL`, `Redis`, `MongoDB` or `Meilisearch`.
+    pub engine: String,
+    pub version: String,
+    pub port: u16,
+    /// `running`, `starting`, `initializing`, `restarting`, `restoring`, `stopping`,
+    /// `stopped` or `crashed`.
+    pub status: String,
+    /// The connection URL without the password.
+    pub url: String,
+}
+
+/// The Web proxy or Mailpit in the list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceSummary {
+    /// `proxy` or `mailpit`, the names the control and log requests take.
+    pub name: String,
+    /// `running`, `starting`, `stopping`, `stopped`, `crashed` or `not_installed`.
+    pub status: String,
+    pub version: Option<String>,
+    /// The proxy's HTTP port, or Mailpit's SMTP port.
+    pub port: u16,
+    /// The proxy's HTTPS port while local HTTPS is on.
+    pub https_port: Option<u16>,
+    /// Mailpit's web inbox.
+    pub url: Option<String>,
+}
+
+/// A project's details, for `pendevo describe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectDetails {
+    pub name: String,
+    pub status: String,
+    /// The error of a crash or a failed start.
+    pub error: Option<String>,
+    pub folder: PathBuf,
+    /// The folder the web server serves (`public` for Laravel).
+    pub web_root: PathBuf,
+    /// `php`, `node` or `bun`.
+    pub runtime: String,
+    /// The addresses through the Web proxy: the domain first, then each alias.
+    pub urls: Vec<String>,
+    /// The project's own web server or dev server, without the proxy.
+    pub direct_url: String,
+    /// The address the dev server printed, while it runs.
+    pub local_url: Option<String>,
+    /// The public address while the project is shared.
+    pub share_url: Option<String>,
+    pub ports: Vec<PortUse>,
+    /// What the project runs on: PHP and its web server, or Node.js or Bun, and the Node.js of
+    /// a PHP project.
+    pub builds: Vec<BuildUse>,
+    /// The instances in Start with, in order.
+    pub start_with: Vec<String>,
+    /// How to connect to each instance in Start with.
+    pub databases: Vec<LinkedDatabase>,
+    /// `<data>\\logs\\<project>`.
+    pub log_folder: PathBuf,
+    pub logs: Vec<LogPath>,
+}
+
+/// One port a project uses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortUse {
+    /// `web server`, `php-cgi` or `app`.
+    pub role: String,
+    pub port: u16,
+}
+
+/// One build a project runs on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildUse {
+    /// `PHP`, `Nginx`, `Apache`, `Node.js` or `Bun`.
+    pub component: String,
+    pub version: String,
+    /// The build's folder in `bin`; `None` when it is not installed.
+    pub folder: Option<PathBuf>,
+}
+
+/// How a project connects to an instance of its Start with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedDatabase {
+    pub instance: String,
+    /// `None` when no instance has this name any more.
+    pub engine: Option<String>,
+    pub version: Option<String>,
+    /// The instance's status, or `missing`.
+    pub status: String,
+    pub host: String,
+    pub port: Option<u16>,
+    pub user: Option<String>,
+    pub password: Option<String>,
+    /// The databases, as last read from the running server.
+    pub databases: Vec<String>,
+    /// The connection URL with the user and password.
+    pub url: Option<String>,
+}
+
+/// A log file of a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogPath {
+    /// The process: `nginx`, `php-cgi 8.4`, `npm install`, `next dev`.
+    pub process: String,
+    /// The log's tab: `app.log`, `errors`.
+    pub label: String,
+    pub path: PathBuf,
+}
+
+/// The outcome of a control request or a poweroff.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlOutcome {
+    /// `start`, `stop`, `restart` or `poweroff`.
+    pub action: String,
+    pub targets: Vec<TargetOutcome>,
+}
+
+impl ControlOutcome {
+    /// Returns whether every target reached the state asked for.
+    pub fn all_ok(&self) -> bool {
+        self.targets.iter().all(|target| target.ok)
+    }
+}
+
+/// What happened to one project, instance or service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetOutcome {
+    pub name: String,
+    pub kind: TargetKind,
+    /// It reached the state asked for.
+    pub ok: bool,
+    /// Its status when the wait ended.
+    pub status: String,
+    /// What happened, and on failure what to do next.
+    pub message: String,
+    /// The project's address, once it runs.
+    pub url: Option<String>,
+    /// The last log lines of a crash or a failed start.
+    pub log_lines: Vec<LogEntry>,
+}
+
+/// Log lines, oldest first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLines {
+    pub lines: Vec<LogEntry>,
+}
+
+/// One log line.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// When PenDevo read the line, milliseconds since 1970.
+    pub time_ms: u64,
+    /// The log it came from: `nginx`, `php-cgi`, `app`, `mysql-8.4`.
+    pub source: String,
+    pub text: String,
+}
+
+/// Why a request was not carried out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub kind: FailureKind,
+    /// What went wrong and what to do next.
+    pub message: String,
+}
+
+/// The kinds of failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FailureKind {
+    /// The client speaks another protocol version.
+    ProtocolMismatch,
+    /// The request could not be read.
+    BadRequest,
+    /// The app has not loaded yet, or its load failed.
+    NotLoaded,
+    /// The app is closing and takes no requests.
+    Closing,
+    /// No project, instance or service has that name, or no project holds the folder.
+    NotFound,
+    /// The app does not do this for that target.
+    Refused,
+}
+
+impl Failure {
+    /// Makes a failure.
+    ///
+    /// * `kind` - the kind.
+    /// * `message` - what went wrong and what to do next.
+    ///
+    /// Returns the failure.
+    pub fn new(kind: FailureKind, message: impl Into<String>) -> Failure {
+        Failure {
+            kind,
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Failure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requests_and_replies_read_back_as_written() {
+        let line = RequestLine {
+            protocol: PROTOCOL,
+            request: Request::Control {
+                action: Action::Restart,
+                target: Target::Named {
+                    name: "shop".to_owned(),
+                    kind: None,
+                },
+                timeout_secs: 120,
+            },
+        };
+        let text = serde_json::to_string(&line).unwrap();
+        assert_eq!(
+            text,
+            r#"{"protocol":1,"request":{"type":"control","action":"restart","target":{"named":{"name":"shop","kind":null}},"timeout_secs":120}}"#
+        );
+        assert_eq!(serde_json::from_str::<RequestLine>(&text).unwrap(), line);
+
+        let reply = ReplyLine {
+            protocol: PROTOCOL,
+            reply: Reply::Answer(Answer::Found {
+                project: "shop".to_owned(),
+            }),
+        };
+        let text = serde_json::to_string(&reply).unwrap();
+        assert_eq!(
+            text,
+            r#"{"protocol":1,"reply":{"answer":{"type":"found","project":"shop"}}}"#
+        );
+        assert_eq!(serde_json::from_str::<ReplyLine>(&text).unwrap(), reply);
+    }
+
+    #[test]
+    fn a_target_kind_may_be_left_out() {
+        let text = r#"{"type":"logs","name":"shop","tail":20,"follow":false}"#;
+        let request: Request = serde_json::from_str(text).unwrap();
+        assert_eq!(
+            request,
+            Request::Logs {
+                name: "shop".to_owned(),
+                kind: None,
+                tail: 20,
+                follow: false
+            }
+        );
+        let all = r#"{"type":"control","action":"stop","target":"all_projects","timeout_secs":5}"#;
+        assert!(matches!(
+            serde_json::from_str::<Request>(all).unwrap(),
+            Request::Control {
+                target: Target::AllProjects,
+                ..
+            }
+        ));
+    }
+}

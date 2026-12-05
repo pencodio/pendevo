@@ -39,6 +39,10 @@ const EXIT_TIMEOUT: Duration = ui::closing::LIMIT;
 /// How long a new start waits for a PenDevo that is still closing before it opens.
 const CLOSING_WAIT: Duration = Duration::from_secs(10);
 
+/// The argument that opens PenDevo hidden in the tray (roadmap 22.1): the `pendevo` command
+/// starts the app this way when it is not running.
+const TRAY_ARGUMENT: &str = "--tray";
+
 fn main() -> eframe::Result {
     let mut start_log = start_log::StartLog::new();
     #[cfg(windows)]
@@ -51,6 +55,10 @@ fn main() -> eframe::Result {
             return dev::preview::run(preview);
         }
     }
+
+    let in_tray = std::env::args()
+        .skip(1)
+        .any(|argument| argument == TRAY_ARGUMENT);
 
     let paths = match Paths::resolve() {
         Ok(paths) => paths,
@@ -82,7 +90,11 @@ fn main() -> eframe::Result {
                     None => "Another PenDevo runs; this start ends.".to_owned(),
                 };
                 pendevo_core::applog::info(&line);
-                pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
+                // A start in the tray (by the pendevo command) shows nothing: the running
+                // PenDevo answers the command itself.
+                if !in_tray {
+                    pendevo_core::single_instance::handle_second_start(&paths, running.as_ref());
+                }
                 return Ok(());
             }
             Err(error) => {
@@ -127,6 +139,19 @@ fn main() -> eframe::Result {
     };
     let exit_handle = core.clone();
     start_log.mark("engine thread");
+
+    // The pendevo command talks to this PenDevo over a pipe only this Windows user can open.
+    // Without it the app still runs; only the command cannot reach it.
+    #[cfg(windows)]
+    let command_pipe = match pendevo_core::command_pipe::serve(core.clone()) {
+        Ok(server) => Some(server),
+        Err(error) => {
+            pendevo_core::applog::info(&format!(
+                "The pendevo command cannot reach this PenDevo: {error}"
+            ));
+            None
+        }
+    };
 
     // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
     let tray_quit = Arc::new(AtomicBool::new(false));
@@ -190,8 +215,12 @@ fn main() -> eframe::Result {
                 .with_quiet_loading()
                 .with_rows_closed_at_open()
                 .with_closed_anyway(app_closed_anyway);
+            // Opened in the tray: the window stays hidden until the tray icon shows it.
+            // Without a tray icon the window is shown, or there would be no way to reach
+            // PenDevo.
             #[cfg(windows)]
             let app = match tray {
+                Some(tray) if in_tray => app.with_tray(tray, tray_quit).with_hidden_start(),
                 Some(tray) => app.with_tray(tray, tray_quit),
                 None => app,
             };
@@ -217,6 +246,8 @@ fn main() -> eframe::Result {
         // The limit passed: like Close anyway, what still runs ends with this process.
         pendevo_core::applog::info(&closed_anyway_line(&exit_handle.snapshot()));
     }
+    #[cfg(windows)]
+    drop(command_pipe);
     drop(instance_lock);
     result
 }

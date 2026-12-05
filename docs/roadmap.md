@@ -865,7 +865,7 @@ run in the console they were typed in, passing the exit code back.
 
 | Step | What | Status |
 |---|---|---|
-| 22.1 | Core: the command pipe served by the running app (current user only); requests for the list, a project's details, start/stop/restart waiting for the outcome, poweroff, log lines and follow; `pendevo.exe --tray` opens hidden in the tray. Unit and engine tests | |
+| 22.1 | Core: the command pipe served by the running app (current user only); requests for the list, a project's details, start/stop/restart waiting for the outcome, poweroff, log lines and follow; `pendevo.exe --tray` opens hidden in the tray. Unit and engine tests | ✅ Done: `command_pipe` module (JSON lines with protocol 1 on `\\.\pipe\PenDevo-<user SID>`, DACL for the user only, remote clients refused), the client in `command_pipe::client`, `--tray` hides the window after its first frame |
 | 22.2 | `crates/cli` → `pendevo-cli.exe`: `list`, `describe`, `start`, `stop`, `restart`, `poweroff`, `launch`, `version`, `--json`, the project of the current folder, exit codes, opening the app in the tray and waiting for it | |
 | 22.3 | `logs [-f] [--tail N]`, `exec -- <command>` and the `php`, `composer`, `npm`, `node` shortcuts in the project's environment | |
 | 22.4 | Terminal PATH row "PenDevo command" (the copy in `<data>\path\pendevo\`, refreshed at start), its design screen and preview; the release build makes both programs; design-updates entry | |
