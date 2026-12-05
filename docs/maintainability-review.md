@@ -38,6 +38,10 @@ Each split keeps the old path working (`pub use` in the new `mod.rs`), so caller
 | `drop.rs` | `drop_database`, `DropPlan`, `StepwiseDelete`, process list checks, `drop_statement`, `explain_drop_error` | ~300 |
 | `import.rs` | `import_database`, `check_import`, `ImportSteps` and its `ImportJob`, `run_import`, `roll_back`, `import_outcome`, MongoDB/PostgreSQL import | ~1,000 |
 
+**Done (35.2):** split as proposed. With their tests: `mod.rs` 823, `users.rs` 699,
+`backups.rs` 1,020, `drop.rs` 328, `import.rs` 1,411, and `test_support.rs` (39) for the test
+fixtures the files share. The end-of-backup drop tests sit with `end_backup` in `backups.rs`.
+
 **`core/src/platform/windows.rs`: 4,026 (code 3,597).** Every Windows API wrapper in one file:
 processes, registry, network, certificates, tray icon. Split into `platform/windows/`:
 | New file | What goes there | Size |
@@ -75,6 +79,10 @@ planning, the create plan, running a create, config, save/delete. Split into
 `prepare_instance`, `finish_create`, `without_dry_run`, `install_release`, ~730), `config.rs`
 (`project_config`, `config_of`, `Wanted`, ~300).
 
+**Done (35.2):** `mod.rs` 374, `versions.rs` 365, `plan.rs` 553 (`plan_services` in named
+steps), `plan_create.rs` 1,027 (`plan_create` in named steps, in its own commit so it can be
+reverted alone), `create.rs` 727, `config.rs` 313.
+
 **`cli/src/args.rs`: 2,822 (code 1,897).** One parser per command group. Split into `args/`:
 `mod.rs` (constants, `Command` enums, `Invocation`, `UsageError`, `parse`, `control`, ~600),
 `db.rs` (`parse_db`, `DbOptions`, ~360), `components.rs` (`parse_components`, `parse_ext`,
@@ -95,6 +103,10 @@ start progress, ~420), `system.rs` (update, terminal path, DNS, HTTPS, folders v
 `components.rs` (`Components`, `InstalledComponent`, `VersionCheck`, missing builds, ~390),
 `tasks.rs` (`Task`, `TaskKind`, `Notice`, closing, ~180), `commands.rs` (`Command` and its
 request types, ~430).
+
+**Done (35.2):** `mod.rs` 370, `system.rs` 296 (also the Web proxy and Mailpit view),
+`projects.rs` 375, `databases.rs` 291, `components.rs` 459, `tasks.rs` 183, `commands.rs` 423;
+`crate::api::*` paths are unchanged (`pub use` in `mod.rs`).
 
 **`app/src/ui/pages/settings.rs`: 2,318 (code 2,137).** Form logic and four tabs. Split into
 `pages/settings/`: `mod.rs` (`SettingsTab`, `show`, `tab_row`, ~410), `form.rs` (`Form`,
@@ -140,7 +152,7 @@ tests (left as they are). The longest, with an idea for each:
 | Lines | Function | Idea |
 |---|---|---|
 | 666 | `cli/src/output.rs:1517 command_help` | One constant per topic in `help.rs`; `command_help` becomes a lookup table |
-| 586 | `core/src/command_pipe/projects.rs:1016 plan_create` | Split along its own comments: folder and name, what the folder holds, repo needs, runtime, builds, domain/port/Start with, on start and web root (cognitive complexity 55, the highest) |
+| 586 | `core/src/command_pipe/projects.rs:1016 plan_create` | Split along its own comments: folder and name, what the folder holds, repo needs, runtime, builds, domain/port/Start with, on start and web root (cognitive complexity 55, the highest). **Done (35.2)** |
 | 333 | `cli/src/args.rs:746 parse_db` | One function per db sub-command, shared option reader |
 | 294 | `cli/src/args.rs:1597 parse_project_command` | Table of options (name, takes value, field), one loop |
 | 286 | `app/src/dev/fixtures.rs:57 snapshot` | Base snapshot builder + table of screen → fixture function |
@@ -150,7 +162,7 @@ tests (left as they are). The longest, with an idea for each:
 | 250 | `app/src/ui/pages/project/runtime.rs:219 php_runtime` | Named rows, as `js_runtime` |
 | 243 | `app/src/dev/fixtures.rs:3198 set_up` | Table of screen → UI state set-up, grouped by page |
 | 230 | `app/src/ui/pages/projects/row.rs:43 show` | Split into cells: name, status, runtime, domain, actions |
-| 225 | `core/src/command_pipe/projects.rs:654 plan_services` | One step per service kind |
+| 225 | `core/src/command_pipe/projects.rs:654 plan_services` | One step per service kind. **Done (35.2)**: `--start-with`, repo instances, new instance, template, Mailpit |
 | 225 | `app/src/dev/fixtures.rs:1434 set_up_databases` | Per-screen set-up functions |
 | 223 | `core/src/engine/mod.rs:983 handle` | Group the command match: projects, databases, components, settings |
 | 212 | `core/src/command_pipe/projects.rs:2408 project_config` | Read wanted changes, check them, apply them |
@@ -223,21 +235,23 @@ header / rows / footer):
 
 ## 3. Repeated code
 
-Identical copies (same body):
+Identical copies (same body). In 35.2 the runtime helpers went to a new
+`core/src/runtime/database_helpers.rs`, since `runtime/shared.rs` holds Redis and Mailpit, and
+`now_ms` to a new `core/src/clock.rs`:
 | What | Copies | One place |
 |---|---|---|
 | `size_text` (bytes as "12.3 MB") | `cli/src/output.rs:277`, `core/src/databases/safety.rs:399` | core (`databases::safety` or a small `core::format`), CLI calls it |
-| `now_ms` (clock in ms) | `core/src/engine/mod.rs:530`, `command_pipe/server.rs:571`, `logs/tail.rs:269` | one `pub fn` in core (for example `core::clock`) |
-| `to_hex` | `core/src/databases/secret.rs:72`, `catalog/verify.rs:47` | `catalog/verify.rs`, used by both |
-| `refused`, `failed`, `newest_notice` | `core/src/command_pipe/share.rs`, `projects.rs`, `databases.rs` (`failed` also `components.rs`) | `command_pipe/mod.rs` |
-| `runtime_word` | `command_pipe/projects.rs:503`, `command_pipe/answers.rs:92` | `answers.rs` |
-| `server_component` | `app/src/ui/format.rs:51`, `app/src/ui/dialogs/duplicate_project.rs:238`, `core/src/command_pipe/projects.rs:95`, `core/src/setting_changes.rs:133` | a method on `WebServerKind` in core |
-| `engine_component` | `app/src/ui/pages/project/runtime.rs:493`, `core/src/command_pipe/projects.rs:105` | a method on `JsEngine` in core |
-| `check_simple_name` (+ same error texts), `string_literal` | `core/src/databases/admin.rs:65`, `postgres.rs:47`, `mongodb.rs:117` | `databases/admin.rs` (or a new `databases/names.rs`) |
-| `program_environment` / `check_environment` | `core/src/builds/detect.rs:478`, `core/src/catalog/install.rs:1229` | keep `builds::detect::program_environment`; install calls it |
-| `is_empty_folder` | `core/src/runtime/mysql.rs:912`, `postgres.rs:732`, `mongodb.rs:381`, `meilisearch.rs:460` | `runtime/shared.rs` |
-| `write`, `protect`, `import_log`, `service` | `core/src/runtime/mysql.rs`, `postgres.rs`, `mongodb.rs` | `runtime/shared.rs` |
-| `log_tail_since`, `parse_database_sizes` | `core/src/runtime/mysql.rs:788, 506`, `postgres.rs:686, 464` | `runtime/shared.rs` |
+| **Done (35.2):** `now_ms` (clock in ms) | `core/src/engine/mod.rs:530`, `command_pipe/server.rs:571`, `logs/tail.rs:269` | one `pub fn` in core (for example `core::clock`) |
+| **Done (35.2):** `to_hex` | `core/src/databases/secret.rs:72`, `catalog/verify.rs:47` | `catalog/verify.rs`, used by both |
+| **Done (35.2):** `refused`, `failed`, `newest_notice` | `core/src/command_pipe/share.rs`, `projects.rs`, `databases.rs` (`failed` also `components.rs`) | `command_pipe/mod.rs` |
+| **Done (35.2):** `runtime_word` | `command_pipe/projects.rs:503`, `command_pipe/answers.rs:92` | `answers.rs` |
+| **Done (35.2):** `server_component` (now `WebServerKind::component`) | `app/src/ui/format.rs:51`, `app/src/ui/dialogs/duplicate_project.rs:238`, `core/src/command_pipe/projects.rs:95`, `core/src/setting_changes.rs:133` | a method on `WebServerKind` in core |
+| **Done (35.2):** `engine_component` (now `JsEngine::component`) | `app/src/ui/pages/project/runtime.rs:493`, `core/src/command_pipe/projects.rs:105` | a method on `JsEngine` in core |
+| **Done (35.2):** `check_simple_name` (+ same error texts), `string_literal` | `core/src/databases/admin.rs:65`, `postgres.rs:47`, `mongodb.rs:117` | `databases/admin.rs` (or a new `databases/names.rs`) |
+| **Done (35.2):** `program_environment` / `check_environment` | `core/src/builds/detect.rs:478`, `core/src/catalog/install.rs:1229` | keep `builds::detect::program_environment`; install calls it |
+| **Done (35.2):** `is_empty_folder` | `core/src/runtime/mysql.rs:912`, `postgres.rs:732`, `mongodb.rs:381`, `meilisearch.rs:460` | `runtime/shared.rs` |
+| **Done (35.2)** except `service` (a method of each engine's own server type): `write`, `protect`, `import_log`, `service` | `core/src/runtime/mysql.rs`, `postgres.rs`, `mongodb.rs` | `runtime/shared.rs` |
+| **Done (35.2):** `log_tail_since` (MongoDB's own differs and stays), `parse_database_sizes` | `core/src/runtime/mysql.rs:788, 506`, `postgres.rs:686, 464` | `runtime/shared.rs` |
 | `running_backup` | `app/src/ui/pages/databases/tables.rs:982`, `app/src/ui/dialogs/import_database.rs:244` | one in `pages/databases`, used by the dialog |
 
 Near-duplicate blocks (same shape, small differences):
@@ -287,7 +301,9 @@ Near-duplicate blocks (same shape, small differences):
   is core code, so the rule holds. `fakesvc` tests use `std::process::Command` for `netsh`
   (tests only).
 - **Functions without a docblock** (72, all small helpers; clippy also lists about 2,000 fields and
-  enum variants without docs, which the rule does not ask for):
+  enum variants without docs, which the rule does not ask for). **Done (35.2) for every `core`
+  file below**; the four `app` files (`filter.rs`, `pen.rs`, `project_menu.rs`,
+  `services_strip.rs`) are left for 35.5:
 - `app/src/ui/pages/projects/filter.rs`: matches_status :108, matches_search :118, compare :147
 - `app/src/ui/pen.rs`: height :53, font_size :63, padding :73, font :86
 - `app/src/ui/widgets/project_menu.rs`: item_index :136, separator :269
@@ -325,11 +341,11 @@ is rewritten in steps.
 
 | Step | Work | Risk |
 |---|---|---|
-| 35.2 | `api.rs` split by area (types only) | low |
-|  | `engine/databases.rs` split (users, backups, drop, import) | medium (many `pub(super)` links) |
-|  | `command_pipe/projects.rs` split; `plan_create` and `plan_services` into named steps | high: covered by `cli/tests/pipe.rs` create dry-run tests |
-|  | core duplicates: `now_ms`, `to_hex`, `refused`/`failed`/`newest_notice`, `runtime_word`, `server_component`/`engine_component` as methods, name checks, `program_environment`, runtime helpers to `runtime/shared.rs` | low–medium |
-|  | docblocks for the 72 functions | low |
+| 35.2 | `api.rs` split by area (types only). **Done** | low |
+|  | `engine/databases.rs` split (users, backups, drop, import). **Done** | medium (many `pub(super)` links) |
+|  | `command_pipe/projects.rs` split; `plan_create` and `plan_services` into named steps. **Done** | high: covered by `cli/tests/pipe.rs` create dry-run tests |
+|  | core duplicates: `now_ms`, `to_hex`, `refused`/`failed`/`newest_notice`, `runtime_word`, `server_component`/`engine_component` as methods, name checks, `program_environment`, runtime helpers to `runtime/shared.rs`. **Done** (helpers in `runtime/database_helpers.rs`) | low–medium |
+|  | docblocks for the 72 functions. **Done** for `core`; the 4 `app` files go with 35.5 | low |
 | 35.3 | `platform/windows.rs` split (with `pub use`, no path changes), attribute list and registry read helpers, elevated cmd helper | medium (`unsafe` code moves) |
 |  | `catalog/refresh.rs` split per source; archive unpack helper in `catalog/install.rs` | low (pure parsers with tests) |
 | 35.4 | `output.rs` → `output.rs` + `help.rs` (text unchanged), `args.rs` split, `lib.rs` split (added), `size_text` from core | low–medium |

@@ -1392,7 +1392,7 @@ Plan agreed with the owner on 2026-12-05:
 | Step | What | Status |
 |---|---|---|
 | 35.1 | Survey, no code change: long files, functions over 100 lines, repeated code; a short report (`docs/maintainability-review.md`) with a proposed split for each file, for the owner | |
-| 35.2 | Core: `engine/databases.rs`, `api.rs`, `command_pipe/projects.rs` | |
+| 35.2 | Core: `engine/databases.rs`, `api.rs`, `command_pipe/projects.rs` | ✅ Done, no behaviour change: `api/` (7 files, `crate::api::*` unchanged), `engine/databases/` (users, backups, drop, import, test fixtures), `command_pipe/projects/` (versions, plan, plan_create, create, config); `plan_create` in named steps in its own commit, `plan_services` in named steps; one copy of `now_ms` (`clock.rs`), `to_hex`, the name checks, `program_environment`, `refused`/`failed`/`newest_notice`, `runtime_word`, `WebServerKind::component` and `JsEngine::component` (also used by the app), the database runtime helpers (`runtime/database_helpers.rs`); docblocks for the core helpers the review listed. Full suite passes after each commit; real tests: `real_mongodb::` 9/9, `real_meilisearch::` 7/7, `real_cli::` 6/6 (2 passed on a second run alone), `real_postgres::` 6/7 and `real_services::` 9/12 with the same failures on the 35.1 commit (Node 10/24 missing from the test data, Node 18 cannot resolve `.localhost`, ports still in TIME_WAIT, PostgreSQL 16 test build older than the catalog) |
 | 35.3 | Windows and sources: `platform/windows.rs`, `catalog/refresh.rs` | |
 | 35.4 | CLI: `output.rs`, `args.rs` | |
 | 35.5 | UI: `settings.rs`, `new_project.rs`, `dev/fixtures.rs` | |
