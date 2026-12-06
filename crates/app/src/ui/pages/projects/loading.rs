@@ -11,7 +11,7 @@ use egui_phosphor::regular as icon;
 use pendevo_core::api::{StartProgress, StartStage};
 use pendevo_core::settings::ProjectSort;
 
-use super::list::{search_box, sort_name};
+use super::list::{list_header, search_box, sort_name};
 use crate::ui::pen::{self, ButtonSize, PenButton, Segment};
 use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::ListColumns;
@@ -212,38 +212,7 @@ fn list(ui: &mut Ui, progress: &StartProgress, status_shown: bool, wide: bool) {
     painter.rect_filled(rect, CornerRadius::same(radius), theme.surface);
 
     let columns = ListColumns::new(rect.left(), rect.width(), wide);
-    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), theme.list_header_height));
-    painter.rect_filled(
-        header,
-        CornerRadius {
-            nw: radius,
-            ne: radius,
-            sw: 0,
-            se: 0,
-        },
-        theme.subtle,
-    );
-    let mut titles = vec![
-        (columns.name.left, "Project"),
-        (columns.runtime.left, "Runtime"),
-        (columns.server.left, "Server"),
-        (columns.status.left, "Status"),
-    ];
-    if let Some(port) = columns.port {
-        titles.push((port.left, "Port"));
-    }
-    if let Some(on_start) = columns.on_start {
-        titles.push((on_start.left, "On start"));
-    }
-    for (left, title) in titles {
-        painter.text(
-            Pos2::new(left, header.center().y),
-            Align2::LEFT_CENTER,
-            title,
-            theme.body(12.0),
-            theme.muted,
-        );
-    }
+    let header = list_header(&painter, rect, &columns);
 
     // The status block keeps its place while it is still hidden, so the rows do not move
     // when it appears.

@@ -257,23 +257,17 @@ pub(super) fn sort_name(sort: ProjectSort) -> &'static str {
     }
 }
 
-/// The bordered list: a fixed header row and the rows in a scroll area.
-/// Returns whether the filters changed (Clear filters in the empty state).
-fn project_list(
-    ui: &mut Ui,
-    state: &mut UiState,
-    snapshot: &Snapshot,
-    core: &CoreHandle,
-    wide: bool,
-) -> bool {
+/// Paints the header row of the project list, the loading list's too: the grey band with
+/// rounded top corners and the column titles.
+///
+/// * `painter` - paints in the list.
+/// * `rect` - the whole list.
+/// * `columns` - where the columns start.
+///
+/// Returns the header row.
+pub(super) fn list_header(painter: &egui::Painter, rect: Rect, columns: &ListColumns) -> Rect {
     let theme = theme();
-    let size = Vec2::new(ui.available_width(), ui.available_height());
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let painter = ui.painter().clone();
     let radius = theme.radius_card;
-    painter.rect_filled(rect, CornerRadius::same(radius), theme.surface);
-
-    let columns = ListColumns::new(rect.left(), rect.width(), wide);
     let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), theme.list_header_height));
     painter.rect_filled(
         header,
@@ -306,6 +300,27 @@ fn project_list(
             theme.muted,
         );
     }
+    header
+}
+
+/// The bordered list: a fixed header row and the rows in a scroll area.
+/// Returns whether the filters changed (Clear filters in the empty state).
+fn project_list(
+    ui: &mut Ui,
+    state: &mut UiState,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    wide: bool,
+) -> bool {
+    let theme = theme();
+    let size = Vec2::new(ui.available_width(), ui.available_height());
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter().clone();
+    let radius = theme.radius_card;
+    painter.rect_filled(rect, CornerRadius::same(radius), theme.surface);
+
+    let columns = ListColumns::new(rect.left(), rect.width(), wide);
+    let header = list_header(&painter, rect, &columns);
 
     let body = Rect::from_min_max(Pos2::new(rect.left(), header.bottom()), rect.max);
     let projects = filter::visible(
