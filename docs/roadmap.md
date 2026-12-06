@@ -36,6 +36,7 @@ How work is done here:
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 | 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 35 (maintainability review), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
 | 35 | Maintainability review: split very long files by purpose, merge repeated code, consistent names and comments; no change in behaviour, every test passes before and after each step. Asked on 2026-12-05; after 27, before 34 | Scope only |
+| 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 34 | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -1395,7 +1396,7 @@ Plan agreed with the owner on 2026-12-05:
 | 35.2 | Core: `engine/databases.rs`, `api.rs`, `command_pipe/projects.rs` | ✅ Done, no behaviour change: `api/` (7 files, `crate::api::*` unchanged), `engine/databases/` (users, backups, drop, import, test fixtures), `command_pipe/projects/` (versions, plan, plan_create, create, config); `plan_create` in named steps in its own commit, `plan_services` in named steps; one copy of `now_ms` (`clock.rs`), `to_hex`, the name checks, `program_environment`, `refused`/`failed`/`newest_notice`, `runtime_word`, `WebServerKind::component` and `JsEngine::component` (also used by the app), the database runtime helpers (`runtime/database_helpers.rs`); docblocks for the core helpers the review listed. Full suite passes after each commit; real tests: `real_mongodb::` 9/9, `real_meilisearch::` 7/7, `real_cli::` 6/6 (2 passed on a second run alone), `real_postgres::` 6/7 and `real_services::` 9/12 with the same failures on the 35.1 commit (Node 10/24 missing from the test data, Node 18 cannot resolve `.localhost`, ports still in TIME_WAIT, PostgreSQL 16 test build older than the catalog) |
 | 35.3 | Windows and sources: `platform/windows.rs`, `catalog/refresh.rs` | ✅ Done, no behaviour change: `platform/windows/` (spawn, processes, files, network, registry, desktop, cert_store, pipes, tray_icon; `platform::windows::*` unchanged), `catalog/refresh/` (php, node, composer, bun, mariadb, mongodb, github; `catalog::refresh::*` unchanged); `AttributeList::with_job_and_handles`, `registry::read_value`, `nrpt::run_elevated_cmd` (DNS rule and system PATH), `write_entry` for zip and tar in `catalog/install.rs`; the forbidden API test now looks for DPAPI decryption in `platform/windows/files.rs`. Full suite passes after each commit; real tests: `real_exec::` 1/1, `real_tray::` 1/1, `real_terminal_path::` 2/2, `real_git::` 2/2, `real_cli::` 6/6, `real_services::` 9/12 with the known failures (Node 10 missing, Node 18 cannot resolve `.localhost`, ports still held); `real_cert_store::` and `real_dns_rule::` not run (they need Windows prompts answered by hand) |
 | 35.4 | CLI: `output.rs`, `args.rs`, `lib.rs` | ✅ Done, no behaviour change: `help/` (mod, projects, exec, db, components, app; `command_help` asks each area, text byte for byte the same: `help`, `help <command>`, `help ai`, `--json` and the usage errors compared before and after each commit), `args/` (db, components, project, exec, share, update, test_support), `lib.rs` split into `launch`, `logs`, `run_db`, `run_components`, `run_projects`, `update` with `execute` only dispatching; each db command read in its own function and the db requests built apart from `run_db`; one shared option reader (`split_option`, `option_value`, `timeout_seconds`); the CLI uses core's `size_text`; docblock for `main`. Full suite passes after each commit; real tests: `real_cli::` 6/6 (on a second run; the first run failed and its output was cut, see the step report), `real_update::` 1/1 |
-| 35.5 | UI: `settings.rs`, `new_project.rs`, `dev/fixtures.rs` | |
+| 35.5 | UI: `settings.rs`, `new_project.rs`, `dev/fixtures.rs` | ✅ Done, no behaviour change: `pages/settings/` (form, layout, general, new_projects, web, network), `dialogs/new_project/` (form, fields, runtime, notes) with the thin wrappers dropped for `templates::choices`, `dev/fixtures/` (builders, projects, project_page, databases, components, settings, services, app_wide, ui_state) with the long fixture functions in named parts; `databases/backups.rs` and `connection.rs` shared by the page and Search (the Meilisearch card keeps its own row and connection box, a shared one would change its look); one `running_backup`/`running_import`, `pen::paint_spinner_ring`, `list_header`, `dialogs::running_items`, `db_form::create_buttons`, `core::clock::civil_date` for both date formulas; docblocks for the four app files. The project page Domain field was moved to `choices::full_domain` and reverted at the owner's request (2026-12-06): typing `shop.localhost` with suffix `test` still saves `shop.localhost.test`, a subdomain. Full suite passes after each commit: app 233, core 738 (3 ignored), snapshots unchanged |
 | 35.6 | Full suite and real tests; repeated parts of the real tests; summary. Also: real_cert_store and real_dns_rule with the owner clicking the admin prompts (agreed 2026-12-06); the known real-test environment failures (missing Node 10, Node 18 and `.localhost`, ports held after a run, old PostgreSQL 16 test build); the first-run real_cli failure; the timing flake in fakesvc `stop_during_start_stops_and_never_runs` | |
 
 ## Milestone 34: Security review
@@ -1449,3 +1450,41 @@ extraction refuses paths outside the target.
 Expected results: a written report of findings (severity, how to reproduce, fix), the fixes with
 tests, signed releases ready for milestone 27, and a `SECURITY.md` (what PenDevo does and does not
 do, how to report a problem).
+
+## Milestone 36: End-of-life marks and updates from a very old PenDevo
+Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
+agreed in chat on 2026-12-06; the steps are planned before work starts.
+
+**A. End-of-life marks that do not go stale.** Today each catalog release keeps a fixed
+`end_of_life` flag, worked out only when the user clicks Check for new versions, so PHP 8.2 still
+shows as supported after 2026-12-31 until the next check.
+- A release keeps the last day of support where it is known (PHP, Node.js and MongoDB from the
+  built-in tables, MariaDB from its API, Composer from `maintenance-until`), and the app and the
+  CLI compare it with today each time they show it.
+- A release known to be end of life without a date (a MariaDB series the API no longer lists,
+  Composer's `eol` flag, the older Git and Meilisearch lines) keeps a fixed mark; it cannot go
+  stale, since a version never comes back into support.
+- A new series missing from the built-in tables shows no mark (missing, never wrong).
+- No outside end-of-life source (endoflife.date, Node's schedule.json): dropped by the owner.
+
+**a. A very old PenDevo can still update itself.** The update runs in the old version's code,
+which never changes, so every later release must fit what it expects.
+- An update contract in `docs/update-contract.md`: the repository stays `pencodio/pendevo`; tags
+  read as `vMAJOR.MINOR.PATCH`; every release has `pendevo-manifest.json` with `version`,
+  `file`, `size` and `sha256` (fields may be added, never renamed or dropped); the zip is
+  `pendevo-<version>-windows-x64.zip`; PenDevo stays two files, `pendevo.exe` and
+  `pendevo-cli.exe`, at the top of the zip (an old updater copies only those); the new version
+  keeps the restart hand-over (state file, `.old` files) an old one expects; a new version reads a
+  data folder left by any older one.
+- The release script checks the contract before it publishes and stops when it does not hold.
+- Tests with saved samples from the first release: its Releases API answer and manifest still
+  read, and its data folder opens in the new version with nothing lost.
+- Real test: the first released `pendevo.exe` updates itself to the current build through a test
+  GitHub server; the new version runs and the projects are still there (extends `real_update`).
+
+**b. A notice when PenDevo is very old**, for example more than 6 months after its release date:
+one line asking to update. Nothing is downloaded by itself.
+
+Not done (owner, 2026-12-06): version lists of Apache, Nginx, MySQL, PostgreSQL and the CA bundle
+read from outside (they have no official SHA-256 a program can read; new versions come with new
+PenDevo releases, which a and b keep reachable), and MD5 checks (no source needs them).

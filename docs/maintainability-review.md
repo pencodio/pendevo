@@ -380,7 +380,7 @@ is rewritten in steps.
 | 35.3 | `platform/windows.rs` split (with `pub use`, no path changes), attribute list and registry read helpers, elevated cmd helper. **Done** | medium (`unsafe` code moves) |
 |  | `catalog/refresh.rs` split per source; archive unpack helper in `catalog/install.rs`. **Done** | low (pure parsers with tests) |
 | 35.4 | `output.rs` → `output.rs` + `help.rs` (text unchanged), `args.rs` split, `lib.rs` split (added), `size_text` from core. **Done** (`help/` folder; `parse_project_command`, `parse`, `parse_exec`, `parse_share` and the 100–125 line `output.rs` functions kept as they are) | low–medium |
-| 35.5 | `settings.rs`, `new_project.rs` splits; `fixtures.rs` split; shared backups card / connection box (`tables.rs` + `search.rs`), list header, running-projects helper, long `show`/`body` functions into parts | medium: snapshots catch any visual change |
+| 35.5 | `settings.rs`, `new_project.rs` splits; `fixtures.rs` split; shared backups card / connection box (`tables.rs` + `search.rs`), list header, running-projects helper, long `show`/`body` functions into parts. **Done** | medium: snapshots catch any visual change |
 | 35.6 | full suite and real tests; repeated helpers of the real tests into `tests/all/common.rs` (below); summary | low |
 
 Repeated parts of the real tests (23 files, 14,500 lines), step 35.6 only:
