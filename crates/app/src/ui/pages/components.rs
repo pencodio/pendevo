@@ -1516,7 +1516,9 @@ fn used_by_cell(
                     theme.warn_text,
                 ) + 6.0;
             }
-            if release_of(snapshot, build).is_some_and(|release| release.end_of_life) {
+            if release_of(snapshot, build)
+                .is_some_and(|release| release.is_end_of_life(&format::today()))
+            {
                 left += paint_chip(
                     ui,
                     left,

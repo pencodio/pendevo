@@ -399,18 +399,19 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     }
 }
 
-/// Returns whether a build's version line is past its end of life, as the catalog marks it
+/// Returns whether a build's version line is past its end of life today, as the catalog says
 /// (Meilisearch, design updates AO.1).
 ///
 /// * `snapshot` - the catalog.
 /// * `build` - the installed build.
 fn is_end_of_life(snapshot: &Snapshot, build: &pendevo_core::api::InstalledComponent) -> bool {
     let line = series(&build.version);
+    let today = crate::ui::format::today();
     snapshot
         .components
         .releases(build.kind)
         .iter()
-        .any(|release| release.end_of_life && series(&release.version) == line)
+        .any(|release| release.is_end_of_life(&today) && series(&release.version) == line)
 }
 
 /// Returns whether a usable MongoDB Shell (`mongosh`) is installed.

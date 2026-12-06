@@ -340,6 +340,12 @@ pub fn freeze_clock(milliseconds: u64) {
     FROZEN_NOW_MS.store(milliseconds, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Returns today's date (UTC) as "YYYY-MM-DD", for the end-of-life marks. It follows
+/// [`now_ms`], so the fixtures' frozen clock fixes it too.
+pub fn today() -> String {
+    pendevo_core::catalog::refresh::date_from_unix(now_ms() / 1000)
+}
+
 /// Returns the time now in milliseconds since 1970.
 pub fn now_ms() -> u64 {
     #[cfg(any(test, feature = "design-preview"))]

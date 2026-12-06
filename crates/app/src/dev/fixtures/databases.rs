@@ -574,7 +574,7 @@ pub(super) fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
         let mut installed = simple_builds(&[(ComponentKind::Meilisearch, version)]);
         snapshot.components.installed.append(&mut installed);
         let mut entry = release(ComponentKind::Meilisearch, version, "x64", 353, false);
-        entry.end_of_life = *version != "1.59.0";
+        entry.end_of_life_mark = *version != "1.59.0";
         snapshot.components.catalog.push(entry);
     }
     if screen == "2.2s" {

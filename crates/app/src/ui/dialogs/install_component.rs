@@ -19,6 +19,7 @@ use pendevo_core::catalog::{ComponentKind, Release, compare_versions, php_end_of
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
+use crate::ui::format;
 use crate::ui::pages::components;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
@@ -175,21 +176,22 @@ struct Row<'a> {
     task: Option<&'a Task>,
 }
 
-/// Returns whether a release's series is past its end of life: from the PHP schedule, or from
-/// the catalog's mark for Node.js, MariaDB, Composer, PostgreSQL, MongoDB, Git and Meilisearch,
-/// whose sources say when a line ends.
+/// Returns whether a release's series is past its end of life today: from its last day of
+/// support or the catalog's mark, for PHP, Node.js, MariaDB, Composer, PostgreSQL, MongoDB, Git
+/// and Meilisearch, whose sources say when a line ends.
 ///
 /// * `release` - the release.
-fn is_end_of_life(release: &Release) -> bool {
+/// * `today` - today's date, "YYYY-MM-DD".
+fn is_end_of_life(release: &Release, today: &str) -> bool {
     match release.kind {
-        ComponentKind::Php => php_end_of_life_year(&series(&release.version)).is_some(),
-        ComponentKind::Node
+        ComponentKind::Php
+        | ComponentKind::Node
         | ComponentKind::Mariadb
         | ComponentKind::Composer
         | ComponentKind::Postgresql
         | ComponentKind::Mongodb
         | ComponentKind::Git
-        | ComponentKind::Meilisearch => release.end_of_life,
+        | ComponentKind::Meilisearch => release.is_end_of_life(today),
         _ => false,
     }
 }
@@ -232,11 +234,17 @@ fn rows<'a>(snapshot: &'a Snapshot, form: &Form) -> (Vec<Row<'a>>, usize) {
             task: components::install_task(snapshot, release.kind, &release.version, release.arch),
         });
     }
+    let today = format::today();
     list.sort_by(|first, second| {
-        is_end_of_life(first.release)
-            .cmp(&is_end_of_life(second.release))
+        is_end_of_life(first.release, &today)
+            .cmp(&is_end_of_life(second.release, &today))
             .then_with(|| compare_versions(&second.release.version, &first.release.version))
-            .then_with(|| first.release.archived.cmp(&second.release.archived))
+            .then_with(|| {
+                first
+                    .release
+                    .is_archived(&today)
+                    .cmp(&second.release.is_archived(&today))
+            })
     });
     (list, all.len())
 }
@@ -616,8 +624,9 @@ fn release_list(
 ) {
     let theme = theme();
     let width = ui.available_width();
-    let only_archives = !list.is_empty() && list.iter().all(|row| row.release.archived);
-    let with_archives = list.iter().any(|row| row.release.archived);
+    let today = format::today();
+    let only_archives = !list.is_empty() && list.iter().all(|row| row.release.is_archived(&today));
+    let with_archives = list.iter().any(|row| row.release.is_archived(&today));
     let mut head_text = if only_archives {
         format!("{} archives", source(form.kind))
     } else if with_archives {
@@ -804,11 +813,12 @@ fn section(ui: &mut Ui, release: &Release, title: &str) {
 /// * `title` - the group title.
 fn section_text(release: &Release, title: &str) -> String {
     let mut text = title.to_owned();
+    let today = format::today();
     if release.kind == ComponentKind::Php
-        && let Some(year) = php_end_of_life_year(&series(&release.version))
+        && let Some(year) = php_end_of_life_year(&series(&release.version), &today)
     {
         text.push_str(&format!(" · end of life since {year}"));
-    } else if is_end_of_life(release) {
+    } else if is_end_of_life(release, &today) {
         text.push_str(" · end of life");
     }
     text
@@ -827,9 +837,10 @@ fn note(row: &Row<'_>, list: &[Row<'_>]) -> String {
     if row.release.kind == ComponentKind::Node {
         return String::new();
     }
-    if row.release.archived {
+    let today = format::today();
+    if row.release.is_archived(&today) {
         // "archives" only tells archived builds apart when releases are listed with them.
-        let mixed = list.iter().any(|other| !other.release.archived);
+        let mixed = list.iter().any(|other| !other.release.is_archived(&today));
         return if mixed {
             "archives".to_owned()
         } else {
@@ -839,7 +850,7 @@ fn note(row: &Row<'_>, list: &[Row<'_>]) -> String {
     let group = group_title(row.release);
     let newest = list
         .iter()
-        .find(|other| !other.release.archived && group_title(other.release) == group);
+        .find(|other| !other.release.is_archived(&today) && group_title(other.release) == group);
     if newest.is_some_and(|newest| std::ptr::eq(newest.release, row.release)) {
         "current release".to_owned()
     } else {
@@ -949,7 +960,7 @@ fn notes(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, release: &Release)
             .contains(&(*runtime, release.arch))
     });
     let end_of_life = if release.kind == ComponentKind::Php {
-        php_end_of_life_year(&series(&release.version))
+        php_end_of_life_year(&series(&release.version), &format::today())
     } else {
         None
     };
@@ -1136,6 +1147,7 @@ fn progress(
 mod tests {
     use super::*;
 
+    /// A Node.js release that is end of life, or not, whatever the clock says.
     fn node(version: &str, archived: bool, end_of_life: bool) -> Release {
         Release {
             kind: ComponentKind::Node,
@@ -1155,7 +1167,16 @@ mod tests {
             skip: Vec::new(),
             file_name: None,
             lts: false,
-            end_of_life,
+            end_of_life_mark: false,
+            // A date on either side of any clock, so the flag decides, not the tables.
+            support_until: Some(
+                if end_of_life {
+                    "2000-01-01"
+                } else {
+                    "2999-12-31"
+                }
+                .to_owned(),
+            ),
             note: None,
         }
     }
@@ -1268,7 +1289,8 @@ mod tests {
             skip: Vec::new(),
             file_name: Some("cacert.pem".to_owned()),
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         };
         let mut snapshot = Snapshot::default();

@@ -386,8 +386,9 @@ fn version_choices(
         labels.push(form::BuildChoice::of_build(build));
         values.push(format::build_pin(build));
     }
+    let today = format::today();
     for release in components.releases(kind) {
-        if release.archived
+        if release.is_archived(&today)
             || builds.iter().any(|build| build.version == release.version)
             || !new_enough(&release.version)
         {
@@ -445,10 +446,11 @@ pub(super) fn leaves_out_old_node(snapshot: &Snapshot, minimum: NodeMinimum) -> 
         .usable_builds(ComponentKind::Node)
         .iter()
         .any(|build| !minimum.allows(&build.version));
+    let today = format::today();
     let old_release = components
         .releases(ComponentKind::Node)
         .iter()
-        .any(|release| !release.archived && !minimum.allows(&release.version));
+        .any(|release| !release.is_archived(&today) && !minimum.allows(&release.version));
     old_build || old_release
 }
 

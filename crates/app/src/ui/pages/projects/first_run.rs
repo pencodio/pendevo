@@ -37,11 +37,14 @@ pub struct Basic {
 pub fn basics(snapshot: &Snapshot) -> Vec<Basic> {
     let components = &snapshot.components;
     let mut list = Vec::new();
+    let today = crate::ui::format::today();
     let php = components
         .releases(ComponentKind::Php)
         .into_iter()
         .find(|release| {
-            !release.end_of_life && release.build.contains("NTS") && release.build.contains("x64")
+            !release.is_end_of_life(&today)
+                && release.build.contains("NTS")
+                && release.build.contains("x64")
         });
     if let Some(release) = php {
         list.push(Basic {
@@ -663,7 +666,8 @@ mod tests {
             skip: Vec::new(),
             file_name: None,
             lts,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         }
     }

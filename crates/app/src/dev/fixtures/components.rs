@@ -164,7 +164,7 @@ fn catalog() -> Vec<Release> {
     for entry in &mut catalog {
         match (entry.kind, entry.version.as_str()) {
             (ComponentKind::Php, "8.0.30") | (ComponentKind::Php, "7.4.33") => {
-                entry.end_of_life = true;
+                entry.end_of_life_mark = true;
             }
             (ComponentKind::Php, "8.2.29") => {
                 entry.urls = vec![
@@ -192,7 +192,7 @@ pub(super) fn git_builds(snapshot: &mut Snapshot) {
     snapshot.components.installed.push(newest);
     snapshot.components.installed.push(older);
     let mut line = release(ComponentKind::Git, "2.55.0.5", "64-bit", 117, false);
-    line.end_of_life = true;
+    line.end_of_life_mark = true;
     line.archived = true;
     snapshot.components.catalog.push(release(
         ComponentKind::Git,
@@ -247,7 +247,7 @@ pub(super) fn node_majors(snapshot: &mut Snapshot) {
         );
         entry.note = code_name.map(|name| name.to_owned());
         entry.archived = !listed;
-        entry.end_of_life = !listed;
+        entry.end_of_life_mark = !listed;
         entry.urls = vec![format!(
             "https://nodejs.org/dist/v{version}/node-v{version}-win-x64.zip"
         )];
@@ -400,7 +400,7 @@ pub(super) fn install_releases(snapshot: &mut Snapshot, screen: &str) {
             false,
         );
         entry.archived = true;
-        entry.end_of_life = true;
+        entry.end_of_life_mark = true;
         entry.arch = arch;
         entry.sha1 = Some("0".repeat(40));
         entry.note = note.map(|text| text.to_owned());
