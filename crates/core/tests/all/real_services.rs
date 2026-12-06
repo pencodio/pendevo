@@ -50,6 +50,7 @@ use pendevo_core::runtime::write_dns_preload;
 use pendevo_core::services::proxy::ExtraRoute;
 use pendevo_core::settings::WebServerKind;
 
+use crate::common::wait_for_snapshot;
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
@@ -1693,31 +1694,6 @@ fn node18_get(paths: &pendevo_core::paths::Paths, port: Port, host: &str) -> Opt
     Some(text)
 }
 
-/// Waits until the engine publishes a snapshot that passes a check.
-///
-/// * `core` - the engine.
-/// * `what` - what is awaited, for the panic message.
-/// * `timeout` - how long to wait.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes.
-fn wait_for_snapshot(
-    core: &pendevo_core::api::CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: impl Fn(&pendevo_core::api::Snapshot) -> bool,
-) -> std::sync::Arc<pendevo_core::api::Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        assert!(started.elapsed() < timeout, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 /// Milestone 8: MySQL and a PHP project that a previous session left running are found at
 /// launch from `run\processes.json`, re-attached with the same PIDs, and stopped by the new
 /// session (MySQL gracefully).
@@ -1807,13 +1783,13 @@ fn services_left_by_a_previous_session_are_re_attached() {
         &core,
         "the leftovers",
         Duration::from_secs(10),
-        |snapshot| snapshot.leftovers.len() == 3,
+        &|snapshot| snapshot.leftovers.len() == 3,
     );
     println!("offered: {:?}", offered.leftovers);
     core.send(Command::ReattachLeftovers);
     let name = project.name.clone();
     let instance_name = instance.name.clone();
-    let attached = wait_for_snapshot(&core, "re-attach", Duration::from_secs(20), |snapshot| {
+    let attached = wait_for_snapshot(&core, "re-attach", Duration::from_secs(20), &|snapshot| {
         let instance_up = snapshot.instances.iter().any(|view| {
             view.instance.name == instance_name
                 && view.state == ProcessState::Running
@@ -1843,7 +1819,7 @@ fn services_left_by_a_previous_session_are_re_attached() {
     // The new session stops them: MySQL through mysqladmin, the project's tree killed.
     core.send(Command::StopInstance(instance.name.clone()));
     core.send(Command::StopProject(project.name.clone()));
-    wait_for_snapshot(&core, "the stop", Duration::from_secs(40), |snapshot| {
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(40), &|snapshot| {
         let instance_down = snapshot
             .instances
             .iter()

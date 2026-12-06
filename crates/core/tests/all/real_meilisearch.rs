@@ -58,6 +58,7 @@ use pendevo_core::services::meilisearch::{
 use pendevo_core::settings::{Settings, WebServerKind};
 use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
+use crate::common::wait_for_snapshot;
 use crate::common::{
     clock, create, ensure_installed, http_get, new_project, release, root, run_program, setup,
     start,
@@ -648,36 +649,6 @@ const ENGINE_INSTANCE: &str = "meilisearch-real-engine";
 /// The instance of the build change test.
 const UPGRADE_INSTANCE: &str = "meilisearch-real-upgrade";
 
-/// Waits until a snapshot of the engine passes a check.
-///
-/// * `core` - the running engine.
-/// * `what` - what is waited for, for the panic message.
-/// * `timeout` - how long it may take.
-/// * `check` - the check.
-///
-/// Returns the snapshot that passed.
-fn wait_for_engine(
-    core: &CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: &dyn Fn(&Snapshot) -> bool,
-) -> Arc<Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        if started.elapsed() > timeout {
-            panic!(
-                "timed out waiting for {what}; notices: {:?}",
-                notice_texts(&snapshot)
-            );
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Returns the texts of the toasts in a snapshot.
 fn notice_texts(snapshot: &Snapshot) -> Vec<String> {
     snapshot
@@ -845,7 +816,7 @@ fn set_master_key(core: &CoreHandle, on: bool) -> Instance {
         password: PasswordChange::Keep,
         build: None,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         core,
         "the restart with the master key switch",
         Duration::from_secs(60),
@@ -922,7 +893,7 @@ fn the_engine_runs_meilisearch_through_commands() {
         port: Some(Port(7955)),
         start_on_open: false,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the first start",
         Duration::from_secs(60),
@@ -948,7 +919,7 @@ fn the_engine_runs_meilisearch_through_commands() {
 
     // Stop and Start keep the data.
     core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
-    let snapshot = wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
         stopped(snapshot, ENGINE_INSTANCE)
     });
     assert!(
@@ -957,7 +928,7 @@ fn the_engine_runs_meilisearch_through_commands() {
     );
     assert!(ports::is_free(instance.port));
     core.send(Command::StartInstance(ENGINE_INSTANCE.to_owned()));
-    wait_for_engine(&core, "the start", Duration::from_secs(60), &|snapshot| {
+    wait_for_snapshot(&core, "the start", Duration::from_secs(60), &|snapshot| {
         runs(snapshot, ENGINE_INSTANCE)
     });
     wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
@@ -1016,7 +987,7 @@ fn the_engine_runs_meilisearch_through_commands() {
         "{}",
         manual.display()
     );
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the backup task",
         Duration::from_secs(30),
@@ -1088,7 +1059,7 @@ fn the_engine_runs_meilisearch_through_commands() {
         backup_first: true,
     });
     let refused = not_a_dump_message(&text_file);
-    wait_for_engine(&core, "the refusal", Duration::from_secs(10), &|snapshot| {
+    wait_for_snapshot(&core, "the refusal", Duration::from_secs(10), &|snapshot| {
         snapshot
             .notices
             .iter()
@@ -1119,7 +1090,7 @@ fn the_engine_runs_meilisearch_through_commands() {
 
     // Restore on a stopped instance leaves it running with the dump's data.
     core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
-    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
         stopped(snapshot, ENGINE_INSTANCE)
     });
     let text = restore(&core, &manual, false);
@@ -1131,7 +1102,7 @@ fn the_engine_runs_meilisearch_through_commands() {
     core.send(Command::RemoveInstance {
         instance: ENGINE_INSTANCE.to_owned(),
     });
-    wait_for_engine(&core, "the removal", Duration::from_secs(60), &|snapshot| {
+    wait_for_snapshot(&core, "the removal", Duration::from_secs(60), &|snapshot| {
         view(snapshot, ENGINE_INSTANCE).is_none()
     });
     assert!(
@@ -1197,7 +1168,7 @@ fn change_build(core: &CoreHandle, paths: &Paths, version: &str) {
         password: PasswordChange::Keep,
         build: Some(build_id(paths, version)),
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         core,
         "the saved build",
         Duration::from_secs(30),
@@ -1244,7 +1215,7 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
         port: Some(Port(7957)),
         start_on_open: false,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the first start",
         Duration::from_secs(60),
@@ -1270,14 +1241,14 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
     };
     assert_eq!(data_version(), "1.56.1");
     core.send(Command::StopInstance(UPGRADE_INSTANCE.to_owned()));
-    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
         stopped(snapshot, UPGRADE_INSTANCE)
     });
 
     // The newer build upgrades the data folder as it starts.
     change_build(&core, &paths, "1.56.2");
     core.send(Command::StartInstance(UPGRADE_INSTANCE.to_owned()));
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the upgrade start",
         Duration::from_secs(120),
@@ -1293,7 +1264,7 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
     assert_eq!(status, 200, "{text}");
     assert!(text.contains("Beta"), "{text}");
     core.send(Command::StopInstance(UPGRADE_INSTANCE.to_owned()));
-    wait_for_engine(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
         stopped(snapshot, UPGRADE_INSTANCE)
     });
 
@@ -1301,7 +1272,7 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
     change_build(&core, &paths, "1.56.1");
     let before = core.snapshot().notices.len();
     core.send(Command::StartInstance(UPGRADE_INSTANCE.to_owned()));
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the refused start",
         Duration::from_secs(60),
@@ -1332,7 +1303,7 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
     core.send(Command::RemoveInstance {
         instance: UPGRADE_INSTANCE.to_owned(),
     });
-    wait_for_engine(&core, "the removal", Duration::from_secs(60), &|snapshot| {
+    wait_for_snapshot(&core, "the removal", Duration::from_secs(60), &|snapshot| {
         view(snapshot, UPGRADE_INSTANCE).is_none()
     });
     drop(core);

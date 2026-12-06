@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pendevo_core::api::{Command, CoreHandle, ProcessState, Snapshot};
+use pendevo_core::api::{Command, ProcessState, Snapshot};
 use pendevo_core::platform::windows::{handle_count, process_identity, terminate_process};
 use pendevo_core::ports::{self, Port};
 use pendevo_core::project::{
@@ -32,6 +32,7 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::{Settings, WebServerKind};
 
+use crate::common::poll_snapshot;
 use crate::common::{http_get, root, setup};
 
 /// How many projects run at once.
@@ -63,29 +64,6 @@ fn random_below(below: usize) -> usize {
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(Instant::now().elapsed().as_nanos() as u64);
     (hasher.finish() % below.max(1) as u64) as usize
-}
-
-/// Waits until the snapshot passes `check` or the time is up.
-///
-/// * `core` - the engine.
-/// * `timeout` - how long to wait.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes, or None after the timeout.
-fn wait_for(
-    core: &CoreHandle,
-    timeout: Duration,
-    check: impl Fn(&Snapshot) -> bool,
-) -> Option<Arc<Snapshot>> {
-    let started = Instant::now();
-    while started.elapsed() < timeout {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return Some(snapshot);
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    None
 }
 
 /// Returns true when every process of the project runs.
@@ -219,7 +197,7 @@ fn ten_projects_survive_random_kills() {
         .iter()
         .map(|project| project.name.clone())
         .collect();
-    let all_up = wait_for(&core, Duration::from_secs(120), |snapshot| {
+    let all_up = poll_snapshot(&core, Duration::from_secs(120), &|snapshot| {
         names.iter().all(|name| project_runs(snapshot, name))
     });
     assert!(all_up.is_some(), "the 10 projects did not all start");
@@ -266,7 +244,7 @@ fn ten_projects_survive_random_kills() {
 
         // The kill is noticed and the service restarts with a new PID.
         let name = project.name.clone();
-        let restarted = wait_for(&core, Duration::from_secs(60), |snapshot| {
+        let restarted = poll_snapshot(&core, Duration::from_secs(60), &|snapshot| {
             project_runs(snapshot, &name)
                 && snapshot.projects.iter().any(|view| {
                     view.project.name == name
@@ -324,7 +302,7 @@ fn ten_projects_survive_random_kills() {
     for project in &projects {
         core.send(Command::StopProject(project.name.clone()));
     }
-    let stopped = wait_for(&core, Duration::from_secs(60), |snapshot| {
+    let stopped = poll_snapshot(&core, Duration::from_secs(60), &|snapshot| {
         names.iter().all(|name| {
             snapshot.projects.iter().any(|view| {
                 view.project.name == *name
@@ -344,7 +322,7 @@ fn ten_projects_survive_random_kills() {
         }
     }
     core.send(Command::FindOrphans);
-    let found = wait_for(&core, Duration::from_secs(20), |snapshot| {
+    let found = poll_snapshot(&core, Duration::from_secs(20), &|snapshot| {
         snapshot.orphans.is_some()
     });
     match found.and_then(|snapshot| snapshot.orphans.clone()) {
@@ -409,7 +387,7 @@ fn a_killed_web_server_restarts() {
     for project in &projects {
         core.send(Command::StartProject(project.name.clone()));
         let name = project.name.clone();
-        let up = wait_for(&core, Duration::from_secs(60), |snapshot| {
+        let up = poll_snapshot(&core, Duration::from_secs(60), &|snapshot| {
             project_runs(snapshot, &name)
         });
         assert!(up.is_some(), "{name} did not start");
@@ -428,7 +406,7 @@ fn a_killed_web_server_restarts() {
         let pid = web.pid.unwrap();
         println!("{name}: killing {key} (PID {pid})");
         terminate_process(pid, 1).unwrap();
-        let restarted = wait_for(&core, Duration::from_secs(45), |snapshot| {
+        let restarted = poll_snapshot(&core, Duration::from_secs(45), &|snapshot| {
             project_runs(snapshot, &name)
                 && snapshot.projects.iter().any(|view| {
                     view.project.name == name
@@ -462,7 +440,7 @@ fn a_killed_web_server_restarts() {
             problems.push(format!("{name} {key} did not restart"));
         }
         core.send(Command::StopProject(name.clone()));
-        wait_for(&core, Duration::from_secs(30), |snapshot| {
+        poll_snapshot(&core, Duration::from_secs(30), &|snapshot| {
             snapshot.projects.iter().any(|view| {
                 view.project.name == name
                     && view

@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pendevo_core::api::{Command, CoreHandle, ImportSource, ProcessState, Snapshot, TaskState};
+use pendevo_core::api::{Command, ImportSource, ProcessState, Snapshot, TaskState};
 use pendevo_core::builds::list_builds;
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
@@ -41,6 +41,7 @@ use pendevo_core::runtime::postgres::{
 use pendevo_core::runtime::shared::adminer_spec;
 use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 
+use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, setup};
 
 /// The tests share one data folder, so they run one at a time.
@@ -433,38 +434,6 @@ fn sign_in(
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
     } else {
         Err(String::from_utf8_lossy(&output.stderr).into_owned())
-    }
-}
-
-/// Waits until the engine publishes a snapshot that passes a check.
-///
-/// * `core` - the engine.
-/// * `what` - what is awaited, for the panic message.
-/// * `timeout` - how long to wait.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes.
-fn wait_for_snapshot(
-    core: &CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: &dyn Fn(&Snapshot) -> bool,
-) -> Arc<Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        if started.elapsed() > timeout {
-            let notices: Vec<String> = snapshot
-                .notices
-                .iter()
-                .map(|notice| notice.text.clone())
-                .collect();
-            panic!("timed out waiting for {what}; notices: {notices:?}");
-        }
-        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

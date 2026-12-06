@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use pendevo_core::api::{CoreHandle, Snapshot};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::download::Downloader as PageDownloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
@@ -428,4 +429,56 @@ pub fn open_in_edge(node: &Path, url: &str, seconds: u32) -> BrowserReport {
 pub fn is_loopback(url: &str) -> bool {
     let rest = url.split("://").nth(1).unwrap_or("");
     rest.starts_with("127.0.0.1") || rest.starts_with("[::1]") || rest.starts_with("localhost")
+}
+
+/// Waits until the engine publishes a snapshot that passes a check.
+///
+/// * `core` - the engine.
+/// * `timeout` - how long to wait.
+/// * `check` - what the snapshot must show.
+///
+/// Returns the first snapshot that passes, or `None` when the time is up.
+pub fn poll_snapshot(
+    core: &CoreHandle,
+    timeout: Duration,
+    check: &dyn Fn(&Snapshot) -> bool,
+) -> Option<Arc<Snapshot>> {
+    let started = Instant::now();
+    loop {
+        let snapshot = core.snapshot();
+        if check(&snapshot) {
+            return Some(snapshot);
+        }
+        if started.elapsed() > timeout {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Waits until the engine publishes a snapshot that passes a check, and stops the test with
+/// the notices it shows when the time is up.
+///
+/// * `core` - the engine.
+/// * `what` - what is awaited, for the panic message.
+/// * `timeout` - how long to wait.
+/// * `check` - what the snapshot must show.
+///
+/// Returns the first snapshot that passes.
+pub fn wait_for_snapshot(
+    core: &CoreHandle,
+    what: &str,
+    timeout: Duration,
+    check: &dyn Fn(&Snapshot) -> bool,
+) -> Arc<Snapshot> {
+    if let Some(snapshot) = poll_snapshot(core, timeout, check) {
+        return snapshot;
+    }
+    let notices: Vec<String> = core
+        .snapshot()
+        .notices
+        .iter()
+        .map(|notice| notice.text.clone())
+        .collect();
+    panic!("timed out waiting for {what}; notices: {notices:?}");
 }

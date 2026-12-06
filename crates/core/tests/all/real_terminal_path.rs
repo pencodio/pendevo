@@ -35,6 +35,7 @@ use pendevo_core::platform::windows::{
 use pendevo_core::settings::PhpSettings;
 use pendevo_core::terminal_path::{PathSlot, path_entries, point_slot, user_path_change};
 
+use crate::common::wait_for_snapshot;
 use crate::common::{release, setup};
 
 /// Puts the user PATH back as it was when the test started, also after a failure.
@@ -300,31 +301,6 @@ fn new_terminals_run_the_chosen_builds() {
     assert!(!pendevo_core::terminal_path::slot_folder(&paths, PathSlot::Php).exists());
 }
 
-/// Waits until the engine's snapshot passes a check.
-///
-/// * `core` - the engine.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes; panics after twenty seconds.
-fn wait_for_snapshot(
-    core: &pendevo_core::api::CoreHandle,
-    check: impl Fn(&pendevo_core::api::Snapshot) -> bool,
-) -> std::sync::Arc<pendevo_core::api::Snapshot> {
-    let started = std::time::Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        assert!(
-            started.elapsed() < Duration::from_secs(20),
-            "the engine never published the expected snapshot; notices: {:?}",
-            snapshot.notices
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 #[test]
 #[ignore = "changes the real user PATH; needs target\\debug\\pendevo-cli.exe (cargo build -p pendevo-cli)"]
 fn new_terminals_run_the_pendevo_command() {
@@ -359,18 +335,28 @@ fn new_terminals_run_the_pendevo_command() {
         Some(root.join("pendevo.exe")),
     )
     .unwrap();
-    wait_for_snapshot(&core, |snapshot| snapshot.terminal_path.command.cli_found);
+    wait_for_snapshot(
+        &core,
+        "the expected snapshot",
+        Duration::from_secs(20),
+        &|snapshot| snapshot.terminal_path.command.cli_found,
+    );
 
     // On: the copy is made and its folder goes on the user PATH.
     core.send(Command::SetPendevoCommand(true));
-    let snapshot = wait_for_snapshot(&core, |snapshot| {
-        let command = &snapshot.terminal_path.command;
-        command.on
-            && command
-                .found
-                .as_ref()
-                .is_some_and(|found| found.winner == PathWinner::PenDevo)
-    });
+    let snapshot = wait_for_snapshot(
+        &core,
+        "the expected snapshot",
+        Duration::from_secs(20),
+        &|snapshot| {
+            let command = &snapshot.terminal_path.command;
+            command.on
+                && command
+                    .found
+                    .as_ref()
+                    .is_some_and(|found| found.winner == PathWinner::PenDevo)
+        },
+    );
     assert!(snapshot.settings.pendevo_command);
     let copy = pendevo_core::pendevo_command::copy_file(&paths);
     assert!(copy.is_file());
@@ -394,7 +380,12 @@ fn new_terminals_run_the_pendevo_command() {
 
     // Off: the copy and the PATH entry go; the user PATH is as it was.
     core.send(Command::SetPendevoCommand(false));
-    let snapshot = wait_for_snapshot(&core, |snapshot| !snapshot.terminal_path.command.on);
+    let snapshot = wait_for_snapshot(
+        &core,
+        "the expected snapshot",
+        Duration::from_secs(20),
+        &|snapshot| !snapshot.terminal_path.command.on,
+    );
     assert!(!snapshot.settings.pendevo_command);
     assert!(!folder.exists(), "the copy's folder is removed");
     let after = read_path_value(PathScope::User).unwrap();

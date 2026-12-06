@@ -18,8 +18,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pendevo_core::api::{
-    Command, CoreHandle, CreateProject, InstanceView, ProcessKind, ProcessState, ProjectStatus,
-    ProjectView, RuntimeRequest, Snapshot, TaskKind, TaskState,
+    Command, CreateProject, InstanceView, ProcessKind, ProcessState, ProjectStatus, ProjectView,
+    RuntimeRequest, Snapshot, TaskKind, TaskState,
 };
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::instance::{Engine, save_instances};
@@ -28,44 +28,13 @@ use pendevo_core::project::{ProjectId, Template};
 use pendevo_core::settings::{Settings, WebServerKind};
 use pendevo_core::templates::ViteFlavour;
 
+use crate::common::wait_for_snapshot;
 use crate::common::{release, root, setup};
 
 /// The instance the project starts with.
 const INSTANCE: &str = "mysql-linked";
 /// The project.
 const PROJECT: &str = "linked-php";
-
-/// Waits until the engine publishes a snapshot that passes a check.
-///
-/// * `core` - the engine.
-/// * `what` - what is awaited, for the panic message.
-/// * `timeout` - how long to wait.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes.
-fn wait_for(
-    core: &CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: &dyn Fn(&Snapshot) -> bool,
-) -> Arc<Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        if started.elapsed() > timeout {
-            let notices: Vec<String> = snapshot
-                .notices
-                .iter()
-                .map(|notice| notice.text.clone())
-                .collect();
-            panic!("timed out waiting for {what}; notices: {notices:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 /// Returns the instance's view from a snapshot.
 ///
@@ -149,7 +118,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
         port: Some(Port(13361)),
         start_on_open: false,
     });
-    wait_for(
+    wait_for_snapshot(
         &core,
         "the first start",
         Duration::from_secs(180),
@@ -162,7 +131,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
         collation: "utf8mb4_0900_ai_ci".to_owned(),
         user: None,
     });
-    wait_for(
+    wait_for_snapshot(
         &core,
         "the database",
         Duration::from_secs(30),
@@ -178,13 +147,13 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
         instance: INSTANCE.to_owned(),
         name: "shop".to_owned(),
     });
-    let snapshot = wait_for(&core, "the backup", Duration::from_secs(60), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the backup", Duration::from_secs(60), &|snapshot| {
         instance(snapshot).is_some_and(|view| !view.backups.is_empty())
     });
     let backup = instance(&snapshot).unwrap().backups[0].path.clone();
     assert!(backup.starts_with(&backups), "{}", backup.display());
     core.send(Command::StopInstance(INSTANCE.to_owned()));
-    wait_for(
+    wait_for_snapshot(
         &core,
         "the stop",
         Duration::from_secs(60),
@@ -211,7 +180,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
         start_with: vec![INSTANCE.to_owned()],
         web_root: None,
     }));
-    let snapshot = wait_for(
+    let snapshot = wait_for_snapshot(
         &core,
         "the project",
         Duration::from_secs(300),
@@ -286,7 +255,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
 
     // Stop: the instance keeps running.
     core.send(Command::StopProject(project_id.clone()));
-    wait_for(
+    wait_for_snapshot(
         &core,
         "the project stop",
         Duration::from_secs(60),
@@ -302,7 +271,7 @@ fn a_project_starts_its_mysql_first_and_remove_instance_unlinks_it() {
     core.send(Command::RemoveInstance {
         instance: INSTANCE.to_owned(),
     });
-    let snapshot = wait_for(&core, "the removal", Duration::from_secs(90), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the removal", Duration::from_secs(90), &|snapshot| {
         instance(snapshot).is_none()
     });
     assert!(!data_folder.exists(), "the data folder stays");

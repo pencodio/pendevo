@@ -23,12 +23,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::common::wait_for_snapshot;
 use crate::common::{
     BrowserReport, Setup, clock, create, ensure_installed, http_get, new_project, open_in_edge,
     release, root, setup, start, strings, try_create, wait_for_page,
 };
 use crate::real_https::{CaCleanup, HTTP_PORT, HTTPS_PORT, NODE_CLIENT, node_fetch};
-use crate::real_share::{project_view, wait_for_snapshot};
+use crate::real_share::project_view;
 use pendevo_core::api::{Command, ProjectStatus, ProjectWarning};
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind, Release, compare_versions};

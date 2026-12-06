@@ -51,6 +51,7 @@ use pendevo_core::runtime::mongodb::{
 };
 use pendevo_core::services::mongodb::mongod_log;
 
+use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, run_program, setup};
 
 /// The tests share one data folder, so they run one at a time.
@@ -791,38 +792,6 @@ const ENGINE_INSTANCE: &str = "mongodb-engine";
 /// The project that starts with it.
 const ENGINE_PROJECT: &str = "mongodb-linked-php";
 
-/// Waits until the engine publishes a snapshot that passes a check.
-///
-/// * `core` - the engine.
-/// * `what` - what is awaited, for the panic message.
-/// * `timeout` - how long to wait.
-/// * `check` - what the snapshot must show.
-///
-/// Returns the first snapshot that passes.
-fn wait_for_engine(
-    core: &pendevo_core::api::CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: &dyn Fn(&pendevo_core::api::Snapshot) -> bool,
-) -> Arc<pendevo_core::api::Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        if started.elapsed() > timeout {
-            let notices: Vec<String> = snapshot
-                .notices
-                .iter()
-                .map(|notice| notice.text.clone())
-                .collect();
-            panic!("timed out waiting for {what}; notices: {notices:?}");
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
-
 /// Returns the engine test's instance from a snapshot.
 fn engine_instance(
     snapshot: &pendevo_core::api::Snapshot,
@@ -911,7 +880,7 @@ fn the_engine_runs_mongodb_through_commands() {
         port: Some(Port(27961)),
         start_on_open: false,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the MongoDB Shell download",
         Duration::from_secs(30),
@@ -929,7 +898,7 @@ fn the_engine_runs_mongodb_through_commands() {
     );
     assert!(engine_instance(&snapshot).unwrap().state == ProcessState::Stopped);
     let started = Instant::now();
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the first start",
         Duration::from_secs(600),
@@ -949,7 +918,7 @@ fn the_engine_runs_mongodb_through_commands() {
         collation: String::new(),
         user: None,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the database",
         Duration::from_secs(60),
@@ -973,7 +942,7 @@ fn the_engine_runs_mongodb_through_commands() {
         password: PasswordChange::Keep,
         build: None,
     });
-    let snapshot = wait_for_engine(
+    let snapshot = wait_for_snapshot(
         &core,
         "the restart with authentication",
         Duration::from_secs(120),
@@ -1000,7 +969,7 @@ fn the_engine_runs_mongodb_through_commands() {
         password: "shop-pass-123".to_owned(),
         access: Access::Databases(vec!["shop".to_owned()]),
     });
-    wait_for_engine(&core, "the user", Duration::from_secs(60), &|snapshot| {
+    wait_for_snapshot(&core, "the user", Duration::from_secs(60), &|snapshot| {
         engine_instance(snapshot)
             .is_some_and(|view| view.instance.users.iter().any(|user| user.name == "shop"))
     });
@@ -1069,7 +1038,7 @@ fn the_engine_runs_mongodb_through_commands() {
         collation: String::new(),
         user: None,
     });
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the second database",
         Duration::from_secs(60),
@@ -1083,7 +1052,7 @@ fn the_engine_runs_mongodb_through_commands() {
         drop_tables: true,
         trial_load: true,
     });
-    let snapshot = wait_for_engine(&core, "the import", Duration::from_secs(120), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the import", Duration::from_secs(120), &|snapshot| {
         snapshot.ended_imports.iter().any(|task| {
             matches!(&task.kind, TaskKind::Import { database, .. } if database == "shop_copy")
         })
@@ -1103,7 +1072,7 @@ fn the_engine_runs_mongodb_through_commands() {
     )
     .unwrap();
     assert_eq!(copied, "1");
-    let snapshot = wait_for_engine(&core, "the sizes", Duration::from_secs(30), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the sizes", Duration::from_secs(30), &|snapshot| {
         engine_instance(snapshot).is_some_and(|view| {
             view.databases
                 .iter()
@@ -1118,7 +1087,7 @@ fn the_engine_runs_mongodb_through_commands() {
         view.backups
     );
     core.send(Command::StopInstance(ENGINE_INSTANCE.to_owned()));
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the stop",
         Duration::from_secs(60),
@@ -1150,7 +1119,7 @@ fn the_engine_runs_mongodb_through_commands() {
         web_root: None,
     }));
     let snapshot =
-        wait_for_engine(
+        wait_for_snapshot(
             &core,
             "the project",
             Duration::from_secs(300),
@@ -1210,7 +1179,7 @@ fn the_engine_runs_mongodb_through_commands() {
     );
     println!("the project ran after {:?}", started.elapsed());
     core.send(Command::StopProject(project_id.clone()));
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the project stop",
         Duration::from_secs(60),
@@ -1230,7 +1199,7 @@ fn the_engine_runs_mongodb_through_commands() {
     core.send(Command::RemoveInstance {
         instance: ENGINE_INSTANCE.to_owned(),
     });
-    let snapshot = wait_for_engine(&core, "the removal", Duration::from_secs(90), &|snapshot| {
+    let snapshot = wait_for_snapshot(&core, "the removal", Duration::from_secs(90), &|snapshot| {
         engine_instance(snapshot).is_none()
     });
     assert!(!data_folder.exists(), "the data folder stays");
@@ -1561,7 +1530,7 @@ fn a_mongodb_left_running_is_re_attached_after_a_pendevo_restart() {
             .find(|view| view.instance.name == name)
             .cloned()
     };
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the leftover",
         Duration::from_secs(10),
@@ -1569,7 +1538,7 @@ fn a_mongodb_left_running_is_re_attached_after_a_pendevo_restart() {
     );
     let reattaching = Instant::now();
     core.send(Command::ReattachLeftovers);
-    wait_for_engine(
+    wait_for_snapshot(
         &core,
         "the re-attach",
         Duration::from_secs(30),
@@ -1599,7 +1568,7 @@ fn a_mongodb_left_running_is_re_attached_after_a_pendevo_restart() {
 
     let log_start = std::fs::read(mongod_log(&paths, &instance)).unwrap().len();
     core.send(Command::StopInstance(name.clone()));
-    wait_for_engine(&core, "the stop", Duration::from_secs(60), &|snapshot| {
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(60), &|snapshot| {
         find(snapshot)
             .is_some_and(|view| view.state == ProcessState::Stopped && view.busy.is_none())
     });

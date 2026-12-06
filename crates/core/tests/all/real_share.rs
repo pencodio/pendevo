@@ -27,6 +27,7 @@ use pendevo_core::runtime::tunnel::{
     QUICK_ADDRESS_TIMEOUT, log_length, quick_tunnel_spec, share_log, wait_for_quick_address,
 };
 
+use crate::common::wait_for_snapshot;
 use crate::common::{
     BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
     setup, wait_for_page,
@@ -45,7 +46,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
-use pendevo_core::api::{Command, CoreHandle, ProjectStatus, ShareRequest, ShareState, Snapshot};
+use pendevo_core::api::{Command, ProjectStatus, ShareRequest, ShareState, Snapshot};
 use pendevo_core::project::{
     Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
     Template, WebServer,
@@ -195,37 +196,6 @@ fn a_quick_tunnel_passes_the_public_host() {
     assert!(body.contains("proto=https"), "{body}");
     service.stop().unwrap();
     stop.store(true, Ordering::SeqCst);
-}
-
-/// Waits until a snapshot passes a check.
-///
-/// * `core` - the engine.
-/// * `what` - what is waited for, for the panic message.
-/// * `timeout` - how long to wait.
-/// * `check` - the check.
-///
-/// Returns the snapshot that passed.
-pub(crate) fn wait_for_snapshot(
-    core: &CoreHandle,
-    what: &str,
-    timeout: Duration,
-    check: &dyn Fn(&Snapshot) -> bool,
-) -> Arc<Snapshot> {
-    let started = Instant::now();
-    loop {
-        let snapshot = core.snapshot();
-        if check(&snapshot) {
-            return snapshot;
-        }
-        if started.elapsed() > timeout {
-            let mut notices = Vec::new();
-            for notice in &snapshot.notices {
-                notices.push(notice.text.clone());
-            }
-            panic!("timed out waiting for {what}; notices: {notices:?}");
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
 }
 
 /// Returns a project's view from a snapshot.
