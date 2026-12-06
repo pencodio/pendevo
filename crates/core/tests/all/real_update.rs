@@ -15,15 +15,21 @@
 //! 2. Update: without the crash file, `pendevo update --yes` ends with 9.9.9 running, the
 //!    `.old` files are deleted, and `pendevo version` names 9.9.9.
 //!
+//! 3. Oldest kept build (roadmap 36.5, docs/update-contract.md): the oldest kept PenDevo
+//!    (the commit or tag in `tests/samples/release-0.1/oldest-kept-build.txt`, built from its own
+//!    source) with the first release's data folder sample updates itself to this workspace's
+//!    code (9.9.9): the new version runs, and the projects, instances and settings are still
+//!    there with nothing lost.
+//!
 //! When a Redis build is in the shared builds (`real_services::` installs one), a Redis
 //! instance runs before each update and must run again after it.
 //!
 //! The command pipe and the single-instance lock are the real ones, so the test refuses to run
 //! while a PenDevo is open; the PenDevo it opened is ended by its process ID at the end.
 //!
-//! Build both, then run (PowerShell):
-//! `cargo build -p pendevo -p pendevo-cli --features pendevo/release-test --target-dir target\\release-test\\old`,
-//! `$env:PENDEVO_TEST_VERSION="9.9.9"; cargo build -p pendevo -p pendevo-cli --features pendevo/release-test --target-dir target\\release-test\\new`,
+//! Build the three (old, new and the oldest kept build, into `target\\release-test`), then run
+//! (PowerShell):
+//! `powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1`,
 //! `cargo test -p pendevo-core --test all real_update:: -- --ignored --nocapture`.
 
 #![cfg(windows)]
@@ -37,6 +43,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use pendevo_core::builds::newest_build;
@@ -48,12 +55,17 @@ use pendevo_core::databases::instance::{Instance, save_instances};
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::create_junction;
 use pendevo_core::ports::{Port, is_free};
+use serde_json::Value;
 use sha2::Digest;
 
 use crate::cli_support::{
     Cli, fresh_app_folder, refuse_a_running_pendevo, running_app, test_settings,
 };
 use crate::common::root as builds_root;
+use crate::release_samples::{assert_nothing_lost, sample_data};
+
+/// The tests share the command pipe and the single-instance lock: one at a time.
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// The version the new build calls itself.
 const NEW_VERSION: &str = "9.9.9";
@@ -288,6 +300,9 @@ fn left_over_files() -> Vec<String> {
 #[test]
 #[ignore = "builds a release zip, opens a real PenDevo and updates it: run with --ignored"]
 fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     refuse_a_running_pendevo();
     for which in ["old", "new"] {
         for program in ["pendevo.exe", "pendevo-cli.exe"] {
@@ -399,4 +414,182 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
     let version = cli.run_for(&["version", "--json"], &root, UPDATE_WAIT);
     assert_eq!(version.json()["result"]["app"]["version"], NEW_VERSION);
     assert_eq!(version.json()["result"]["command_version"], NEW_VERSION);
+}
+
+/// The folder of the test's copy of the oldest kept build.
+fn oldest_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-update-oldest")
+}
+
+/// Reads a JSON file.
+///
+/// * `path` - the file.
+fn read_json_file(path: &Path) -> Value {
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+/// Writes a JSON file as PenDevo does (pretty, no byte order mark).
+///
+/// * `path` - the file.
+/// * `value` - what to write.
+fn write_json_file(path: &Path, value: &Value) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(value).unwrap()).unwrap();
+}
+
+/// Makes the test's copy of the oldest kept build with the first release's data folder sample,
+/// changed only where a test copy must differ: the Web proxy and the update check off and on
+/// the test's ports, nothing started at open, closing quits, and the project folders in the
+/// copy's `www`.
+///
+/// * `server` - the fake GitHub's address.
+///
+/// Returns the app's folders and the project files as the old version reads them.
+fn make_oldest_copy(server: &str) -> (Paths, Vec<(String, Value)>) {
+    let root = oldest_root();
+    let paths = fresh_app_folder(&root);
+    for program in ["pendevo.exe", "pendevo-cli.exe"] {
+        std::fs::copy(build_folder("oldest").join(program), root.join(program)).unwrap();
+    }
+    std::fs::write(root.join("release-test-server.txt"), server).unwrap();
+
+    let sample = sample_data();
+    let data = paths.data();
+    for file in ["builds.json", "catalog.cache.json", "update-check.json"] {
+        std::fs::copy(sample.join(file), data.join(file)).unwrap();
+    }
+
+    let mut settings = read_json_file(&sample.join("settings.json"));
+    settings["projects_folder"] = Value::from(paths.www().to_string_lossy().into_owned());
+    settings["proxy"]["port"] = Value::from(PROXY_PORT);
+    settings["proxy"]["https_port"] = Value::from(PROXY_HTTPS_PORT);
+    settings["proxy"]["start_on_open"] = Value::from(false);
+    settings["mailpit_start_on_open"] = Value::from(false);
+    settings["restart_running_projects"] = Value::from(false);
+    settings["close_action"] = Value::from("quit");
+    settings["check_for_updates_daily"] = Value::from(false);
+    write_json_file(&data.join("settings.json"), &settings);
+
+    let mut instances = read_json_file(&sample.join("instances.json"));
+    for instance in instances["instances"].as_array_mut().unwrap() {
+        instance["start_on_open"] = Value::from(false);
+    }
+    write_json_file(&data.join("instances.json"), &instances);
+
+    let mut projects = Vec::new();
+    for name in ["shop", "web"] {
+        let file = format!("projects/{name}/project.json");
+        let mut project = read_json_file(&sample.join(&file));
+        let folder = paths.www().join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        project["folder"] = Value::from(folder.to_string_lossy().into_owned());
+        write_json_file(&data.join(&file), &project);
+        projects.push((file, project));
+    }
+    (paths, projects)
+}
+
+/// Returns the project and instance names `pendevo list --json` shows.
+///
+/// * `cli` - the test copy's command.
+/// * `root` - the test copy's folder.
+fn listed_names(cli: &Cli, root: &Path) -> (Vec<String>, Vec<String>) {
+    let ran = cli.run_for(&["list", "--json"], root, UPDATE_WAIT);
+    assert_eq!(ran.code, 0, "{}", ran.output);
+    let list = ran.json()["result"].clone();
+    let names = |rows: &Value| -> Vec<String> {
+        let mut names: Vec<String> = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["name"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    (names(&list["projects"]), names(&list["instances"]))
+}
+
+#[test]
+#[ignore = "builds a release zip, opens the oldest kept PenDevo and updates it: run with --ignored"]
+fn the_oldest_kept_build_updates_itself_to_this_one_and_keeps_the_projects() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    refuse_a_running_pendevo();
+    for which in ["oldest", "new"] {
+        for program in ["pendevo.exe", "pendevo-cli.exe"] {
+            assert!(
+                build_folder(which).join(program).is_file(),
+                "{} is missing. Build the release-test programs first (see this file's top).",
+                build_folder(which).join(program).display()
+            );
+        }
+    }
+    let zip_folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-update-oldest-release");
+    std::fs::create_dir_all(&zip_folder).unwrap();
+    let zip = zip_folder.join(format!("pendevo-{NEW_VERSION}-windows-x64.zip"));
+    make_release_zip(&zip);
+    let server = serve_release(&zip);
+    let (paths, projects) = make_oldest_copy(&server);
+    let root = oldest_root();
+    let new_app = sha256_of(&build_folder("new").join("pendevo.exe"));
+    let cli = Cli::new(&root);
+
+    // The oldest build finds 9.9.9 and shows the sample's projects and instances.
+    let checked = cli.run_for(&["update", "--check", "--json"], &root, UPDATE_WAIT);
+    assert_eq!(checked.code, 0, "{}", checked.output);
+    assert_eq!(
+        checked.json()["result"]["available"]["version"],
+        NEW_VERSION,
+        "{}",
+        checked.output
+    );
+    let oldest = running_app().expect("the oldest build answers");
+    assert_ne!(oldest.version, NEW_VERSION);
+    println!("Oldest kept build: PenDevo {}", oldest.version);
+    let before = listed_names(&cli, &root);
+    assert_eq!(before.0, ["shop", "web"]);
+    assert_eq!(before.1, ["mysql-main", "redis-cache"]);
+
+    // The update, run by the oldest build's own code.
+    let started = Instant::now();
+    let updated = cli.run_for(&["update", "--yes", "--json"], &root, UPDATE_WAIT);
+    assert_eq!(updated.code, 0, "{}", updated.output);
+    assert_eq!(updated.json()["result"]["version"], NEW_VERSION);
+    println!("Updated in {:.1} s", started.elapsed().as_secs_f32());
+    let hello = running_app().expect("the new version runs");
+    assert_eq!(hello.version, NEW_VERSION);
+    assert_eq!(sha256_of(&root.join("pendevo.exe")), new_app);
+    let cleaned = Instant::now();
+    loop {
+        let left: Vec<String> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| {
+                name.ends_with(".old") || name.ends_with(".new") || name.ends_with(".failed")
+            })
+            .collect();
+        if left.is_empty() {
+            break;
+        }
+        assert!(
+            cleaned.elapsed() < Duration::from_secs(150),
+            "left over: {left:?}"
+        );
+        std::thread::sleep(Duration::from_millis(500));
+    }
+
+    // The new version shows the same projects and instances, and their files lost nothing.
+    let after = listed_names(&cli, &root);
+    assert_eq!(after, before);
+    let version = cli.run_for(&["version", "--json"], &root, UPDATE_WAIT);
+    assert_eq!(version.json()["result"]["app"]["version"], NEW_VERSION);
+    for (file, old) in &projects {
+        assert_nothing_lost(file, old, &read_json_file(&paths.data().join(file)));
+    }
+    let settings = read_json_file(&paths.data().join("settings.json"));
+    assert_eq!(settings["editor"], "code", "{settings}");
+    assert_eq!(settings["defaults"]["php"], "php-1a2b3c4d", "{settings}");
 }

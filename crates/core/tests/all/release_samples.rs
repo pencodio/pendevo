@@ -36,7 +36,7 @@ const MANIFEST: &str = include_str!("../samples/release-0.1/pendevo-manifest.jso
 const SAMPLE_VERSION: &str = "0.1.0";
 
 /// Returns the data folder sample.
-fn sample_data() -> PathBuf {
+pub(crate) fn sample_data() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/samples/release-0.1/data")
 }
 
@@ -122,7 +122,7 @@ fn find_lost(old: &Value, new: &Value, at: &str, lost: &mut Vec<String>) {
 /// * `file` - the file, for the message.
 /// * `old` - the sample.
 /// * `new` - what the current version loaded, as JSON.
-fn assert_nothing_lost(file: &str, old: &Value, new: &Value) {
+pub(crate) fn assert_nothing_lost(file: &str, old: &Value, new: &Value) {
     let mut lost = Vec::new();
     find_lost(old, new, file, &mut lost);
     assert!(lost.is_empty(), "{file} lost data:\n{}", lost.join("\n"));
