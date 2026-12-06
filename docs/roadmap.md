@@ -36,7 +36,8 @@ How work is done here:
 | 25 | Installing components: nothing ticked or picked by default, the Install button only once something is chosen, Cancel stops every step, the Web proxy asked for at start. Agreed on 2026-12-03 | Done |
 | 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 35 (maintainability review), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
 | 35 | Maintainability review: split very long files by purpose, merge repeated code, consistent names and comments; no change in behaviour, every test passes before and after each step. Asked on 2026-12-05; after 27, before 34 | ✅ Done (2026-12-06) |
-| 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 34 | Scope only |
+| 37 | Project check: PenDevo tells when a project no longer matches its folder (missing or empty folder, another framework, web root or index missing, PHP or Node.js not fitting the code, config files missing or pointing at missing databases, package.json or its start script gone, another package manager, the app listening on another port) and says where; it only reports, never fixes. Asked on 2026-12-06; after 36, before 34 | Scope only |
+| 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 37 and 34 | Scope only |
 
 ## Milestone 11: config of each database instance
 
@@ -1413,7 +1414,35 @@ core 740 (3 ignored), app 233 with snapshots, core integration 52, fakesvc 13 + 
 real_share quick-tunnel run can hit Cloudflare's 429 limit. Left: nothing in this milestone; next
 are 36, then 34 (security review), then 23 (user guide).
 
-## Milestone 34: Security review
+## Milestone 37: Project check
+Asked by the owner on 2026-12-06; comes after milestone 36 and before 34 (security review). Scope
+agreed in chat; the steps are planned before work starts.
+
+PenDevo only **reports** that a project needs a look and **where**; it never changes the folder
+or the project by itself and has no fix buttons (owner). A hint may name a command
+("Run pendevo composer install"). No backup of code (that is Git's job).
+
+Where: a "This project needs a look" box on the project page listing each problem with what was
+found; a small warning mark on the project's row; `problems` in `pendevo describe --json`;
+`pendevo start` prints them when the project does not come up. Checked on Start, when the watched
+files change and when the project page opens; no constant scanning.
+
+Checks for every project: the folder is gone or empty; the folder now looks like another kind
+than the one it was created as ("Created as Laravel, but the folder now looks like WordPress
+(wp-includes/, wp-config.php)"), read with the same folder reading as `pendevo create`.
+
+PHP projects (Laravel, WordPress, Joomla, plain PHP): the web root or its index file is missing;
+the project's PHP does not fit `composer.json` (`require.php`, `config.platform.php`); a config
+file is missing (`.env`, `wp-config.php`, `configuration.php`) or points at a database,
+user or port PenDevo does not have; `vendor/` missing while `composer.json` is there.
+
+Node.js projects (Next.js, Nuxt, Vite) and Bun: `package.json` is gone; the framework does not
+match ("Created as Next.js, but package.json has nuxt, not next"); the script of the start command
+is gone; the project's Node.js does not fit `engines.node` or `.nvmrc`; another package manager's
+lockfile than the project's; `node_modules/` missing (a note only: packages are installed on
+start); when a start times out, the log shows the app listening on another port than the one
+PenDevo gave it through PORT ("The app listens on 5173; PenDevo gave it 41234 through PORT").
+
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
 (steps, tools, fixes) is agreed with the owner before work starts.
