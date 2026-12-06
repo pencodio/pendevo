@@ -105,6 +105,10 @@ pub fn matches_runtime(choice: &RuntimeFilter, runtime: &Runtime, components: &C
     }
 }
 
+/// Returns whether a project belongs under a status tab.
+///
+/// * `tab` - the open status tab.
+/// * `project` - the project.
 fn matches_status(tab: StatusTab, project: &ProjectView) -> bool {
     let group = project.status.filter_group();
     match tab {
@@ -115,6 +119,11 @@ fn matches_status(tab: StatusTab, project: &ProjectView) -> bool {
     }
 }
 
+/// Returns whether a project's name or domain holds the search text, case-insensitively. An
+/// empty search matches every project.
+///
+/// * `search` - the search box text.
+/// * `project` - the project.
 fn matches_search(search: &str, project: &ProjectView) -> bool {
     let needle = search.trim().to_lowercase();
     if needle.is_empty() {
@@ -144,6 +153,11 @@ pub fn visible<'a>(
     list
 }
 
+/// Returns the order of two projects for a sort; projects that tie are sorted by name.
+///
+/// * `sort` - the picked sort.
+/// * `first` - one project.
+/// * `second` - the other project.
 fn compare(sort: ProjectSort, first: &ProjectView, second: &ProjectView) -> Ordering {
     let by_name = first.name().cmp(second.name());
     match sort {

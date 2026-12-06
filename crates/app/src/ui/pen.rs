@@ -50,6 +50,7 @@ pub enum ButtonSize {
 }
 
 impl ButtonSize {
+    /// Returns the button's height in points.
     fn height(self) -> f32 {
         match self {
             ButtonSize::Normal => 32.0,
@@ -60,6 +61,7 @@ impl ButtonSize {
         }
     }
 
+    /// Returns the size of the button's text in points.
     fn font_size(self) -> f32 {
         match self {
             ButtonSize::Normal | ButtonSize::Row | ButtonSize::Toolbar | ButtonSize::Select => 13.0,
@@ -70,6 +72,7 @@ impl ButtonSize {
         }
     }
 
+    /// Returns the space left and right of the button's text in points.
     fn padding(self) -> f32 {
         match self {
             ButtonSize::Normal => 13.0,
@@ -83,6 +86,7 @@ impl ButtonSize {
         }
     }
 
+    /// Returns the font of the button's text.
     fn font(self) -> FontId {
         theme().body(self.font_size())
     }

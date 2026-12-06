@@ -133,6 +133,9 @@ pub fn show(
     }
 }
 
+/// Returns an item's place in its group of the menu, counted from 0.
+///
+/// * `item` - the item.
 fn item_index(item: &Item) -> usize {
     match item {
         Item::OpenFolder | Item::CopyUrl | Item::OnStart | Item::Delete => 0,
@@ -266,6 +269,9 @@ pub fn menu_item(ui: &mut Ui, label: &str, hint: &str, danger: bool) -> bool {
         .clicked()
 }
 
+/// Draws the thin line between two groups of the menu.
+///
+/// * `ui` - the menu.
 fn separator(ui: &mut Ui) {
     let theme = theme();
     ui.add_space(4.0);

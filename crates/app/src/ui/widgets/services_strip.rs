@@ -135,6 +135,11 @@ fn chip_width(ui: &Ui, text: &str) -> f32 {
     (galley.size().x + 16.0 + 14.0).round()
 }
 
+/// Returns the chip of a shared service: its name with its state, or "not installed".
+///
+/// * `name` - the service's name, such as "Mailpit".
+/// * `service` - the service's state and version.
+/// * `port` - the port shown while it runs.
 fn shared_chip(name: &str, service: &SharedService, port: Option<u16>) -> StripChip {
     let text = if service.version.is_none() {
         format!("{name} · not installed")
