@@ -24,6 +24,7 @@ pub mod new_project;
 pub mod on_start;
 pub mod orphans;
 pub mod remove_instance;
+pub mod renew_https;
 pub mod reset_password;
 pub mod service_log;
 pub mod share_project;
@@ -149,6 +150,7 @@ pub fn show(
             Some(confirm_quit::Answer::Stay) | None => {}
         },
         Dialog::Orphans => orphans::show(ctx, page, state, snapshot, core),
+        Dialog::RenewHttps => renew_https::show(ctx, page, state, snapshot, core),
         Dialog::Update(version) => update::show(ctx, page, state, snapshot, core, &version),
         Dialog::UpdateRolledBack => match &snapshot.update.rolled_back {
             Some(rolled_back) => update::show_rolled_back(ctx, page, state, core, rolled_back),

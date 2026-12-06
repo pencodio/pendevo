@@ -279,6 +279,7 @@ fn tab_body(
     let tab = state.settings.tab;
     let mut orphans_clicked = false;
     let mut update_clicked: Option<String> = None;
+    let mut https_dialog: Option<Dialog> = None;
     let reveal_updates = std::mem::take(&mut state.settings.reveal_updates);
     let mut sharing_state = SharingGroup {
         domain: std::mem::take(&mut state.settings.cloudflare_domain),
@@ -302,9 +303,14 @@ fn tab_body(
                     general_tab(ui, form, snapshot, core, links)
                 }
                 SettingsTab::NewProjects => new_projects_tab(ui, form, snapshot),
-                SettingsTab::WebAndDomains => {
-                    web_and_domains_tab(ui, form, snapshot, core, &mut sharing_state)
-                }
+                SettingsTab::WebAndDomains => web_and_domains_tab(
+                    ui,
+                    form,
+                    snapshot,
+                    core,
+                    &mut sharing_state,
+                    &mut https_dialog,
+                ),
                 SettingsTab::PortsAndNetwork => ports_and_network_tab(ui, form),
             }
             ui.add_space(8.0);
@@ -319,6 +325,9 @@ fn tab_body(
     }
     if sharing_state.install {
         state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Cloudflared)));
+    }
+    if https_dialog.is_some() {
+        state.dialog = https_dialog;
     }
 }
 

@@ -27,6 +27,9 @@ const PROJECT_DAYS: i64 = 730;
 /// A project certificate with fewer days left than this is made again.
 pub const RENEW_DAYS: i64 = 30;
 
+/// Settings warns when the CA has fewer days left than this, so it is renewed in time.
+pub const CA_WARNING_DAYS: i64 = 90;
+
 /// File name of the certificate the Web proxy's default server uses (for `https://localhost`
 /// and unknown names). Project names cannot start with `_`, so it never clashes.
 pub const DEFAULT_CERT: &str = "_default";
@@ -295,6 +298,68 @@ pub fn cert_files_in(folder: &Path, name: &str) -> ProjectCertFiles {
     }
 }
 
+/// Returns the name a file gets while a renewed CA waits to replace the current one:
+/// `ca.pem.new`, `ca.json.new`.
+///
+/// * `path` - the file of the current CA.
+fn staged_path(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".new");
+    PathBuf::from(name)
+}
+
+/// Makes the CA saved with [`Authority::stage`] the current one (Renew, once Windows trusts it).
+///
+/// * `paths` - the PenDevo folders.
+///
+/// Returns an error when a file cannot be moved.
+pub fn promote_staged_authority(paths: &Paths) -> Result<(), CertError> {
+    for path in [authority_cert_path(paths), authority_file_path(paths)] {
+        let staged = staged_path(&path);
+        std::fs::rename(&staged, &path).map_err(|source| CertError::File {
+            path: staged.clone(),
+            source,
+        })?;
+    }
+    Ok(())
+}
+
+/// Deletes a CA saved with [`Authority::stage`] (Renew did not finish). Missing files are not
+/// an error.
+///
+/// * `paths` - the PenDevo folders.
+///
+/// Returns an error when a file exists but cannot be removed.
+pub fn discard_staged_authority(paths: &Paths) -> Result<(), CertError> {
+    remove_file(&staged_path(&authority_cert_path(paths)))?;
+    remove_file(&staged_path(&authority_file_path(paths)))
+}
+
+/// Returns a date as "6 Dec 2036" (UTC), as Settings and the Renew toast show the CA's last
+/// day.
+///
+/// * `unix_seconds` - the time, Unix seconds.
+pub fn day_text(unix_seconds: i64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let Ok(at) = OffsetDateTime::from_unix_timestamp(unix_seconds) else {
+        return String::new();
+    };
+    let month = MONTHS[usize::from(u8::from(at.month())) - 1];
+    format!("{} {month} {}", at.day(), at.year())
+}
+
+/// Returns how many whole days are left until a time.
+///
+/// * `not_after` - the end, Unix seconds.
+/// * `now` - the time now, Unix seconds.
+///
+/// Returns the days, negative once the end has passed.
+pub fn days_left(not_after: i64, now: i64) -> i64 {
+    (not_after - now).div_euclid(24 * 60 * 60)
+}
+
 #[cfg(windows)]
 impl Authority {
     /// Saves the CA: `ca.pem` and `ca.json` with the key encrypted for this Windows account.
@@ -303,6 +368,27 @@ impl Authority {
     ///
     /// Returns an error when a file cannot be written or the key cannot be encrypted.
     pub fn save(&self, paths: &Paths) -> Result<(), CertError> {
+        self.save_to(&authority_cert_path(paths), &authority_file_path(paths))
+    }
+
+    /// Saves the CA next to the current one as `ca.pem.new` and `ca.json.new` (Renew). The
+    /// current CA stays in use until [`promote_staged_authority`].
+    ///
+    /// * `paths` - the PenDevo folders.
+    ///
+    /// Returns an error when a file cannot be written or the key cannot be encrypted.
+    pub fn stage(&self, paths: &Paths) -> Result<(), CertError> {
+        self.save_to(
+            &staged_path(&authority_cert_path(paths)),
+            &staged_path(&authority_file_path(paths)),
+        )
+    }
+
+    /// Writes the CA certificate and its info file.
+    ///
+    /// * `cert_path` - where the certificate goes.
+    /// * `info_path` - where the id, end date and encrypted key go.
+    fn save_to(&self, cert_path: &Path, info_path: &Path) -> Result<(), CertError> {
         let key = Secret::protect(&self.key.serialize_pem()).map_err(CertError::Key)?;
         let file = AuthorityFile {
             id: self.id.clone(),
@@ -310,9 +396,9 @@ impl Authority {
             key,
         };
         let text = serde_json::to_string_pretty(&file)
-            .map_err(|_| CertError::Damaged(authority_file_path(paths)))?;
-        write_file(&authority_cert_path(paths), &self.cert_pem)?;
-        write_file(&authority_file_path(paths), &text)
+            .map_err(|_| CertError::Damaged(info_path.to_path_buf()))?;
+        write_file(cert_path, &self.cert_pem)?;
+        write_file(info_path, &text)
     }
 
     /// Reads the saved CA.
@@ -361,6 +447,41 @@ fn store_error(error: std::io::Error) -> CertError {
         CertError::Cancelled
     } else {
         CertError::Store(error)
+    }
+}
+
+/// The store of trusted root certificates. Renew goes through it, so its steps can be tested
+/// without Windows' dialogs.
+pub trait TrustStore {
+    /// Adds a CA certificate. Windows asks the user first.
+    ///
+    /// * `der` - the certificate in DER.
+    ///
+    /// Returns [`CertError::Cancelled`] when the user says No.
+    fn add(&self, der: &[u8]) -> Result<(), CertError>;
+
+    /// Removes a CA certificate. Windows asks the user first.
+    ///
+    /// * `der` - the certificate in DER.
+    ///
+    /// Returns true when it was there and is gone, false when it was not there, or
+    /// [`CertError::Cancelled`] when the user says No.
+    fn remove(&self, der: &[u8]) -> Result<bool, CertError>;
+}
+
+/// The current user's trusted root store in Windows.
+#[cfg(windows)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WindowsTrustStore;
+
+#[cfg(windows)]
+impl TrustStore for WindowsTrustStore {
+    fn add(&self, der: &[u8]) -> Result<(), CertError> {
+        crate::platform::windows::add_trusted_root(der).map_err(store_error)
+    }
+
+    fn remove(&self, der: &[u8]) -> Result<bool, CertError> {
+        crate::platform::windows::remove_trusted_root(der).map_err(store_error)
     }
 }
 
@@ -724,6 +845,37 @@ mod tests {
         assert!(!info.needs_new(&authority, &list, before_window));
         let other = Authority::create(now()).unwrap();
         assert!(info.needs_new(&other, &list, now()));
+    }
+
+    #[test]
+    fn the_last_day_reads_as_day_month_year() {
+        // 2036-12-06 12:00 UTC.
+        assert_eq!(day_text(2_112_177_600), "6 Dec 2036");
+        assert_eq!(day_text(0), "1 Jan 1970");
+        assert_eq!(days_left(1_000 + 90 * 86_400, 1_000), 90);
+        assert_eq!(days_left(1_000 + 90 * 86_400 - 1, 1_000), 89);
+        assert_eq!(days_left(1_000, 1_001), -1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_staged_authority_replaces_the_current_one_only_when_promoted() {
+        let paths = temp_paths("staged");
+        let old = Authority::create(now()).unwrap();
+        old.save(&paths).unwrap();
+        let new = Authority::create(now()).unwrap();
+        new.stage(&paths).unwrap();
+        assert_eq!(Authority::load(&paths).unwrap().unwrap().id(), old.id());
+        discard_staged_authority(&paths).unwrap();
+        assert!(promote_staged_authority(&paths).is_err());
+        assert_eq!(Authority::load(&paths).unwrap().unwrap().id(), old.id());
+        new.stage(&paths).unwrap();
+        promote_staged_authority(&paths).unwrap();
+        let loaded = Authority::load(&paths).unwrap().unwrap();
+        assert_eq!(loaded.id(), new.id());
+        assert_eq!(loaded.cert_pem(), new.cert_pem());
+        assert!(!staged_path(&authority_cert_path(&paths)).exists());
+        assert!(!staged_path(&authority_file_path(&paths)).exists());
     }
 
     #[test]

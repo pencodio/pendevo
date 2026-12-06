@@ -91,9 +91,9 @@ const RUNNING_FILE: &str = "running.json";
 /// What a worker thread reports to the command thread.
 #[derive(Debug)]
 enum Event {
-    /// Local HTTPS Set up or Remove ended.
+    /// Local HTTPS Set up, Remove or Renew ended.
     HttpsDone {
-        set_up: bool,
+        job: https::HttpsJob,
         result: https::HttpsResult,
     },
     /// The elevated command of Remove from system PATH ended.
@@ -669,8 +669,12 @@ struct Core {
     https_authority: Option<Arc<crate::certs::Authority>>,
     /// Whether Windows trusts it, as last read.
     https_state: crate::certs::TrustState,
-    /// Set up or Remove waits for the Windows dialog.
+    /// Set up, Remove or Renew waits for the Windows dialog.
     https_busy: bool,
+    /// The job that waits is Renew.
+    https_renewing: bool,
+    /// When the project certificates are checked next, Unix seconds (once a day).
+    https_next_check: i64,
     /// The instances that run an SQL job of [`Core::run_admin`] now, one entry per job, each
     /// with the job's name when it changes a user ("the deletion of user shop").
     admin_running: Vec<(String, Option<String>)>,
@@ -875,6 +879,9 @@ impl Core {
             https_authority,
             https_state,
             https_busy: false,
+            https_renewing: false,
+            https_next_check: time::OffsetDateTime::now_utc().unix_timestamp()
+                + https::CERT_CHECK_SECONDS,
             admin_running: Vec::new(),
             admin_waiting: std::collections::VecDeque::new(),
             update,
@@ -955,6 +962,7 @@ impl Core {
             self.count_mail();
             self.check_for_updates_when_due();
             self.check_shares();
+            self.check_project_certs_when_due(time::OffsetDateTime::now_utc());
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
                 self.last_terminal_scan = Instant::now();
@@ -1178,6 +1186,7 @@ impl Core {
             Command::RemoveDnsRule => self.change_dns_rule(false),
             Command::SetUpHttps => self.set_up_https(),
             Command::RemoveHttps => self.remove_https(),
+            Command::RenewHttps => self.renew_https(),
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
             Command::WindowFocused => {
@@ -1236,7 +1245,7 @@ impl Core {
         match event {
             Event::DnsRuleDone { set_up, result } => self.on_dns_rule_done(set_up, result),
             Event::SystemPathDone { folder, result } => self.on_system_path_done(&folder, result),
-            Event::HttpsDone { set_up, result } => self.on_https_done(set_up, result),
+            Event::HttpsDone { job, result } => self.on_https_done(job, result),
             Event::ProjectProgress { name, step } => self.on_project_progress(&name, step),
             Event::ProjectStarted { name, result } => self.on_project_started(&name, result),
             Event::ProjectStopped { name, then_start } => {

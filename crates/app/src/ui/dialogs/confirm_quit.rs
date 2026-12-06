@@ -96,7 +96,9 @@ pub fn https_line(snapshot: &Snapshot) -> Option<String> {
     }
     // Set up only runs while Windows does not trust the CA yet; Remove usually runs on a
     // trusted one.
-    let action = if snapshot.https.is_on() {
+    let action = if snapshot.https.renewing {
+        "Renewing the HTTPS CA"
+    } else if snapshot.https.is_on() {
         "Removing HTTPS"
     } else {
         "Setting up HTTPS"

@@ -143,6 +143,8 @@ pub enum Dialog {
     Update(String),
     /// The last update did not start and PenDevo went back (4.2e).
     UpdateRolledBack,
+    /// Settings › Local HTTPS › Renew: the confirmation (4.3).
+    RenewHttps,
 }
 
 /// What the user is looking at, kept for the session.

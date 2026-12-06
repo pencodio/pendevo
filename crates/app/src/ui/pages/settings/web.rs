@@ -1,4 +1,4 @@
-// 4.1c: the Web and domains tab of Settings: Web proxy and domains with the DNS rule, and Local HTTPS.
+// 4.1c, 4.1j, 4.1k: the Web and domains tab of Settings: Web proxy and domains with the DNS rule, and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k).
 
 //! The Web and domains tab of the Settings page (spec: 4.1c): the Web proxy and the domain
 //! suffix, the DNS server and Windows rule of a custom suffix, local HTTPS, and the Sharing
@@ -10,6 +10,8 @@ use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
 use pendevo_core::nrpt::RuleState;
 
+use crate::app::Dialog;
+use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
@@ -25,12 +27,14 @@ use super::network::{SharingGroup, sharing};
 /// * `snapshot` - the installed Nginx builds, the DNS, HTTPS and Cloudflare state.
 /// * `core` - for Set up, Remove, Connect and Disconnect.
 /// * `sharing_state` - the typed Cloudflare domain and the Install click.
+/// * `dialog` - set to Renew the PenDevo CA (4.3) when Renew is clicked.
 pub(super) fn web_and_domains_tab(
     ui: &mut Ui,
     form: &mut Form,
     snapshot: &Snapshot,
     core: &CoreHandle,
     sharing_state: &mut SharingGroup,
+    dialog: &mut Option<Dialog>,
 ) {
     group(ui, "Web proxy and domains", |ui| {
         rows(ui, |ui| {
@@ -61,7 +65,7 @@ pub(super) fn web_and_domains_tab(
         }
     });
     group(ui, "Local HTTPS", |ui| {
-        local_https(ui, form, snapshot, core);
+        local_https(ui, form, snapshot, core, dialog);
     });
     group(ui, "Sharing", |ui| {
         sharing(ui, snapshot, core, sharing_state);
@@ -75,7 +79,14 @@ pub(super) fn web_and_domains_tab(
 /// * `form` - the draft, for the HTTPS port.
 /// * `snapshot` - the HTTPS state.
 /// * `core` - for Set up and Remove.
-fn local_https(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHandle) {
+/// * `dialog` - set to Renew the PenDevo CA when Renew is clicked.
+fn local_https(
+    ui: &mut Ui,
+    form: &mut Form,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+    dialog: &mut Option<Dialog>,
+) {
     let theme = theme();
     let https = &snapshot.https;
     let suffix = &snapshot.settings.proxy.domain_suffix;
@@ -99,6 +110,12 @@ fn local_https(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHan
         ),
     };
     pen::wrapped(ui, &text, theme.body(12.0), colour);
+    if https.is_on()
+        && let Some(valid_until) = https.valid_until
+    {
+        ui.add_space(8.0);
+        authority_row(ui, https, valid_until, dialog);
+    }
     ui.add_space(8.0);
     let https_port = &mut form.https_port;
     let row = Vec2::new(ui.available_width(), 32.0);
@@ -134,6 +151,65 @@ fn local_https(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, core: &CoreHan
             theme.muted,
         );
     }
+}
+
+/// Draws the CA's last day with Renew (4.1j); under 90 days left the line is a warning (4.1k).
+///
+/// * `ui` - the group.
+/// * `https` - the HTTPS state.
+/// * `valid_until` - the CA's last moment, Unix seconds.
+/// * `dialog` - set to Renew the PenDevo CA when Renew is clicked.
+fn authority_row(
+    ui: &mut Ui,
+    https: &pendevo_core::api::HttpsView,
+    valid_until: i64,
+    dialog: &mut Option<Dialog>,
+) {
+    let theme = theme();
+    let now = i64::try_from(format::now_ms() / 1000).unwrap_or(i64::MAX);
+    let ends_soon = https.ends_soon(now);
+    let day = pendevo_core::certs::day_text(valid_until);
+    let (text, colour) = if ends_soon {
+        (
+            authority_warning(&day, https.days_left(now).unwrap_or(0)),
+            theme.warn_text,
+        )
+    } else {
+        (format!("Valid until {day}"), theme.ink2)
+    };
+    let renew = PenButton::new("Renew")
+        .kind(if ends_soon {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        })
+        .enabled(!https.busy);
+    let row = Vec2::new(ui.available_width(), 32.0);
+    ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        if ui.add(renew).clicked() {
+            *dialog = Some(Dialog::RenewHttps);
+        }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            pen::wrapped(ui, &text, theme.body(12.0), colour);
+        });
+    });
+}
+
+/// Returns the warning shown when the CA has fewer than 90 days left.
+///
+/// * `day` - the CA's last day, as "14 Feb 2027".
+/// * `days` - the whole days left.
+fn authority_warning(day: &str, days: i64) -> String {
+    let when = match days {
+        days if days < 0 => {
+            return format!("Ended on {day}. Renew it now: browsers warn on every project.");
+        }
+        0 => format!("Valid until {day}, which is today"),
+        1 => format!("Valid until {day}, 1 day from now"),
+        days => format!("Valid until {day}, {days} days from now"),
+    };
+    format!("{when}. Renew it before then, or browsers warn on every project.")
 }
 
 /// Draws the custom suffix's DNS server and Windows rule: their state, Set up / Remove, and the
@@ -291,4 +367,23 @@ fn dns_command(ui: &mut Ui, dns: &DnsView) {
             ui.ctx().copy_text(dns.setup_command.clone());
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::authority_warning;
+
+    #[test]
+    fn the_warning_counts_the_days_left() {
+        assert_eq!(
+            authority_warning("14 Feb 2027", 76),
+            "Valid until 14 Feb 2027, 76 days from now. Renew it before then, or browsers warn on every project."
+        );
+        assert!(authority_warning("14 Feb 2027", 1).contains(", 1 day from now."));
+        assert!(authority_warning("14 Feb 2027", 0).contains(", which is today."));
+        assert_eq!(
+            authority_warning("14 Feb 2027", -3),
+            "Ended on 14 Feb 2027. Renew it now: browsers warn on every project."
+        );
+    }
 }

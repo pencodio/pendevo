@@ -897,3 +897,33 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 14. **Folder not writable (27.3).** Before the download, PenDevo checks that it runs as `pendevo.exe` from a folder it can write (a probe file). Under Program Files, say, the failure dialog shows in the 4.2d layout "PenDevo cannot replace its files" and the reason with the next step (move PenDevo to a folder of your own); nothing was downloaded or changed. The same heading shows when the swap itself fails after the stop; then what ran is started again. This error keeps the 4.2d layout; there is no screen of its own (owner, 2026-12-05).
 15. **Close of a failed update** forgets the failure, so Update and restart shows the confirmation (4.2) again; Try again starts over at the download.
 16. **The `pendevo` command (27.3).** `pendevo version` names a newer release when the last check found one (read from `update-check.json`, also when PenDevo does not run). `pendevo update --check` checks as the Settings button does. `pendevo update --yes` installs the release (checking first when none is known), prints the download's progress and waits for the restarted PenDevo: exit 0 when the new version runs, exit 1 with error kind `rolled_back` and the reason when PenDevo went back. Without `--yes` (and without `--check`) nothing happens: it says what the update would install and stop, with exit code 2. `help ai` says to update only when the user asked.
+
+## AX. The Local HTTPS CA's last day and Renew (4.1j, 4.1k, 4.3; roadmap 36.3)
+
+1. **The CA's last day (4.1j).** While local HTTPS is on, Settings › Web and domains › Local
+   HTTPS shows a line under the green state line: "Valid until 6 Dec 2036" (grey, 12 px), with
+   a **Renew** button at the right end of the same row. The HTTPS port row with Set up HTTPS and
+   Remove stays under it. The day is the CA's end date in UTC, written day, month, year.
+2. **Under 90 days left (4.1k).** The line turns into a warning in the theme's warning colour,
+   as the folder warnings on General: "Valid until 14 Feb 2027, 76 days from now. Renew it
+   before then, or browsers warn on every project." ("…, 1 day from now", "…, which is today",
+   and "Ended on 14 Feb 2027. Renew it now: browsers warn on every project." once it has passed). Renew is then the blue primary button.
+   The days are counted against the clock when the page is drawn, so the warning appears by
+   itself in a PenDevo left open.
+3. **Renew asks once (4.3).** Renew opens "Renew the PenDevo CA": "Windows will ask twice: to
+   add the new certificate and to remove the old one. Running projects that call other
+   projects over HTTPS need a restart." and, grey, "Project certificates are made again with
+   the new CA. If you answer No, the old CA keeps working." Buttons Cancel and **Renew**.
+4. **Renew runs like Set up HTTPS.** The buttons grey out and the grey line "Waiting for the
+   Windows Security Warning dialog…" shows; closing PenDevo waits for it as for Set up
+   ("Renewing the HTTPS CA: waiting for Windows…"). PenDevo makes a new CA (ten years) and
+   saves it beside the old one, Windows asks to add it, then to remove the old one; only then
+   does the new CA replace the old files, and the proxy reload makes every project certificate
+   again (they were signed by the old CA). A No or a failure at any step keeps the old CA in
+   use and says so in a red toast; after a No to removing the old CA, the new one is taken
+   out of Windows again (Windows asks once more). Success shows a green toast: "The PenDevo CA
+   is renewed and valid until 3 Dec 2036. Restart running projects that call other projects
+   over HTTPS." The `pendevo` command has no renew command.
+5. **Project certificates are checked once a day** while PenDevo runs: one that has fewer than
+   30 days left is made again and the Web proxy reloads, so a PenDevo left running never serves
+   an expired certificate.

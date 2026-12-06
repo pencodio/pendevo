@@ -391,7 +391,29 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 state: pendevo_core::certs::TrustState::Trusted,
                 port: Port(443),
                 busy: false,
+                renewing: false,
                 ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
+                valid_until: None,
+            };
+        }
+        "4.1j" | "4.1k" | "4.3" => {
+            // Local HTTPS on with the CA's last day and Renew (design updates AX). The fixtures'
+            // clock is 30 Nov 2026 12:00, so 4.1k's CA has 76 days left.
+            connect_cloudflare(snapshot);
+            let valid_until = if screen == "4.1k" {
+                // 14 Feb 2027 12:00 UTC.
+                1_802_606_400
+            } else {
+                // 6 Dec 2036 12:00 UTC.
+                2_112_177_600
+            };
+            snapshot.https = pendevo_core::api::HttpsView {
+                state: pendevo_core::certs::TrustState::Trusted,
+                port: Port(443),
+                busy: false,
+                renewing: false,
+                ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
+                valid_until: Some(valid_until),
             };
         }
         "dns" => custom_suffix(snapshot),

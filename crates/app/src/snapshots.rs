@@ -1568,6 +1568,50 @@ fn screen_4_1d_settings_ports_and_network() {
 }
 
 #[test]
+fn screen_4_1j_settings_https_valid_until() {
+    check("4.1j");
+}
+
+#[test]
+fn screen_4_1k_settings_https_ends_soon() {
+    check("4.1k");
+}
+
+#[test]
+fn screen_4_3_renew_https_confirm() {
+    check("4.3");
+}
+
+/// Renew in Settings opens its confirmation, and Renew there reaches the core.
+#[test]
+fn renew_asks_first_then_reaches_the_core() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("4.1j", fixtures::snapshot("4.1j"));
+    harness.get_by_label("Renew").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(crate::app::Dialog::RenewHttps)
+    );
+    assert!(
+        !receiver
+            .try_iter()
+            .any(|command| matches!(command, Command::RenewHttps))
+    );
+    // The page's Renew stays under the dialog; the dialog's button is drawn last.
+    harness.get_all_by_label("Renew").last().unwrap().click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().state.dialog, None);
+    assert!(
+        receiver
+            .try_iter()
+            .any(|command| matches!(command, Command::RenewHttps))
+    );
+}
+
+#[test]
 fn screen_5_1_terminal_path() {
     check("5.1");
 }

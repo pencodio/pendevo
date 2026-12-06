@@ -1,12 +1,14 @@
-//! Local HTTPS in the engine (roadmap milestone 12): Set up and Remove, and a certificate for
-//! every route before the proxy writes its config.
+//! Local HTTPS in the engine (roadmap milestone 12): Set up, Remove and Renew (roadmap 36.3),
+//! a certificate for every route before the proxy writes its config, and a daily check of those
+//! certificates while PenDevo runs.
 
 use std::sync::Arc;
 
 use super::{Core, Event};
 use crate::api::{HttpsView, NoticeLevel};
 use crate::certs::{
-    self, Authority, CertError, DEFAULT_CERT, TrustState, ensure_project_cert, remove_authority,
+    self, Authority, CertError, DEFAULT_CERT, TrustState, TrustStore, ensure_project_cert,
+    remove_authority,
 };
 use crate::ports::Port;
 use crate::runtime::proxy::ProxyServer;
@@ -14,8 +16,19 @@ use crate::runtime::proxy::ProxyServer;
 /// The name the default server's certificate holds.
 const DEFAULT_NAME: &str = "localhost";
 
-/// What Set up or Remove reports back.
+/// What Set up, Remove or Renew reports back.
 pub(super) type HttpsResult = Result<Option<Arc<Authority>>, String>;
+
+/// How often the project certificates are checked while PenDevo runs, in seconds.
+pub(super) const CERT_CHECK_SECONDS: i64 = 24 * 60 * 60;
+
+/// The local HTTPS job that waits for Windows' dialogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HttpsJob {
+    SetUp,
+    Remove,
+    Renew,
+}
 
 /// Reads the CA of this data folder and whether Windows trusts it.
 ///
@@ -53,7 +66,12 @@ impl Core {
             state: self.https_state,
             port: self.settings.proxy.https_port,
             busy: self.https_busy,
+            renewing: self.https_busy && self.https_renewing,
             ca_file: certs::authority_cert_path(&self.paths),
+            valid_until: self
+                .https_authority
+                .as_ref()
+                .map(|authority| authority.not_after().unix_timestamp()),
         }
     }
 
@@ -79,17 +97,61 @@ impl Core {
     ///
     /// * `server` - the proxy.
     pub(super) fn prepare_https(&mut self, server: &ProxyServer) {
-        // A CA that Windows does not trust (the user said No, closed PenDevo while Windows
-        // asked, or removed it by hand) counts as not set up: browsers would warn.
-        let authority = match &self.https_authority {
-            Some(authority) if self.https_state == TrustState::Trusted => Arc::clone(authority),
-            _ => {
-                server.set_https(None);
-                return;
-            }
+        let Some(authority) = self.trusted_authority() else {
+            server.set_https(None);
+            return;
         };
         server.set_https(Some(self.settings.proxy.https_port));
-        let now = time::OffsetDateTime::now_utc();
+        self.ensure_route_certs(&authority, time::OffsetDateTime::now_utc());
+    }
+
+    /// Returns the CA while Windows trusts it. A CA that Windows does not trust (the user said
+    /// No, closed PenDevo while Windows asked, or removed it by hand) counts as not set up:
+    /// browsers would warn.
+    fn trusted_authority(&self) -> Option<Arc<Authority>> {
+        match &self.https_authority {
+            Some(authority) if self.https_state == TrustState::Trusted => {
+                Some(Arc::clone(authority))
+            }
+            _ => None,
+        }
+    }
+
+    /// Checks the project certificates once a day while PenDevo runs, so a PenDevo left
+    /// running never serves an expired one: those near their end are made again and the
+    /// proxy reloads.
+    ///
+    /// * `now` - the time now.
+    pub(super) fn check_project_certs_when_due(&mut self, now: time::OffsetDateTime) {
+        let seconds = now.unix_timestamp();
+        // A clock set back by more than a day would otherwise wait that long.
+        let due = seconds >= self.https_next_check
+            || self.https_next_check - seconds > CERT_CHECK_SECONDS;
+        if !due {
+            return;
+        }
+        self.https_next_check = seconds + CERT_CHECK_SECONDS;
+        if self.https_busy {
+            // Set up, Remove or Renew reloads the proxy when it ends.
+            return;
+        }
+        let Some(authority) = self.trusted_authority() else {
+            return;
+        };
+        if self.ensure_route_certs(&authority, now) {
+            tracing::info!("the daily check made project certificates again");
+            self.reload_proxy(true);
+        }
+    }
+
+    /// Makes the certificates of every route that has none or needs a new one, and deletes
+    /// those of routes that are gone.
+    ///
+    /// * `authority` - the trusted CA.
+    /// * `now` - the time now.
+    ///
+    /// Returns true when a certificate was written.
+    fn ensure_route_certs(&mut self, authority: &Authority, now: time::OffsetDateTime) -> bool {
         let mut routes: Vec<(String, Vec<String>)> = Vec::new();
         for entry in &self.projects {
             let mut names = vec![entry.project.domain.clone()];
@@ -105,9 +167,12 @@ impl Core {
         }
         routes.push((DEFAULT_CERT.to_owned(), vec![DEFAULT_NAME.to_owned()]));
         let mut problems = Vec::new();
+        let mut written = false;
         for (name, names) in &routes {
-            if let Err(error) = ensure_project_cert(&self.paths, &authority, name, names, now) {
-                problems.push(format!("{name}: {error}"));
+            match ensure_project_cert(&self.paths, authority, name, names, now) {
+                Ok(true) => written = true,
+                Ok(false) => {}
+                Err(error) => problems.push(format!("{name}: {error}")),
             }
         }
         remove_other_certs(&self.paths, &routes);
@@ -117,6 +182,7 @@ impl Core {
                 format!("Some routes stay on HTTP: {}", problems.join("; ")),
             );
         }
+        written
     }
 
     /// Set up: makes the CA when there is none and asks Windows to trust it, on a worker
@@ -151,7 +217,7 @@ impl Core {
         std::thread::spawn(move || {
             let result = trust_authority(&paths, existing);
             let _ = events.send(Event::HttpsDone {
-                set_up: true,
+                job: HttpsJob::SetUp,
                 result,
             });
         });
@@ -174,32 +240,70 @@ impl Core {
         std::thread::spawn(move || {
             let result = untrust_authority(&paths, &authority);
             let _ = events.send(Event::HttpsDone {
-                set_up: false,
+                job: HttpsJob::Remove,
                 result,
             });
         });
     }
 
-    /// Applies the end of Set up or Remove: the new CA (or none), the proxy reload and a toast.
+    /// Renew: makes a new CA, has Windows trust it and remove the old one (Windows asks
+    /// twice), on a worker thread. The proxy reload at the end makes every project
+    /// certificate again, since they were signed by the old CA.
+    pub(super) fn renew_https(&mut self) {
+        if self.https_busy {
+            return;
+        }
+        self.refresh_https();
+        let Some(authority) = self.trusted_authority() else {
+            self.notify(
+                NoticeLevel::Info,
+                "Local HTTPS is not set up, so there is no CA to renew.".to_owned(),
+            );
+            return;
+        };
+        self.https_busy = true;
+        self.https_renewing = true;
+        self.dirty = true;
+        let paths = self.paths.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let result = renew_authority(
+                &paths,
+                &certs::WindowsTrustStore,
+                &authority,
+                time::OffsetDateTime::now_utc(),
+            );
+            let _ = events.send(Event::HttpsDone {
+                job: HttpsJob::Renew,
+                result,
+            });
+        });
+    }
+
+    /// Applies the end of Set up, Remove or Renew: the new CA (or none), the proxy reload and a
+    /// toast.
     ///
-    /// * `set_up` - which of the two ran.
+    /// * `job` - which of the three ran.
     /// * `result` - the CA after it, or what went wrong.
-    pub(super) fn on_https_done(&mut self, set_up: bool, result: HttpsResult) {
+    pub(super) fn on_https_done(&mut self, job: HttpsJob, result: HttpsResult) {
         self.https_busy = false;
+        self.https_renewing = false;
         self.dirty = true;
         match result {
             Ok(authority) => {
                 self.https_authority = authority;
                 self.refresh_https();
                 self.reload_proxy(true);
-                let message = if set_up {
-                    format!(
+                let message = match job {
+                    HttpsJob::SetUp => format!(
                         "Local HTTPS is on: projects open at https://<name>.{}{}. Restart running projects so PHP and Node trust it too.",
                         self.settings.proxy.domain_suffix,
                         port_suffix(self.settings.proxy.https_port)
-                    )
-                } else {
-                    "Local HTTPS is off and the PenDevo CA is removed from Windows.".to_owned()
+                    ),
+                    HttpsJob::Remove => {
+                        "Local HTTPS is off and the PenDevo CA is removed from Windows.".to_owned()
+                    }
+                    HttpsJob::Renew => renewed_message(self.https_authority.as_deref()),
                 };
                 self.notify(NoticeLevel::Success, message);
             }
@@ -256,6 +360,71 @@ fn trust_authority(paths: &crate::paths::Paths, existing: Option<Arc<Authority>>
             })
         }
     }
+}
+
+/// Returns the toast of a finished Renew: the new last day and the restart note.
+///
+/// * `authority` - the new CA.
+fn renewed_message(authority: Option<&Authority>) -> String {
+    let until = match authority {
+        Some(authority) => format!(
+            " and valid until {}",
+            certs::day_text(authority.not_after().unix_timestamp())
+        ),
+        None => String::new(),
+    };
+    format!(
+        "The PenDevo CA is renewed{until}. Restart running projects that call other projects over HTTPS."
+    )
+}
+
+/// Renews the CA: makes a new one and saves it beside the current one, has the store trust
+/// it, removes the old one from the store, then makes the new one current. Until that last
+/// step nothing the old CA needs is changed, so a No or a failure keeps the old CA working.
+///
+/// * `paths` - the PenDevo folders.
+/// * `store` - the trusted root store.
+/// * `old` - the current CA.
+/// * `now` - the time now.
+///
+/// Returns the new CA, or a message for the user.
+fn renew_authority(
+    paths: &crate::paths::Paths,
+    store: &dyn TrustStore,
+    old: &Authority,
+    now: time::OffsetDateTime,
+) -> HttpsResult {
+    let failed = |error: CertError| {
+        format!("The PenDevo CA was not renewed: {error}. The old one still works.")
+    };
+    let new = Authority::create(now).map_err(failed)?;
+    let new_der = new.cert_der().map_err(failed)?;
+    let old_der = old.cert_der().map_err(failed)?;
+    new.stage(paths).map_err(failed)?;
+    if let Err(error) = store.add(&new_der) {
+        let _ = certs::discard_staged_authority(paths);
+        return Err(match error {
+            CertError::Cancelled => "The PenDevo CA was not renewed: Windows was not allowed to trust the new one. The old one still works.".to_owned(),
+            other => failed(other),
+        });
+    }
+    if let Err(error) = store.remove(&old_der) {
+        let _ = certs::discard_staged_authority(paths);
+        // Only the CA in use stays trusted: the new one goes again (Windows asks once more).
+        if let Err(cleanup) = store.remove(&new_der) {
+            tracing::warn!("the new CA of a cancelled Renew stays in the Windows store: {cleanup}");
+        }
+        return Err(match error {
+            CertError::Cancelled => "The PenDevo CA was not renewed: Windows was not allowed to remove the old one, so PenDevo keeps using it.".to_owned(),
+            other => failed(other),
+        });
+    }
+    if let Err(error) = certs::promote_staged_authority(paths) {
+        return Err(format!(
+            "The PenDevo CA was not renewed: {error}. Windows no longer trusts the old one: Set up HTTPS asks Windows to trust it again."
+        ));
+    }
+    Ok(Some(Arc::new(new)))
 }
 
 /// Takes the CA out of Windows, then deletes it, every project certificate and the PHP CA
@@ -397,6 +566,249 @@ mod tests {
         assert!(!stale.cert.exists());
         let default = certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap();
         assert_eq!(default.names, vec!["localhost".to_owned()]);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A trusted root store in memory that can refuse one step, as a No in Windows' dialog.
+    #[derive(Default)]
+    struct FakeStore {
+        trusted: std::sync::Mutex<Vec<Vec<u8>>>,
+        refuse_add: bool,
+        /// Refuses to remove this certificate.
+        refuse_remove: Option<Vec<u8>>,
+    }
+
+    impl FakeStore {
+        fn holds(&self, der: &[u8]) -> bool {
+            self.trusted.lock().unwrap().iter().any(|held| held == der)
+        }
+    }
+
+    impl TrustStore for FakeStore {
+        fn add(&self, der: &[u8]) -> Result<(), CertError> {
+            if self.refuse_add {
+                return Err(CertError::Cancelled);
+            }
+            self.trusted.lock().unwrap().push(der.to_vec());
+            Ok(())
+        }
+
+        fn remove(&self, der: &[u8]) -> Result<bool, CertError> {
+            if self.refuse_remove.as_deref() == Some(der) {
+                return Err(CertError::Cancelled);
+            }
+            let mut trusted = self.trusted.lock().unwrap();
+            let before = trusted.len();
+            trusted.retain(|held| held != der);
+            Ok(trusted.len() != before)
+        }
+    }
+
+    /// A data folder with a saved CA that the fake store trusts.
+    fn renew_setup(name: &str) -> (std::path::PathBuf, Paths, Authority) {
+        let root =
+            std::env::temp_dir().join(format!("pendevo-renew-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let old = Authority::create(time::OffsetDateTime::now_utc()).unwrap();
+        old.save(&paths).unwrap();
+        (root, paths, old)
+    }
+
+    fn staged_files_left(paths: &Paths) -> bool {
+        let mut found = false;
+        for entry in std::fs::read_dir(paths.certs()).unwrap().flatten() {
+            if entry.path().to_string_lossy().ends_with(".new") {
+                found = true;
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn renew_trusts_a_new_ca_removes_the_old_one_and_saves_it() {
+        let (root, paths, old) = renew_setup("ok");
+        let store = FakeStore::default();
+        store.add(&old.cert_der().unwrap()).unwrap();
+        let later = time::OffsetDateTime::now_utc() + time::Duration::days(3000);
+        let new = renew_authority(&paths, &store, &old, later)
+            .unwrap()
+            .unwrap();
+        assert_ne!(new.id(), old.id());
+        assert!(store.holds(&new.cert_der().unwrap()));
+        assert!(!store.holds(&old.cert_der().unwrap()));
+        let saved = Authority::load(&paths).unwrap().unwrap();
+        assert_eq!(saved.id(), new.id());
+        assert_eq!(
+            saved.not_after(),
+            new.not_after().replace_nanosecond(0).unwrap()
+        );
+        assert_eq!(
+            new.not_after(),
+            later + time::Duration::days(3650),
+            "valid for ten years from the Renew"
+        );
+        assert!(!staged_files_left(&paths));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_no_to_the_new_ca_keeps_the_old_one() {
+        let (root, paths, old) = renew_setup("no-add");
+        let store = FakeStore {
+            refuse_add: true,
+            ..FakeStore::default()
+        };
+        store.trusted.lock().unwrap().push(old.cert_der().unwrap());
+        let error =
+            renew_authority(&paths, &store, &old, time::OffsetDateTime::now_utc()).unwrap_err();
+        assert!(
+            error.contains("not allowed to trust the new one"),
+            "{error}"
+        );
+        assert!(error.contains("The old one still works"), "{error}");
+        assert!(store.holds(&old.cert_der().unwrap()));
+        assert_eq!(store.trusted.lock().unwrap().len(), 1);
+        assert_eq!(Authority::load(&paths).unwrap().unwrap().id(), old.id());
+        assert!(!staged_files_left(&paths));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_no_to_removing_the_old_ca_keeps_it_and_takes_the_new_one_out() {
+        let (root, paths, old) = renew_setup("no-remove");
+        let store = FakeStore {
+            refuse_remove: Some(old.cert_der().unwrap()),
+            ..FakeStore::default()
+        };
+        store.add(&old.cert_der().unwrap()).unwrap();
+        let error =
+            renew_authority(&paths, &store, &old, time::OffsetDateTime::now_utc()).unwrap_err();
+        assert!(error.contains("PenDevo keeps using it"), "{error}");
+        assert!(store.holds(&old.cert_der().unwrap()));
+        assert_eq!(
+            store.trusted.lock().unwrap().len(),
+            1,
+            "the new CA went again"
+        );
+        assert_eq!(Authority::load(&paths).unwrap().unwrap().id(), old.id());
+        assert!(!staged_files_left(&paths));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renew_ends_with_the_restart_note_and_the_new_last_day() {
+        let (root, mut core) = test_core("renew-done", true);
+        let old_id = core.https_authority.as_ref().unwrap().id().to_owned();
+        let new = Authority::create(time::OffsetDateTime::now_utc()).unwrap();
+        let until = certs::day_text(new.not_after().unix_timestamp());
+        core.https_busy = true;
+        core.https_renewing = true;
+        assert!(core.https_view().renewing);
+        core.on_https_done(HttpsJob::Renew, Ok(Some(Arc::new(new))));
+        assert!(!core.https_busy && !core.https_view().renewing);
+        assert_ne!(core.https_authority.as_ref().unwrap().id(), old_id);
+        let text = &core.notices.last().unwrap().text;
+        assert!(text.contains(&format!("valid until {until}")), "{text}");
+        assert!(
+            text.contains("Restart running projects that call other projects over HTTPS"),
+            "{text}"
+        );
+
+        // A refused Renew keeps the CA and says why.
+        let kept = core.https_authority.as_ref().unwrap().id().to_owned();
+        core.on_https_done(
+            HttpsJob::Renew,
+            Err("The PenDevo CA was not renewed".to_owned()),
+        );
+        assert_eq!(core.https_authority.as_ref().unwrap().id(), kept);
+        assert_eq!(core.notices.last().unwrap().level, NoticeLevel::Error);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn renew_needs_https_on() {
+        let (root, mut core) = test_core("renew-off", false);
+        core.renew_https();
+        assert!(!core.https_busy);
+        assert!(core.notices.last().unwrap().text.contains("no CA to renew"));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn settings_warn_under_ninety_days_by_the_given_clock() {
+        let (root, mut core) = test_core("warning", true);
+        core.https_state = TrustState::Trusted;
+        let view = core.https_view();
+        let until = view.valid_until.unwrap();
+        let day = 24 * 60 * 60;
+        assert_eq!(view.days_left(until - 90 * day), Some(90));
+        assert!(!view.ends_soon(until - 90 * day));
+        assert!(view.ends_soon(until - 90 * day + 1));
+        assert!(view.ends_soon(until - day));
+        assert!(view.ends_soon(until + day), "an ended CA warns too");
+        core.https_state = TrustState::Made;
+        assert!(
+            !core.https_view().ends_soon(until - day),
+            "only while HTTPS is on"
+        );
+        drop(core);
+        let (root_off, core_off) = test_core("warning-off", false);
+        assert_eq!(core_off.https_view().valid_until, None);
+        assert!(!core_off.https_view().ends_soon(0));
+        drop(core_off);
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&root_off);
+    }
+
+    #[test]
+    fn the_daily_check_makes_certificates_near_their_end_again() {
+        let (root, mut core) = test_core("daily", true);
+        core.https_state = TrustState::Trusted;
+        let authority = Arc::clone(core.https_authority.as_ref().unwrap());
+        let start = time::OffsetDateTime::now_utc();
+        let localhost = vec![DEFAULT_NAME.to_owned()];
+        ensure_project_cert(&core.paths, &authority, DEFAULT_CERT, &localhost, start).unwrap();
+        let first = certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap();
+        core.https_next_check = start.unix_timestamp() + CERT_CHECK_SECONDS;
+
+        // Not due yet: nothing is read or made.
+        core.check_project_certs_when_due(start + time::Duration::hours(23));
+        assert_eq!(
+            certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap(),
+            first
+        );
+
+        // A day later the certificate is still far from its end and stays.
+        core.check_project_certs_when_due(start + time::Duration::days(1));
+        assert_eq!(
+            certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap(),
+            first
+        );
+        assert_eq!(
+            core.https_next_check,
+            (start + time::Duration::days(2)).unix_timestamp()
+        );
+
+        // Left running for almost two years: the check makes it again.
+        let late = start + time::Duration::days(710);
+        core.check_project_certs_when_due(late);
+        let renewed = certs::read_project_cert(&core.paths, DEFAULT_CERT).unwrap();
+        assert!(renewed.not_after > first.not_after, "{renewed:?}");
+        assert_eq!(
+            renewed.not_after,
+            (late + time::Duration::days(730)).unix_timestamp()
+        );
+
+        // A CA that Windows does not trust is left alone.
+        core.https_state = TrustState::Made;
+        certs::remove_project_cert(&core.paths, DEFAULT_CERT).unwrap();
+        core.check_project_certs_when_due(late + time::Duration::days(2));
+        assert!(certs::read_project_cert(&core.paths, DEFAULT_CERT).is_none());
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

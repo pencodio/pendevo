@@ -95,11 +95,14 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.1g | Settings · General, Check for updates running | [`screens/4.1g-settings-checking-updates.html`](screens/4.1g-settings-checking-updates.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1h | Settings · General, PenDevo is the newest version | [`screens/4.1h-settings-up-to-date.html`](screens/4.1h-settings-up-to-date.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1i | Settings · General, Check for updates failed (offline) | [`screens/4.1i-settings-update-check-failed.html`](screens/4.1i-settings-update-check-failed.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
+| 4.1j | Settings · Web and domains, Local HTTPS on with the CA's last day and Renew | [`screens/4.1j-settings-https-valid-until.html`](screens/4.1j-settings-https-valid-until.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
+| 4.1k | Settings · Web and domains, the CA ends in under 90 days (warning) | [`screens/4.1k-settings-https-ends-soon.html`](screens/4.1k-settings-https-ends-soon.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
 | 4.2 | Update to PenDevo 0.3.0 · what is stopped and started again | [`screens/4.2-update-confirm.html`](screens/4.2-update-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2b | Updating to PenDevo 0.3.0 · downloading | [`screens/4.2b-update-downloading.html`](screens/4.2b-update-downloading.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2c | PenDevo 0.3.0 was not installed · the download does not match the manifest | [`screens/4.2c-update-hash-mismatch.html`](screens/4.2c-update-hash-mismatch.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2d | PenDevo 0.3.0 was not installed · the download failed | [`screens/4.2d-update-download-failed.html`](screens/4.2d-update-download-failed.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2e | The update did not start · PenDevo went back to 0.2.0 | [`screens/4.2e-update-rolled-back.html`](screens/4.2e-update-rolled-back.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
+| 4.3 | Renew the PenDevo CA · Windows asks twice | [`screens/4.3-renew-https-confirm.html`](screens/4.3-renew-https-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/renew_https.rs` |
 | 5.1 | Terminal PATH · the PenDevo command off, XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 | 5.1h | Terminal PATH · the PenDevo command on, with Copy AI rules (design updates AQ, AV) | [`screens/5.1h-terminal-path-command.html`](screens/5.1h-terminal-path-command.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
@@ -113,6 +116,8 @@ The preview variants `2.1bk` (the Backups card), `2.1bkf` (the Backups card filt
 The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the spec: read `docs/design-updates.md` section AU for them. Copy AI rules on 5.1h is in section AV.
 
 The milestone 27 screens 1.1p, 4.1 (the Updates group), 4.1f to 4.1i and 4.2 to 4.2e are not in the spec: read `docs/design-updates.md` section AW for them. They wait for the owner's approval.
+
+The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 

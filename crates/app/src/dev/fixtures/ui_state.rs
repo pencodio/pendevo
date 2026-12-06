@@ -259,9 +259,14 @@ fn set_up_settings(screen: &str, state: &mut UiState) {
             state.settings.form = Some(form);
             state.settings.baseline = Some(opened);
         }
-        "4.1c" | "https" | "sharing" | "dns" => {
+        "4.1c" | "4.1j" | "4.1k" | "https" | "sharing" | "dns" => {
             state.navigate(Page::Settings);
             state.settings.tab = SettingsTab::WebAndDomains;
+        }
+        "4.3" => {
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::WebAndDomains;
+            state.dialog = Some(Dialog::RenewHttps);
         }
         "4.1d" => {
             // A field typed wrong on Web and domains while Ports and network is open.

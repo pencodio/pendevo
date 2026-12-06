@@ -372,6 +372,9 @@ pub enum Command {
     /// Take the PenDevo CA out of Windows, delete it and every project certificate; the proxy
     /// goes back to HTTP only.
     RemoveHttps,
+    /// Renew the PenDevo CA: make a new one, have Windows trust it and remove the old one
+    /// (Windows asks twice), then remake every project certificate. A No keeps the old CA.
+    RenewHttps,
     Open(OpenTarget),
     /// Empty the view of a log buffer (Clear). The file is not touched.
     ClearLog(LogHandle),

@@ -157,8 +157,9 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
         "5.1" | "5.1g" | "5.1h" | "5.1n" => terminal_path_page(snapshot, screen),
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
-        "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.2"
-        | "4.2b" | "4.2c" | "4.2d" | "sharing" | "https" | "dns" | "suffix" | "orphans" => {
+        "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.1j"
+        | "4.1k" | "4.2" | "4.2b" | "4.2c" | "4.2d" | "4.3" | "sharing" | "https" | "dns"
+        | "suffix" | "orphans" => {
             settings_screens(snapshot, screen, now);
         }
         _ => {}

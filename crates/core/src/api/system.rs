@@ -192,10 +192,14 @@ pub struct HttpsView {
     pub state: crate::certs::TrustState,
     /// The HTTPS port from Settings.
     pub port: crate::ports::Port,
-    /// Set up or Remove waits for the Windows dialog.
+    /// Set up, Remove or Renew waits for the Windows dialog.
     pub busy: bool,
+    /// The job that waits is Renew.
+    pub renewing: bool,
     /// The CA certificate, for "Show CA file".
     pub ca_file: PathBuf,
+    /// The last moment the CA is valid, Unix seconds; `None` without a CA.
+    pub valid_until: Option<i64>,
 }
 
 impl HttpsView {
@@ -203,6 +207,30 @@ impl HttpsView {
     /// is not trusted is unfinished (Set up HTTPS asks Windows again) and is not served.
     pub fn is_on(&self) -> bool {
         self.state == crate::certs::TrustState::Trusted
+    }
+
+    /// Returns how many whole days the CA has left.
+    ///
+    /// * `now` - the time now, Unix seconds.
+    ///
+    /// Returns the days, or `None` without a CA.
+    pub fn days_left(&self, now: i64) -> Option<i64> {
+        self.valid_until
+            .map(|valid_until| crate::certs::days_left(valid_until, now))
+    }
+
+    /// Returns whether Settings warns that the CA ends soon: HTTPS is on and fewer than
+    /// [`crate::certs::CA_WARNING_DAYS`] days are left.
+    ///
+    /// * `now` - the time now, Unix seconds.
+    pub fn ends_soon(&self, now: i64) -> bool {
+        if !self.is_on() {
+            return false;
+        }
+        match self.days_left(now) {
+            Some(days) => days < crate::certs::CA_WARNING_DAYS,
+            None => false,
+        }
     }
 
     /// Returns the address of a domain through the proxy: `https://` while HTTPS is on, with
