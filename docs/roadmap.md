@@ -38,6 +38,7 @@ How work is done here:
 | 35 | Maintainability review: split very long files by purpose, merge repeated code, consistent names and comments; no change in behaviour, every test passes before and after each step. Asked on 2026-12-05; after 27, before 34 | ✅ Done (2026-12-06) |
 | 37 | Project check: PenDevo tells when a project no longer matches its folder (missing or empty folder, another framework, web root or index missing, PHP or Node.js not fitting the code, config files missing or pointing at missing databases, package.json or its start script gone, another package manager, the app listening on another port) and says where; it only reports, never fixes. Asked on 2026-12-06; after 36, before 34 | Scope only |
 | 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 37 and 34 | ✅ Done (2026-12-06) |
+| 38 | Catalog refresh before the first release: check every component for new versions, update `assets/catalog.json` (and the other data files), then release. Asked on 2026-12-07; after 34 (security review), the last step before the first release is tagged | Planned |
 
 ## Milestone 11: config of each database instance
 
@@ -1602,3 +1603,13 @@ real_cert_store and real_dns_rule with the owner, except the quick-tunnel tests 
 php-cgi ignores `PHP_FCGI_CHILDREN`): build the spec's multi-process fallback for them, or keep
 it as a known limit, is for the owner to decide; CA Renew has no real test. Next are 37 (project
 check), then 34 (security review), then 23 (user guide).
+
+## Milestone 38: Catalog refresh before the first release
+Asked by the owner on 2026-12-07: after the security review (34) and right before the first
+release, check once more for new versions of every component and update the catalog, so the first
+release ships with current builds. If other work lands between 34 and the release (for example
+23), this stays the last step before the tag.
+
+| Step | What | Status |
+|---|---|---|
+| 38.1 | Run `scripts/update-catalog.ps1` (or the Catalog workflow by hand, then merge its pull request): the 14 refreshed components, the pinned ones (Apache, Nginx, MySQL, PostgreSQL, CA bundle), older PHP, PECL, end-of-life dates and template Node.js ranges, then the link check. Review `git diff assets` and the summary: new versions added with their SHA-256, dead links dropped, nothing removed without a reason. New lines on the download pages (a new major series) are listed for the owner to decide, never added by themselves. Then the catalog tests, a release build, and one real install of each component whose version changed (download, SHA-256 check, unpack, version check); commit the data files. After that, the release (`scripts/make-release.ps1`, which also checks every catalog link) | Planned |
