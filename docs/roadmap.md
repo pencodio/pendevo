@@ -1526,6 +1526,25 @@ Rescan) can be picked.
 **b. A notice when PenDevo is very old**, for example more than 6 months after its release date:
 one line asking to update. Nothing is downloaded by itself.
 
+**f. Renew the Local HTTPS CA** (owner, 2026-12-06). Settings › Local HTTPS always shows the
+CA's last day ("valid until …") and a Renew button; under 90 days left the line turns to a warning.
+Renew asks once (Windows asks twice: add the new CA, remove the old), makes a new CA, trusts it,
+removes the old one; project certificates follow on the next proxy reload (they are made again when
+signed by another CA). After Renew, a note that running projects calling other projects over HTTPS
+need a restart. Project certificates are also checked once a day, so a PenDevo left running for
+years never serves an expired one.
+
+| Step | What | Status |
+|---|---|---|
+| 36.1 | End-of-life dates (A, and the tables of d): the PHP, Node.js and MongoDB tables move from the code to `assets/lifecycle.json`; a catalog release keeps its last day of support (or a fixed mark when only "end of life" is known); the app, the CLI (`end_of_life` in `--json` unchanged) and the archive rule compare with today when shown; tests with a clock past a date | |
+| 36.2 | The pinned PECL list moves from the code to `assets/pecl.json`; template Node.js minimums to `assets/templates.json` (e); the safety net after the scaffold step (stop with a plain message on templates, a note on Blank and Existing folder) | |
+| 36.3 | Local HTTPS: the CA's last day and Renew in Settings, the warning under 90 days, the daily project certificate check (f); design screen, preview and design-updates entry | |
+| 36.4 | Old PenDevo notice (b): the release date built into the exe; a one-line notice after 6 months; design screen, preview and design-updates entry | |
+| 36.5 | Update contract (a): `docs/update-contract.md`; `scripts/make-release.ps1` checks it before publishing; saved samples of the first release's API answer, manifest and data folder in tests; `real_update` from the oldest kept build to the current one | |
+| 36.6 | Catalog tool: a command-line tool (`crates/catalog-tool`) that runs PenDevo's own refresh code, reads the download pages of Apache, Nginx, MySQL, PostgreSQL and the CA bundle, pins new files (SHA-256, size, archive root), checks every link, reads `engines.node` of next, vite and nuxt and the end-of-life dates, and writes the data files; `scripts/pin-component.ps1` for one file by hand | |
+| 36.7 | GitHub workflows: the weekly catalog workflow (runs the tool, the catalog tests, opens a pull request or an issue when a page cannot be read); the release workflow checks every catalog link first | |
+| 36.8 | Full suite and real tests; summary | |
+
 Not done (owner, 2026-12-06): version lists of Apache, Nginx, MySQL, PostgreSQL and the CA bundle
 read from outside (they have no official SHA-256 a program can read; new versions come with new
 PenDevo releases, which a and b keep reachable), and MD5 checks (no source needs them).
