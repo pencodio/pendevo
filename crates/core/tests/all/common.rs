@@ -313,16 +313,7 @@ pub fn try_create(
         &project,
         vite,
         &mut |step| {
-            let line = match step {
-                CreateStep::Checking => "checking the latest release".to_owned(),
-                CreateStep::Package(step) => format!("{step:?}")
-                    .split([' ', '{'])
-                    .next()
-                    .unwrap_or("")
-                    .to_owned(),
-                CreateStep::Running { label } => label,
-                CreateStep::RemovingFiles => "removing the files it made".to_owned(),
-            };
+            let line = create_step_line(&step);
             if line != last {
                 println!(
                     "[{:>5.1}s] {} {line}",
@@ -335,6 +326,22 @@ pub fn try_create(
         &AtomicBool::new(false),
     );
     (project, result)
+}
+
+/// Returns the line a test prints for a step of a create.
+///
+/// * `step` - the step.
+pub fn create_step_line(step: &CreateStep) -> String {
+    match step {
+        CreateStep::Checking => "checking the latest release".to_owned(),
+        CreateStep::Package(package) => format!("{package:?}")
+            .split([' ', '{'])
+            .next()
+            .unwrap_or("")
+            .to_owned(),
+        CreateStep::Running { label } => label.clone(),
+        CreateStep::RemovingFiles => "removing the files it made".to_owned(),
+    }
 }
 
 /// Returns what New project asks for, with the folder in the test data folder.

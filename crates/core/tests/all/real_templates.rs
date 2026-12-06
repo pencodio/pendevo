@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::common::create_step_line;
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 use crate::common::{new_project, php_choice};
 use pendevo_core::catalog::download::Downloader;
@@ -49,47 +50,8 @@ fn folder(name: &str) -> PathBuf {
 
 /// Builds and creates a project from a template, printing each step.
 fn create(setup: &Setup, new: &NewProject, vite: ViteFlavour) -> Project {
-    let _ = std::fs::remove_dir_all(&new.folder);
-    let project = build_project(new, &PortRanges::default(), &[], &ports::is_free).unwrap();
-    let downloader = Downloader::new();
-    let creator = Creator {
-        task: 0,
-        paths: &setup.paths,
-        settings: &setup.settings,
-        downloader: &downloader,
-        clock: clock(),
-    };
-    let cancel = AtomicBool::new(false);
     let started = Instant::now();
-    let mut last = String::new();
-    let result = creator.create(
-        &project,
-        vite,
-        &mut |step| {
-            let line = match step {
-                CreateStep::Checking => "checking the latest release".to_owned(),
-                CreateStep::Package(step) => format!("{step:?}")
-                    .split([' ', '{'])
-                    .next()
-                    .unwrap_or("")
-                    .to_owned(),
-                CreateStep::Running { label } => label,
-                CreateStep::RemovingFiles => "removing the files it made".to_owned(),
-            };
-            if line != last {
-                println!(
-                    "[{:>5.1}s] {} {line}",
-                    started.elapsed().as_secs_f32(),
-                    new.name
-                );
-                last = line;
-            }
-        },
-        &cancel,
-    );
-    if let Err(error) = result {
-        panic!("creating {} failed: {error}", new.name);
-    }
+    let project = crate::common::create(setup, new, vite, &mut Vec::new());
     println!(
         "[{:>5.1}s] {} created on port {}",
         started.elapsed().as_secs_f32(),
@@ -142,16 +104,7 @@ fn create_and_cancel(
             &project,
             ViteFlavour::React,
             &mut |step| {
-                let line = match &step {
-                    CreateStep::Checking => "checking the latest release".to_owned(),
-                    CreateStep::Package(package) => format!("{package:?}")
-                        .split([' ', '{'])
-                        .next()
-                        .unwrap_or("")
-                        .to_owned(),
-                    CreateStep::Running { label } => label.clone(),
-                    CreateStep::RemovingFiles => "removing the files it made".to_owned(),
-                };
+                let line = create_step_line(&step);
                 if line != last {
                     println!(
                         "[{:>5.1}s] {} {line}",

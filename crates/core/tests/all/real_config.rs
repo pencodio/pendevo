@@ -14,19 +14,15 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::path::Path;
 use std::time::Duration;
 
 use crate::common::{blank_project, php_runtime};
-use pendevo_core::catalog::download::Downloader;
-use pendevo_core::catalog::install::{install, install_from_file, is_installed};
-use pendevo_core::catalog::{Catalog, ComponentKind, Release};
+use crate::common::{ensure_installed, root, run_program};
+use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::certs::{Authority, DEFAULT_CERT, save_project_cert};
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::paths::Paths;
-use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
 use pendevo_core::ports::Port;
 use pendevo_core::project::{Project, Template, WebServer};
 use pendevo_core::runtime::project::nginx_arguments;
@@ -35,74 +31,20 @@ use pendevo_core::services::proxy::{Listen, ProxyFolders, ShareRoute, write_prox
 use pendevo_core::services::{Installed, ProjectFolders, write_php_project};
 use pendevo_core::settings::{Settings, WebServerKind};
 
-fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("real-config")
-}
-
-/// Installs a release unless it is there already.
-fn ensure_installed(paths: &Paths, release: &Release) {
-    let bin = paths.bin();
-    if is_installed(&bin, release.kind, &release.version) {
-        return;
-    }
-    let cancel = AtomicBool::new(false);
-    let cached = root().join("downloads-cache").join(format!(
-        "{}-{}.zip",
-        release.kind.folder_name(),
-        release.version
-    ));
-    let result = if cached.is_file() {
-        install_from_file(&cached, release, &bin, &mut |_| {}, &cancel)
-    } else {
-        install(
-            &Downloader::new(),
-            release,
-            &bin,
-            &paths.downloads(),
-            &mut |_| {},
-            &cancel,
-        )
-    };
-    result.unwrap_or_else(|error| panic!("{} {}: {error}", release.kind, release.version));
-}
-
-/// Runs a program to its end and returns its exit code and output.
+/// Runs a check of a server to its end, for up to a minute, and returns its exit code and
+/// output.
+///
+/// * `program` - the server's exe.
+/// * `arguments` - its arguments.
+/// * `working_dir` - where it runs.
 fn run(program: &Path, arguments: &[&str], working_dir: &Path) -> (u32, String) {
-    let job = Job::new().unwrap();
-    let log = working_dir.join(format!(
-        "check-{}.log",
-        program.file_stem().unwrap().to_string_lossy()
-    ));
-    let _ = std::fs::remove_file(&log);
-    let mut argument_list = Vec::new();
-    for argument in arguments {
-        argument_list.push(OsString::from(argument));
-    }
-    let mut path = OsString::new();
-    path.push(program.parent().unwrap().as_os_str());
-    path.push(";");
-    path.push(std::env::var_os("PATH").unwrap_or_default());
-    let mut environment = vec![(OsString::from("PATH"), path)];
-    for name in ["SystemRoot", "SystemDrive", "WINDIR", "TEMP", "TMP"] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.push((OsString::from(name), value));
-        }
-    }
-    let child = spawn(&SpawnRequest {
-        program: program.to_path_buf(),
-        command_line: CommandLine::Arguments(argument_list),
-        working_dir: working_dir.to_path_buf(),
-        environment,
-        output_log: Some(log.clone()),
-        job: &job,
-        window: Window::Hidden,
-    })
-    .unwrap();
-    let code = child
-        .wait(Some(Duration::from_secs(60)))
-        .unwrap()
-        .expect("the check finished");
-    (code, std::fs::read_to_string(&log).unwrap_or_default())
+    run_program(
+        program,
+        arguments,
+        working_dir,
+        &[],
+        Duration::from_secs(60),
+    )
 }
 
 fn project(
