@@ -10,6 +10,11 @@ How a PenDevo release is made (roadmap milestone 27). Releases are built only by
 - `pendevo-<version>-windows-x64.sha256.txt`: SHA-256 of `pendevo.exe` and of the zip, for people
   who check by hand (see the README).
 
+Every release must keep the update contract in `docs/update-contract.md`: installed PenDevo
+versions update themselves with their own, never-changing code. `make-release.ps1` checks the
+packed release with `scripts/check-update-contract.ps1` and stops when it breaks a rule; the
+workflow first tests that check (`scripts/test-update-contract.ps1`).
+
 There is no signature (owner decision 2026-12-05): the hash comes from the same release as the
 zip, so the GitHub account must be kept safe (two-factor sign-in on).
 

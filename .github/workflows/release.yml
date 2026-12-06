@@ -43,6 +43,12 @@ jobs:
             exit 1
           }
 
+      # Tests the update contract check (docs/update-contract.md) that make-release.ps1 runs on
+      # the packed release: a good fake release passes, broken zips and manifests stop it.
+      - name: Test the update contract check
+        shell: pwsh
+        run: ./scripts/test-update-contract.ps1
+
       - name: Install Rust (from rust-toolchain.toml)
         shell: pwsh
         run: rustup toolchain install
@@ -53,8 +59,9 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
         run: cargo test --workspace --locked
 
-      # Builds pendevo and pendevo-cli (--locked), runs check-release.ps1, packs the zip and writes
-      # pendevo-manifest.json, the .sha256.txt and target/release-notes.md.
+      # Builds pendevo and pendevo-cli (--locked), runs check-release.ps1, packs the zip, writes
+      # pendevo-manifest.json, checks the update contract (check-update-contract.ps1, stops the
+      # release when it is broken) and writes the .sha256.txt and target/release-notes.md.
       - name: Build and pack the release
         shell: pwsh
         run: |

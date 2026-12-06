@@ -1,0 +1,23 @@
+{
+  "last_check_ms": 1796000000000,
+  "skipped_version": "0.1.5",
+  "available": {
+    "version": "0.2.0",
+    "notes": "## PenDevo 0.2.0\n\nFaster start.",
+    "published": "2027-01-15",
+    "page": "https://github.com/pencodio/pendevo/releases/tag/v0.2.0",
+    "zip_url": "https://github.com/pencodio/pendevo/releases/download/v0.2.0/pendevo-0.2.0-windows-x64.zip",
+    "manifest": {
+      "version": "0.2.0",
+      "file": "pendevo-0.2.0-windows-x64.zip",
+      "size": 9912345,
+      "sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3"
+    }
+  },
+  "retry_at_ms": null,
+  "old_notice_hidden_until_ms": 1797000000000,
+  "up_to_date": {
+    "version": "0.1.0",
+    "at_ms": 1796000000000
+  }
+}

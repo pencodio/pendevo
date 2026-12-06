@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "projects_folder": "D:\\Sites",
+  "terminal": "auto",
+  "restart_running_projects": false,
+  "defaults": {
+    "php": "php-1a2b3c4d",
+    "web_server": "apache",
+    "apache": null,
+    "nginx": "nginx-5e6f7a8b",
+    "node": "node-9c0d1e2f",
+    "bun": null
+  },
+  "proxy": {
+    "port": 80,
+    "nginx": null,
+    "start_on_open": true,
+    "domain_suffix": "localhost",
+    "https_port": 443
+  },
+  "ports": {
+    "web": 8080,
+    "node": 3000,
+    "fastcgi": 9100,
+    "mysql": 3307,
+    "redis": 6380,
+    "postgresql": 5433,
+    "mongodb": 27018,
+    "meilisearch": 7701,
+    "mailpit_smtp": 1025,
+    "mailpit_ui": 8025
+  },
+  "php": {
+    "memory_limit": "512M",
+    "upload_max_filesize": "128M",
+    "post_max_size": "128M",
+    "max_execution_time": 300,
+    "max_input_vars": 1000,
+    "display_errors": true,
+    "date_timezone": "UTC"
+  },
+  "download_proxy": "",
+  "max_log_size_mb": 20,
+  "editor": "code",
+  "mailpit_start_on_open": true,
+  "mailpit_build": null,
+  "projects_view": {
+    "status": "all",
+    "runtime": [],
+    "web_server": [],
+    "template": [],
+    "sort": "name"
+  },
+  "close_action": "ask",
+  "terminal_path": {},
+  "pendevo_command": false,
+  "databases_folded": [],
+  "check_for_updates_daily": true
+}

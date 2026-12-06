@@ -16,7 +16,9 @@
     5. writes <OutDir>\pendevo-manifest.json (version, file name, size, SHA-256 of the zip), which
        PenDevo's self-update reads, and <OutDir>\pendevo-<version>-windows-x64.sha256.txt
        (SHA-256 of pendevo.exe and of the zip) for people who check by hand;
-    6. writes target\release-notes.md, the draft release's description.
+    6. runs scripts/check-update-contract.ps1 on the zip and the manifest and stops when the
+       release breaks the update contract (docs/update-contract.md);
+    7. writes target\release-notes.md, the draft release's description.
 
 .PARAMETER Tag
     The git tag being released, for example v0.2.0. The script stops when it does not match the
@@ -177,6 +179,10 @@ $manifest = [ordered]@{
     sha256  = $sha256
 }
 Write-TextFile $manifestPath (($manifest | ConvertTo-Json) + "`n")
+
+# Installed PenDevo versions update with their own code: the release must keep the update
+# contract (docs/update-contract.md) before anything is published.
+Invoke-Checked 'The update contract check' { powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'check-update-contract.ps1') -Zip $zip -Manifest $manifestPath -Tag $Tag -Version $version }
 
 # A backtick is PowerShell's escape character, so the Markdown code marks come from $tick.
 $tick = [char]96
