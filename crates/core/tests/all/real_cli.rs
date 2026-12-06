@@ -55,20 +55,20 @@ use std::time::{Duration, Instant};
 
 use pendevo_core::builds::{Build, list_builds, newest_build};
 use pendevo_core::catalog::ComponentKind;
-use pendevo_core::command_pipe::client::{ClientError, connect_to};
-use pendevo_core::command_pipe::pipe_name;
-use pendevo_core::command_pipe::protocol::{Answer, Hello, Request};
 use pendevo_core::databases::instance::{Instance, save_instances};
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{
-    CommandLine, Job, SpawnRequest, Window, create_junction, find_app_window, open_process, spawn,
-    terminate_process,
+    CommandLine, Job, SpawnRequest, Window, create_junction, find_app_window, spawn,
 };
 use pendevo_core::ports::{Port, is_free};
 use pendevo_core::project::Project;
-use pendevo_core::settings::{CloseAction, Settings};
+use pendevo_core::settings::Settings;
 use serde_json::Value;
 
+use crate::cli_support::{
+    Cli, fresh_app_folder, refuse_a_running_pendevo, running_app, terminal_environment,
+    test_settings,
+};
 use crate::common::{http_get, root as builds_root};
 
 /// The test project's name.
@@ -107,135 +107,6 @@ fn debug_folder() -> PathBuf {
         .parent()
         .unwrap()
         .join("debug")
-}
-
-/// Runs the copied `pendevo-cli.exe` as a terminal would, and closes the PenDevo it opened
-/// when dropped: every run is in one job that kills what is left in it, and the app is also
-/// ended by its process ID, in case it left the job.
-struct Cli {
-    exe: PathBuf,
-    job: Job,
-    /// The opened app's process ID, once known.
-    app_pid: Option<u32>,
-    runs: AtomicU32,
-}
-
-/// What one run printed (stdout and stderr together) and its exit code.
-struct Ran {
-    code: u32,
-    output: String,
-}
-
-impl Ran {
-    /// Reads the output as the one JSON document of `--json`.
-    fn json(&self) -> Value {
-        serde_json::from_str(&self.output)
-            .unwrap_or_else(|error| panic!("not one JSON document ({error}):\n{}", self.output))
-    }
-}
-
-impl Cli {
-    /// Runs the command in a folder and waits for it.
-    ///
-    /// * `arguments` - the arguments after the program name.
-    /// * `folder` - the current folder.
-    ///
-    /// Returns the exit code and the output.
-    fn run(&self, arguments: &[&str], folder: &Path) -> Ran {
-        self.run_for(arguments, folder, Duration::from_secs(300))
-    }
-
-    /// Runs the command in a folder and waits for it as long as given.
-    ///
-    /// * `arguments` - the arguments after the program name.
-    /// * `folder` - the current folder.
-    /// * `wait` - how long it may take.
-    ///
-    /// Returns the exit code and the output.
-    fn run_for(&self, arguments: &[&str], folder: &Path, wait: Duration) -> Ran {
-        let run = self.runs.fetch_add(1, Ordering::SeqCst);
-        let log = app_root().join(format!("cli-run-{run}.log"));
-        let _ = std::fs::remove_file(&log);
-        let child = spawn(&SpawnRequest {
-            program: self.exe.clone(),
-            command_line: CommandLine::Arguments(arguments.iter().map(OsString::from).collect()),
-            working_dir: folder.to_path_buf(),
-            environment: terminal_environment(),
-            output_log: Some(log.clone()),
-            job: &self.job,
-            window: Window::Hidden,
-        })
-        .unwrap();
-        let code = child.wait(Some(wait)).unwrap().unwrap_or_else(|| {
-            panic!(
-                "pendevo {} did not end in {} s",
-                arguments.join(" "),
-                wait.as_secs()
-            )
-        });
-        let output = std::fs::read_to_string(&log).unwrap_or_default();
-        println!(
-            "> pendevo {} (in {}, exit {code})\n{}",
-            arguments.join(" "),
-            folder.display(),
-            output.trim_end()
-        );
-        Ran { code, output }
-    }
-}
-
-impl Drop for Cli {
-    fn drop(&mut self) {
-        let pid = self
-            .app_pid
-            .or_else(|| running_app().map(|hello| hello.pid));
-        if let Some(pid) = pid {
-            let _ = terminate_process(pid, 1);
-            if let Ok(Some(process)) = open_process(pid) {
-                let _ = process.wait(Some(Duration::from_secs(10)));
-            }
-        }
-        let _ = self.job.terminate(1);
-    }
-}
-
-/// The environment of a terminal: the variables Windows programs need, without
-/// `PENDEVO_HOME`.
-fn terminal_environment() -> Vec<(OsString, OsString)> {
-    let mut environment = Vec::new();
-    for name in [
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "SystemDrive",
-        "WINDIR",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "USERPROFILE",
-        "USERNAME",
-        "USERDOMAIN",
-        "COMPUTERNAME",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "ProgramData",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.push((OsString::from(name), value));
-        }
-    }
-    environment
-}
-
-/// Returns the hello of the PenDevo that serves this user's command pipe, if one does.
-fn running_app() -> Option<Hello> {
-    let pipe = pipe_name().ok()?;
-    match connect_to(&pipe).and_then(|mut connection| connection.send(&Request::Hello)) {
-        Ok(Answer::Hello(hello)) => Some(hello),
-        _ => None,
-    }
 }
 
 /// Picks a PHP 8.4 build, or the newest PHP build.
@@ -281,29 +152,16 @@ fn make_test_copy(
     instance: Option<Instance>,
 ) -> Paths {
     let root = app_root();
-    let paths = Paths::at(&root);
-    // The junction first, so removing the old copy never reaches the shared builds.
-    if paths.bin().exists() {
-        std::fs::remove_dir(paths.bin()).unwrap();
-    }
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-    paths.create_folders().unwrap();
+    let paths = fresh_app_folder(&root);
     std::fs::remove_dir(paths.bin()).unwrap();
     create_junction(&paths.bin(), builds_bin).unwrap();
     for program in ["pendevo.exe", "pendevo-cli.exe"] {
         std::fs::copy(debug_folder().join(program), root.join(program)).unwrap();
     }
 
-    let mut settings = Settings::default();
-    settings.proxy.port = Port(PROXY_PORT);
-    settings.proxy.https_port = Port(PROXY_HTTPS_PORT);
+    let mut settings = test_settings(PROXY_PORT, PROXY_HTTPS_PORT);
     // As in a new PenDevo: the Web proxy starts when the app opens.
     settings.proxy.start_on_open = true;
-    settings.mailpit_start_on_open = false;
-    settings.restart_running_projects = false;
-    settings.close_action = CloseAction::Quit;
     settings.save(paths.data()).unwrap();
 
     let linked: Vec<String> = instance
@@ -358,7 +216,7 @@ fn target<'a>(document: &'a Value, name: &str) -> &'a Value {
 #[ignore = "opens a real PenDevo in the tray and runs real servers: run with --ignored"]
 fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -395,12 +253,7 @@ fn the_command_opens_pendevo_in_the_tray_and_runs_a_php_project() {
     let paths = make_test_copy(&builds_bin, &php, &nginx, Some(redis_instance));
     let folder = paths.www().join(PROJECT);
     let inside = folder.join("src");
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
 
     // No PenDevo runs: the first command opens it in the tray and waits until it has loaded.
     let started = Instant::now();
@@ -618,7 +471,7 @@ const CREATED_PORT: u16 = 18992;
 #[ignore = "opens a real PenDevo in the tray and runs a real PHP project: run with --ignored"]
 fn create_config_and_delete_work_on_installed_builds() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     // Two PHP builds of different versions: the config switch goes from one to the other.
     let mut phps: Vec<Build> = list_builds(&builds_bin, ComponentKind::Php)
@@ -648,12 +501,7 @@ fn create_config_and_delete_work_on_installed_builds() {
         "port {CREATED_PORT} is in use; free it first"
     );
     let paths = make_test_copy(&builds_bin, older, &nginx, None);
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
 
     // A fixture PHP folder: --dry-run names every choice and creates nothing.
     let site = app_root().join("code").join("clisite");
@@ -836,7 +684,7 @@ fn env_value(text: &str, key: &str) -> Option<String> {
 #[ignore = "opens a real PenDevo in the tray and runs a real MariaDB: run with --ignored"]
 fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -874,12 +722,7 @@ fn create_sets_a_laravel_like_repo_up_from_its_own_files() {
     );
     let instance = instance_on(MARIADB, "mariadb", &mariadb, MARIADB_PORT);
     let paths = make_test_copy(&builds_bin, &php, &nginx, Some(instance));
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
 
     // A Laravel-like repo: the PHP line of the installed build, MySQL in .env.example served
     // by the MariaDB of docker-compose.yml (the test's instance fits it), and Redis.
@@ -1153,7 +996,7 @@ fn fetch_public(url: &str) -> Option<String> {
 #[ignore = "opens a real PenDevo in the tray and a real quick tunnel on trycloudflare.com"]
 fn share_gives_a_public_url_and_stop_ends_it() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -1177,12 +1020,7 @@ fn share_gives_a_public_url_and_stop_ends_it() {
     }
     let paths = make_test_copy(&builds_bin, &php, &nginx, None);
     let folder = paths.www().join(PROJECT);
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
     let ran = cli.run(&["start", "--json"], &folder);
     assert_eq!(ran.code, 0, "{}", ran.output);
     cli.app_pid = running_app().map(|hello| hello.pid);
@@ -1298,7 +1136,7 @@ fn astro_node(bin: &Path) -> Option<Build> {
 #[ignore = "opens a real PenDevo in the tray and downloads an Astro site from npm"]
 fn an_astro_site_scaffolded_with_npm_answers_once_start_returns() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -1327,12 +1165,7 @@ fn an_astro_site_scaffolded_with_npm_answers_once_start_returns() {
     let mut settings = Settings::load(paths.data()).unwrap();
     settings.proxy.domain_suffix = "test".to_owned();
     settings.save(paths.data()).unwrap();
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
 
     // Scaffold with the framework's own tool, through pendevo, without questions.
     let code = app_root().join("code");
@@ -1415,19 +1248,8 @@ fn an_astro_site_scaffolded_with_npm_answers_once_start_returns() {
 
 /// Stops the test when it would meet the owner's PenDevo or data: `PENDEVO_HOME` is set, a
 /// PenDevo runs, or the debug programs are not built.
-fn refuse_a_running_pendevo() {
-    assert!(
-        std::env::var_os("PENDEVO_HOME").is_none(),
-        "PENDEVO_HOME is set: the app would use that data folder. Unset it to run this test."
-    );
-    let pipe = pipe_name().unwrap();
-    match connect_to(&pipe) {
-        Err(ClientError::NotRunning) => {}
-        _ => panic!(
-            "A PenDevo is running. Quit it (tray icon > Quit PenDevo) before running this \
-             test: the test opens its own PenDevo, and only one can run."
-        ),
-    }
+fn refuse_a_running_pendevo_or_missing_builds() {
+    refuse_a_running_pendevo();
     for program in ["pendevo.exe", "pendevo-cli.exe"] {
         assert!(
             debug_folder().join(program).is_file(),
@@ -1502,7 +1324,7 @@ fn mariadb_sql(client: &Path, user: &str, password: &str, database: &str, sql: &
 #[ignore = "opens a real PenDevo in the tray and runs a real MariaDB: run with --ignored"]
 fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     let _one_app = ONE_APP.lock().unwrap_or_else(PoisonError::into_inner);
-    refuse_a_running_pendevo();
+    refuse_a_running_pendevo_or_missing_builds();
     let builds_bin = Paths::at(&builds_root()).bin();
     let builds = (
         php_build(&builds_bin),
@@ -1537,12 +1359,7 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     let instance = instance_on(MARIADB, "mariadb", &mariadb, MARIADB_PORT);
     let paths = make_test_copy(&builds_bin, &php, &nginx, Some(instance));
     let folder = paths.www().join(PROJECT);
-    let mut cli = Cli {
-        exe: app_root().join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        app_pid: None,
-        runs: AtomicU32::new(0),
-    };
+    let mut cli = Cli::new(&app_root());
 
     // A stopped instance is listed with how to start it; the first command opens PenDevo.
     let ran = cli.run(&["db", "list"], &folder);

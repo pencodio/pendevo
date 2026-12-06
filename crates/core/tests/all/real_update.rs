@@ -34,28 +34,25 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use pendevo_core::builds::newest_build;
 use pendevo_core::catalog::ComponentKind;
-use pendevo_core::command_pipe::client::{ClientError, connect_to};
+use pendevo_core::command_pipe::client::connect_to;
 use pendevo_core::command_pipe::pipe_name;
-use pendevo_core::command_pipe::protocol::{Answer, Hello, Request};
+use pendevo_core::command_pipe::protocol::{Answer, Request};
 use pendevo_core::databases::instance::{Instance, save_instances};
 use pendevo_core::paths::Paths;
-use pendevo_core::platform::windows::{
-    CommandLine, Job, SpawnRequest, Window, create_junction, open_process, spawn, terminate_process,
-};
+use pendevo_core::platform::windows::create_junction;
 use pendevo_core::ports::{Port, is_free};
-use pendevo_core::settings::{CloseAction, Settings};
-use serde_json::Value;
 use sha2::Digest;
 
+use crate::cli_support::{
+    Cli, fresh_app_folder, refuse_a_running_pendevo, running_app, test_settings,
+};
 use crate::common::root as builds_root;
 
 /// The version the new build calls itself.
@@ -67,6 +64,8 @@ const REDIS_PORT: u16 = 16491;
 /// The Web proxy's ports in the test data folder (the proxy is not started).
 const PROXY_PORT: u16 = 18280;
 const PROXY_HTTPS_PORT: u16 = 18643;
+/// How long one `pendevo` command may take; an update downloads and restarts the app.
+const UPDATE_WAIT: Duration = Duration::from_secs(600);
 
 /// The folder of the test's copy of PenDevo.
 fn app_root() -> PathBuf {
@@ -83,114 +82,6 @@ fn build_folder(which: &str) -> PathBuf {
         .join("release-test")
         .join(which)
         .join("debug")
-}
-
-/// Runs the copied `pendevo-cli.exe` as a terminal would; ends the PenDevo that runs when
-/// dropped.
-struct Cli {
-    exe: PathBuf,
-    job: Job,
-    runs: AtomicU32,
-}
-
-/// What one run printed and its exit code.
-struct Ran {
-    code: u32,
-    output: String,
-}
-
-impl Ran {
-    /// Reads the output as the one JSON document of `--json`.
-    fn json(&self) -> Value {
-        serde_json::from_str(&self.output)
-            .unwrap_or_else(|error| panic!("not one JSON document ({error}):\n{}", self.output))
-    }
-}
-
-impl Cli {
-    /// Runs the command in the app's folder and waits for it.
-    ///
-    /// * `arguments` - the arguments after the program name.
-    ///
-    /// Returns the exit code and the output.
-    fn run(&self, arguments: &[&str]) -> Ran {
-        let run = self.runs.fetch_add(1, Ordering::SeqCst);
-        let log = app_root().join(format!("cli-run-{run}.log"));
-        let _ = std::fs::remove_file(&log);
-        let child = spawn(&SpawnRequest {
-            program: self.exe.clone(),
-            command_line: CommandLine::Arguments(arguments.iter().map(OsString::from).collect()),
-            working_dir: app_root(),
-            environment: terminal_environment(),
-            output_log: Some(log.clone()),
-            job: &self.job,
-            window: Window::Hidden,
-        })
-        .unwrap();
-        let wait = Duration::from_secs(600);
-        let code = child.wait(Some(wait)).unwrap().unwrap_or_else(|| {
-            panic!(
-                "pendevo {} did not end in {} s",
-                arguments.join(" "),
-                wait.as_secs()
-            )
-        });
-        let output = std::fs::read_to_string(&log).unwrap_or_default();
-        println!(
-            "> pendevo {} (exit {code})\n{}",
-            arguments.join(" "),
-            output.trim_end()
-        );
-        Ran { code, output }
-    }
-}
-
-impl Drop for Cli {
-    fn drop(&mut self) {
-        if let Some(hello) = running_app() {
-            let _ = terminate_process(hello.pid, 1);
-            if let Ok(Some(process)) = open_process(hello.pid) {
-                let _ = process.wait(Some(Duration::from_secs(10)));
-            }
-        }
-        let _ = self.job.terminate(1);
-    }
-}
-
-/// The environment of a terminal, without `PENDEVO_HOME`.
-fn terminal_environment() -> Vec<(OsString, OsString)> {
-    let mut environment = Vec::new();
-    for name in [
-        "PATH",
-        "PATHEXT",
-        "SystemRoot",
-        "SystemDrive",
-        "WINDIR",
-        "ComSpec",
-        "TEMP",
-        "TMP",
-        "USERPROFILE",
-        "USERNAME",
-        "USERDOMAIN",
-        "COMPUTERNAME",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "ProgramData",
-    ] {
-        if let Some(value) = std::env::var_os(name) {
-            environment.push((OsString::from(name), value));
-        }
-    }
-    environment
-}
-
-/// Returns the hello of the PenDevo that serves this user's command pipe, if one does.
-fn running_app() -> Option<Hello> {
-    let pipe = pipe_name().ok()?;
-    match connect_to(&pipe).and_then(|mut connection| connection.send(&Request::Hello)) {
-        Ok(Answer::Hello(hello)) => Some(hello),
-        _ => None,
-    }
 }
 
 /// Returns the status of an instance as `pendevo list` has it, from the running PenDevo.
@@ -346,26 +237,14 @@ fn serve_release(zip: &Path) -> String {
 /// Returns the app's folders and whether a Redis instance was set up.
 fn make_test_copy(server: &str) -> (Paths, bool) {
     let root = app_root();
-    let paths = Paths::at(&root);
-    if paths.bin().exists() {
-        std::fs::remove_dir(paths.bin()).unwrap();
-    }
-    if root.exists() {
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-    paths.create_folders().unwrap();
+    let paths = fresh_app_folder(&root);
     for program in ["pendevo.exe", "pendevo-cli.exe"] {
         std::fs::copy(build_folder("old").join(program), root.join(program)).unwrap();
     }
     std::fs::write(root.join("release-test-server.txt"), server).unwrap();
 
-    let mut settings = Settings::default();
-    settings.proxy.port = Port(PROXY_PORT);
-    settings.proxy.https_port = Port(PROXY_HTTPS_PORT);
+    let mut settings = test_settings(PROXY_PORT, PROXY_HTTPS_PORT);
     settings.proxy.start_on_open = false;
-    settings.mailpit_start_on_open = false;
-    settings.restart_running_projects = false;
-    settings.close_action = CloseAction::Quit;
     settings.check_for_updates_daily = false;
     settings.save(paths.data()).unwrap();
 
@@ -409,17 +288,7 @@ fn left_over_files() -> Vec<String> {
 #[test]
 #[ignore = "builds a release zip, opens a real PenDevo and updates it: run with --ignored"]
 fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
-    assert!(
-        std::env::var_os("PENDEVO_HOME").is_none(),
-        "PENDEVO_HOME is set: the app would use that data folder. Unset it to run this test."
-    );
-    match connect_to(&pipe_name().unwrap()) {
-        Err(ClientError::NotRunning) => {}
-        _ => panic!(
-            "A PenDevo is running. Quit it (tray icon > Quit PenDevo) before running this \
-             test: the test opens its own PenDevo, and only one can run."
-        ),
-    }
+    refuse_a_running_pendevo();
     for which in ["old", "new"] {
         for program in ["pendevo.exe", "pendevo-cli.exe"] {
             assert!(
@@ -439,14 +308,10 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
     let old_app = sha256_of(&root.join("pendevo.exe"));
     let new_app = sha256_of(&build_folder("new").join("pendevo.exe"));
     assert_ne!(old_app, new_app);
-    let cli = Cli {
-        exe: root.join("pendevo-cli.exe"),
-        job: Job::new().unwrap(),
-        runs: AtomicU32::new(0),
-    };
+    let cli = Cli::new(&root);
 
     // The check finds 9.9.9; it opens the old PenDevo in the tray first.
-    let checked = cli.run(&["update", "--check", "--json"]);
+    let checked = cli.run_for(&["update", "--check", "--json"], &root, UPDATE_WAIT);
     assert_eq!(checked.code, 0, "{}", checked.output);
     let old_version = running_app().expect("the opened PenDevo answers").version;
     assert_ne!(old_version, NEW_VERSION);
@@ -456,19 +321,19 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
         "{}",
         checked.output
     );
-    let version = cli.run(&["version"]);
+    let version = cli.run_for(&["version"], &root, UPDATE_WAIT);
     assert!(
         version.output.contains("PenDevo 9.9.9 is available"),
         "{}",
         version.output
     );
     if with_redis {
-        let started = cli.run(&["start", INSTANCE]);
+        let started = cli.run_for(&["start", INSTANCE], &root, UPDATE_WAIT);
         assert_eq!(started.code, 0, "{}", started.output);
     }
 
     // Without --yes nothing happens.
-    let plan = cli.run(&["update", "--json"]);
+    let plan = cli.run_for(&["update", "--json"], &root, UPDATE_WAIT);
     assert_eq!(plan.code, 2, "{}", plan.output);
     if with_redis {
         let stopped = plan.json()["error"]["message"].as_str().unwrap().to_owned();
@@ -480,7 +345,7 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
     std::fs::write(root.join("release-test-crash.txt"), NEW_VERSION).unwrap();
     let first_pid = running_app().unwrap().pid;
     let started = Instant::now();
-    let rolled = cli.run(&["update", "--yes", "--json"]);
+    let rolled = cli.run_for(&["update", "--yes", "--json"], &root, UPDATE_WAIT);
     assert_eq!(rolled.code, 1, "{}", rolled.output);
     let document = rolled.json();
     assert_eq!(
@@ -500,7 +365,7 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
     if with_redis {
         wait_until_running(INSTANCE);
     }
-    let status = cli.run(&["update", "--json"]);
+    let status = cli.run_for(&["update", "--json"], &root, UPDATE_WAIT);
     assert_eq!(
         status.json()["result"]["rolled_back"]["failed"],
         NEW_VERSION,
@@ -511,7 +376,7 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
     // 2. The new version starts: the update is done and the old files go.
     std::fs::remove_file(root.join("release-test-crash.txt")).unwrap();
     let started = Instant::now();
-    let updated = cli.run(&["update", "--yes", "--json"]);
+    let updated = cli.run_for(&["update", "--yes", "--json"], &root, UPDATE_WAIT);
     assert_eq!(updated.code, 0, "{}", updated.output);
     assert_eq!(updated.json()["result"]["version"], NEW_VERSION);
     println!("Updated in {:.1} s", started.elapsed().as_secs_f32());
@@ -531,7 +396,7 @@ fn pendevo_updates_itself_and_goes_back_when_the_new_version_does_not_start() {
         std::thread::sleep(Duration::from_millis(500));
     }
     assert!(!paths.data().join("update").join("pending.json").exists());
-    let version = cli.run(&["version", "--json"]);
+    let version = cli.run_for(&["version", "--json"], &root, UPDATE_WAIT);
     assert_eq!(version.json()["result"]["app"]["version"], NEW_VERSION);
     assert_eq!(version.json()["result"]["command_version"], NEW_VERSION);
 }

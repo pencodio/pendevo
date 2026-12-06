@@ -5,6 +5,7 @@
 //! Run one file's tests with a name filter, for example
 //! `cargo test -p pendevo-core --test all real_services:: -- --ignored --nocapture`.
 
+mod cli_support;
 mod common;
 
 mod applog;
