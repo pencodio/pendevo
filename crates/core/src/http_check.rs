@@ -2,7 +2,9 @@
 //! `restart` end only once the project's server gives an HTTP answer, and the app shows a
 //! started project as Starting until then. Any status counts as an answer (a 404,
 //! a 500 or a framework's error page still means the server is up); a refused connection, a
-//! closed one or a reply that is not HTTP does not.
+//! closed one, a reply that is not HTTP or the Web proxy's own page for a name it has no route
+//! for yet (its `X-PenDevo-Fallback` header; `nginx -s reload` returns before the new route
+//! is served) does not.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -14,8 +16,12 @@ const CONNECT_WAIT: Duration = Duration::from_secs(2);
 /// How long to wait between attempts that got no answer.
 const RETRY_PAUSE: Duration = Duration::from_millis(250);
 
-/// The most bytes read while looking for the status line.
-const STATUS_LINE_LIMIT: usize = 1024;
+/// The most bytes read while looking for the end of the headers.
+const HEADERS_LIMIT: usize = 8192;
+
+/// The header the Web proxy's page for unknown names carries (`nginx-proxy.conf`), in lower
+/// case.
+const FALLBACK_HEADER: &str = "x-pendevo-fallback:";
 
 /// Sends one `GET /` and reads the status of the answer.
 ///
@@ -23,7 +29,8 @@ const STATUS_LINE_LIMIT: usize = 1024;
 /// * `host` - the Host header, such as `shop.localhost`, as the browser sends it.
 /// * `wait` - how long the answer may take; a dev server may build the page first.
 ///
-/// Returns the HTTP status, or `None` when nothing answered with HTTP in time.
+/// Returns the HTTP status, or `None` when nothing answered with HTTP in time or the answer
+/// is the Web proxy's page for a name it has no route for.
 pub(crate) fn http_status(address: SocketAddr, host: &str, wait: Duration) -> Option<u16> {
     let wait = wait.max(Duration::from_millis(1));
     let mut stream = TcpStream::connect_timeout(&address, CONNECT_WAIT.min(wait)).ok()?;
@@ -36,14 +43,34 @@ pub(crate) fn http_status(address: SocketAddr, host: &str, wait: Duration) -> Op
     stream.write_all(request.as_bytes()).ok()?;
     let mut received = Vec::new();
     let mut chunk = [0_u8; 256];
-    while !received.windows(2).any(|pair| pair == b"\r\n") && received.len() < STATUS_LINE_LIMIT {
-        let read = stream.read(&mut chunk).ok()?;
+    while !received.windows(4).any(|four| four == b"\r\n\r\n") && received.len() < HEADERS_LIMIT {
+        let read = match stream.read(&mut chunk) {
+            Ok(read) => read,
+            // A status line already read is an answer, even if the rest is slow.
+            Err(_) if !received.is_empty() => break,
+            Err(_) => return None,
+        };
         if read == 0 {
             break;
         }
         received.extend_from_slice(&chunk[..read]);
     }
+    if is_proxy_fallback(&received) {
+        return None;
+    }
     status_of(&received)
+}
+
+/// Tells whether an answer is the Web proxy's page for a name it has no route for.
+///
+/// * `received` - the first bytes of the answer, its headers.
+fn is_proxy_fallback(received: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(received);
+    let headers = text.split("\r\n\r\n").next().unwrap_or_default();
+    headers
+        .lines()
+        .skip(1)
+        .any(|line| line.to_ascii_lowercase().starts_with(FALLBACK_HEADER))
 }
 
 /// Reads the status code from the start of an HTTP answer: `HTTP/1.1 200 OK`.
@@ -147,6 +174,26 @@ mod tests {
         let far = Instant::now() + Duration::from_secs(60);
         assert_eq!(wait_for_answer(free, "shop.test", far, &|| false), None);
         assert!(Instant::now() < far, "a stop ends the wait at once");
+    }
+
+    #[test]
+    fn the_proxy_page_for_a_name_without_a_route_is_no_answer() {
+        let (address, server) = serve_once(
+            b"HTTP/1.1 200 OK\r\nServer: nginx\r\nX-PenDevo-Fallback: no route\r\n\r\n<html>",
+        );
+        assert_eq!(
+            http_status(address, "shop.test", Duration::from_secs(5)),
+            None
+        );
+        server.join().unwrap();
+
+        let (address, server) =
+            serve_once(b"HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Length: 0\r\n\r\n");
+        assert_eq!(
+            http_status(address, "shop.test", Duration::from_secs(5)),
+            Some(200)
+        );
+        server.join().unwrap();
     }
 
     #[test]
