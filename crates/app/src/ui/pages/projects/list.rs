@@ -1,5 +1,5 @@
-// 1.1, 1.1b, 1.1c, 1.1e, 1.1f, 1.1g, 1.1h: the Projects screen layout: header, Services strip,
-// toolbar, list, footer.
+// 1.1, 1.1b, 1.1c, 1.1e, 1.1f, 1.1g, 1.1h, 1.1q: the Projects screen layout: header, the old
+// build notice (1.1q), Services strip, toolbar, list, footer.
 
 //! Lays out the Projects screen around the rows drawn by [`super::row`].
 
@@ -18,7 +18,7 @@ use crate::ui::format::{ago, now_ms};
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton, Segment};
 use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::ListColumns;
-use crate::ui::widgets::services_strip;
+use crate::ui::widgets::{old_build_notice, services_strip};
 
 /// Draws the Projects screen.
 ///
@@ -46,6 +46,7 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHa
             let options = filter::FilterOptions::new(snapshot);
             header(ui, state, snapshot);
             ui.add_space(16.0);
+            old_build_notice::show(ui, state, snapshot, core);
             services_strip::show(ui, state, snapshot);
             ui.add_space(10.0);
             if first_run::visible(&mut state.projects, snapshot) {

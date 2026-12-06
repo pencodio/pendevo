@@ -101,6 +101,8 @@ impl Core {
             install,
             rolled_back: self.update_rolled_back.clone(),
             restart: self.update_restart,
+            release_date: crate::update::age::release_date().map(str::to_owned),
+            old_notice_hidden_until_ms: self.update.old_notice_hidden_until_ms,
         }
     }
 
@@ -233,6 +235,15 @@ impl Core {
     /// * `version` - the version to skip.
     pub(super) fn skip_update(&mut self, version: &str) {
         self.update.skipped_version = Some(version.to_owned());
+        self.save_update_state();
+        self.dirty = true;
+    }
+
+    /// Hide for 30 days on the old build notice (1.1q): the notice stays away for 30 days,
+    /// also across starts.
+    pub(super) fn hide_old_build_notice(&mut self) {
+        self.update.old_notice_hidden_until_ms =
+            Some(now_ms().saturating_add(crate::update::age::HIDE_FOR_MS));
         self.save_update_state();
         self.dirty = true;
     }

@@ -927,3 +927,30 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 5. **Project certificates are checked once a day** while PenDevo runs: one that has fewer than
    30 days left is made again and the Web proxy reloads, so a PenDevo left running never serves
    an expired certificate.
+
+## AY. A notice when PenDevo is over six months old (1.1q; roadmap 36.4)
+
+1. **The release day is built in.** The release script (`scripts/make-release.ps1`, run by the
+   release workflow) builds both exes with `PENDEVO_RELEASE_DATE` set to the day of the build
+   (UTC). A build without it (a developer's build) has no release day and never shows the
+   notice.
+2. **The notice (1.1q).** More than six calendar months after the release day (released 12 May,
+   old from 13 Nov), the Projects page shows one slim line between its header and the Services
+   strip, in the warning box of the folder warnings: a clock icon, "This PenDevo is from 12 May
+   2026, over 6 months old. Update to get new builds and fixes." (12 px, warning colour), then a
+   small **Check for updates** button, the link **Hide for 30 days** and a close button (×,
+   tooltip "Hide until PenDevo starts again"). The day is written as the CA's last day (AX).
+   The age is counted against the clock when the page is drawn, so the line appears by itself
+   in a PenDevo left open. Projects was picked because it is the page the user sees first; the
+   line takes one row and nothing else on the page moves when it is hidden.
+3. **Check for updates** runs the usual check (as the Settings button does) and opens Settings ›
+   General at its Updates group, where the check runs and a newer release shows with Update
+   and restart. Nothing is downloaded by itself.
+4. **Hiding.** The close button hides the line until PenDevo starts again. Hide for 30 days
+   keeps it away for 30 days, also across starts (kept in `update-check.json`); after them it
+   comes back while PenDevo is still old.
+5. **The `pendevo` command.** `pendevo version --json` adds `release_date` (`YYYY-MM-DD`, or
+   null in a build without one) and `old` (true more than six months after it); the text of an
+   old one adds "This PenDevo is from 12 May 2026, over 6 months old. pendevo update --check
+   looks for a newer one." `pendevo update --check` ends with "This PenDevo is from 12 May
+   2026." (", over 6 months old." once old) and has the same two fields in `--json`.

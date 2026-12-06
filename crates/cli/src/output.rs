@@ -8,6 +8,7 @@ use pendevo_core::command_pipe::protocol::{
     TargetKind, UpdateOffer, UpdateStatus,
 };
 use pendevo_core::databases::safety::size_text;
+use pendevo_core::update::age::BuildAge;
 use pendevo_core::update::check::AvailableUpdate;
 
 /// Lays out rows under a header, each column as wide as its widest cell, two spaces apart.
@@ -510,7 +511,12 @@ pub fn log_text(lines: &[LogEntry]) -> String {
 ///
 /// * `app` - the running app's hello, or `None` when it does not run.
 /// * `newer` - the newer release the last update check found.
-pub fn version(app: Option<&Hello>, newer: Option<&AvailableUpdate>) -> String {
+/// * `age` - how old this PenDevo is; an old one says so (roadmap 36.4).
+pub fn version(
+    app: Option<&Hello>,
+    newer: Option<&AvailableUpdate>,
+    age: Option<&BuildAge>,
+) -> String {
     let mut text = format!(
         "pendevo command {} (protocol {})\n",
         pendevo_core::VERSION,
@@ -532,6 +538,14 @@ pub fn version(app: Option<&Hello>, newer: Option<&AvailableUpdate>) -> String {
             release.version, release.published
         ));
     }
+    if let Some(age) = age
+        && age.old
+    {
+        text.push_str(&format!(
+            "{} pendevo update --check looks for a newer one.\n",
+            age.sentence()
+        ));
+    }
     text
 }
 
@@ -539,7 +553,8 @@ pub fn version(app: Option<&Hello>, newer: Option<&AvailableUpdate>) -> String {
 /// newer release.
 ///
 /// * `status` - what PenDevo knows about its updates.
-pub fn update_check(status: &UpdateStatus) -> String {
+/// * `age` - how old this PenDevo is, for the line about its release day (`--check` only).
+pub fn update_check(status: &UpdateStatus, age: Option<&BuildAge>) -> String {
     let mut text = match &status.available {
         Some(release) => format!(
             "PenDevo {} is available ({}, {}); this is {}.\nInstall it: pendevo update --yes (only when the user asked). Release notes: {}\n",
@@ -563,6 +578,10 @@ pub fn update_check(status: &UpdateStatus) -> String {
             "The last update to {} did not start; PenDevo went back to {}: {}\n",
             rolled.failed, rolled.restored, rolled.reason
         ));
+    }
+    if let Some(age) = age {
+        text.push_str(&age.sentence());
+        text.push('\n');
     }
     text
 }

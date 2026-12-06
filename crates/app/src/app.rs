@@ -199,6 +199,9 @@ pub struct UiState {
     /// The notice after a rolled back update was answered; it does not open again this
     /// session.
     pub rollback_answered: bool,
+    /// The close button of the old build notice (1.1q) was clicked; it stays away until
+    /// PenDevo starts again.
+    pub old_notice_hidden: bool,
 }
 
 impl Default for UiState {
@@ -228,6 +231,7 @@ impl Default for UiState {
             cancelling: Default::default(),
             mailpit_build_open: false,
             rollback_answered: false,
+            old_notice_hidden: false,
         }
     }
 }

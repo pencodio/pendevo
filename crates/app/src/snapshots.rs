@@ -1500,6 +1500,81 @@ fn screen_1_1p_projects_update_available() {
 }
 
 #[test]
+fn screen_1_1q_projects_old_build() {
+    check("1.1q");
+}
+
+/// The old build notice (1.1q) against the fixtures' clock (30 Nov 2026): none five months
+/// after the release day, shown after seven, gone while Hide for 30 days runs, and its
+/// buttons: the close button hides it until the next start, Hide for 30 days and Check for
+/// updates reach the core, and Check for updates opens Settings › General.
+#[test]
+fn the_old_build_notice_shows_after_six_months_and_hides() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let with_release = |date: &str, hidden_until_ms: Option<u64>| {
+        let mut snapshot = fixtures::snapshot("1.1q");
+        snapshot.update.release_date = Some(date.to_owned());
+        snapshot.update.old_notice_hidden_until_ms = hidden_until_ms;
+        snapshot
+    };
+    // Five months: no notice.
+    let (mut harness, _receiver) = harness_with_commands("1.1q", with_release("2026-06-30", None));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    // A build without a release day: no notice.
+    let mut snapshot = fixtures::snapshot("1.1q");
+    snapshot.update.release_date = None;
+    let (mut harness, _receiver) = harness_with_commands("1.1q", snapshot);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    // Hidden for 30 days, ten days ago: no notice.
+    let hidden = Some(fixtures::NOW_MS + 20 * 24 * 3_600_000);
+    let (mut harness, _receiver) =
+        harness_with_commands("1.1q", with_release("2026-04-30", hidden));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    // Hidden for 30 days that are over: the notice is back.
+    let over = Some(fixtures::NOW_MS - 1);
+    let (mut harness, _receiver) = harness_with_commands("1.1q", with_release("2026-04-30", over));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_some());
+
+    // Seven months: the notice, and its buttons.
+    let (mut harness, receiver) = harness_with_commands("1.1q", with_release("2026-04-30", None));
+    harness.run_steps(2);
+    harness.get_by_label("Hide for 30 days").click();
+    harness.run_steps(2);
+    harness
+        .get_by_label("Hide until PenDevo starts again")
+        .click();
+    harness.run_steps(2);
+    assert!(harness.state().state.old_notice_hidden);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::HideOldBuildNotice)),
+        "{commands:?}"
+    );
+
+    let (mut harness, receiver) = harness_with_commands("1.1q", with_release("2026-04-30", None));
+    harness.run_steps(2);
+    harness.get_by_label("Check for updates").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().state.page, crate::app::Page::Settings);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::CheckForUpdates)),
+        "{commands:?}"
+    );
+}
+
+#[test]
 fn screen_4_2_update_confirm() {
     check("4.2");
 }

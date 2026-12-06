@@ -29,6 +29,11 @@ pub struct UpdateView {
     /// The new files are in place and everything has stopped: the window closes, and PenDevo
     /// starts the new version as it ends.
     pub restart: bool,
+    /// The day the running PenDevo was released, `YYYY-MM-DD`; `None` in a build without one
+    /// (roadmap 36.4).
+    pub release_date: Option<String>,
+    /// When Hide for 30 days of the old build notice ends, milliseconds since 1970.
+    pub old_notice_hidden_until_ms: Option<u64>,
 }
 
 /// An update that runs: the version and the step it is at.

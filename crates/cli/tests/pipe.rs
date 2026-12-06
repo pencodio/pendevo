@@ -294,6 +294,26 @@ fn without_a_running_app_the_command_says_what_to_do() {
         "{}",
         version.out
     );
+    // version --json: the release day and the old flag (roadmap 36.4); a test build has no
+    // release day, so it is null and the build never counts as old.
+    let version = run_with("version --json", &setup);
+    assert_eq!(version.code, exit::OK);
+    let result = &version.json()["result"];
+    assert_eq!(
+        result["release_date"],
+        serde_json::json!(pendevo_core::update::age::release_date())
+    );
+    assert_eq!(
+        result["old"],
+        serde_json::json!(
+            pendevo_core::update::age::BuildAge::at(
+                pendevo_core::update::age::release_date(),
+                pendevo_core::clock::now_ms()
+            )
+            .is_some_and(|age| age.old)
+        )
+    );
+    assert!(result.get("command_version").is_some(), "{result}");
     let help = run_with("help", &setup);
     assert_eq!(help.code, exit::OK);
     assert!(help.out.contains("Exit codes:"), "{}", help.out);

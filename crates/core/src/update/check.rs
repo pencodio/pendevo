@@ -434,6 +434,9 @@ pub struct UpdateState {
     /// When the automatic check tries again after it failed, milliseconds since 1970; `None`
     /// after a check that worked. It comes before the day is over (owner, 2026-12-05).
     pub retry_at_ms: Option<u64>,
+    /// When Hide for 30 days of the old build notice ends, milliseconds since 1970
+    /// (roadmap 36.4).
+    pub old_notice_hidden_until_ms: Option<u64>,
 }
 
 impl UpdateState {
@@ -710,6 +713,7 @@ mod tests {
             skipped_version: Some("0.2.5".to_owned()),
             available: Some(update),
             retry_at_ms: Some(77),
+            old_notice_hidden_until_ms: Some(1_796_040_000_000),
         };
         state.save(&folder).unwrap();
         assert_eq!(UpdateState::load(&folder, "0.2.0"), state);

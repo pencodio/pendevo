@@ -18,6 +18,11 @@ const fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// The day this PenDevo was released, `YYYY-MM-DD`: `PENDEVO_RELEASE_DATE` at build time, which
+/// `scripts/make-release.ps1` sets. `None` in a build without it (a developer's build), which
+/// never shows the old build notice. Read it through [`update::age::release_date`].
+pub const RELEASE_DATE: Option<&str> = option_env!("PENDEVO_RELEASE_DATE");
+
 pub mod api;
 pub mod applog;
 pub mod builds;

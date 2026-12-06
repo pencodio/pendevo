@@ -1,0 +1,203 @@
+//! How old the running PenDevo is (roadmap 36.4). The release day is built into the exe: the
+//! release script sets `PENDEVO_RELEASE_DATE` (`YYYY-MM-DD`) for the build, and a build
+//! without it (a developer's build) has no day and never counts as old.
+//!
+//! More than six months after its release day, PenDevo shows one line asking to check for
+//! updates (Projects, screen 1.1q), and `pendevo version` and `pendevo update --check` say
+//! so. Nothing is downloaded by itself.
+
+use time::{Date, Month, OffsetDateTime};
+
+/// A PenDevo counts as old this many calendar months after its release day.
+pub const OLD_AFTER_MONTHS: u8 = 6;
+
+/// How long Hide for 30 days hides the notice, in milliseconds.
+pub const HIDE_FOR_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// The release day built into this exe, `YYYY-MM-DD`.
+///
+/// Returns the day, or `None` in a build without one (or with one PenDevo cannot read).
+pub fn release_date() -> Option<&'static str> {
+    let date = crate::RELEASE_DATE?;
+    parse_date(date).map(|_| date)
+}
+
+/// How old a PenDevo build is, against a given clock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildAge {
+    /// The release day, `YYYY-MM-DD`.
+    pub release_date: String,
+    /// The release day as people read it, for example "3 Jun 2026".
+    pub day: String,
+    /// More than [`OLD_AFTER_MONTHS`] months have passed since the release day.
+    pub old: bool,
+}
+
+impl BuildAge {
+    /// Works out the age of a build released on a day.
+    ///
+    /// * `release_date` - the release day, `YYYY-MM-DD`; `None` for a build without one.
+    /// * `now_ms` - the time now, milliseconds since 1970.
+    ///
+    /// Returns the age, or `None` when the day is missing or cannot be read.
+    pub fn at(release_date: Option<&str>, now_ms: u64) -> Option<BuildAge> {
+        let text = release_date?;
+        let released = parse_date(text)?;
+        Some(BuildAge {
+            release_date: text.to_owned(),
+            day: day_text(released),
+            old: is_old(released, today(now_ms)),
+        })
+    }
+
+    /// Returns the line the Projects page shows for an old build (screen 1.1q).
+    pub fn notice(&self) -> String {
+        format!(
+            "This PenDevo is from {}, over {OLD_AFTER_MONTHS} months old. Update to get new builds and fixes.",
+            self.day
+        )
+    }
+
+    /// Returns the sentence the `pendevo` command adds about the age: "This PenDevo is from
+    /// 3 Jun 2026." or, once old, "This PenDevo is from 3 Jun 2026, over 6 months old."
+    pub fn sentence(&self) -> String {
+        if self.old {
+            format!(
+                "This PenDevo is from {}, over {OLD_AFTER_MONTHS} months old.",
+                self.day
+            )
+        } else {
+            format!("This PenDevo is from {}.", self.day)
+        }
+    }
+}
+
+/// Returns whether the Projects page shows the old build notice: the build is old and the
+/// notice was not hidden for 30 days (or those days are over).
+///
+/// * `release_date` - the release day, `YYYY-MM-DD`; `None` for a build without one.
+/// * `hidden_until_ms` - when Hide for 30 days ends, milliseconds since 1970.
+/// * `now_ms` - the time now, milliseconds since 1970.
+pub fn notice_shown(release_date: Option<&str>, hidden_until_ms: Option<u64>, now_ms: u64) -> bool {
+    let old = BuildAge::at(release_date, now_ms).is_some_and(|age| age.old);
+    old && hidden_until_ms.is_none_or(|until| now_ms >= until)
+}
+
+/// Returns whether a build released on one day is old on another: more than
+/// [`OLD_AFTER_MONTHS`] calendar months later (12 May is old from 13 Nov on).
+///
+/// * `released` - the release day.
+/// * `today` - the day now.
+fn is_old(released: Date, today: Date) -> bool {
+    today > add_months(released, OLD_AFTER_MONTHS)
+}
+
+/// Adds calendar months to a day; a day the later month does not have becomes its last day
+/// (31 Aug plus 6 months is 28 or 29 Feb).
+///
+/// * `date` - the day.
+/// * `months` - the months to add, up to 12.
+fn add_months(date: Date, months: u8) -> Date {
+    let index = u8::from(date.month()) - 1 + months;
+    let year = date.year() + i32::from(index / 12);
+    let month = Month::try_from(index % 12 + 1).unwrap_or(Month::December);
+    let day = date.day().min(time::util::days_in_month(month, year));
+    Date::from_calendar_date(year, month, day).unwrap_or(date)
+}
+
+/// Returns the day (UTC) of a time.
+///
+/// * `now_ms` - milliseconds since 1970.
+fn today(now_ms: u64) -> Date {
+    let seconds = i64::try_from(now_ms / 1000).unwrap_or(i64::MAX);
+    OffsetDateTime::from_unix_timestamp(seconds)
+        .map(OffsetDateTime::date)
+        .unwrap_or(Date::MAX)
+}
+
+/// Reads a day written `YYYY-MM-DD`.
+///
+/// * `text` - the day.
+///
+/// Returns the day, or `None` when it is not a real day in that form.
+fn parse_date(text: &str) -> Option<Date> {
+    let mut parts = text.trim().splitn(3, '-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let day: u8 = parts.next()?.parse().ok()?;
+    let month = Month::try_from(month).ok()?;
+    Date::from_calendar_date(year, month, day).ok()
+}
+
+/// Returns a day as "3 Jun 2026", as the CA's last day is written (design updates AX).
+///
+/// * `date` - the day.
+fn day_text(date: Date) -> String {
+    let midnight = date.midnight().assume_utc().unix_timestamp();
+    crate::certs::day_text(midnight)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Milliseconds since 1970 at noon UTC of a day.
+    fn noon(year: i32, month: u8, day: u8) -> u64 {
+        let month = Month::try_from(month).unwrap();
+        let date = Date::from_calendar_date(year, month, day).unwrap();
+        let seconds = date.midnight().assume_utc().unix_timestamp() + 12 * 3600;
+        u64::try_from(seconds).unwrap() * 1000
+    }
+
+    #[test]
+    fn five_months_is_not_old_and_seven_months_is() {
+        let released = Some("2026-06-03");
+        let five = BuildAge::at(released, noon(2026, 11, 3)).unwrap();
+        assert!(!five.old);
+        assert_eq!(five.day, "3 Jun 2026");
+        assert_eq!(five.sentence(), "This PenDevo is from 3 Jun 2026.");
+        let seven = BuildAge::at(released, noon(2027, 1, 3)).unwrap();
+        assert!(seven.old);
+        assert_eq!(
+            seven.notice(),
+            "This PenDevo is from 3 Jun 2026, over 6 months old. Update to get new builds and fixes."
+        );
+        assert_eq!(
+            seven.sentence(),
+            "This PenDevo is from 3 Jun 2026, over 6 months old."
+        );
+        assert!(!notice_shown(released, None, noon(2026, 11, 3)));
+        assert!(notice_shown(released, None, noon(2027, 1, 3)));
+    }
+
+    #[test]
+    fn old_starts_the_day_after_six_calendar_months() {
+        let released = Some("2026-05-12");
+        assert!(!BuildAge::at(released, noon(2026, 11, 12)).unwrap().old);
+        assert!(BuildAge::at(released, noon(2026, 11, 13)).unwrap().old);
+        // 31 Aug plus six months is the last day of February.
+        let end_of_month = Some("2026-08-31");
+        assert!(!BuildAge::at(end_of_month, noon(2027, 2, 28)).unwrap().old);
+        assert!(BuildAge::at(end_of_month, noon(2027, 3, 1)).unwrap().old);
+    }
+
+    #[test]
+    fn hidden_for_30_days_comes_back_after_them() {
+        let released = Some("2026-01-10");
+        let now = noon(2026, 12, 1);
+        assert!(notice_shown(released, None, now));
+        let until = now + HIDE_FOR_MS;
+        assert!(!notice_shown(released, Some(until), now));
+        assert!(!notice_shown(released, Some(until), until - 1));
+        assert!(notice_shown(released, Some(until), until));
+    }
+
+    #[test]
+    fn a_build_without_a_day_is_never_old() {
+        assert_eq!(BuildAge::at(None, noon(2040, 1, 1)), None);
+        assert_eq!(BuildAge::at(Some(""), noon(2040, 1, 1)), None);
+        assert_eq!(BuildAge::at(Some("2026-02-30"), noon(2040, 1, 1)), None);
+        assert_eq!(BuildAge::at(Some("yesterday"), noon(2040, 1, 1)), None);
+        assert!(!notice_shown(None, None, noon(2040, 1, 1)));
+    }
+}

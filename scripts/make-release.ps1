@@ -8,7 +8,8 @@
     (.github/workflows/release.yml) runs it on GitHub Actions; run it on a PC only to try the
     packaging. It never uploads anything. It:
     1. checks, when -Tag is given, that the tag is v<version> of the root Cargo.toml;
-    2. builds pendevo.exe and pendevo-cli.exe in release mode (--locked);
+    2. builds pendevo.exe and pendevo-cli.exe in release mode (--locked), with today's UTC date
+       as their release day (PENDEVO_RELEASE_DATE; PenDevo asks to update six months after it);
     3. runs scripts/check-release.ps1;
     4. puts pendevo.exe, pendevo-cli.exe, OFL.txt (and LICENSE when there is one) in
        <OutDir>\pendevo-<version>-windows-x64.zip;
@@ -134,6 +135,10 @@ $notesPath = Join-Path $root 'target\release-notes.md'
 
 if (-not $SkipBuild) {
     $toolchain = Get-Toolchain
+    # The release day built into both exes (roadmap 36.4): more than six months after it,
+    # PenDevo shows a line asking to check for updates. A build without it never does.
+    $env:PENDEVO_RELEASE_DATE = (Get-Date).ToUniversalTime().ToString('yyyy-MM-dd')
+    Write-Host "Release day: $env:PENDEVO_RELEASE_DATE"
     Push-Location $root
     try {
         Invoke-Checked 'The release build' { rustup run $toolchain cargo build --release --locked -p pendevo -p pendevo-cli }

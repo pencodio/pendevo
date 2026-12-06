@@ -1224,6 +1224,7 @@ impl Core {
             Command::StopAllForExit => self.stop_all_for_exit(),
             Command::CheckForUpdates => self.check_for_updates(),
             Command::SkipUpdate(version) => self.skip_update(&version),
+            Command::HideOldBuildNotice => self.hide_old_build_notice(),
             Command::InstallUpdate(version) => self.install_update(&version),
             Command::DismissUpdateFailure => self.dismiss_update_failure(),
             Command::SetXdebug { project, on } => self.set_xdebug(&project, on),

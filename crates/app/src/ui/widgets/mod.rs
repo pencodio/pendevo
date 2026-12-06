@@ -7,6 +7,7 @@ pub mod list_columns;
 pub mod log_view;
 pub mod missing_build;
 pub mod multi_select;
+pub mod old_build_notice;
 pub mod outside_changes;
 pub mod project_menu;
 pub mod release_notes;

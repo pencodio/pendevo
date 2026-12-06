@@ -384,6 +384,8 @@ pub enum Command {
     SkipUpdate(String),
     /// Update and restart, confirmed for this version.
     InstallUpdate(String),
+    /// Hide for 30 days on the notice that PenDevo is over six months old (1.1q).
+    HideOldBuildNotice,
     /// Close of a failed update's dialog: the failure is forgotten.
     DismissUpdateFailure,
     /// Build the diagnostics report and hand it to the UI through [`Snapshot::clipboard`].

@@ -59,7 +59,7 @@ pub(super) fn custom_suffix(snapshot: &mut Snapshot) {
 }
 
 /// The update check on every screen: PenDevo 0.2.0, checked today at 09:00, and what the
-/// update screens (1.1p, 4.1f to 4.1i, 4.2 to 4.2e) show.
+/// update screens (1.1p, 1.1q, 4.1f to 4.1i, 4.2 to 4.2e) show.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -70,6 +70,8 @@ pub(super) fn update_check(snapshot: &mut Snapshot, screen: &str, now: u64) {
     update.last_check_ms = Some(now - 3 * 3_600_000);
     match screen {
         "1.1p" | "4.1f" | "4.2" => update.available = Some(newer_release()),
+        // Released 12 May 2026: on the fixtures' 30 Nov 2026 it is over six months old.
+        "1.1q" => update.release_date = Some("2026-05-12".to_owned()),
         "4.1g" => snapshot.tasks.push(Task {
             id: 951,
             kind: TaskKind::CheckForUpdates,
