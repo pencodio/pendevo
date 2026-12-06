@@ -543,24 +543,34 @@ pub fn spinner(ui: &mut Ui, size: f32, color: Color32) -> Response {
         ui.ctx().request_repaint();
         let stroke_width = 1.5;
         let radius = size / 2.0 - stroke_width;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the part of a turn is between 0 and 1"
-        )]
-        let turn = ui.input(|input| input.time).fract() as f32;
-        let start = turn * std::f32::consts::TAU;
-        let sweep = 270_f32.to_radians();
-        let point_count = 24;
-        let points: Vec<Pos2> = (0..=point_count)
-            .map(|index| {
-                let angle = start + sweep * index as f32 / point_count as f32;
-                rect.center() + radius * Vec2::new(angle.cos(), angle.sin())
-            })
-            .collect();
-        ui.painter()
-            .add(Shape::line(points, Stroke::new(stroke_width, color)));
+        paint_spinner_ring(ui, rect.center(), radius, Stroke::new(stroke_width, color));
     }
     response
+}
+
+/// Paints the turning three-quarter ring of a busy spinner; the caller asks for the repaint.
+/// Also used inside buttons that show a running task.
+///
+/// * `ui` - where to paint; its clock turns the ring once a second.
+/// * `center` - the ring's centre.
+/// * `radius` - the ring's radius.
+/// * `stroke` - the ring's width and colour.
+pub fn paint_spinner_ring(ui: &Ui, center: Pos2, radius: f32, stroke: Stroke) {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "the part of a turn is between 0 and 1"
+    )]
+    let turn = ui.input(|input| input.time).fract() as f32;
+    let start = turn * std::f32::consts::TAU;
+    let sweep = 270_f32.to_radians();
+    let point_count = 24;
+    let points: Vec<Pos2> = (0..=point_count)
+        .map(|index| {
+            let angle = start + sweep * index as f32 / point_count as f32;
+            center + radius * Vec2::new(angle.cos(), angle.sin())
+        })
+        .collect();
+    ui.painter().add(Shape::line(points, stroke));
 }
 
 /// Paints hatching (1 pt lines at 45°, 7 points apart) clipped to a rectangle. Only for

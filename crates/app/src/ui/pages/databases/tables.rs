@@ -552,22 +552,7 @@ fn backing_up_button(ui: &mut Ui, cancellable: bool, hint: &str, database: &str)
             egui::StrokeKind::Inside,
         );
         let center = rect.center();
-        let radius = 8.0;
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "the part of a turn is between 0 and 1"
-        )]
-        let turn = ui.input(|input| input.time).fract() as f32;
-        let start = turn * std::f32::consts::TAU;
-        let sweep = 270_f32.to_radians();
-        let point_count = 24;
-        let points: Vec<Pos2> = (0..=point_count)
-            .map(|index| {
-                let angle = start + sweep * index as f32 / point_count as f32;
-                center + radius * Vec2::new(angle.cos(), angle.sin())
-            })
-            .collect();
-        painter.add(egui::Shape::line(points, egui::Stroke::new(1.5, mark)));
+        pen::paint_spinner_ring(ui, center, 8.0, egui::Stroke::new(1.5, mark));
         if cancellable {
             let arm = 3.0;
             let stroke = egui::Stroke::new(1.5, mark);
