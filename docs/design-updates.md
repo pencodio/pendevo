@@ -995,3 +995,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 5. **Projects that start with it** wait for it as long as it is coming up, with their usual
    "Waiting for mysql-8.4…" line and time (1.1m); its own 20-minute limit ends the wait with
    its message. The wait's own safety limit is 30 minutes.
+6. **Redis and Meilisearch (roadmap 36.11)** start the same way: a Redis loading a big
+   `dump.rdb` or append-only file (it answers `-LOADING` until done) and a Meilisearch opening
+   a big index wait up to 20 minutes while alive, with the same tag, chip, last log line
+   (`redis.log`, `meilisearch.log`), Stop and "took longer than 20 minutes" message. Their rows
+   look as in 2.1t; no new screen. A Meilisearch restore (`--import-dump`) keeps its own limit.

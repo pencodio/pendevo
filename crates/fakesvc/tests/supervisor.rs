@@ -935,3 +935,103 @@ fn a_slow_start_never_holds_back_another_service() {
         ServiceState::Stopped
     );
 }
+
+/// A Redis-like start (roadmap 36.11): the port opens at once, but the server does not answer
+/// `PING` yet, as Redis does while it loads a big dump.
+fn loading_redis(
+    folder: &Path,
+) -> (
+    Arc<Service>,
+    Arc<ManualClock>,
+    pendevo_core::paths::Paths,
+    pendevo_core::databases::instance::Instance,
+) {
+    use pendevo_core::databases::instance::{Engine, Instance};
+
+    let port = free_port();
+    let mut spec = spec(folder, port, &[], false);
+    spec.start_timeout = Duration::from_secs(20 * 60);
+    spec.slow_start = true;
+    let clock = manual_clock();
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+    let instance = Instance {
+        pinned_build: None,
+        name: "redis-loading".to_owned(),
+        engine: Engine::Redis,
+        version: "8.2.1".to_owned(),
+        port,
+        start_on_open: false,
+        initialized: true,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+        config: Default::default(),
+    };
+    (
+        service,
+        clock,
+        pendevo_core::paths::Paths::at(folder),
+        instance,
+    )
+}
+
+#[test]
+fn a_redis_that_loads_its_data_stops_at_the_limit_or_on_stop() {
+    use pendevo_core::runtime::RunError;
+    use pendevo_core::runtime::redis::start_redis;
+    use pendevo_core::runtime::slow_start::StartControl;
+
+    // Stop while Redis loads: no process is left, and it is no error.
+    let folder = temp_dir("redis-loading-stop");
+    let (service, clock, paths, instance) = loading_redis(&folder);
+    let control = StartControl::new();
+    let starter = Arc::clone(&service);
+    let start_control = Arc::clone(&control);
+    let start_clock = Arc::clone(&clock);
+    let start_thread = std::thread::spawn(move || {
+        start_redis(
+            &paths,
+            &instance,
+            &starter,
+            &start_control,
+            &*start_clock,
+            false,
+        )
+    });
+    wait_until("the port did not open", || {
+        service.status().state == ServiceState::Running
+    });
+    let process = open_processes(&[service.status().pid.unwrap()]);
+    clock.now_ms.store(12 * 60 * 1000, Ordering::SeqCst);
+    control.ask_stop();
+    let result = start_thread.join().unwrap();
+    assert!(
+        matches!(result, Err(RunError::StoppedDuringStart { .. })),
+        "{result:?}"
+    );
+    assert_all_exit(&process, Duration::from_secs(5));
+    assert_eq!(service.status().state, ServiceState::Stopped);
+
+    // Still loading at 20 minutes: stopped, with the reason, never "crashed".
+    let folder = temp_dir("redis-loading-limit");
+    let (service, clock, paths, instance) = loading_redis(&folder);
+    let control = StartControl::new();
+    let starter = Arc::clone(&service);
+    let start_clock = Arc::clone(&clock);
+    let start_thread = std::thread::spawn(move || {
+        start_redis(&paths, &instance, &starter, &control, &*start_clock, false)
+    });
+    wait_until("the port did not open", || {
+        service.status().state == ServiceState::Running
+    });
+    let process = open_processes(&[service.status().pid.unwrap()]);
+    clock.now_ms.store(20 * 60 * 1000, Ordering::SeqCst);
+    let error = start_thread.join().unwrap().unwrap_err().to_string();
+    assert!(
+        error.contains("took longer than 20 minutes to start"),
+        "{error}"
+    );
+    assert!(!error.contains("crash"), "{error}");
+    assert_all_exit(&process, Duration::from_secs(5));
+    assert_eq!(service.status().state, ServiceState::Stopped);
+}

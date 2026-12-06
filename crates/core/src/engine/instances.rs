@@ -27,6 +27,7 @@ use crate::runtime::meilisearch::{MeilisearchServer, list_indexes};
 use crate::runtime::mongodb::{MongodbServer, installed_client};
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::postgres::PostgresServer;
+use crate::runtime::redis::start_redis;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
 use crate::runtime::slow_start::StartControl;
 use crate::services::create_if_missing;
@@ -96,14 +97,13 @@ impl SqlServer {
         }
     }
 
-    /// Returns what lets Stop reach a start of the server from another thread; `None` for
-    /// Meilisearch, whose start is short.
-    fn start_control(&self) -> Option<Arc<StartControl>> {
+    /// Returns what lets Stop reach a start of the server from another thread.
+    fn start_control(&self) -> Arc<StartControl> {
         match self {
-            SqlServer::Mysql(server) => Some(server.start_control()),
-            SqlServer::Postgres(server) => Some(server.start_control()),
-            SqlServer::Mongodb(server) => Some(server.start_control()),
-            SqlServer::Meilisearch(_) => None,
+            SqlServer::Mysql(server) => server.start_control(),
+            SqlServer::Postgres(server) => server.start_control(),
+            SqlServer::Mongodb(server) => server.start_control(),
+            SqlServer::Meilisearch(server) => server.start_control(),
         }
     }
 
@@ -154,8 +154,8 @@ pub(super) struct InstanceEntry {
     /// Why the last start did not work, for a project that waited for it; cleared at each
     /// start.
     pub last_start_error: Option<String>,
-    /// Lets Stop reach a MySQL, MariaDB, PostgreSQL or MongoDB start on its worker.
-    start_control: Option<Arc<StartControl>>,
+    /// Lets Stop reach a start on its worker (every engine; Redis since roadmap 36.11).
+    start_control: Arc<StartControl>,
     /// Stop was pressed while a worker started the server: the start's worker and the stop's
     /// worker each report their end, and the instance shows Stopping until both have.
     /// Counts the ends still to come.
@@ -190,7 +190,10 @@ impl InstanceEntry {
             }
             Engine::Redis => None,
         };
-        let start_control = server.as_ref().and_then(SqlServer::start_control);
+        // Redis has no server object; its starts share this control.
+        let start_control = server
+            .as_ref()
+            .map_or_else(StartControl::new, SqlServer::start_control);
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
         let disk_bytes = None;
@@ -277,9 +280,7 @@ impl InstanceEntry {
     fn begin_start(&mut self, what: &str) {
         self.busy = Some(what.to_owned());
         self.started_ms = Some(now_ms());
-        if let Some(control) = &self.start_control {
-            control.reset();
-        }
+        self.start_control.reset();
     }
 
     /// Records now as the time the server (re)started, for its uptime.
@@ -399,11 +400,13 @@ impl Core {
         };
         let entry = &mut self.instances[index];
         entry.begin_start("Starting");
+        let control = Arc::clone(&entry.start_control);
+        let clock = self.clock();
         std::thread::spawn(move || {
-            let result = service.start();
+            let result = start_redis(&paths, &instance, &service, &control, &*clock, false);
             let _ = events.send(Event::InstanceDone {
                 name: id,
-                result: result.map(|_| ()).map_err(|error| error.to_string()),
+                result: start_result(result),
                 updated: None,
             });
         });
@@ -700,21 +703,19 @@ impl Core {
         let entry = &mut self.instances[index];
         let name = entry.instance.name.clone();
         tracing::info!("{name}: Stop while it starts");
-        let control = entry.start_control.clone();
+        let control = Arc::clone(&entry.start_control);
         let mysql = entry.mysql.clone();
         let redis = entry.redis.clone();
         entry.busy = Some("Stopping".to_owned());
         entry.stop_during_start = 2;
         let events = self.events.clone();
         std::thread::spawn(move || {
-            if let Some(control) = &control {
-                control.ask_stop();
-            }
+            control.ask_stop();
             if let Some(redis) = redis {
                 let _ = redis.stop();
             }
             if let Some(mysql) = mysql {
-                stop_after_start(&mysql, control.as_deref());
+                stop_after_start(&mysql, &control);
             }
             let _ = events.send(Event::InstanceDone {
                 name,
@@ -761,14 +762,18 @@ impl Core {
             return;
         }
         if let Some(redis) = entry.redis.clone() {
+            let instance = entry.instance.clone();
             self.instances[index].begin_start("Restarting");
+            let control = Arc::clone(&self.instances[index].start_control);
+            let paths = self.paths.clone();
+            let clock = self.clock();
             let events = self.events.clone();
             let id = name.to_owned();
             std::thread::spawn(move || {
-                let result = redis.restart();
+                let result = start_redis(&paths, &instance, &redis, &control, &*clock, true);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
-                    result: result.map(|_| ()).map_err(|error| error.to_string()),
+                    result: start_result(result),
                     updated: None,
                 });
             });
@@ -1220,18 +1225,21 @@ impl Core {
                 return;
             }
         };
-        let service = Service::new(spec, self.clock());
+        let clock = self.clock();
+        let service = Service::new(spec, Arc::clone(&clock));
         let entry = &mut self.instances[index];
         entry.redis = Some(Arc::clone(&service));
         entry.begin_start("Restarting");
+        let control = Arc::clone(&entry.start_control);
+        let paths = self.paths.clone();
         let events = self.events.clone();
-        let id = instance.name;
+        let id = instance.name.clone();
         std::thread::spawn(move || {
             let _ = old.stop();
-            let result = service.start();
+            let result = start_redis(&paths, &instance, &service, &control, &*clock, false);
             let _ = events.send(Event::InstanceDone {
                 name: id,
-                result: result.map(|_| ()).map_err(|error| error.to_string()),
+                result: start_result(result),
                 updated: None,
             });
         });
@@ -1461,9 +1469,8 @@ fn start_result(result: Result<ServiceStatus, RunError>) -> Result<(), String> {
 /// starts meanwhile, then stops the server as usual. Runs on the stop's worker.
 ///
 /// * `server` - the server, locked by the start worker until its start ends.
-/// * `control` - reaches the start's process; `None` for Meilisearch, whose start is
-///   waited for.
-fn stop_after_start(server: &Mutex<SqlServer>, control: Option<&StartControl>) {
+/// * `control` - reaches the start's process.
+fn stop_after_start(server: &Mutex<SqlServer>, control: &StartControl) {
     loop {
         match server.try_lock() {
             Ok(server) => {
@@ -1477,9 +1484,7 @@ fn stop_after_start(server: &Mutex<SqlServer>, control: Option<&StartControl>) {
             Err(std::sync::TryLockError::WouldBlock) => {}
         }
         // A process spawned after the first try is stopped too.
-        if let Some(control) = control {
-            control.stop_current();
-        }
+        control.stop_current();
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
 }

@@ -16,8 +16,8 @@ use crate::sync::lock;
 
 /// The longest a project waits for its linked instances. Each instance start already ends
 /// at its own time limit and reports why, which ends the wait: a database may take
-/// [`DATABASE_START_LIMIT`] (20 minutes) while its server is alive (roadmap 36.10), Redis
-/// 15 s, and a first start makes the data folder before that (up to 5 minutes). This limit
+/// [`DATABASE_START_LIMIT`] (20 minutes) while its server is alive (roadmap 36.10; Redis and
+/// Meilisearch too since 36.11), and a first start makes the data folder before that (up to 5 minutes). This limit
 /// is longer than all of them together, so it only ends a wait that would never end.
 const WAIT_LIMIT: Duration = Duration::from_secs(30 * 60);
 

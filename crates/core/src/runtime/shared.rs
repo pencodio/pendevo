@@ -14,9 +14,10 @@ use crate::process::supervisor::{GracefulStop, ServiceSpec};
 use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::project::arguments;
+use crate::runtime::slow_start::DATABASE_START_LIMIT;
 use crate::services::{create_if_missing, slashed, write_file};
 
-/// Redis and Mailpit must answer within this time.
+/// Mailpit and Adminer must answer within this time.
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long Redis may take to save its data and exit after `redis-cli shutdown`.
 const REDIS_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
@@ -181,11 +182,7 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
         stop_environment.set("REDISCLI_AUTH", password);
     }
     Ok(ServiceSpec {
-        name: format!(
-            "Redis {} ({})",
-            crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
-            instance.name
-        ),
+        name: redis_label(paths, instance),
         program: folder.join("redis-server.exe"),
         command_line: arguments(&[cygwin_path(&conf)]),
         working_dir: data,
@@ -196,12 +193,13 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
         ports: vec![instance.port],
         ipv6_optional: false,
         ready_port: Some(instance.port),
-        start_timeout: START_TIMEOUT,
+        // A big dump or append-only file can take minutes to load (roadmap 36.11).
+        start_timeout: DATABASE_START_LIMIT,
         auto_restart: false,
+        slow_start: true,
         // Not in the spec, which stops Redis with a kill: on Windows a kill cannot be caught,
         // so every write since the last save point would be lost (sessions, queued jobs).
         // `shutdown` saves `dump.rdb` first; if it fails or takes too long, the kill follows.
-        slow_start: false,
         graceful_stop: Some(GracefulStop {
             program: folder.join("redis-cli.exe"),
             command_line: arguments(&[
@@ -216,6 +214,18 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
         }),
         terminal: None,
     })
+}
+
+/// Returns "Redis 8.2.1 (redis-8)" for the service and its messages.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a Redis instance.
+pub fn redis_label(paths: &Paths, instance: &Instance) -> String {
+    format!(
+        "Redis {} ({})",
+        crate::builds::version_of_pin(&paths.bin(), ComponentKind::Redis, &instance.version),
+        instance.name
+    )
 }
 
 /// Turns `E:\a\b` into `/cygdrive/e/a/b`. The Redis build runs on the Cygwin runtime, which

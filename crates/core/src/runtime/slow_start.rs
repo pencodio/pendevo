@@ -1,6 +1,7 @@
 //! Database servers that take long to start (roadmap 36.10): a heavy database can need
 //! minutes for crash recovery or to load its buffer pool, and a cold hard disk slows every
-//! start. MySQL, MariaDB, PostgreSQL and MongoDB wait as long as the server process is alive,
+//! start. MySQL, MariaDB, PostgreSQL and MongoDB, and since roadmap 36.11 Redis (a big dump to
+//! load) and Meilisearch (a big index to open), wait as long as the server process is alive,
 //! up to [`DATABASE_START_LIMIT`]; a start that runs out of time is stopped and says so,
 //! never "crashed". Stop works at any moment of a start through [`StartControl`].
 

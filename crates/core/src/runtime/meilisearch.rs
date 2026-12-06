@@ -42,17 +42,17 @@ use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus};
 use crate::runtime::database_helpers::is_empty_folder;
 use crate::runtime::env::Environment;
 use crate::runtime::project::arguments;
+use crate::runtime::slow_start::{
+    DATABASE_START_LIMIT, StartControl, finish_start, start_limit_passed,
+};
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::meilisearch::{
     meilisearch_dump_dir, meilisearch_log, write_meilisearch_config,
 };
 
-/// Meilisearch must open its port within this time on a normal start.
-const START_TIMEOUT: Duration = Duration::from_secs(60);
-/// A start that imports a dump may take this long: the port opens only after the import.
+/// A start that imports a dump may take this long: the port opens only after the import. A
+/// normal start may take [`DATABASE_START_LIMIT`] while the process is alive (roadmap 36.11).
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(4 * 60 * 60);
-/// How long `/health` may take to say "available" once the port is open.
-const HEALTH_WAIT: Duration = Duration::from_secs(30);
 /// One request to the HTTP API may take this long.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// A dump may take this long to be made.
@@ -77,6 +77,8 @@ pub struct MeilisearchServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Lets Stop reach a start that runs on another thread.
+    control: Arc<StartControl>,
 }
 
 impl std::fmt::Debug for MeilisearchServer {
@@ -98,7 +100,13 @@ impl MeilisearchServer {
             paths: paths.clone(),
             clock,
             service: None,
+            control: StartControl::new(),
         }
+    }
+
+    /// Returns what lets Stop reach a start of this server from another thread.
+    pub fn start_control(&self) -> Arc<StartControl> {
+        Arc::clone(&self.control)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -205,6 +213,8 @@ impl MeilisearchServer {
                 message: format!("{} is not a file.", dump.display()),
             });
         }
+        // A restore is no start the user can stop; a Stop of an earlier start no longer applies.
+        self.control.reset();
         let was_running = self.is_running();
         if let Some(target) = back_up_to
             && instance.initialized
@@ -327,6 +337,10 @@ impl MeilisearchServer {
         let log_start = std::fs::metadata(&log)
             .map(|metadata| metadata.len())
             .unwrap_or(0);
+        if !self.control.begin(&service) {
+            return Err(RunError::StoppedDuringStart { service: label });
+        }
+        let since = self.clock.now();
         let result = if made_now {
             service.start_after_initializing()
         } else {
@@ -336,37 +350,22 @@ impl MeilisearchServer {
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
-            ready = wait_until_healthy(&api, &service);
-            if !ready {
-                let _ = service.stop();
-            }
+            ready = wait_until_healthy(&api, &service, &*self.clock, since);
         }
-        let status = result?;
-        if status.state.kind() == StateKind::Running && !ready {
-            return Err(RunError::ServiceFailed {
-                service: label,
-                reason: "did not answer in time".to_owned(),
-                log: meilisearch_log(&self.paths, instance),
-                log_tail: Vec::new(),
-            });
+        result?;
+        let crashed = matches!(
+            service.status().state,
+            crate::process::state::ServiceState::Crashed { .. }
+        );
+        let mut outcome = finish_start(&service, ready, label, log.clone());
+        // A server that ended by itself printed why.
+        if crashed
+            && let Err(RunError::ServiceFailed { reason, .. }) = &mut outcome
+            && let Some(said) = last_error(&log, log_start)
+        {
+            reason.push_str(&format!(" (Meilisearch said: {said})"));
         }
-        if status.state.kind() != StateKind::Running {
-            let mut reason = status.state.kind().to_string();
-            if let crate::process::state::ServiceState::Crashed { reason: crash, .. } =
-                &status.state
-            {
-                reason = crash.to_string();
-            }
-            if let Some(said) = last_error(&log, log_start) {
-                reason.push_str(&format!(" (Meilisearch said: {said})"));
-            }
-            return Err(RunError::ServiceFailed {
-                service: label,
-                reason,
-                log,
-                log_tail: Vec::new(),
-            });
-        }
+        let status = outcome?;
         instance.initialized = true;
         Ok(status)
     }
@@ -419,10 +418,12 @@ impl MeilisearchServer {
             start_timeout: if import.is_some() {
                 IMPORT_TIMEOUT
             } else {
-                START_TIMEOUT
+                DATABASE_START_LIMIT
             },
             auto_restart: false,
-            slow_start: false,
+            // A big index can take minutes to open (roadmap 36.11); an import keeps its own
+            // limit and ends as before.
+            slow_start: import.is_none(),
             graceful_stop: None,
             terminal: None,
         })
@@ -743,13 +744,16 @@ impl Api {
 ///
 /// * `api` - its client.
 /// * `service` - the server; the wait ends when it stops running.
-fn wait_until_healthy(api: &Api, service: &Service) -> bool {
-    let started = Instant::now();
+/// * `clock` - the server's clock.
+/// * `since` - when the start began on that clock; the wait ends at the start limit.
+///
+/// Returns `true` once it says it is available.
+fn wait_until_healthy(api: &Api, service: &Service, clock: &dyn Clock, since: Duration) -> bool {
     loop {
         if api.is_healthy() {
             return true;
         }
-        if service.status().state.kind() != StateKind::Running || started.elapsed() > HEALTH_WAIT {
+        if service.status().state.kind() != StateKind::Running || start_limit_passed(clock, since) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(100));
