@@ -193,19 +193,7 @@ fn cloudflare_connects_with_the_owners_account() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let setup = setup(&[(ComponentKind::Cloudflared, "")]);
-    let starts_proxy = pendevo_core::settings::Settings::load(setup.paths.data())
-        .is_ok_and(|settings| settings.proxy.start_on_open);
     let core = TestEngine::start(setup.paths);
-    // Another test leaves the Web proxy on at open: let it run before the engine is dropped,
-    // so the stop finds it instead of the proxy starting after the stop.
-    if starts_proxy {
-        wait_for_snapshot(
-            &core,
-            "the Web proxy",
-            Duration::from_secs(30),
-            &|snapshot| snapshot.proxy.state == pendevo_core::api::ProcessState::Running,
-        );
-    }
     if core.snapshot().cloudflare.connected {
         println!("already connected: {:?}", core.snapshot().cloudflare);
         return;

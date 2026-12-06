@@ -842,6 +842,10 @@ impl Core {
     ///
     /// * `what` - what was not started, for the log.
     pub(super) fn refuses_start_while_closing(&self, what: &str) -> bool {
+        if self.session_ended {
+            tracing::info!("Windows is ending the session: {what} is not started");
+            return true;
+        }
         if self.closing.is_none() {
             return false;
         }

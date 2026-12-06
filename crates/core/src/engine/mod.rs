@@ -622,6 +622,9 @@ struct Core {
     closing: Option<Closing>,
     /// The closing cancelled running tasks and stops the services once they have ended.
     closing_waits_for_tasks: bool,
+    /// Windows is ending the session (sign-out or shut-down): everything was stopped and
+    /// nothing may start any more.
+    session_ended: bool,
     version: u64,
     /// Something changed that the service states do not show; publish on the next tick.
     dirty: bool,
@@ -846,6 +849,7 @@ impl Core {
             log_watcher,
             closing: None,
             closing_waits_for_tasks: false,
+            session_ended: false,
             version: 0,
             dirty: true,
             last_signature: String::new(),
@@ -926,14 +930,7 @@ impl Core {
     ///
     /// * `commands` - the UI's commands.
     fn run(mut self, commands: &Receiver<Command>) {
-        self.rescan_compass();
-        self.sync_dns();
-        self.check_pendevo_command();
-        self.refresh_terminal_path();
-        // Services left from the last session wait for Re-attach or Stop first.
-        if self.leftovers.is_empty() {
-            self.start_on_open();
-        }
+        self.start_after_load(commands);
         loop {
             match commands.recv_timeout(TICK) {
                 Ok(command) => {
@@ -970,6 +967,35 @@ impl Core {
         }
     }
 
+    /// Starts what runs once the load is done, then carries out the commands that came during
+    /// the load. A session end that came during the load is carried out first, so nothing
+    /// starts after it.
+    ///
+    /// * `commands` - the UI's commands.
+    fn start_after_load(&mut self, commands: &Receiver<Command>) {
+        let queued: Vec<Command> = commands.try_iter().collect();
+        let (ending, others): (Vec<Command>, Vec<Command>) = queued
+            .into_iter()
+            .partition(|command| matches!(command, Command::SessionEnding(_)));
+        for command in ending {
+            self.handle(command);
+        }
+        if !self.session_ended {
+            self.rescan_compass();
+            self.sync_dns();
+            self.check_pendevo_command();
+            self.refresh_terminal_path();
+            // Services left from the last session wait for Re-attach or Stop first.
+            if self.leftovers.is_empty() {
+                self.start_on_open();
+            }
+        }
+        for command in others {
+            self.handle(command);
+            self.dirty = true;
+        }
+    }
+
     /// Carries out one command from the UI.
     ///
     /// * `command` - what to do.
@@ -977,6 +1003,7 @@ impl Core {
         // Windows logs off or shuts down: stop everything, even while the window closes.
         if let Command::SessionEnding(done) = command {
             tracing::info!("Windows is ending the session: stopping every service");
+            self.session_ended = true;
             self.stop_everything_now();
             let _ = done.send(());
             return;
@@ -1767,6 +1794,62 @@ mod tests {
         core.https_busy = false;
         core.continue_closing();
         assert!(!core.closing_waits_for_tasks);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A session end that Windows sent while the engine still loaded stops everything before
+    /// anything that starts when PenDevo opens, and nothing starts after it.
+    #[test]
+    fn a_session_end_during_the_load_starts_nothing() {
+        use crate::databases::instance::{Engine, Instance};
+
+        let root =
+            std::env::temp_dir().join(format!("pendevo-session-end-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let instance = Instance {
+            pinned_build: None,
+            name: "mysql-8.4".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.7".to_owned(),
+            port: crate::ports::Port(3306),
+            start_on_open: true,
+            initialized: false,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        let entry = InstanceEntry::new(instance, &core.paths, core.clock());
+        core.instances.push(entry);
+        let (sender, receiver) = mpsc::channel();
+        let (done, stopped) = mpsc::channel();
+        sender.send(Command::SessionEnding(done)).unwrap();
+
+        core.start_after_load(&receiver);
+        assert!(
+            stopped.try_recv().is_ok(),
+            "the stop was reported to Windows"
+        );
+        // A start would have tried the instance (its build is missing, so it would fail).
+        assert!(
+            core.instances[0].last_start_error.is_none(),
+            "the instance was started"
+        );
+        assert!(core.instances[0].busy().is_none());
+
+        sender
+            .send(Command::StartInstance("mysql-8.4".to_owned()))
+            .unwrap();
+        core.handle(receiver.try_recv().unwrap());
+        assert!(
+            core.instances[0].last_start_error.is_none(),
+            "a start after the end"
+        );
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
