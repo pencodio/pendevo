@@ -193,7 +193,17 @@ fn double_start_spawns_one_process() {
 fn stop_during_start_stops_and_never_runs() {
     let folder = temp_dir("stop-during-start");
     let port = free_port();
-    let service = service(spec(&folder, port, &["--listen-delay", "3000"], false));
+    // The ready port never opens and the clock stands still, so the start waits until the
+    // stop, however slow the machine is.
+    let mut spec = spec(&folder, port, &[], false);
+    spec.ready_port = Some(free_port());
+    let clock = Arc::new(ManualClock {
+        now_ms: AtomicU64::new(0),
+        resumes: AtomicU64::new(0),
+        resume_reads: AtomicU64::new(0),
+        resume_seen: AtomicBool::new(false),
+    });
+    let service = Service::new(spec, clock as Arc<dyn Clock>);
 
     let starter = Arc::clone(&service);
     let start_thread = std::thread::spawn(move || starter.start());
