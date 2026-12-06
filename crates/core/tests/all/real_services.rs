@@ -25,6 +25,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use pendevo_core::builds::list_builds;
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin;
@@ -1194,18 +1195,18 @@ fn node_processes_resolve_localhost_names_to_ipv4() {
         }
     });
 
-    // Every Node in the test data: 24 from the catalog, and 18 when it was put there by hand.
-    let mut versions = Vec::new();
-    for entry in std::fs::read_dir(setup.paths.bin().join("node"))
-        .unwrap()
-        .flatten()
-    {
-        versions.push(entry.file_name().to_string_lossy().into_owned());
+    // Every Node build in the test data (24 from the catalog, older ones other real tests
+    // installed or put there by hand), by the ID a project names it with.
+    let mut builds = Vec::new();
+    for build in list_builds(&setup.paths.bin(), ComponentKind::Node) {
+        if build.main_file_exists() {
+            builds.push((build.manifest.id, build.manifest.version));
+        }
     }
-    assert!(!versions.is_empty());
+    assert!(!builds.is_empty());
     let folder = root().join("www").join("real-dns");
     std::fs::create_dir_all(&folder).unwrap();
-    for version in versions {
+    for (version, number) in builds {
         let mut project = base_project(
             "real-dns",
             &folder,
@@ -1232,6 +1233,7 @@ fn node_processes_resolve_localhost_names_to_ipv4() {
              http.get('http://shop-api.localhost:{port}/', function (res) {{ let body = ''; \
              res.on('data', function (chunk) {{ body += chunk; }}); \
              res.on('end', function () {{ console.log('GET ' + body); \
+             if (typeof fetch !== 'function') {{ return; }} \
              fetch('http://a.b.localhost:{port}/').then(function (r) {{ return r.text(); }}) \
              .then(function (text) {{ console.log('FETCH ' + text); }}) \
              .catch(function (error) {{ console.log('FETCH-FAILED ' + error.cause); }}); }}); }}) \
@@ -1260,10 +1262,14 @@ fn node_processes_resolve_localhost_names_to_ipv4() {
             text.contains("GET hello from ipv4"),
             "Node {version}: {text}"
         );
-        assert!(
-            text.contains("FETCH hello from ipv4"),
-            "Node {version}: {text}"
-        );
+        // fetch() came with Node 18; older builds check the GET only.
+        let major: u32 = number.split('.').next().unwrap().parse().unwrap();
+        if major >= 18 {
+            assert!(
+                text.contains("FETCH hello from ipv4"),
+                "Node {version}: {text}"
+            );
+        }
     }
 }
 
@@ -1685,9 +1691,22 @@ fn services_left_by_a_previous_session_are_re_attached() {
         .unwrap();
     let project = php_project(&setup, "real-reattach", WebServerKind::Nginx, 18084, 19122);
     pendevo_core::project::save(setup.paths.data(), &project).unwrap();
-    let old_project =
-        ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
-    start(&old_project);
+    // The runner writes the project's config; its services then run again without automatic
+    // restarts, as a PenDevo that is gone no longer restarts what it left. (The runner's own
+    // supervisors would start a new php-cgi and nginx once the engine stops the re-attached
+    // ones, and hold port 18084 until the test ends.)
+    let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
+    start(&runner);
+    runner.stop();
+    let mut old_project = Vec::new();
+    for part in runner.services() {
+        let mut spec = part.service.spec().clone();
+        spec.auto_restart = false;
+        let service = Service::new(spec, clock());
+        service.start().unwrap();
+        old_project.push(service);
+    }
+    drop(runner);
     wait_for_page(Port(18084), "127.0.0.1", "hello", Duration::from_secs(10));
 
     let mysqld = old_mysql.status().unwrap().pid.unwrap();
@@ -1698,12 +1717,12 @@ fn services_left_by_a_previous_session_are_re_attached() {
         mysqld,
     )];
     let keys = ["php-cgi", "nginx"];
-    for (index, part) in old_project.services().iter().enumerate() {
+    for (index, service) in old_project.iter().enumerate() {
         let owner = Owner::Process {
             project: project.name.as_str().to_owned(),
             process: keys[index].to_owned(),
         };
-        owned.push((owner, part.service.status().pid.unwrap()));
+        owned.push((owner, service.status().pid.unwrap()));
     }
     let mut records = Vec::new();
     for (owner, pid) in &owned {
@@ -1811,7 +1830,16 @@ fn services_left_by_a_previous_session_are_re_attached() {
         log.contains("Shutdown complete"),
         "MySQL did not stop gracefully:\n{log}"
     );
-    assert!(ports::is_free(Port(13309)) && ports::is_free(Port(18084)));
+    // Windows may hold a killed server's listening port a moment longer than its process.
+    let started = Instant::now();
+    while !(ports::is_free(Port(13309)) && ports::is_free(Port(18084))) {
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "ports 13309 and 18084 are still in use 30 s after the stop"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("ports free after {:.1}s", started.elapsed().as_secs_f32());
     let started = Instant::now();
     let owned_pids: Vec<u32> = owned.iter().map(|(_, pid)| *pid).collect();
     while leftovers::load(&setup.paths.run())
