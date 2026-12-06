@@ -1,19 +1,23 @@
 //! PECL extensions PHP does not ship (milestone 15): a pinned list of the Windows builds of
 //! `redis`, `apcu`, `imagick` and `mongodb` with their SHA-256, the download that puts one into
-//! a PHP build, and its removal.
+//! a PHP build, and its removal. The list lives in `assets/pecl.json` (compiled into the exe,
+//! rewritten by the catalog workflow; roadmap milestone 36).
 //!
 //! Most builds come from `downloads.php.net/~windows/pecl/releases/`, which publishes no
-//! checksum, so each SHA-256 here was taken when the list was made (2026-12-02, mongodb for PHP
-//! 7.4 and 8.0 on 2026-12-04). The `mongodb` builds for PHP 8.1 and up come from the GitHub
-//! releases of mongodb/mongo-php-driver, whose SHA-256 is GitHub's digest of each asset
-//! (milestone 17). Every build is NTS x64, like the PHP builds PenDevo installs. The extension
-//! DLL goes into the build's `ext` folder as `php_<name>.dll`; imagick also brings ImageMagick,
-//! whose libraries, coders and `config` folder go into `<php>\imagick\`. The others need
-//! nothing besides the DLL (mongodb uses the OpenSSL DLLs PHP ships).
+//! checksum, so each SHA-256 there was taken when the build was pinned. The `mongodb` builds
+//! for PHP 8.1 and up come from the GitHub releases of mongodb/mongo-php-driver, whose SHA-256
+//! is GitHub's digest of each asset (milestone 17). Every build is NTS x64, like the PHP builds
+//! PenDevo installs. The extension DLL goes into the build's `ext` folder as `php_<name>.dll`;
+//! imagick also brings ImageMagick, whose libraries, coders and `config` folder go into
+//! `<php>\imagick\`. The others need nothing besides the DLL (mongodb uses the OpenSSL DLLs PHP
+//! ships).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use serde::Deserialize;
 
 use crate::catalog::download::{DownloadError, Downloader, partial_path};
 use crate::catalog::verify::sha256_file;
@@ -86,290 +90,77 @@ pub const EXTENSIONS: [(&str, &str); 4] = [
     ("redis", "Redis client (phpredis)"),
 ];
 
-/// The newest stable build of each extension for each PHP series from 7.4 to 8.5, checked on
-/// 2026-12-02, and of mongodb for each series from 7.4 to 8.6, checked on 2026-12-04 (2.5.10
-/// from 8.1 up; 1.20.1, the last release for PHP 7.4 and 8.0, below).
-const BUILDS: [PeclBuild; 29] = [
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "7.4",
-        file_name: "php_redis-6.3.0-7.4-nts-vc15-x64.zip",
-        sha256: "c74f1fb5500b493050839330b4cbfb84dafc07da99b898939ac4b690fe74de1a",
-        size_bytes: 720719,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.0",
-        file_name: "php_redis-6.3.0-8.0-nts-vs16-x64.zip",
-        sha256: "9d3143049d3c27e715ea92a023dfab92389df985aec224d6ed9d092b4ba5ea9a",
-        size_bytes: 750005,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.1",
-        file_name: "php_redis-6.3.0-8.1-nts-vs16-x64.zip",
-        sha256: "952ec845408e343f273eab109e62a9c7732178d93985120736da4a171d41b9b0",
-        size_bytes: 751232,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.2",
-        file_name: "php_redis-6.3.0-8.2-nts-vs16-x64.zip",
-        sha256: "b2b730b99b97352212b338c01f7dde577857e31c5f8e1d011ec2871e63f8f87c",
-        size_bytes: 763251,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.3",
-        file_name: "php_redis-6.3.0-8.3-nts-vs16-x64.zip",
-        sha256: "519fc1bdf54323d3ab08443c66f77e783d314c13b532e27cc8b390def7f81b60",
-        size_bytes: 764694,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.4",
-        file_name: "php_redis-6.3.0-8.4-nts-vs17-x64.zip",
-        sha256: "6db881ed172703962002d7e02dacc8ddb3f789904c648fee3e6ceec1319679cd",
-        size_bytes: 859841,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "redis",
-        version: "6.3.0",
-        series: "8.5",
-        file_name: "php_redis-6.3.0-8.5-nts-vs17-x64.zip",
-        sha256: "481d6d1af45060ab41af6abe250faa270276fc47a493badc2e178024cdf6e255",
-        size_bytes: 861902,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "7.4",
-        file_name: "php_apcu-5.1.28-7.4-nts-vc15-x64.zip",
-        sha256: "68261223b11b5172a042d9596b033ef87c094eaec88c5ef470beb17b58348599",
-        size_bytes: 178282,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.0",
-        file_name: "php_apcu-5.1.28-8.0-nts-vs16-x64.zip",
-        sha256: "3cfb6e7a6f40367c68018f6a79ae5f12705962e8de7566e672369aae506f0abd",
-        size_bytes: 171164,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.1",
-        file_name: "php_apcu-5.1.28-8.1-nts-vs16-x64.zip",
-        sha256: "870290c0f9d2b0b7919761eb0e3998392c7b69c5e1f6b5d3a067db22fa8a5ddb",
-        size_bytes: 170893,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.2",
-        file_name: "php_apcu-5.1.28-8.2-nts-vs16-x64.zip",
-        sha256: "f986389ec644894ac2c209420a2cd4eba04c340650e3461dfacecf93b846d35e",
-        size_bytes: 172995,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.3",
-        file_name: "php_apcu-5.1.28-8.3-nts-vs16-x64.zip",
-        sha256: "1ff653f7a7375f3ebd04d33f5da611aad602c80728b00c1a52143bfec815fa17",
-        size_bytes: 173713,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.4",
-        file_name: "php_apcu-5.1.28-8.4-nts-vs17-x64.zip",
-        sha256: "28f522ce9b65d8696dfcc999bf0ad9811d97d6ef9e26e35b117c3f8e9769e951",
-        size_bytes: 233673,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "apcu",
-        version: "5.1.28",
-        series: "8.5",
-        file_name: "php_apcu-5.1.28-8.5-nts-vs17-x64.zip",
-        sha256: "8efdd54ba08c4af2075d207b2ba3aad52899214de261e4b1d5a41ba96689b622",
-        size_bytes: 238068,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "7.4",
-        file_name: "php_imagick-3.8.1-7.4-nts-vc15-x64.zip",
-        sha256: "ea1e9c2ac2d85f984810a2d6d0b5317088b90af092c19073762e496a6b22ab2e",
-        size_bytes: 27871990,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.0",
-        file_name: "php_imagick-3.8.1-8.0-nts-vs16-x64.zip",
-        sha256: "6d57c741e338eed606bd239e44d6ec144e54b8ff65ccf99dbb09d4b1b76b9de3",
-        size_bytes: 27745676,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.1",
-        file_name: "php_imagick-3.8.1-8.1-nts-vs16-x64.zip",
-        sha256: "7297bd599f58b26ed209f9ffa373f29a2bdf6a88cacd46573ed673fb90071dba",
-        size_bytes: 27747275,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.2",
-        file_name: "php_imagick-3.8.1-8.2-nts-vs16-x64.zip",
-        sha256: "c15582bfbe19abad8a7894965e82f51d6e5c167d1fa3c0876e5dc64573a4daa9",
-        size_bytes: 27753631,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.3",
-        file_name: "php_imagick-3.8.1-8.3-nts-vs16-x64.zip",
-        sha256: "6954c4cd93fb2844616baab9c04a0dd83f3fde19289563f8b693f613b4cc825c",
-        size_bytes: 27753322,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.4",
-        file_name: "php_imagick-3.8.1-8.4-nts-vs17-x64.zip",
-        sha256: "98bd9e5d7355aa8fbc348774613c0ee9844447a3ba5f2565a7aa08486aead541",
-        size_bytes: 30753338,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "imagick",
-        version: "3.8.1",
-        series: "8.5",
-        file_name: "php_imagick-3.8.1-8.5-nts-vs17-x64.zip",
-        sha256: "67ab8675e59cbbbefd3462c91be662670592f5d02d862f5ee480d9e4707b1fc0",
-        size_bytes: 30756391,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "1.20.1",
-        series: "7.4",
-        file_name: "php_mongodb-1.20.1-7.4-nts-vc15-x64.zip",
-        sha256: "15dd8bf4fa476963973d48a1ce71ac60287d74d2160598cfb1cc41af2a70b742",
-        size_bytes: 2775920,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "1.20.1",
-        series: "8.0",
-        file_name: "php_mongodb-1.20.1-8.0-nts-vs16-x64.zip",
-        sha256: "18dc66e776d3a2d0b6a33ea3bac26ddd32abf5e2ac9125d87730d57028806a38",
-        size_bytes: 2876550,
-        host: PeclHost::PhpNet,
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.1",
-        file_name: "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.zip",
-        sha256: "3f8a2e54b7f60cba1b408a69418be6ae16d828869bbf96990b30c89e3492ce86",
-        size_bytes: 3570744,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.dll",
+/// The pinned builds, compiled into the exe: the newest stable build of each extension for each
+/// PHP series it supports.
+const BUILT_IN: &str = include_str!("../../../../assets/pecl.json");
+
+/// The schema number this PenDevo reads. A file with another number gives no builds.
+pub const SCHEMA: u32 = 1;
+
+/// The file `assets/pecl.json`. Its strings are borrowed from the built-in text.
+#[derive(Debug, Deserialize)]
+struct PeclFile<'a> {
+    schema: u32,
+    #[serde(borrow, default)]
+    builds: Vec<RawBuild<'a>>,
+}
+
+/// One build as the file writes it.
+#[derive(Debug, Deserialize)]
+struct RawBuild<'a> {
+    extension: &'a str,
+    version: &'a str,
+    series: &'a str,
+    file_name: &'a str,
+    sha256: &'a str,
+    size_bytes: u64,
+    /// "php_net" or "github".
+    host: &'a str,
+    /// For "github": "owner/project".
+    #[serde(default)]
+    repository: Option<&'a str>,
+    /// For "github": the DLL in the zip.
+    #[serde(default)]
+    dll: Option<&'a str>,
+}
+
+impl RawBuild<'static> {
+    /// Returns the build, or `None` when its host is unknown or a GitHub build misses its
+    /// project or DLL name.
+    fn to_build(&self) -> Option<PeclBuild> {
+        let host = match self.host {
+            "php_net" => PeclHost::PhpNet,
+            "github" => PeclHost::GitHub {
+                repository: self.repository?,
+                dll: self.dll?,
+            },
+            _ => return None,
+        };
+        Some(PeclBuild {
+            extension: self.extension,
+            version: self.version,
+            series: self.series,
+            file_name: self.file_name,
+            sha256: self.sha256,
+            size_bytes: self.size_bytes,
+            host,
+        })
+    }
+}
+
+/// Returns the pinned builds, read once. A broken file gives no builds, so no extension is
+/// offered, never a wrong one; a unit test keeps the built-in file valid.
+fn builds() -> &'static [PeclBuild] {
+    static BUILDS: OnceLock<Vec<PeclBuild>> = OnceLock::new();
+    BUILDS.get_or_init(
+        || match serde_json::from_str::<PeclFile<'static>>(BUILT_IN) {
+            Ok(file) if file.schema == SCHEMA => {
+                file.builds.iter().filter_map(RawBuild::to_build).collect()
+            }
+            _ => Vec::new(),
         },
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.2",
-        file_name: "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.zip",
-        sha256: "f2caff1e5b3e3c03281ed86676855094e6d02ba8e10144fa3f843b3d100a4c58",
-        size_bytes: 3608384,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.dll",
-        },
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.3",
-        file_name: "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.zip",
-        sha256: "c4c63a6f1571ad61647e5f980bc6bec276ceb32625717d88fe35b4ea5cfbd910",
-        size_bytes: 3629021,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.dll",
-        },
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.4",
-        file_name: "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.zip",
-        sha256: "5764842f1b01335a5777f326c922689a82a6a997566f9275317f85ae4e69ab11",
-        size_bytes: 5257631,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.dll",
-        },
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.5",
-        file_name: "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.zip",
-        sha256: "0cc076e8b334233351b8ae11864f03f1d9a04dead81511603c44733128c2abc4",
-        size_bytes: 5331114,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.dll",
-        },
-    },
-    PeclBuild {
-        extension: "mongodb",
-        version: "2.5.10",
-        series: "8.6",
-        file_name: "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.zip",
-        sha256: "f2c86940c038b65c0e5580fe2a6e85ccff317504334e435db5ea9aca21915920",
-        size_bytes: 5329510,
-        host: PeclHost::GitHub {
-            repository: "mongodb/mongo-php-driver",
-            dll: "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.dll",
-        },
-    },
-];
+    )
+}
 
 /// Errors of a PECL install or removal.
 #[derive(Debug, thiserror::Error)]
@@ -406,7 +197,7 @@ pub enum PeclError {
 /// * `php_version` - the PHP version ("8.4.15") or series ("8.4").
 pub fn build_for(extension: &str, php_version: &str) -> Option<PeclBuild> {
     let series = crate::builds::series(php_version);
-    BUILDS
+    builds()
         .iter()
         .find(|build| build.extension == extension && build.series == series)
         .copied()
@@ -688,6 +479,16 @@ fn io_error(action: &'static str, path: &Path) -> impl FnOnce(std::io::Error) ->
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// The built-in file reads, has the schema this PenDevo knows, and every entry becomes a
+    /// build.
+    #[test]
+    fn the_built_in_file_is_valid() {
+        let file: PeclFile = serde_json::from_str(BUILT_IN).unwrap();
+        assert_eq!(file.schema, SCHEMA);
+        assert!(!file.builds.is_empty());
+        assert_eq!(builds().len(), file.builds.len());
+    }
 
     #[test]
     fn every_extension_has_a_build_for_each_series() {

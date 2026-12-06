@@ -1,0 +1,279 @@
+{
+  "schema": 1,
+  "note": "The PECL extension builds PenDevo installs into a PHP build (the PHP tab of a project): one build per extension and PHP series, NTS x64. Builds from downloads.php.net (host php_net) have no published checksum, so each SHA-256 was taken when the build was pinned; builds from a GitHub release (host github) use GitHub's digest of the asset. Rewritten by the catalog workflow.",
+  "builds": [
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "7.4",
+      "file_name": "php_redis-6.3.0-7.4-nts-vc15-x64.zip",
+      "sha256": "c74f1fb5500b493050839330b4cbfb84dafc07da99b898939ac4b690fe74de1a",
+      "size_bytes": 720719,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.0",
+      "file_name": "php_redis-6.3.0-8.0-nts-vs16-x64.zip",
+      "sha256": "9d3143049d3c27e715ea92a023dfab92389df985aec224d6ed9d092b4ba5ea9a",
+      "size_bytes": 750005,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.1",
+      "file_name": "php_redis-6.3.0-8.1-nts-vs16-x64.zip",
+      "sha256": "952ec845408e343f273eab109e62a9c7732178d93985120736da4a171d41b9b0",
+      "size_bytes": 751232,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.2",
+      "file_name": "php_redis-6.3.0-8.2-nts-vs16-x64.zip",
+      "sha256": "b2b730b99b97352212b338c01f7dde577857e31c5f8e1d011ec2871e63f8f87c",
+      "size_bytes": 763251,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.3",
+      "file_name": "php_redis-6.3.0-8.3-nts-vs16-x64.zip",
+      "sha256": "519fc1bdf54323d3ab08443c66f77e783d314c13b532e27cc8b390def7f81b60",
+      "size_bytes": 764694,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.4",
+      "file_name": "php_redis-6.3.0-8.4-nts-vs17-x64.zip",
+      "sha256": "6db881ed172703962002d7e02dacc8ddb3f789904c648fee3e6ceec1319679cd",
+      "size_bytes": 859841,
+      "host": "php_net"
+    },
+    {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.5",
+      "file_name": "php_redis-6.3.0-8.5-nts-vs17-x64.zip",
+      "sha256": "481d6d1af45060ab41af6abe250faa270276fc47a493badc2e178024cdf6e255",
+      "size_bytes": 861902,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "7.4",
+      "file_name": "php_apcu-5.1.28-7.4-nts-vc15-x64.zip",
+      "sha256": "68261223b11b5172a042d9596b033ef87c094eaec88c5ef470beb17b58348599",
+      "size_bytes": 178282,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.0",
+      "file_name": "php_apcu-5.1.28-8.0-nts-vs16-x64.zip",
+      "sha256": "3cfb6e7a6f40367c68018f6a79ae5f12705962e8de7566e672369aae506f0abd",
+      "size_bytes": 171164,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.1",
+      "file_name": "php_apcu-5.1.28-8.1-nts-vs16-x64.zip",
+      "sha256": "870290c0f9d2b0b7919761eb0e3998392c7b69c5e1f6b5d3a067db22fa8a5ddb",
+      "size_bytes": 170893,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.2",
+      "file_name": "php_apcu-5.1.28-8.2-nts-vs16-x64.zip",
+      "sha256": "f986389ec644894ac2c209420a2cd4eba04c340650e3461dfacecf93b846d35e",
+      "size_bytes": 172995,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.3",
+      "file_name": "php_apcu-5.1.28-8.3-nts-vs16-x64.zip",
+      "sha256": "1ff653f7a7375f3ebd04d33f5da611aad602c80728b00c1a52143bfec815fa17",
+      "size_bytes": 173713,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.4",
+      "file_name": "php_apcu-5.1.28-8.4-nts-vs17-x64.zip",
+      "sha256": "28f522ce9b65d8696dfcc999bf0ad9811d97d6ef9e26e35b117c3f8e9769e951",
+      "size_bytes": 233673,
+      "host": "php_net"
+    },
+    {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.5",
+      "file_name": "php_apcu-5.1.28-8.5-nts-vs17-x64.zip",
+      "sha256": "8efdd54ba08c4af2075d207b2ba3aad52899214de261e4b1d5a41ba96689b622",
+      "size_bytes": 238068,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "7.4",
+      "file_name": "php_imagick-3.8.1-7.4-nts-vc15-x64.zip",
+      "sha256": "ea1e9c2ac2d85f984810a2d6d0b5317088b90af092c19073762e496a6b22ab2e",
+      "size_bytes": 27871990,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.0",
+      "file_name": "php_imagick-3.8.1-8.0-nts-vs16-x64.zip",
+      "sha256": "6d57c741e338eed606bd239e44d6ec144e54b8ff65ccf99dbb09d4b1b76b9de3",
+      "size_bytes": 27745676,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.1",
+      "file_name": "php_imagick-3.8.1-8.1-nts-vs16-x64.zip",
+      "sha256": "7297bd599f58b26ed209f9ffa373f29a2bdf6a88cacd46573ed673fb90071dba",
+      "size_bytes": 27747275,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.2",
+      "file_name": "php_imagick-3.8.1-8.2-nts-vs16-x64.zip",
+      "sha256": "c15582bfbe19abad8a7894965e82f51d6e5c167d1fa3c0876e5dc64573a4daa9",
+      "size_bytes": 27753631,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.3",
+      "file_name": "php_imagick-3.8.1-8.3-nts-vs16-x64.zip",
+      "sha256": "6954c4cd93fb2844616baab9c04a0dd83f3fde19289563f8b693f613b4cc825c",
+      "size_bytes": 27753322,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.4",
+      "file_name": "php_imagick-3.8.1-8.4-nts-vs17-x64.zip",
+      "sha256": "98bd9e5d7355aa8fbc348774613c0ee9844447a3ba5f2565a7aa08486aead541",
+      "size_bytes": 30753338,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.5",
+      "file_name": "php_imagick-3.8.1-8.5-nts-vs17-x64.zip",
+      "sha256": "67ab8675e59cbbbefd3462c91be662670592f5d02d862f5ee480d9e4707b1fc0",
+      "size_bytes": 30756391,
+      "host": "php_net"
+    },
+    {
+      "extension": "mongodb",
+      "version": "1.20.1",
+      "series": "7.4",
+      "file_name": "php_mongodb-1.20.1-7.4-nts-vc15-x64.zip",
+      "sha256": "15dd8bf4fa476963973d48a1ce71ac60287d74d2160598cfb1cc41af2a70b742",
+      "size_bytes": 2775920,
+      "host": "php_net"
+    },
+    {
+      "extension": "mongodb",
+      "version": "1.20.1",
+      "series": "8.0",
+      "file_name": "php_mongodb-1.20.1-8.0-nts-vs16-x64.zip",
+      "sha256": "18dc66e776d3a2d0b6a33ea3bac26ddd32abf5e2ac9125d87730d57028806a38",
+      "size_bytes": 2876550,
+      "host": "php_net"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.1",
+      "file_name": "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.zip",
+      "sha256": "3f8a2e54b7f60cba1b408a69418be6ae16d828869bbf96990b30c89e3492ce86",
+      "size_bytes": 3570744,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.dll"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.2",
+      "file_name": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.zip",
+      "sha256": "f2caff1e5b3e3c03281ed86676855094e6d02ba8e10144fa3f843b3d100a4c58",
+      "size_bytes": 3608384,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.dll"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.3",
+      "file_name": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.zip",
+      "sha256": "c4c63a6f1571ad61647e5f980bc6bec276ceb32625717d88fe35b4ea5cfbd910",
+      "size_bytes": 3629021,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.dll"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.4",
+      "file_name": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.zip",
+      "sha256": "5764842f1b01335a5777f326c922689a82a6a997566f9275317f85ae4e69ab11",
+      "size_bytes": 5257631,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.dll"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.5",
+      "file_name": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.zip",
+      "sha256": "0cc076e8b334233351b8ae11864f03f1d9a04dead81511603c44733128c2abc4",
+      "size_bytes": 5331114,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.dll"
+    },
+    {
+      "extension": "mongodb",
+      "version": "2.5.10",
+      "series": "8.6",
+      "file_name": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.zip",
+      "sha256": "f2c86940c038b65c0e5580fe2a6e85ccff317504334e435db5ea9aca21915920",
+      "size_bytes": 5329510,
+      "host": "github",
+      "repository": "mongodb/mongo-php-driver",
+      "dll": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.dll"
+    }
+  ]
+}
