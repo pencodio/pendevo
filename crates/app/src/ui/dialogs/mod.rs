@@ -35,10 +35,11 @@ use eframe::egui::{
     Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, text::LayoutJob,
 };
 use egui_phosphor::regular as icon;
-use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::api::{CoreHandle, ProjectStatus, Snapshot, TaskState};
 use pendevo_core::settings::CloseAction;
 
 use crate::app::{Dialog, UiState};
+use crate::ui::format;
 use crate::ui::pen::{self, PenButton};
 use crate::ui::theme::theme;
 
@@ -680,4 +681,43 @@ pub fn edit_in(
                 .desired_width(rect.width()),
         )
         .accessible_name(name)
+}
+
+/// Returns what runs and would stop, for Quit and Update PenDevo: running projects first,
+/// then database instances, Mailpit and the running tasks, which are cancelled.
+///
+/// * `snapshot` - the latest snapshot.
+/// * `cancelled` - what happens to a running task, after its title ("cancelled on quit").
+///
+/// Returns one line per project, service or task, for example "shop-api" or
+/// "MySQL 8.4 · :3307".
+pub fn running_items(snapshot: &Snapshot, cancelled: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    for view in &snapshot.projects {
+        let runs = matches!(
+            view.status,
+            ProjectStatus::Starting | ProjectStatus::Running | ProjectStatus::Stopping
+        );
+        if runs {
+            items.push(view.project.name.to_string());
+        }
+    }
+    for view in &snapshot.instances {
+        if view.state.is_up() {
+            items.push(format!(
+                "{} · :{}",
+                format::instance_label(&view.instance, &snapshot.components),
+                view.instance.port.0
+            ));
+        }
+    }
+    if snapshot.mailpit.state.is_up() {
+        items.push("Mailpit".to_owned());
+    }
+    for task in &snapshot.tasks {
+        if task.state == TaskState::Running {
+            items.push(format!("{} · {cancelled}", format::task_title(&task.kind)));
+        }
+    }
+    items
 }

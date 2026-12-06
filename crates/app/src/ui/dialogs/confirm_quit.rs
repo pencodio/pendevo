@@ -8,12 +8,11 @@
 //! saves the choice as the setting. With nothing running PenDevo closes at once.
 
 use eframe::egui::{self, Rect};
-use pendevo_core::api::{CloudflareTask, Command, CoreHandle, ProjectStatus, Snapshot, TaskState};
+use pendevo_core::api::{CloudflareTask, Command, CoreHandle, Snapshot};
 use pendevo_core::settings::CloseAction;
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
-use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
@@ -62,36 +61,7 @@ pub fn remember(state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle, act
 /// Returns one line per project, service or task, for example "shop-api", "MySQL 8.4 · :3307"
 /// or "Installing MySQL 8.4.13 · cancelled on quit".
 pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
-    let mut items = Vec::new();
-    for view in &snapshot.projects {
-        let runs = matches!(
-            view.status,
-            ProjectStatus::Starting | ProjectStatus::Running | ProjectStatus::Stopping
-        );
-        if runs {
-            items.push(view.project.name.to_string());
-        }
-    }
-    for view in &snapshot.instances {
-        if view.state.is_up() {
-            items.push(format!(
-                "{} · :{}",
-                format::instance_label(&view.instance, &snapshot.components),
-                view.instance.port.0
-            ));
-        }
-    }
-    if snapshot.mailpit.state.is_up() {
-        items.push("Mailpit".to_owned());
-    }
-    for task in &snapshot.tasks {
-        if task.state == TaskState::Running {
-            items.push(format!(
-                "{} · cancelled on quit",
-                format::task_title(&task.kind)
-            ));
-        }
-    }
+    let mut items = dialogs::running_items(snapshot, "cancelled on quit");
     if let Some(line) = https_line(snapshot) {
         items.push(line);
     }
@@ -232,7 +202,7 @@ pub fn show(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pendevo_core::api::{Task, TaskKind};
+    use pendevo_core::api::{Task, TaskKind, TaskState};
 
     /// A running task (an install, a new project) counts as running, so closing asks first
     /// instead of quitting at once; a task that has ended does not.

@@ -9,8 +9,7 @@
 use eframe::egui::{self, CornerRadius, Margin, Rect, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    Command, CoreHandle, ProjectStatus, RolledBack, Snapshot, TaskState, UpdateFailure,
-    UpdateInstall, UpdateStage,
+    Command, CoreHandle, RolledBack, Snapshot, UpdateFailure, UpdateInstall, UpdateStage,
 };
 use pendevo_core::update::check::AvailableUpdate;
 
@@ -37,35 +36,10 @@ pub fn stopped_items(snapshot: &Snapshot) -> Vec<String> {
             None => items.push("Web proxy".to_owned()),
         }
     }
-    for view in &snapshot.projects {
-        let runs = matches!(
-            view.status,
-            ProjectStatus::Starting | ProjectStatus::Running | ProjectStatus::Stopping
-        );
-        if runs {
-            items.push(view.project.name.to_string());
-        }
-    }
-    for view in &snapshot.instances {
-        if view.state.is_up() {
-            items.push(format!(
-                "{} · :{}",
-                format::instance_label(&view.instance, &snapshot.components),
-                view.instance.port.0
-            ));
-        }
-    }
-    if snapshot.mailpit.state.is_up() {
-        items.push("Mailpit".to_owned());
-    }
-    for task in &snapshot.tasks {
-        if task.state == TaskState::Running {
-            items.push(format!(
-                "{} · cancelled, not started again",
-                format::task_title(&task.kind)
-            ));
-        }
-    }
+    items.extend(dialogs::running_items(
+        snapshot,
+        "cancelled, not started again",
+    ));
     items
 }
 
