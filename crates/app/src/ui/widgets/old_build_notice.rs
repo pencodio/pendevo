@@ -1,7 +1,8 @@
 // 1.1q: the line at the top of Projects when PenDevo is over six months old.
 
 //! The old build notice (roadmap 36.4, design updates AY): one line asking to check for
-//! updates once the running PenDevo is more than six months past its release day. Nothing is
+//! updates once the running PenDevo is more than six months past its release day, while no
+//! newer release is known and no check found it to be the newest in the last 30 days. Nothing is
 //! downloaded by itself; Check for updates runs the usual check and opens Settings › General
 //! at its Updates group.
 
@@ -16,17 +17,21 @@ use crate::ui::pages::settings::SettingsTab;
 use crate::ui::pen::{self, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 
-/// Returns whether the notice shows now: the build is old, it was not hidden until the next
-/// start, and Hide for 30 days is not in force.
+/// Returns whether the notice shows now: the build is old, there may be something to update
+/// to, it was not hidden until the next start, and Hide for 30 days is not in force.
 ///
 /// * `state` - the UI state, with the hide until the next start.
-/// * `snapshot` - the release day and the hide for 30 days.
+/// * `snapshot` - the release day, what the update check found and the hide for 30 days.
 pub fn visible(state: &UiState, snapshot: &Snapshot) -> bool {
     let update = &snapshot.update;
     !state.old_notice_hidden
         && age::notice_shown(
             update.release_date.as_deref(),
             update.old_notice_hidden_until_ms,
+            age::CheckKnowledge {
+                newer_known: update.available.is_some(),
+                up_to_date_checked_ms: update.up_to_date_checked_ms,
+            },
             format::now_ms(),
         )
 }

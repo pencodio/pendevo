@@ -511,11 +511,12 @@ pub fn log_text(lines: &[LogEntry]) -> String {
 ///
 /// * `app` - the running app's hello, or `None` when it does not run.
 /// * `newer` - the newer release the last update check found.
-/// * `age` - how old this PenDevo is; an old one says so (roadmap 36.4).
+/// * `asks_to_update` - this PenDevo's age, given only when it asks to be updated: it is old,
+///   no newer release is known and no check found it to be the newest lately (roadmap 36.4).
 pub fn version(
     app: Option<&Hello>,
     newer: Option<&AvailableUpdate>,
-    age: Option<&BuildAge>,
+    asks_to_update: Option<&BuildAge>,
 ) -> String {
     let mut text = format!(
         "pendevo command {} (protocol {})\n",
@@ -538,12 +539,10 @@ pub fn version(
             release.version, release.published
         ));
     }
-    if let Some(age) = age
-        && age.old
-    {
+    if let Some(age) = asks_to_update {
         text.push_str(&format!(
             "{} pendevo update --check looks for a newer one.\n",
-            age.sentence()
+            age.sentence(false)
         ));
     }
     text
@@ -554,7 +553,9 @@ pub fn version(
 ///
 /// * `status` - what PenDevo knows about its updates.
 /// * `age` - how old this PenDevo is, for the line about its release day (`--check` only).
-pub fn update_check(status: &UpdateStatus, age: Option<&BuildAge>) -> String {
+/// * `up_to_date` - a check found this PenDevo to be the newest in the last 30 days; then an
+///   old one is not called "over 6 months old", as there is nothing to update to.
+pub fn update_check(status: &UpdateStatus, age: Option<&BuildAge>, up_to_date: bool) -> String {
     let mut text = match &status.available {
         Some(release) => format!(
             "PenDevo {} is available ({}, {}); this is {}.\nInstall it: pendevo update --yes (only when the user asked). Release notes: {}\n",
@@ -580,7 +581,7 @@ pub fn update_check(status: &UpdateStatus, age: Option<&BuildAge>) -> String {
         ));
     }
     if let Some(age) = age {
-        text.push_str(&age.sentence());
+        text.push_str(&age.sentence(up_to_date));
         text.push('\n');
     }
     text

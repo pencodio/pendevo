@@ -19,8 +19,11 @@ Usage: pendevo version [--json]
   \"root\", \"loaded\", \"load_failed\", \"protocol\"} or null when PenDevo is not running,
   \"update_available\": {\"version\", \"published\", \"page\"} or null,
   \"release_date\": the day this PenDevo was released (YYYY-MM-DD) or null in a
-  build without one, \"old\": true more than 6 months after that day}
-  An old PenDevo says so: check for updates (pendevo update --check).
+  build without one, \"old\": true more than 6 months after that day (the plain
+  age), \"up_to_date_checked\": true when an update check in the last 30 days
+  found this PenDevo to be the newest release}
+  An old PenDevo says so (check for updates: pendevo update --check), unless a
+  newer release is known or a check in the last 30 days found nothing newer.
 
 Example:
   pendevo version --json
@@ -43,7 +46,9 @@ Usage: pendevo update --yes [--timeout SECS] [--json]
                    and the exit code is 2
   --check          ask GitHub for the newest release, as Check for updates in
                    Settings does; needs no --yes. It also says how old this
-                   PenDevo is (--json: \"release_date\" and \"old\")
+                   PenDevo is (--json: \"release_date\", \"old\" and
+                   \"up_to_date_checked\"); it does not call it over 6
+                   months old when the check found nothing newer
   --timeout SECS   how long the download, its check and the stop may take
                    (default 600)
   AI tools: update only when the user asked for it: an update stops every

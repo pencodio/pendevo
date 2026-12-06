@@ -437,6 +437,18 @@ pub struct UpdateState {
     /// When Hide for 30 days of the old build notice ends, milliseconds since 1970
     /// (roadmap 36.4).
     pub old_notice_hidden_until_ms: Option<u64>,
+    /// The last check that worked and found no newer release: this PenDevo was the newest
+    /// then. The old build notice stays away for 30 days after it (roadmap 36.4).
+    pub up_to_date: Option<UpToDateCheck>,
+}
+
+/// A check that worked and found no newer release than the running version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpToDateCheck {
+    /// The version that was the newest.
+    pub version: String,
+    /// When the check found it, milliseconds since 1970.
+    pub at_ms: u64,
 }
 
 impl UpdateState {
@@ -468,6 +480,15 @@ impl UpdateState {
         });
         if !still_newer {
             state.available = None;
+        }
+        // A check for another version (before an update or a rollback) says nothing about
+        // this one.
+        if state
+            .up_to_date
+            .as_ref()
+            .is_some_and(|check| check.version != current)
+        {
+            state.up_to_date = None;
         }
         state
     }
@@ -501,6 +522,23 @@ impl UpdateState {
     /// * `now_ms` - the time now, milliseconds since 1970.
     pub fn note_failed_check(&mut self, now_ms: u64) {
         self.retry_at_ms = Some(now_ms + RETRY_AFTER_FAILURE_MS);
+    }
+
+    /// Notes that a check worked and found no newer release than the running version.
+    ///
+    /// * `current` - the running PenDevo's version.
+    /// * `now_ms` - the time now, milliseconds since 1970.
+    pub fn note_up_to_date(&mut self, current: &str, now_ms: u64) {
+        self.up_to_date = Some(UpToDateCheck {
+            version: current.to_owned(),
+            at_ms: now_ms,
+        });
+    }
+
+    /// Returns when a check last found that this PenDevo is the newest, milliseconds since
+    /// 1970.
+    pub fn up_to_date_checked_ms(&self) -> Option<u64> {
+        self.up_to_date.as_ref().map(|check| check.at_ms)
     }
 
     /// Returns the newer release to show: the one found, unless the user skipped its version.
@@ -714,12 +752,18 @@ mod tests {
             available: Some(update),
             retry_at_ms: Some(77),
             old_notice_hidden_until_ms: Some(1_796_040_000_000),
+            up_to_date: Some(UpToDateCheck {
+                version: "0.2.0".to_owned(),
+                at_ms: 1_796_000_000_000,
+            }),
         };
         state.save(&folder).unwrap();
         assert_eq!(UpdateState::load(&folder, "0.2.0"), state);
-        // After the update to 0.3.0 the release is no longer offered.
+        // After the update to 0.3.0 the release is no longer offered, and the newest check
+        // of 0.2.0 says nothing about 0.3.0.
         let after = UpdateState::load(&folder, "0.3.0");
         assert_eq!(after.available, None);
+        assert_eq!(after.up_to_date, None);
         assert_eq!(after.last_check_ms, Some(42));
         let _ = std::fs::remove_dir_all(&folder);
     }

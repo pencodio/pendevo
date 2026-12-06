@@ -458,6 +458,10 @@ pub struct UpdateStatus {
     pub skipped: Option<String>,
     /// When the last check started, milliseconds since 1970.
     pub last_check_ms: Option<u64>,
+    /// When a check last found that this PenDevo is the newest release, milliseconds since
+    /// 1970 (roadmap 36.4).
+    #[serde(default)]
+    pub up_to_date_checked_ms: Option<u64>,
     /// Why the last check the user (or a command) asked for failed.
     pub check_error: Option<String>,
     /// What an update stops now and starts again after the restart (running tasks are

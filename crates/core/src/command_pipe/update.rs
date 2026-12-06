@@ -44,6 +44,7 @@ pub(super) fn update_status(snapshot: &Snapshot) -> UpdateStatus {
         available,
         skipped: view.skipped.clone(),
         last_check_ms: view.last_check_ms,
+        up_to_date_checked_ms: view.up_to_date_checked_ms,
         check_error: view.error.clone(),
         would_stop: would_stop(snapshot),
         stage: stage.map(str::to_owned),

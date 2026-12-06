@@ -935,8 +935,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    (UTC). A build without it (a developer's build) has no release day and never shows the
    notice.
 2. **The notice (1.1q).** More than six calendar months after the release day (released 12 May,
-   old from 13 Nov), the Projects page shows one slim line between its header and the Services
-   strip, in the warning box of the folder warnings: a clock icon, "This PenDevo is from 12 May
+   old from 13 Nov), while there may be something to update to (item 6), the Projects page
+   shows one slim line between its header and the Services strip, in the warning box of the folder warnings: a clock icon, "This PenDevo is from 12 May
    2026, over 6 months old. Update to get new builds and fixes." (12 px, warning colour), then a
    small **Check for updates** button, the link **Hide for 30 days** and a close button (×,
    tooltip "Hide until PenDevo starts again"). The day is written as the CA's last day (AX).
@@ -954,3 +954,16 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    old one adds "This PenDevo is from 12 May 2026, over 6 months old. pendevo update --check
    looks for a newer one." `pendevo update --check` ends with "This PenDevo is from 12 May
    2026." (", over 6 months old." once old) and has the same two fields in `--json`.
+6. **Only when there is something to update to** (owner, 2026-12-06). The notice and the
+   command's "over 6 months old" text never ask to update when there is nothing to update
+   to. They show only while the build is old AND no update check (the daily automatic one,
+   Check for updates or `pendevo update --check`) has worked in the last 30 days with the
+   answer "this is the newest release". That answer is kept in `update-check.json` with the
+   version it was for (an update or a rollback forgets it). When a check found a newer
+   release (one not skipped), the update UI already shows it, so the notice is not shown
+   either and `pendevo version` names the release instead. `old` in `--json` stays the
+   plain age; `up_to_date_checked` (true when a check in the last 30 days found this
+   PenDevo to be the newest) is added to `pendevo version --json` and `pendevo update
+   --check --json`, which also carries `up_to_date_checked_ms`. `pendevo update --check`
+   that just found nothing newer ends with "This PenDevo is from 12 May 2026." without
+   "over 6 months old".

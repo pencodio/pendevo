@@ -6,8 +6,8 @@ use std::time::Duration;
 use pendevo_core::command_pipe::launcher::app_paths;
 use pendevo_core::command_pipe::protocol::{Answer, Hello, PROTOCOL, Request, UpdateStatus};
 use pendevo_core::paths::Paths;
-use pendevo_core::update::age::{BuildAge, release_date};
-use pendevo_core::update::check::{AvailableUpdate, UpdateState};
+use pendevo_core::update::age::{BuildAge, checked_up_to_date, release_date};
+use pendevo_core::update::check::UpdateState;
 use serde_json::json;
 
 use crate::args::Invocation;
@@ -21,22 +21,19 @@ const RESTART_EXTRA_WAIT: Duration = Duration::from_secs(90);
 /// How often `pendevo update` asks whether the restarted PenDevo answers.
 const RESTART_POLL: Duration = Duration::from_millis(500);
 
-/// Returns the newer release the last update check found, read from PenDevo's data folder
-/// (also when PenDevo does not run); `None` when there is none, it was skipped, or the folder
-/// is not known.
+/// Returns what the update check keeps, read from PenDevo's data folder (also when PenDevo
+/// does not run); `None` when the folder is not known.
 ///
 /// * `setup` - the setup.
 /// * `app` - the running app's hello, whose folder is the data folder's.
-pub(crate) fn known_update(setup: &Setup, app: Option<&Hello>) -> Option<AvailableUpdate> {
+fn known_state(setup: &Setup, app: Option<&Hello>) -> Option<UpdateState> {
     let paths = match (app, &setup.app_paths, &setup.command_exe) {
         (Some(hello), _, _) => Paths::at(&hello.root),
         (None, Some(paths), _) => paths.clone(),
         (None, None, Some(command_exe)) => app_paths(command_exe).ok()?,
         (None, None, None) => return None,
     };
-    UpdateState::load(paths.data(), pendevo_core::VERSION)
-        .shown()
-        .cloned()
+    Some(UpdateState::load(paths.data(), pendevo_core::VERSION))
 }
 
 /// Asks the running app what it knows about its own updates.
@@ -94,10 +91,12 @@ pub(crate) fn update(
             });
         }
         let age = build_age();
+        let up_to_date =
+            checked_up_to_date(status.up_to_date_checked_ms, pendevo_core::clock::now_ms());
         let mut result = to_json(&status);
-        add_age(&mut result, age.as_ref());
+        add_age(&mut result, age.as_ref(), up_to_date);
         return Ok(Done {
-            text: output::update_check(&status, age.as_ref()),
+            text: output::update_check(&status, age.as_ref(), up_to_date),
             result,
         });
     }
@@ -114,7 +113,7 @@ pub(crate) fn update(
     }
     let Some(release) = status.available.clone() else {
         return Ok(Done {
-            text: output::update_check(&status, None),
+            text: output::update_check(&status, None, false),
             result: to_json(&status),
         });
     };
@@ -216,8 +215,15 @@ fn wait_for_restart(setup: &Setup, old_pid: u32) -> Result<Hello, Failed> {
 /// * `setup` - the pipe, the current folder and where the app is.
 pub(crate) fn run_version(setup: &Setup) -> Done {
     let app = running_app(setup);
-    let newer = known_update(setup, app.as_ref());
+    let state = known_state(setup, app.as_ref());
+    let newer = state.as_ref().and_then(|state| state.shown().cloned());
+    let up_to_date_checked_ms = state.as_ref().and_then(UpdateState::up_to_date_checked_ms);
+    let now_ms = pendevo_core::clock::now_ms();
+    let up_to_date = checked_up_to_date(up_to_date_checked_ms, now_ms);
     let age = build_age();
+    let asks_to_update = age
+        .as_ref()
+        .filter(|age| age.asks_to_update(newer.is_some(), up_to_date_checked_ms, now_ms));
     let mut result = json!({
         "command_version": pendevo_core::VERSION,
         "protocol": PROTOCOL,
@@ -228,9 +234,9 @@ pub(crate) fn run_version(setup: &Setup) -> Done {
             "page": release.page,
         })),
     });
-    add_age(&mut result, age.as_ref());
+    add_age(&mut result, age.as_ref(), up_to_date);
     Done {
-        text: output::version(app.as_ref(), newer.as_ref(), age.as_ref()),
+        text: output::version(app.as_ref(), newer.as_ref(), asks_to_update),
         result,
     }
 }
@@ -241,18 +247,21 @@ fn build_age() -> Option<BuildAge> {
     BuildAge::at(release_date(), pendevo_core::clock::now_ms())
 }
 
-/// Adds `release_date` (`YYYY-MM-DD` or null) and `old` (more than six months since that
-/// day) to a `--json` result object.
+/// Adds `release_date` (`YYYY-MM-DD` or null), `old` (more than six months since that
+/// day, the plain age) and `up_to_date_checked` (a check found this PenDevo to be the
+/// newest release in the last 30 days) to a `--json` result object.
 ///
 /// * `result` - the result object.
 /// * `age` - how old this PenDevo is; `None` in a build without a release day.
-pub(crate) fn add_age(result: &mut serde_json::Value, age: Option<&BuildAge>) {
+/// * `up_to_date` - a check found this PenDevo to be the newest in the last 30 days.
+pub(crate) fn add_age(result: &mut serde_json::Value, age: Option<&BuildAge>, up_to_date: bool) {
     if let Some(object) = result.as_object_mut() {
         object.insert(
             "release_date".to_owned(),
             json!(age.map(|age| age.release_date.clone())),
         );
         object.insert("old".to_owned(), json!(age.is_some_and(|age| age.old)));
+        object.insert("up_to_date_checked".to_owned(), json!(up_to_date));
     }
 }
 
@@ -270,15 +279,36 @@ mod tests {
     fn version_json_has_the_release_day_and_the_old_flag() {
         let released = Some("2026-06-03");
         let mut result = json!({ "command_version": "0.2.0" });
-        add_age(&mut result, BuildAge::at(released, FIVE_MONTHS).as_ref());
+        add_age(
+            &mut result,
+            BuildAge::at(released, FIVE_MONTHS).as_ref(),
+            false,
+        );
         assert_eq!(
             result,
-            json!({ "command_version": "0.2.0", "release_date": "2026-06-03", "old": false })
+            json!({
+                "command_version": "0.2.0",
+                "release_date": "2026-06-03",
+                "old": false,
+                "up_to_date_checked": false,
+            })
         );
-        add_age(&mut result, BuildAge::at(released, SEVEN_MONTHS).as_ref());
+        add_age(
+            &mut result,
+            BuildAge::at(released, SEVEN_MONTHS).as_ref(),
+            false,
+        );
         assert_eq!(result["old"], true);
+        // "old" stays the plain age when a check found this PenDevo to be the newest.
+        add_age(
+            &mut result,
+            BuildAge::at(released, SEVEN_MONTHS).as_ref(),
+            true,
+        );
+        assert_eq!(result["old"], true);
+        assert_eq!(result["up_to_date_checked"], true);
         // A build without a release day: null and never old.
-        add_age(&mut result, None);
+        add_age(&mut result, None, false);
         assert_eq!(result["release_date"], serde_json::Value::Null);
         assert_eq!(result["old"], false);
     }
@@ -288,9 +318,13 @@ mod tests {
         let released = Some("2026-06-03");
         let young = BuildAge::at(released, FIVE_MONTHS);
         let old = BuildAge::at(released, SEVEN_MONTHS);
-        let text = output::version(None, None, young.as_ref());
+        let old_age = old.clone().unwrap();
+        let day = 24 * 60 * 60 * 1000;
+        // Old, and nothing known: version asks to check.
+        assert!(old_age.asks_to_update(false, None, SEVEN_MONTHS));
+        let text = output::version(None, None, None);
         assert!(!text.contains("from 3 Jun 2026"), "{text}");
-        let text = output::version(None, None, old.as_ref());
+        let text = output::version(None, None, Some(&old_age));
         assert!(
             text.contains("This PenDevo is from 3 Jun 2026, over 6 months old. pendevo update --check looks for a newer one."),
             "{text}"
@@ -299,15 +333,26 @@ mod tests {
             current: "0.2.0".to_owned(),
             ..UpdateStatus::default()
         };
-        let text = output::update_check(&status, young.as_ref());
+        let text = output::update_check(&status, young.as_ref(), false);
         assert!(
             text.ends_with("This PenDevo is from 3 Jun 2026.\n"),
             "{text}"
         );
-        let text = output::update_check(&status, old.as_ref());
+        let text = output::update_check(&status, old.as_ref(), false);
         assert!(
             text.ends_with("This PenDevo is from 3 Jun 2026, over 6 months old.\n"),
             "{text}"
         );
+        // The check just found nothing newer: no "over 6 months old".
+        let text = output::update_check(&status, old.as_ref(), true);
+        assert!(
+            text.ends_with("This PenDevo is from 3 Jun 2026.\n"),
+            "{text}"
+        );
+        // A check found the newest 10 days ago: version does not ask; 31 days ago it does.
+        assert!(!old_age.asks_to_update(false, Some(SEVEN_MONTHS - 10 * day), SEVEN_MONTHS));
+        assert!(old_age.asks_to_update(false, Some(SEVEN_MONTHS - 31 * day), SEVEN_MONTHS));
+        // A newer release is known: the version text names it instead.
+        assert!(!old_age.asks_to_update(true, None, SEVEN_MONTHS));
     }
 }

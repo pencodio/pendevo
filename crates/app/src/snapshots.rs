@@ -1505,7 +1505,8 @@ fn screen_1_1q_projects_old_build() {
 }
 
 /// The old build notice (1.1q) against the fixtures' clock (30 Nov 2026): none five months
-/// after the release day, shown after seven, gone while Hide for 30 days runs, and its
+/// after the release day, shown after seven, gone while Hide for 30 days runs, within 30 days
+/// of a check that found the newest release and while a newer release is known, and its
 /// buttons: the close button hides it until the next start, Hide for 30 days and Check for
 /// updates reach the core, and Check for updates opens Settings › General.
 #[test]
@@ -1533,6 +1534,25 @@ fn the_old_build_notice_shows_after_six_months_and_hides() {
     let hidden = Some(fixtures::NOW_MS + 20 * 24 * 3_600_000);
     let (mut harness, _receiver) =
         harness_with_commands("1.1q", with_release("2026-04-30", hidden));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    // A check found this PenDevo to be the newest ten days ago: nothing to update to.
+    let mut snapshot = with_release("2026-04-30", None);
+    snapshot.update.up_to_date_checked_ms = Some(fixtures::NOW_MS - 10 * 24 * 3_600_000);
+    let (mut harness, _receiver) = harness_with_commands("1.1q", snapshot);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_none());
+    // That check was 31 days ago: the notice is back.
+    let mut snapshot = with_release("2026-04-30", None);
+    snapshot.update.up_to_date_checked_ms = Some(fixtures::NOW_MS - 31 * 24 * 3_600_000);
+    let (mut harness, _receiver) = harness_with_commands("1.1q", snapshot);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Hide for 30 days").is_some());
+    // A newer release is known: the update UI shows it, so no notice.
+    let mut snapshot = with_release("2026-04-30", None);
+    snapshot.update.available = fixtures::snapshot("1.1p").update.available;
+    assert!(snapshot.update.available.is_some());
+    let (mut harness, _receiver) = harness_with_commands("1.1q", snapshot);
     harness.run_steps(2);
     assert!(harness.query_by_label("Hide for 30 days").is_none());
     // Hidden for 30 days that are over: the notice is back.

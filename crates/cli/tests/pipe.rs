@@ -313,6 +313,8 @@ fn without_a_running_app_the_command_says_what_to_do() {
             .is_some_and(|age| age.old)
         )
     );
+    // A test data folder has no update check that found the newest release.
+    assert_eq!(result["up_to_date_checked"], serde_json::json!(false));
     assert!(result.get("command_version").is_some(), "{result}");
     let help = run_with("help", &setup);
     assert_eq!(help.code, exit::OK);

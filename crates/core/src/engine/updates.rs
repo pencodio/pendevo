@@ -103,6 +103,7 @@ impl Core {
             restart: self.update_restart,
             release_date: crate::update::age::release_date().map(str::to_owned),
             old_notice_hidden_until_ms: self.update.old_notice_hidden_until_ms,
+            up_to_date_checked_ms: self.update.up_to_date_checked_ms(),
         }
     }
 
@@ -205,8 +206,9 @@ impl Core {
                 {
                     self.update.skipped_version = None;
                 }
-                if let Some(update) = &found {
-                    tracing::info!("PenDevo {} is available", update.version);
+                match &found {
+                    Some(update) => tracing::info!("PenDevo {} is available", update.version),
+                    None => self.update.note_up_to_date(VERSION, now_ms()),
                 }
                 self.update.available = found;
                 self.update.retry_at_ms = None;
@@ -751,6 +753,29 @@ mod tests {
         assert_eq!(saved.retry_at_ms, Some(retry));
         core.on_update_checked(None, Ok(None));
         assert_eq!(core.update.retry_at_ms, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_check_that_finds_nothing_newer_is_kept_for_the_old_build_notice() {
+        let (root, mut core) = test_core("newest");
+        assert_eq!(core.update_view().up_to_date_checked_ms, None);
+        // A failed check and one that finds a newer release do not count.
+        core.on_update_checked(None, Err(CheckError::RateLimited));
+        core.on_update_checked(None, Ok(Some(update("9.9.9"))));
+        assert_eq!(core.update_view().up_to_date_checked_ms, None);
+        // The automatic check found nothing newer: noted, and kept for the next start.
+        core.on_update_checked(None, Ok(None));
+        let checked = core.update_view().up_to_date_checked_ms.unwrap();
+        assert!(checked + 5_000 > now_ms());
+        let saved = check::UpdateState::load(core.paths.data(), VERSION);
+        assert_eq!(saved.up_to_date_checked_ms(), Some(checked));
+        // The user's check counts too.
+        core.update.up_to_date = None;
+        core.check_for_updates();
+        let id = core.tasks.last().unwrap().task.id;
+        core.on_update_checked(Some(id), Ok(None));
+        assert!(core.update_view().up_to_date_checked_ms.is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -34,6 +34,9 @@ pub struct UpdateView {
     pub release_date: Option<String>,
     /// When Hide for 30 days of the old build notice ends, milliseconds since 1970.
     pub old_notice_hidden_until_ms: Option<u64>,
+    /// When a check (the automatic or the user's) last found that this PenDevo is the newest
+    /// release, milliseconds since 1970; the old build notice stays away 30 days after it.
+    pub up_to_date_checked_ms: Option<u64>,
 }
 
 /// An update that runs: the version and the step it is at.
