@@ -67,7 +67,8 @@ pub fn bun_release(choice: BunChoice, sha256: String) -> Release {
         skip: Vec::new(),
         file_name: None,
         lts: false,
-        end_of_life: false,
+        end_of_life_mark: false,
+        support_until: None,
         note: None,
     }
 }

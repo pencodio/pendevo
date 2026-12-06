@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{SourceError, TextSource, fetch_all, find_checksum};
-use crate::catalog::{ArchiveKind, ComponentKind, Release};
+use crate::catalog::{ArchiveKind, ComponentKind, Release, lifecycle};
 
 /// How many Node.js LTS lines are offered besides the newest release. The other majors are
 /// archived releases.
@@ -15,43 +15,17 @@ const NODE_LTS_LINES: usize = 3;
 /// The oldest Node.js major offered.
 const NODE_OLDEST_MAJOR: u32 = 10;
 
-/// Node.js majors and the last day of their support (the official release schedule,
-/// github.com/nodejs/Release, schedule.json). A major past its date is marked end of life.
-/// Add a line for each new major.
-const NODE_END_OF_LIFE: [(u32, &str); 18] = [
-    (10, "2021-04-30"),
-    (11, "2019-06-01"),
-    (12, "2022-04-30"),
-    (13, "2020-06-01"),
-    (14, "2023-04-30"),
-    (15, "2021-06-01"),
-    (16, "2023-09-11"),
-    (17, "2022-06-01"),
-    (18, "2025-04-30"),
-    (19, "2023-06-01"),
-    (20, "2026-04-30"),
-    (21, "2024-06-01"),
-    (22, "2027-04-30"),
-    (23, "2025-06-01"),
-    (24, "2028-04-30"),
-    (25, "2026-06-01"),
-    (26, "2029-04-30"),
-    (27, "2030-04-30"),
-];
-
 /// Reads the Node.js index and the official SHA-256 of each chosen version. The
 /// `SHASUMS256.txt` files (one per major) are read at the same time, so a check with every
 /// major from 10 up takes about as long as one file.
 ///
 /// * `source` - the HTTPS client.
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error; one unreadable list fails the whole source, so
 /// the releases found by the last check are kept.
 pub(super) fn refresh_node(
     source: &dyn TextSource,
-    today: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<Release>, SourceError> {
     let index = source.get_text("https://nodejs.org/dist/index.json", cancel)?;
@@ -71,23 +45,24 @@ pub(super) fn refresh_node(
         let Some(sha256) = find_checksum(&shasums, &file_name) else {
             continue;
         };
-        releases.push(node_release(choice, sha256, today));
+        releases.push(node_release(choice, sha256));
     }
     Ok(releases)
 }
 
-/// Builds the catalog entry of a chosen Node.js version.
+/// Builds the catalog entry of a chosen Node.js version, with the last day of support of its
+/// major from the built-in tables.
 ///
 /// * `choice` - the version picked from the index.
 /// * `sha256` - its zip's hash from `SHASUMS256.txt`.
-/// * `today` - today's date as "YYYY-MM-DD", for the end-of-life mark.
 ///
 /// Returns the release.
-pub fn node_release(choice: NodeChoice, sha256: String, today: &str) -> Release {
+pub fn node_release(choice: NodeChoice, sha256: String) -> Release {
     let file_name = format!("node-v{}-win-x64.zip", choice.version);
     Release {
         kind: ComponentKind::Node,
-        end_of_life: node_is_end_of_life(&choice.version, today),
+        end_of_life_mark: false,
+        support_until: lifecycle::last_day(ComponentKind::Node, &choice.version).map(str::to_owned),
         urls: vec![format!(
             "https://nodejs.org/dist/v{}/{file_name}",
             choice.version
@@ -107,20 +82,6 @@ pub fn node_release(choice: NodeChoice, sha256: String, today: &str) -> Release 
         lts: choice.lts_name.is_some(),
         note: choice.lts_name,
     }
-}
-
-/// Returns whether a Node.js version's major is past its end of support.
-///
-/// * `version` - such as "18.20.8".
-/// * `today` - today's date as "YYYY-MM-DD".
-pub fn node_is_end_of_life(version: &str, today: &str) -> bool {
-    let major = node_major(version);
-    for (known, last_day) in NODE_END_OF_LIFE {
-        if Some(known) == major {
-            return today > last_day;
-        }
-    }
-    false
 }
 
 /// Returns the major of a Node.js version ("18" of "18.20.8").
@@ -248,7 +209,7 @@ mod tests {
         let today = "2026-12-03";
         let mut releases = Vec::new();
         for choice in choices {
-            releases.push(node_release(choice, "a".repeat(64), today));
+            releases.push(node_release(choice, "a".repeat(64)));
         }
         let marks: Vec<(&str, bool, bool)> = releases
             .iter()
@@ -256,7 +217,7 @@ mod tests {
                 (
                     release.version.as_str(),
                     release.archived,
-                    release.end_of_life,
+                    release.is_end_of_life(today),
                 )
             })
             .collect();
@@ -282,14 +243,27 @@ mod tests {
         }
     }
 
+    /// The mark follows the clock without a new check: Node.js 20 is supported on its last
+    /// day and end of life the day after; a major missing from the tables is not marked.
     #[test]
     fn node_end_of_life_follows_the_release_schedule() {
-        assert!(!node_is_end_of_life("20.40.0", "2026-04-30"));
-        assert!(node_is_end_of_life("20.40.0", "2026-05-01"));
-        assert!(node_is_end_of_life("10.24.1", "2026-12-03"));
-        assert!(!node_is_end_of_life("24.22.3", "2026-12-03"));
+        let choices = choose_node_versions(NODE_SAMPLE).unwrap();
+        let mut releases = Vec::new();
+        for choice in choices {
+            releases.push(node_release(choice, "a".repeat(64)));
+        }
+        let node20 = releases
+            .iter()
+            .find(|release| release.version == "20.40.0")
+            .unwrap();
+        assert_eq!(node20.support_until.as_deref(), Some("2026-04-30"));
+        assert!(!node20.is_end_of_life("2026-04-30"));
+        assert!(node20.is_end_of_life("2026-05-01"));
+        let mut unknown = node20.clone();
+        unknown.version = "40.0.0".to_owned();
+        unknown.support_until = None;
         assert!(
-            !node_is_end_of_life("40.0.0", "2040-01-01"),
+            !unknown.is_end_of_life("2040-01-01"),
             "a major missing from the schedule is not marked"
         );
     }

@@ -14,6 +14,7 @@
 pub mod download;
 #[cfg(windows)]
 pub mod install;
+pub mod lifecycle;
 pub mod pecl;
 pub mod refresh;
 pub mod verify;
@@ -242,8 +243,15 @@ pub struct Release {
     pub file_name: Option<String>,
     #[serde(default)]
     pub lts: bool,
-    #[serde(default)]
-    pub end_of_life: bool,
+    /// Known to be end of life without a known last day (a MariaDB series its API no longer
+    /// lists, Composer's `eol` flag, the older Git and Meilisearch lines). A version never
+    /// comes back into support, so this mark cannot go stale. Use [`Release::is_end_of_life`].
+    #[serde(default, rename = "end_of_life", skip_serializing_if = "is_false")]
+    pub end_of_life_mark: bool,
+    /// The last day of support of the release's series, "YYYY-MM-DD", when the source gives
+    /// one (MariaDB, Composer) or the built-in tables know it (PHP, Node.js, MongoDB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_until: Option<String>,
     /// A short note such as the Node.js LTS code name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -251,6 +259,51 @@ pub struct Release {
     /// others; New project offers it only when it is installed.
     #[serde(default)]
     pub archived: bool,
+}
+
+impl Release {
+    /// Returns the last day of support: the release's own date, or else the built-in tables'
+    /// date for its series (PHP, Node.js, MongoDB), so entries saved by an older PenDevo get
+    /// one too.
+    ///
+    /// Returns "YYYY-MM-DD", or `None` when no date is known.
+    pub fn last_day_of_support(&self) -> Option<&str> {
+        match &self.support_until {
+            Some(day) => Some(day.as_str()),
+            None => lifecycle::last_day(self.kind, &self.version),
+        }
+    }
+
+    /// Returns whether the release is end of life on a given day: marked so, or past its last
+    /// day of support. Worked out each time it is shown, so the mark never goes stale.
+    ///
+    /// * `today` - the day to check, "YYYY-MM-DD" (see [`lifecycle::today`]).
+    pub fn is_end_of_life(&self, today: &str) -> bool {
+        if self.end_of_life_mark {
+            return true;
+        }
+        match self.last_day_of_support() {
+            Some(last_day) => lifecycle::is_past(today, last_day),
+            None => false,
+        }
+    }
+
+    /// Returns whether the release is listed with the older builds on a given day: it comes
+    /// from the source's archive, or it is a MongoDB or MariaDB series past its end of life.
+    ///
+    /// * `today` - the day to check, "YYYY-MM-DD".
+    pub fn is_archived(&self, today: &str) -> bool {
+        if self.archived {
+            return true;
+        }
+        matches!(self.kind, ComponentKind::Mongodb | ComponentKind::Mariadb)
+            && self.is_end_of_life(today)
+    }
+}
+
+/// Returns whether a flag is off, so it is left out of the saved files.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A catalog file on disk or compiled in.
@@ -528,25 +581,19 @@ fn parse_file(text: &str, source_name: &str) -> Result<CatalogFile, CatalogError
     Ok(file)
 }
 
-/// Returns the year a PHP series stopped getting security fixes, for "end of life since 2018".
+/// Returns the year a PHP series stopped getting security fixes, for "end of life since 2018",
+/// from the built-in tables.
 ///
 /// * `series` - such as "5.6" or "7.4".
+/// * `today` - today's date, "YYYY-MM-DD".
 ///
 /// Returns the year, or `None` for a series that is still supported or unknown.
-pub fn php_end_of_life_year(series: &str) -> Option<u32> {
-    match series {
-        "5.3" => Some(2014),
-        "5.4" => Some(2015),
-        "5.5" => Some(2016),
-        "5.6" | "7.0" => Some(2018),
-        "7.1" => Some(2019),
-        "7.2" => Some(2020),
-        "7.3" => Some(2021),
-        "7.4" => Some(2022),
-        "8.0" => Some(2023),
-        "8.1" => Some(2025),
-        _ => None,
+pub fn php_end_of_life_year(series: &str, today: &str) -> Option<u32> {
+    let last_day = lifecycle::last_day(ComponentKind::Php, series)?;
+    if !lifecycle::is_past(today, last_day) {
+        return None;
     }
+    last_day.get(..4)?.parse().ok()
 }
 
 /// Checks the rules every release must follow before anything is downloaded.
@@ -720,7 +767,8 @@ mod tests {
             skip: Vec::new(),
             file_name: None,
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         }
     }
@@ -760,7 +808,12 @@ mod tests {
             let major: u32 = release.version.split('.').next().unwrap().parse().unwrap();
             let listed = matches!(major, 22 | 24 | 26);
             assert_eq!(release.archived, !listed, "Node.js {}", release.version);
-            assert_eq!(release.end_of_life, !listed, "Node.js {}", release.version);
+            assert_eq!(
+                release.is_end_of_life("2026-12-04"),
+                !listed,
+                "Node.js {}",
+                release.version
+            );
         }
     }
 
@@ -790,12 +843,12 @@ mod tests {
         assert_eq!(lines(ComponentKind::Mariadb), vec!["10.6"]);
         for release in catalog.releases(ComponentKind::Mariadb) {
             assert_eq!(
-                release.archived, release.end_of_life,
+                release.archived, release.end_of_life_mark,
                 "MariaDB {}",
                 release.version
             );
             assert!(
-                !release.end_of_life || release.lts,
+                !release.is_end_of_life("2026-12-04") || release.lts,
                 "MariaDB {}: only LTS series stay after their end of life",
                 release.version
             );
@@ -819,11 +872,15 @@ mod tests {
             let line = crate::builds::series(&release.version);
             assert!(!series.contains(&line), "MongoDB {line} twice");
             series.push(line);
-            assert_eq!(release.archived, release.end_of_life, "{}", release.version);
             assert_eq!(
-                release.end_of_life,
-                refresh::mongodb_is_end_of_life(&release.version, "2026-12-04"),
+                release.is_archived("2026-12-04"),
+                release.is_end_of_life("2026-12-04"),
                 "{}",
+                release.version
+            );
+            assert!(
+                release.last_day_of_support().is_some(),
+                "MongoDB {} has a last day of support",
                 release.version
             );
             assert_eq!(release.skip, refresh::mongodb_skip(), "{}", release.version);
@@ -845,7 +902,7 @@ mod tests {
         let newest = git[0];
         assert_eq!(newest.archive, ArchiveKind::TarBz2);
         assert_eq!(newest.skip, refresh::git_skip());
-        assert!(!newest.end_of_life && !newest.archived);
+        assert!(!newest.end_of_life_mark && !newest.archived);
         assert!(newest.urls[0].ends_with(&format!("/Git-{}-64-bit.tar.bz2", newest.version)));
     }
 
@@ -858,7 +915,7 @@ mod tests {
         assert_eq!(newest.archive, ArchiveKind::File);
         assert_eq!(newest.file_name.as_deref(), Some("meilisearch.exe"));
         assert!(newest.sha256.is_some());
-        assert!(!newest.end_of_life && !newest.archived);
+        assert!(!newest.end_of_life_mark && !newest.archived);
         assert!(newest.urls[0].ends_with(&format!(
             "/v{}/meilisearch-windows-amd64.exe",
             newest.version
@@ -905,8 +962,10 @@ mod tests {
                 .find_build(ComponentKind::Node, "5.6.40", crate::builds::Arch::X86)
                 .is_none()
         );
-        assert_eq!(php_end_of_life_year("5.6"), Some(2018));
-        assert_eq!(php_end_of_life_year("8.4"), None);
+        assert_eq!(php_end_of_life_year("5.6", "2026-12-04"), Some(2018));
+        assert_eq!(php_end_of_life_year("8.4", "2026-12-04"), None);
+        assert_eq!(php_end_of_life_year("8.2", "2026-12-31"), None);
+        assert_eq!(php_end_of_life_year("8.2", "2027-01-01"), Some(2026));
     }
 
     #[test]
@@ -1014,6 +1073,37 @@ mod tests {
         std::fs::write(folder.join(EXTRA_FILE), "{ not json").unwrap();
         let error = Catalog::load(&folder).unwrap_err().to_string();
         assert!(error.contains(EXTRA_FILE), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A cache saved before the last days of support were kept still loads: its fixed marks
+    /// stay, and PHP, Node.js and MongoDB releases get their date from the built-in tables, so
+    /// PHP 8.2, saved as supported, is end of life once the clock passes 2026-12-31.
+    #[test]
+    fn an_old_cache_loads_and_its_marks_follow_the_clock() {
+        let folder = std::env::temp_dir().join(format!("pendevo-cache-old-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let old = r#"{"schema": 1, "checked_at": 1796083200, "releases": [
+            {"kind": "php", "version": "8.2.36", "build": "NTS x64 VS16",
+             "urls": ["https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip"],
+             "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+             "archive": "zip", "lts": false, "end_of_life": false},
+            {"kind": "mongodb", "version": "6.0.30", "build": "windows x86_64",
+             "urls": ["https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-6.0.30.zip"],
+             "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+             "archive": "zip", "lts": false, "end_of_life": true, "archived": true}
+        ]}"#;
+        std::fs::write(folder.join(CACHE_FILE), old).unwrap();
+        let catalog = Catalog::load(&folder).unwrap();
+        let php = catalog.find(ComponentKind::Php, "8.2.36").unwrap();
+        assert_eq!(php.support_until, None);
+        assert_eq!(php.last_day_of_support(), Some("2026-12-31"));
+        assert!(!php.is_end_of_life("2026-12-31"));
+        assert!(php.is_end_of_life("2027-01-01"));
+        let mongodb = catalog.find(ComponentKind::Mongodb, "6.0.30").unwrap();
+        assert!(mongodb.end_of_life_mark);
+        assert!(mongodb.is_end_of_life("2025-01-01"), "a fixed mark stays");
+        assert!(mongodb.is_archived("2025-01-01"));
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

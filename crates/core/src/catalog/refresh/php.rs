@@ -2,32 +2,16 @@
 
 use serde_json::Value;
 
-use crate::catalog::{ArchiveKind, ComponentKind, Release};
-
-/// PHP release series and the last day of their security support (php.net/supported-versions).
-/// A series past its date is marked end of life. Add a line for each new series.
-const PHP_END_OF_LIFE: [(&str, &str); 11] = [
-    ("7.1", "2019-12-01"),
-    ("7.2", "2020-11-30"),
-    ("7.3", "2021-12-06"),
-    ("7.4", "2022-11-28"),
-    ("8.0", "2023-11-26"),
-    ("8.1", "2025-12-31"),
-    ("8.2", "2026-12-31"),
-    ("8.3", "2027-12-31"),
-    ("8.4", "2028-12-31"),
-    ("8.5", "2029-12-31"),
-    ("8.6", "2030-12-31"),
-];
+use crate::catalog::{ArchiveKind, ComponentKind, Release, lifecycle};
 
 /// Parses `windows.php.net/downloads/releases/releases.json`: the newest Non Thread Safe
-/// x64 build of each series.
+/// x64 build of each series, with the last day of support of its series from the built-in
+/// tables.
 ///
 /// * `json` - the file's text.
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 ///
 /// Returns one release per series.
-pub fn parse_php_releases(json: &str, today: &str) -> Result<Vec<Release>, String> {
+pub fn parse_php_releases(json: &str) -> Result<Vec<Release>, String> {
     let root: Value =
         serde_json::from_str(json).map_err(|error| format!("PHP release list: {error}"))?;
     let Some(series_map) = root.as_object() else {
@@ -79,23 +63,14 @@ pub fn parse_php_releases(json: &str, today: &str) -> Result<Vec<Release>, Strin
                 skip: Vec::new(),
                 file_name: None,
                 lts: false,
-                end_of_life: php_is_end_of_life(series, today),
+                end_of_life_mark: false,
+                support_until: lifecycle::last_day(ComponentKind::Php, series).map(str::to_owned),
                 note: None,
             });
             break;
         }
     }
     Ok(releases)
-}
-
-/// Returns whether a PHP series is past its end of security support.
-fn php_is_end_of_life(series: &str, today: &str) -> bool {
-    for (known, last_day) in PHP_END_OF_LIFE {
-        if known == series {
-            return today > last_day;
-        }
-    }
-    false
 }
 
 /// Parses sizes such as "33.74MB" into bytes.
@@ -122,7 +97,7 @@ mod tests {
 
     #[test]
     fn php_takes_the_nts_x64_build_of_each_series() {
-        let releases = parse_php_releases(PHP_SAMPLE, "2026-11-30").unwrap();
+        let releases = parse_php_releases(PHP_SAMPLE).unwrap();
         assert_eq!(releases.len(), 2);
         let php81 = releases
             .iter()
@@ -135,24 +110,32 @@ mod tests {
             php81.sha256.as_deref(),
             Some("9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc")
         );
-        assert!(php81.end_of_life);
+        assert_eq!(php81.support_until.as_deref(), Some("2025-12-31"));
+        assert!(php81.is_end_of_life("2026-11-30"));
         let php84 = releases
             .iter()
             .find(|release| release.version == "8.4.28")
             .unwrap();
-        assert!(!php84.end_of_life);
+        assert!(!php84.is_end_of_life("2026-11-30"));
         assert_eq!(php84.size, Some(35_378_954));
         for release in &releases {
             assert!(validate(release).is_ok());
         }
     }
 
+    /// The mark follows the clock without a new check: PHP 8.2 is supported on its last day
+    /// and end of life the day after.
     #[test]
     fn php_end_of_life_follows_the_date() {
-        assert!(!php_is_end_of_life("8.2", "2026-12-31"));
-        assert!(php_is_end_of_life("8.2", "2027-01-01"));
+        let releases = parse_php_releases(PHP_SAMPLE).unwrap();
+        let mut php82 = releases[0].clone();
+        php82.version = "8.2.30".to_owned();
+        php82.support_until = None;
+        assert!(!php82.is_end_of_life("2026-12-31"));
+        assert!(php82.is_end_of_life("2027-01-01"));
+        php82.version = "9.0.1".to_owned();
         assert!(
-            !php_is_end_of_life("9.0", "2040-01-01"),
+            !php82.is_end_of_life("2040-01-01"),
             "unknown series are not marked"
         );
     }

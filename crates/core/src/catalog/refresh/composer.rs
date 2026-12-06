@@ -10,17 +10,15 @@ use crate::catalog::{ArchiveKind, ComponentKind, Release, compare_versions};
 /// Reads the Composer versions and the official `.sha256sum` of the chosen version.
 ///
 /// * `source` - the HTTPS client.
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or the first error, so the releases of the last check are kept.
 pub(super) fn refresh_composer(
     source: &dyn TextSource,
-    today: &str,
     cancel: &AtomicBool,
 ) -> Result<Vec<Release>, SourceError> {
     let versions = source.get_text("https://getcomposer.org/versions", cancel)?;
-    let choice = choose_composer_version(&versions, today)?;
+    let choice = choose_composer_version(&versions)?;
     let sum_url = format!("{}.sha256sum", composer_url(&choice.version));
     let sum = source.get_text(&sum_url, cancel)?;
     let Some(sha256) = find_checksum(&sum, "composer.phar") else {
@@ -57,7 +55,8 @@ pub fn composer_release(choice: ComposerChoice, sha256: String) -> Release {
         skip: Vec::new(),
         file_name: Some("composer.phar".to_owned()),
         lts: choice.lts,
-        end_of_life: choice.end_of_life,
+        end_of_life_mark: choice.end_of_life,
+        support_until: choice.maintenance_until,
         note: None,
     }
 }
@@ -79,8 +78,10 @@ pub struct ComposerChoice {
     pub version: String,
     /// getcomposer.org marks the version as long-term support.
     pub lts: bool,
-    /// getcomposer.org marks the line end of life, or its maintenance date is past.
+    /// getcomposer.org marks the line end of life (`eol`).
     pub end_of_life: bool,
+    /// The last day of maintenance (`maintenance-until`), "YYYY-MM-DD", when one is given.
+    pub maintenance_until: Option<String>,
 }
 
 /// Picks the Composer version to offer from `getcomposer.org/versions`: the newest stable
@@ -88,10 +89,9 @@ pub struct ComposerChoice {
 /// metadata on 2025-09-01) nor the 2.2 LTS line (design updates AD).
 ///
 /// * `versions_json` - the text of `getcomposer.org/versions`.
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 ///
 /// Returns the version, or an error when the text cannot be read or lists no stable version.
-pub fn choose_composer_version(versions_json: &str, today: &str) -> Result<ComposerChoice, String> {
+pub fn choose_composer_version(versions_json: &str) -> Result<ComposerChoice, String> {
     let channels: std::collections::BTreeMap<String, Vec<ComposerVersion>> =
         serde_json::from_str(versions_json)
             .map_err(|error| format!("Composer versions: {error}"))?;
@@ -104,14 +104,11 @@ pub fn choose_composer_version(versions_json: &str, today: &str) -> Result<Compo
     let Some(stable) = stable else {
         return Err("Composer versions: no stable version".to_owned());
     };
-    let past_maintenance = stable
-        .maintenance_until
-        .as_deref()
-        .is_some_and(|last_day| today > last_day);
     Ok(ComposerChoice {
         version: stable.version.clone(),
         lts: stable.lts,
-        end_of_life: stable.eol || past_maintenance,
+        end_of_life: stable.eol,
+        maintenance_until: stable.maintenance_until.clone(),
     })
 }
 
@@ -133,13 +130,14 @@ mod tests {
     /// Composer offers only the newest 2.x: not 1.10, not the 2.2 LTS line.
     #[test]
     fn composer_offers_only_the_newest_2_x() {
-        let choice = choose_composer_version(COMPOSER_VERSIONS, "2026-12-03").unwrap();
+        let choice = choose_composer_version(COMPOSER_VERSIONS).unwrap();
         assert_eq!(
             choice,
             ComposerChoice {
                 version: "2.11.3".to_owned(),
                 lts: false,
                 end_of_life: false,
+                maintenance_until: None,
             }
         );
         let release = composer_release(choice, "b".repeat(64));
@@ -150,5 +148,20 @@ mod tests {
         );
         assert_eq!(release.file_name.as_deref(), Some("composer.phar"));
         assert!(validate(&release).is_ok());
+    }
+
+    /// A Composer line with a maintenance date keeps it, and the mark follows the clock.
+    #[test]
+    fn composer_maintenance_date_becomes_the_last_day_of_support() {
+        let versions = r#"{"stable": [{"path": "/download/2.2.33/composer.phar", "version": "2.2.33",
+            "lts": true, "maintenance-until": "2026-12-31"}]}"#;
+        let release = composer_release(choose_composer_version(versions).unwrap(), "b".repeat(64));
+        assert_eq!(release.support_until.as_deref(), Some("2026-12-31"));
+        assert!(!release.is_end_of_life("2026-12-31"));
+        assert!(release.is_end_of_life("2027-01-01"));
+        let eol = r#"{"stable": [{"path": "/download/2.0.1/composer.phar", "version": "2.0.1", "eol": true}]}"#;
+        let release = composer_release(choose_composer_version(eol).unwrap(), "b".repeat(64));
+        assert!(release.end_of_life_mark);
+        assert!(release.is_end_of_life("2020-01-01"));
     }
 }

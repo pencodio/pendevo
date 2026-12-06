@@ -110,8 +110,11 @@ struct MariadbSeries {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MariadbChoice {
     pub version: String,
-    /// The series is past its end of life; it is offered only when it was an LTS series.
+    /// The API no longer lists the series as maintained: end of life without a date. Such a
+    /// series is offered only when it was an LTS series.
     pub end_of_life: bool,
+    /// The last day of support the API gives for a maintained series (`release_eol_date`).
+    pub support_until: Option<String>,
     /// A long-term support series.
     pub lts: bool,
 }
@@ -155,23 +158,22 @@ pub fn choose_mariadb_versions(
             .major_releases
             .iter()
             .find(|known| known.release_id == series);
-        let end_of_life = match support {
-            Some(known) => known
-                .release_eol_date
-                .as_deref()
-                .is_some_and(|last_day| today > last_day),
-            None => true,
-        };
+        let support_until = support.and_then(|known| known.release_eol_date.clone());
+        let past_last_day = support_until
+            .as_deref()
+            .is_some_and(|last_day| crate::catalog::lifecycle::is_past(today, last_day));
+        let end_of_life = support.is_none();
         let lts = match support {
             Some(known) => known.release_support_type.as_deref() == Some("Long Term Support"),
             None => MARIADB_LTS_SERIES.contains(&series.as_str()),
         };
-        if end_of_life && !lts {
+        if (end_of_life || past_last_day) && !lts {
             continue;
         }
         choices.push(MariadbChoice {
             version,
             end_of_life,
+            support_until,
             lts,
         });
     }
@@ -225,7 +227,8 @@ pub fn mariadb_release(choice: MariadbChoice, details: &str) -> Result<Option<Re
         skip: Vec::new(),
         file_name: None,
         lts: choice.lts,
-        end_of_life: choice.end_of_life,
+        end_of_life_mark: choice.end_of_life,
+        support_until: choice.support_until,
         note: None,
     }))
 }
@@ -295,7 +298,12 @@ mod tests {
             .iter()
             .find(|choice| choice.version == "10.11.20")
             .unwrap();
-        assert!(old_lts.end_of_life, "past its end-of-life date");
+        assert_eq!(
+            old_lts.support_until.as_deref(),
+            Some("2028-02-16"),
+            "the date stays with the release, which is end of life once it is past"
+        );
+        assert!(!old_lts.end_of_life, "still listed by the API");
         assert!(
             old_lts.lts,
             "an LTS series stays offered after its end of life"
@@ -312,6 +320,7 @@ mod tests {
         let choice = MariadbChoice {
             version: "10.6.28".to_owned(),
             end_of_life: true,
+            support_until: None,
             lts: false,
         };
         let release = mariadb_release(choice.clone(), details).unwrap().unwrap();
@@ -324,7 +333,8 @@ mod tests {
             "https://downloads.mariadb.org/rest-api/mariadb/10.6.28/mariadb-10.6.28-winx64.zip"
         );
         assert!(release.archived);
-        assert!(release.end_of_life);
+        assert!(release.end_of_life_mark);
+        assert!(release.is_end_of_life("2020-01-01"));
         assert!(validate(&release).is_ok());
 
         let no_zip = r#"{"release_data": {"10.6.28": {"files": []}}}"#;

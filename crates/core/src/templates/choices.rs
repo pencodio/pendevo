@@ -211,8 +211,9 @@ pub fn pin_choices(
             installed: true,
         });
     }
+    let today = crate::catalog::lifecycle::today();
     for release in components.releases(kind) {
-        if release.archived
+        if release.is_archived(&today)
             || builds.iter().any(|build| build.version == release.version)
             || !new_enough(&release.version)
             || choices.iter().any(|choice| choice.pin == release.version)
@@ -350,7 +351,8 @@ pub fn match_version(components: &Components, kind: ComponentKind, typed: &str) 
         .into_iter()
         .filter(|release| version_matches(&release.version, typed))
         .collect();
-    let current = releases.iter().find(|release| !release.archived);
+    let today = crate::catalog::lifecycle::today();
+    let current = releases.iter().find(|release| !release.is_archived(&today));
     if let Some(release) = current.or(releases.first()) {
         return VersionMatch::Download(Box::new((*release).clone()));
     }
@@ -401,7 +403,8 @@ pub fn pick_in_range(
         .into_iter()
         .filter(|release| allows(&release.version))
         .collect();
-    let current = releases.iter().find(|release| !release.archived);
+    let today = crate::catalog::lifecycle::today();
+    let current = releases.iter().find(|release| !release.is_archived(&today));
     current
         .or(releases.first())
         .map(|release| VersionMatch::Download(Box::new((*release).clone())))

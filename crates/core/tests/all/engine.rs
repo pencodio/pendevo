@@ -348,7 +348,8 @@ fn local_release(
         skip: Vec::new(),
         file_name: None,
         lts: false,
-        end_of_life: false,
+        end_of_life_mark: false,
+        support_until: None,
         note: None,
     }
 }

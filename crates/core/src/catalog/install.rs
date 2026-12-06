@@ -1414,7 +1414,8 @@ mod tests {
             skip: Vec::new(),
             file_name: Some("adminer.php".to_owned()),
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         }
     }
@@ -1528,7 +1529,8 @@ mod tests {
             skip: Vec::new(),
             file_name: Some("adminer.php".to_owned()),
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         };
         let never = AtomicBool::new(false);
@@ -1590,7 +1592,8 @@ mod tests {
             skip: Vec::new(),
             file_name: None,
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         };
         assert_eq!(download_file_name(&release), "php-8.4.15-x64.download");
@@ -1749,7 +1752,8 @@ mod tests {
             skip: Vec::new(),
             file_name: None,
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         };
         assert_eq!(install_folder_name(&release), "Git-2.56.1.2-64-bit");

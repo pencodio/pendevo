@@ -171,7 +171,8 @@ pub fn parse_github_releases(json: &str, kind: ComponentKind) -> Result<Vec<Rele
             skip: Vec::new(),
             file_name,
             lts: false,
-            end_of_life: false,
+            end_of_life_mark: false,
+            support_until: None,
             note: None,
         });
     }
@@ -271,7 +272,7 @@ fn newest_release_per_line(
     releases.truncate(lines);
     for (index, release) in releases.iter_mut().enumerate() {
         let older_line = index > 0;
-        release.end_of_life = older_line;
+        release.end_of_life_mark = older_line;
         release.archived = older_line;
     }
     releases
@@ -303,7 +304,8 @@ fn git_release(item: &GithubRelease, version: &str) -> Option<Release> {
         skip: git_skip(),
         file_name: None,
         lts: false,
-        end_of_life: false,
+        end_of_life_mark: false,
+        support_until: None,
         note: None,
     })
 }
@@ -375,7 +377,8 @@ fn meilisearch_release(item: &GithubRelease, version: &str) -> Option<Release> {
         skip: Vec::new(),
         file_name: Some("meilisearch.exe".to_owned()),
         lts: false,
-        end_of_life: false,
+        end_of_life_mark: false,
+        support_until: None,
         note: None,
     })
 }
@@ -522,7 +525,7 @@ mod tests {
         // 2.54.1 has no digest, so 2.54.0 stands for its line; 2.53 is a fourth line.
         assert_eq!(versions, ["2.56.1.2", "2.55.0.5", "2.54.0"]);
         let newest = &releases[0];
-        assert!(!newest.end_of_life && !newest.archived);
+        assert!(!newest.end_of_life_mark && !newest.archived);
         assert_eq!(
             newest.sha256.as_deref(),
             Some("72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875")
@@ -532,7 +535,11 @@ mod tests {
         assert_eq!(newest.skip, git_skip());
         assert!(newest.urls[0].ends_with("/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2"));
         for older in &releases[1..] {
-            assert!(older.end_of_life && older.archived, "{}", older.version);
+            assert!(
+                older.end_of_life_mark && older.archived,
+                "{}",
+                older.version
+            );
         }
         for release in &releases {
             assert_eq!(release.kind, ComponentKind::Git);
@@ -603,7 +610,7 @@ mod tests {
         // their lines; 1.56 is a fourth line.
         assert_eq!(versions, ["1.59.0", "1.58.0", "1.57.0"]);
         let newest = &releases[0];
-        assert!(!newest.end_of_life && !newest.archived);
+        assert!(!newest.end_of_life_mark && !newest.archived);
         assert_eq!(
             newest.sha256.as_deref(),
             Some("3cb7767a8bd6cfc83270fe7f01abdbc0159cac5e1ada6446aa2e9d51a3b54868")
@@ -613,7 +620,11 @@ mod tests {
         assert_eq!(newest.size, Some(353_376_768));
         assert!(newest.urls[0].ends_with("/v1.59.0/meilisearch-windows-amd64.exe"));
         for older in &releases[1..] {
-            assert!(older.end_of_life && older.archived, "{}", older.version);
+            assert!(
+                older.end_of_life_mark && older.archived,
+                "{}",
+                older.version
+            );
         }
         for release in &releases {
             assert_eq!(release.kind, ComponentKind::Meilisearch);
@@ -633,7 +644,10 @@ mod tests {
             .map(|release| release.version.as_str())
             .collect();
         assert_eq!(versions, ["1.59.0", "1.58.0", "1.57.0", "1.56.1", "1.55.1"]);
-        let end_of_life: Vec<bool> = releases.iter().map(|release| release.end_of_life).collect();
+        let end_of_life: Vec<bool> = releases
+            .iter()
+            .map(|release| release.end_of_life_mark)
+            .collect();
         assert_eq!(end_of_life, [false, true, true, true, true]);
     }
 }

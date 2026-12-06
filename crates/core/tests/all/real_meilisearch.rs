@@ -1119,7 +1119,7 @@ fn meilisearch_release(version: &str, sha256: &str, size: u64) -> Release {
     )];
     release.sha256 = Some(sha256.to_owned());
     release.size = Some(size);
-    release.end_of_life = false;
+    release.end_of_life_mark = false;
     release
 }
 

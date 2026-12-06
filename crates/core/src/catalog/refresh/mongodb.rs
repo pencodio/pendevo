@@ -3,23 +3,7 @@
 use serde::Deserialize;
 
 use super::is_plain_version;
-use crate::catalog::{ArchiveKind, ComponentKind, Release, compare_versions};
-
-/// MongoDB server series and the last day of their support (the MongoDB Server table of
-/// mongodb.com/legal/support-policy/lifecycles, checked on 2026-12-04). `current.json` lists
-/// every series MongoDB still publishes, but not which of them are past their end of life, so
-/// this table says it. A series past its date is marked end of life and archived; a series
-/// not in the table counts as supported. Add a line for each new series.
-const MONGODB_END_OF_LIFE: [(&str, &str); 8] = [
-    ("4.4", "2024-02-29"),
-    ("5.0", "2024-10-31"),
-    ("6.0", "2025-07-31"),
-    ("7.0", "2027-08-31"),
-    ("8.0", "2029-10-31"),
-    ("8.2", "2026-07-31"),
-    ("8.3", "2029-10-31"),
-    ("9.0", "2031-10-31"),
-];
+use crate::catalog::{ArchiveKind, ComponentKind, Release, compare_versions, lifecycle};
 
 /// What the MongoDB server zip holds that PenDevo leaves out (about 2.1 of the 2.3 GB of
 /// 8.0.38 unpacked): debug symbols, the `mongos` router and the legacy `mongo` shell (PenDevo
@@ -73,14 +57,15 @@ struct MongodbFeedArchive {
 }
 
 /// Parses `downloads.mongodb.org/current.json`: the newest production release of each MongoDB
-/// server series that has the Windows x86_64 zip (Community edition) with a SHA-256. Series past
-/// their end of life ([`MONGODB_END_OF_LIFE`]) are marked so and archived.
+/// server series that has the Windows x86_64 zip (Community edition) with a SHA-256.
+/// `current.json` lists every series MongoDB still publishes, but not which of them are past
+/// their end of life, so each release gets its series' last day of support from the built-in
+/// tables; past that day it is end of life and listed with the older builds.
 ///
 /// * `json` - the file's text.
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
 ///
 /// Returns one release per series, newest first.
-pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, String> {
+pub fn parse_mongodb_releases(json: &str) -> Result<Vec<Release>, String> {
     let feed: MongodbFeed =
         serde_json::from_str(json).map_err(|error| format!("MongoDB release list: {error}"))?;
     let mut newest: Vec<(String, String, String)> = Vec::new();
@@ -125,7 +110,8 @@ pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, S
     newest.sort_by(|first, second| compare_versions(&second.0, &first.0));
     let mut releases = Vec::new();
     for (version, url, sha256) in newest {
-        let end_of_life = mongodb_is_end_of_life(&version, today);
+        let support_until =
+            lifecycle::last_day(ComponentKind::Mongodb, &version).map(str::to_owned);
         releases.push(Release {
             kind: ComponentKind::Mongodb,
             version,
@@ -134,7 +120,7 @@ pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, S
             sha256: Some(sha256),
             sha256_source: None,
             sha1: None,
-            archived: end_of_life,
+            archived: false,
             arch: Default::default(),
             size: None,
             archive: ArchiveKind::Zip,
@@ -142,7 +128,8 @@ pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, S
             skip: mongodb_skip(),
             file_name: None,
             lts: false,
-            end_of_life,
+            end_of_life_mark: false,
+            support_until,
             note: None,
         });
     }
@@ -152,20 +139,6 @@ pub fn parse_mongodb_releases(json: &str, today: &str) -> Result<Vec<Release>, S
 /// Returns what PenDevo leaves out of a MongoDB server zip, for [`Release::skip`].
 pub fn mongodb_skip() -> Vec<String> {
     MONGODB_SKIP.iter().map(|path| (*path).to_owned()).collect()
-}
-
-/// Returns whether a MongoDB version's series is past its end of life.
-///
-/// * `version` - such as "6.0.30".
-/// * `today` - today's date as "YYYY-MM-DD".
-pub fn mongodb_is_end_of_life(version: &str, today: &str) -> bool {
-    let series = crate::builds::series(version);
-    for (known, last_day) in MONGODB_END_OF_LIFE {
-        if known == series {
-            return today > last_day;
-        }
-    }
-    false
 }
 
 #[derive(Debug, Deserialize)]
@@ -249,7 +222,8 @@ pub fn parse_mongodb_tools(json: &str) -> Result<Vec<Release>, String> {
         skip: Vec::new(),
         file_name: None,
         lts: false,
-        end_of_life: false,
+        end_of_life_mark: false,
+        support_until: None,
         note: None,
     }])
 }
@@ -307,14 +281,15 @@ mod tests {
     /// without a SHA-256 are never taken (milestone 17).
     #[test]
     fn mongodb_takes_the_newest_windows_zip_of_each_series() {
-        let releases = parse_mongodb_releases(MONGODB_SAMPLE, "2026-12-04").unwrap();
+        let releases = parse_mongodb_releases(MONGODB_SAMPLE).unwrap();
+        let today = "2026-12-04";
         let listed: Vec<(&str, bool, bool)> = releases
             .iter()
             .map(|release| {
                 (
                     release.version.as_str(),
-                    release.end_of_life,
-                    release.archived,
+                    release.is_end_of_life(today),
+                    release.is_archived(today),
                 )
             })
             .collect();
@@ -341,19 +316,29 @@ mod tests {
         for release in &releases {
             assert_eq!(validate(release), Ok(()), "{}", release.version);
         }
-        assert!(parse_mongodb_releases("{ not json", "2026-12-04").is_err());
+        assert!(parse_mongodb_releases("{ not json").is_err());
     }
 
+    /// The mark and the archive follow the clock without a new check: MongoDB 8.2 is listed
+    /// on its last day and end of life with the older builds the day after; a series missing
+    /// from the tables counts as supported.
     #[test]
     fn mongodb_end_of_life_follows_the_support_table() {
-        assert!(!mongodb_is_end_of_life("8.2.12", "2026-07-31"));
-        assert!(mongodb_is_end_of_life("8.2.12", "2026-08-01"));
-        assert!(mongodb_is_end_of_life("6.0.30", "2026-12-04"));
-        assert!(!mongodb_is_end_of_life("7.0.48", "2026-12-04"));
-        assert!(mongodb_is_end_of_life("7.0.48", "2027-09-01"));
-        assert!(!mongodb_is_end_of_life("8.0.38", "2026-12-04"));
+        let releases = parse_mongodb_releases(MONGODB_SAMPLE).unwrap();
+        let mongodb82 = releases
+            .iter()
+            .find(|release| release.version == "8.2.12")
+            .unwrap();
+        assert_eq!(mongodb82.support_until.as_deref(), Some("2026-07-31"));
+        assert!(!mongodb82.is_end_of_life("2026-07-31"));
+        assert!(!mongodb82.is_archived("2026-07-31"));
+        assert!(mongodb82.is_end_of_life("2026-08-01"));
+        assert!(mongodb82.is_archived("2026-08-01"));
+        let mut unknown = mongodb82.clone();
+        unknown.version = "9.1.2".to_owned();
+        unknown.support_until = None;
         assert!(
-            !mongodb_is_end_of_life("9.1.2", "2040-01-01"),
+            !unknown.is_end_of_life("2040-01-01"),
             "a series the table does not know counts as supported"
         );
     }

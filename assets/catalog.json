@@ -14,7 +14,7 @@
       "size": 26132214,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2022-11-28"
     },
     {
       "kind": "php",
@@ -29,7 +29,7 @@
       "archive": "zip",
       "sha256_source": "pendevo",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2021-12-06"
     },
     {
       "kind": "php",
@@ -44,7 +44,7 @@
       "archive": "zip",
       "sha256_source": "pendevo",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2020-11-30"
     },
     {
       "kind": "php",
@@ -59,7 +59,7 @@
       "archive": "zip",
       "sha256_source": "pendevo",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2019-12-01"
     },
     {
       "kind": "php",
@@ -73,7 +73,7 @@
       "size": 26766957,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2023-11-26"
     },
     {
       "kind": "php",
@@ -87,7 +87,7 @@
       "size": 30822368,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true
+      "support_until": "2025-12-31"
     },
     {
       "kind": "php",
@@ -101,7 +101,7 @@
       "size": 33785611,
       "archive": "zip",
       "lts": false,
-      "end_of_life": false
+      "support_until": "2026-12-31"
     },
     {
       "kind": "php",
@@ -115,7 +115,7 @@
       "size": 34185054,
       "archive": "zip",
       "lts": false,
-      "end_of_life": false
+      "support_until": "2027-12-31"
     },
     {
       "kind": "php",
@@ -129,7 +129,7 @@
       "size": 35384096,
       "archive": "zip",
       "lts": false,
-      "end_of_life": false
+      "support_until": "2028-12-31"
     },
     {
       "kind": "php",
@@ -143,7 +143,7 @@
       "size": 36399949,
       "archive": "zip",
       "lts": false,
-      "end_of_life": false
+      "support_until": "2029-12-31"
     },
     {
       "kind": "php",
@@ -157,7 +157,7 @@
       "size": 39660643,
       "archive": "zip",
       "lts": false,
-      "end_of_life": false
+      "support_until": "2030-12-31"
     },
     {
       "kind": "apache",
@@ -286,7 +286,7 @@
       "size": 106623921,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false
+      "support_until": "2029-06-12"
     },
     {
       "kind": "mariadb",
@@ -300,7 +300,7 @@
       "size": 99027722,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false
+      "support_until": "2028-06-04"
     },
     {
       "kind": "mariadb",
@@ -314,7 +314,7 @@
       "size": 97165882,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false
+      "support_until": "2029-05-29"
     },
     {
       "kind": "mariadb",
@@ -328,7 +328,7 @@
       "size": 94138206,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false
+      "support_until": "2028-02-16"
     },
     {
       "kind": "mariadb",
@@ -479,7 +479,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": false
+      "support_until": "2031-10-31"
     },
     {
       "kind": "mongodb",
@@ -500,7 +500,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": false
+      "support_until": "2029-10-31"
     },
     {
       "kind": "mongodb",
@@ -521,8 +521,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": true,
-      "archived": true
+      "support_until": "2026-07-31"
     },
     {
       "kind": "mongodb",
@@ -543,7 +542,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": false
+      "support_until": "2029-10-31"
     },
     {
       "kind": "mongodb",
@@ -564,7 +563,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": false
+      "support_until": "2027-08-31"
     },
     {
       "kind": "mongodb",
@@ -585,8 +584,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": true,
-      "archived": true
+      "support_until": "2025-07-31"
     },
     {
       "kind": "mongodb",
@@ -607,8 +605,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": true,
-      "archived": true
+      "support_until": "2024-10-31"
     },
     {
       "kind": "mongodb",
@@ -629,8 +626,7 @@
         "bin/vcredist_x64.exe"
       ],
       "lts": false,
-      "end_of_life": true,
-      "archived": true
+      "support_until": "2024-02-29"
     },
     {
       "kind": "mongosh",
@@ -829,7 +825,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false,
+      "support_until": "2029-04-30",
       "note": "Lithium"
     },
     {
@@ -843,7 +839,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2026-06-01",
       "archived": true
     },
     {
@@ -857,7 +853,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false,
+      "support_until": "2028-04-30",
       "note": "Krypton"
     },
     {
@@ -871,7 +867,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2025-06-01",
       "archived": true
     },
     {
@@ -885,7 +881,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": false,
+      "support_until": "2027-04-30",
       "note": "Jod",
       "archived": false
     },
@@ -900,7 +896,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2024-06-01",
       "archived": true
     },
     {
@@ -914,7 +910,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2026-04-30",
       "note": "Iron",
       "archived": true
     },
@@ -929,7 +925,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2023-06-01",
       "archived": true
     },
     {
@@ -943,7 +939,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2025-04-30",
       "note": "Hydrogen",
       "archived": true
     },
@@ -958,7 +954,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2022-06-01",
       "archived": true
     },
     {
@@ -972,7 +968,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2023-09-11",
       "note": "Gallium",
       "archived": true
     },
@@ -987,7 +983,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2021-06-01",
       "archived": true
     },
     {
@@ -1001,7 +997,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2023-04-30",
       "note": "Fermium",
       "archived": true
     },
@@ -1016,7 +1012,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2020-06-01",
       "archived": true
     },
     {
@@ -1030,7 +1026,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2022-04-30",
       "note": "Erbium",
       "archived": true
     },
@@ -1045,7 +1041,7 @@
       "size": null,
       "archive": "zip",
       "lts": false,
-      "end_of_life": true,
+      "support_until": "2019-06-01",
       "archived": true
     },
     {
@@ -1059,7 +1055,7 @@
       "size": null,
       "archive": "zip",
       "lts": true,
-      "end_of_life": true,
+      "support_until": "2021-04-30",
       "note": "Dubnium",
       "archived": true
     },

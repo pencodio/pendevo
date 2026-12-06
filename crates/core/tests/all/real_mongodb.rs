@@ -127,7 +127,7 @@ fn mongodb_mongosh_and_database_tools_install_and_run() {
 
     let server = release(&catalog, ComponentKind::Mongodb, "8.0.");
     assert!(server.version.starts_with("8.0."));
-    assert!(!server.end_of_life);
+    assert!(!server.is_end_of_life("2026-12-04"));
     let (folder, output) = install_and_run(&paths, &server, "bin\\mongod.exe");
     assert!(
         output.contains(&format!("db version v{}", server.version)),
@@ -1339,7 +1339,12 @@ fn every_series_starts_with_its_config_and_keeps_a_document_across_a_graceful_st
             server.version.starts_with(&prefix),
             "MongoDB {series} is not in the catalog"
         );
-        assert_eq!(server.end_of_life, *series == "4.4", "{}", server.version);
+        assert_eq!(
+            server.is_end_of_life("2026-12-04"),
+            *series == "4.4",
+            "{}",
+            server.version
+        );
         let installing = Instant::now();
         ensure_installed(&paths, &server);
         let install = installing.elapsed();

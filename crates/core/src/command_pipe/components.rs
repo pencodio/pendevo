@@ -16,7 +16,7 @@ use crate::api::{
 };
 use crate::builds::detect::Health;
 use crate::catalog::refresh::{REFRESHED_KINDS, source_site};
-use crate::catalog::{ComponentKind, compare_versions};
+use crate::catalog::{ComponentKind, compare_versions, lifecycle};
 use crate::command_pipe::answers::find_project;
 use crate::command_pipe::failed;
 use crate::command_pipe::projects::{install_release, save_project};
@@ -42,17 +42,16 @@ pub fn kind_word(kind: ComponentKind) -> &'static str {
     kind.folder_name()
 }
 
-/// Returns whether a release is end of life, from the catalog.
+/// Returns whether a release is end of life on a day, from the catalog.
 ///
 /// * `snapshot` - the catalog.
 /// * `kind` - the component.
 /// * `version` - the version.
-fn end_of_life(snapshot: &Snapshot, kind: ComponentKind, version: &str) -> bool {
-    snapshot
-        .components
-        .catalog
-        .iter()
-        .any(|release| release.kind == kind && release.version == version && release.end_of_life)
+/// * `today` - the day, "YYYY-MM-DD".
+fn end_of_life(snapshot: &Snapshot, kind: ComponentKind, version: &str, today: &str) -> bool {
+    snapshot.components.catalog.iter().any(|release| {
+        release.kind == kind && release.version == version && release.is_end_of_life(today)
+    })
 }
 
 /// Says why a build folder cannot be used, and what to do.
@@ -94,6 +93,19 @@ fn problem_of(build: &InstalledComponent) -> Option<String> {
 /// * `snapshot` - the engine's latest snapshot.
 /// * `kind` - one component, or `None` for every one.
 pub(super) fn component_list(snapshot: &Snapshot, kind: Option<ComponentKind>) -> ComponentList {
+    component_list_on(snapshot, kind, &lifecycle::today())
+}
+
+/// Builds the answer of `pendevo components list` with the end-of-life marks of a given day.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `kind` - one component, or `None` for every one.
+/// * `today` - the day the marks are worked out for, "YYYY-MM-DD".
+fn component_list_on(
+    snapshot: &Snapshot,
+    kind: Option<ComponentKind>,
+    today: &str,
+) -> ComponentList {
     let components = &snapshot.components;
     let mut list = Vec::new();
     for each in ComponentKind::ALL {
@@ -119,7 +131,7 @@ pub(super) fn component_list(snapshot: &Snapshot, kind: Option<ComponentKind>) -
                     usable: build.is_usable(),
                     problem: problem_of(build),
                     added_by_hand: build.added_by_hand,
-                    end_of_life: end_of_life(snapshot, each, &build.version),
+                    end_of_life: end_of_life(snapshot, each, &build.version, today),
                     used_by,
                 }
             })
@@ -137,8 +149,8 @@ pub(super) fn component_list(snapshot: &Snapshot, kind: Option<ComponentKind>) -
                 build: release.build.clone(),
                 arch: release.arch.label().to_owned(),
                 lts: release.lts,
-                end_of_life: release.end_of_life,
-                archived: release.archived,
+                end_of_life: release.is_end_of_life(today),
+                archived: release.is_archived(today),
                 size_bytes: release.size,
                 note: release.note.clone(),
             })
@@ -599,7 +611,7 @@ pub(super) fn install_component(
                 .components
                 .releases(kind)
                 .into_iter()
-                .filter(|release| !release.archived)
+                .filter(|release| !release.is_archived(&lifecycle::today()))
                 .find(|release| version_matches(&release.version, typed_clean))
                 .filter(|release| {
                     compare_versions(&release.version, &version) == std::cmp::Ordering::Greater
@@ -1101,5 +1113,51 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    /// The list marks PHP 8.2 end of life once the clock passes its last day, with no new
+    /// check; the JSON keeps the fields `pendevo components list --json` always had.
+    #[test]
+    fn the_list_marks_end_of_life_by_the_clock_and_keeps_its_json_shape() {
+        let catalog = crate::catalog::Catalog::built_in().unwrap();
+        let php82 = catalog
+            .releases(ComponentKind::Php)
+            .into_iter()
+            .find(|release| release.version.starts_with("8.2."))
+            .unwrap()
+            .clone();
+        let mut snapshot = Snapshot::default();
+        snapshot.components.catalog = vec![php82];
+        let marks = |today: &str| {
+            let list = component_list_on(&snapshot, Some(ComponentKind::Php), today);
+            list.components[0].downloadable[0].end_of_life
+        };
+        assert!(!marks("2026-12-31"));
+        assert!(marks("2027-01-01"));
+
+        let list = component_list_on(&snapshot, Some(ComponentKind::Php), "2027-01-01");
+        let json = serde_json::to_value(&list).unwrap();
+        let download = &json["components"][0]["downloadable"][0];
+        let mut keys: Vec<&str> = download
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "arch",
+                "archived",
+                "build",
+                "end_of_life",
+                "lts",
+                "note",
+                "size_bytes",
+                "version"
+            ]
+        );
+        assert_eq!(download["end_of_life"], serde_json::Value::Bool(true));
     }
 }

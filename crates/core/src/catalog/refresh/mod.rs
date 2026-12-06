@@ -27,10 +27,8 @@ pub use self::github::{
     parse_github_releases, parse_meilisearch_releases,
 };
 pub use self::mariadb::{MariadbChoice, choose_mariadb_versions, mariadb_release};
-pub use self::mongodb::{
-    mongodb_is_end_of_life, mongodb_skip, parse_mongodb_releases, parse_mongodb_tools,
-};
-pub use self::node::{NodeChoice, choose_node_versions, node_is_end_of_life, node_release};
+pub use self::mongodb::{mongodb_skip, parse_mongodb_releases, parse_mongodb_tools};
+pub use self::node::{NodeChoice, choose_node_versions, node_release};
 pub use self::php::parse_php_releases;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -282,7 +280,7 @@ pub fn source_site(kind: ComponentKind) -> &'static str {
 ///
 /// * `source` - the HTTPS client.
 /// * `kind` - the component, one of [`REFRESHED_KINDS`].
-/// * `today` - today's date as "YYYY-MM-DD", for end-of-life marks.
+/// * `today` - today's date as "YYYY-MM-DD", for the MariaDB series it leaves out.
 /// * `cancel` - set to `true` to stop.
 ///
 /// Returns the releases, or why the list could not be read.
@@ -303,9 +301,9 @@ fn read_source(
                 "https://windows.php.net/downloads/releases/releases.json",
                 cancel,
             )?;
-            Ok(parse_php_releases(&text, today)?)
+            Ok(parse_php_releases(&text)?)
         }
-        ComponentKind::Node => refresh_node(source, today, cancel),
+        ComponentKind::Node => refresh_node(source, cancel),
         ComponentKind::Git => {
             let text = source.get_text(
                 "https://api.github.com/repos/git-for-windows/git/releases?per_page=100",
@@ -321,11 +319,11 @@ fn read_source(
             Ok(parse_meilisearch_releases(&text)?)
         }
         ComponentKind::Bun => refresh_bun(source, cancel),
-        ComponentKind::Composer => refresh_composer(source, today, cancel),
+        ComponentKind::Composer => refresh_composer(source, cancel),
         ComponentKind::Mariadb => refresh_mariadb(source, today, cancel),
         ComponentKind::Mongodb => {
             let text = source.get_text("https://downloads.mongodb.org/current.json", cancel)?;
-            Ok(parse_mongodb_releases(&text, today)?)
+            Ok(parse_mongodb_releases(&text)?)
         }
         ComponentKind::MongodbTools => {
             let text = source.get_text(
@@ -608,19 +606,20 @@ mod tests {
 
     #[test]
     fn broken_lists_are_errors_not_panics() {
-        assert!(parse_php_releases("[]", "2026-01-01").is_err());
+        assert!(parse_php_releases("[]").is_err());
         assert!(choose_node_versions("{}").is_err());
         assert!(parse_github_releases("null", ComponentKind::Mailpit).is_err());
         assert!(choose_bun_versions("null").is_err());
-        assert!(choose_composer_version("", "2026-01-01").is_err());
+        assert!(choose_composer_version("").is_err());
         assert!(choose_mariadb_versions("{}", "{}", "2026-01-01").is_err());
-        assert!(parse_mongodb_releases("null", "2026-01-01").is_err());
-        assert!(parse_mongodb_releases(r#"{"versions": 3}"#, "2026-01-01").is_err());
+        assert!(parse_mongodb_releases("null").is_err());
+        assert!(parse_mongodb_releases(r#"{"versions": 3}"#).is_err());
         assert!(parse_mongodb_tools("null").is_err());
         assert!(parse_github_releases("{}", ComponentKind::Mongosh).is_err());
         let choice = MariadbChoice {
             version: "10.6.28".to_owned(),
             end_of_life: false,
+            support_until: None,
             lts: false,
         };
         assert!(mariadb_release(choice, "<html>").is_err());
