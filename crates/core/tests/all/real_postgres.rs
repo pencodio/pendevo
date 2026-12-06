@@ -118,8 +118,11 @@ fn series_runs(prefix: &str, port: u16) {
     server.start(&mut instance).unwrap();
     assert!(instance.initialized);
     let server_version = value(paths, &instance, "SELECT version();");
+    // "PostgreSQL 17.12 on x86_64-windows, compiled by ..." or, in newer builds,
+    // "PostgreSQL 16.16, compiled by ...".
     assert!(
-        server_version.starts_with(&format!("PostgreSQL {version} ")),
+        server_version.starts_with(&format!("PostgreSQL {version} "))
+            || server_version.starts_with(&format!("PostgreSQL {version},")),
         "{server_version}"
     );
     assert_eq!(value(paths, &instance, "SHOW shared_buffers;"), "64MB");
