@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, Ui};
 use pendevo_core::api::ProjectView;
 use pendevo_core::project::Runtime;
-use pendevo_core::templates::choices;
 
 use crate::app::UiState;
 use crate::ui::pages::project::form::{self, RUNTIME_ROW, RowStatus};
@@ -104,12 +103,7 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
                     })
                     .inner;
                 if changed {
-                    draft.domain = match choices::full_domain(text, suffix) {
-                        Ok(domain) => domain,
-                        // A name that is not allowed is kept as typed, so Save says what is
-                        // wrong with it.
-                        Err(_) => typed_domain(text, suffix),
-                    };
+                    draft.domain = full_domain(text, suffix);
                 }
                 form::note(
                     ui,
@@ -199,12 +193,12 @@ fn domain_name(domain: &str, suffix: &str) -> String {
     }
 }
 
-/// Returns the domain kept for a name in the Domain field that is not allowed: the name with
-/// the suffix set in Settings after it. A typed suffix is not added twice.
+/// Returns the domain saved for what was typed in the Domain field: the name with the suffix
+/// set in Settings after it. A typed suffix is not added twice.
 ///
 /// * `typed` - the text of the Domain field.
 /// * `suffix` - the suffix set in Settings, without its dot.
-fn typed_domain(typed: &str, suffix: &str) -> String {
+fn full_domain(typed: &str, suffix: &str) -> String {
     let name = typed.trim().to_lowercase();
     let ending = format!(".{suffix}");
     if name.ends_with(&ending) {
