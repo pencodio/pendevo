@@ -196,12 +196,3 @@ opt-level = 3
 
 [profile.release.package.ecolor]
 opt-level = 3
-
-# Quick release-like build for trying a change on the dev PC (target\quick\pendevo.exe): no LTO,
-# many codegen units and incremental builds, so a rebuild after a small change is much faster.
-# The exe is a few MB larger; official releases still use [profile.release].
-[profile.quick]
-inherits = "release"
-lto = false
-codegen-units = 16
-incremental = true
