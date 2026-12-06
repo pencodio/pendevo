@@ -1536,7 +1536,7 @@ years never serves an expired one.
 
 | Step | What | Status |
 |---|---|---|
-| 36.1 | End-of-life dates (A, and the tables of d): the PHP, Node.js and MongoDB tables move from the code to `assets/lifecycle.json`; a catalog release keeps its last day of support (or a fixed mark when only "end of life" is known); the app, the CLI (`end_of_life` in `--json` unchanged) and the archive rule compare with today when shown; tests with a clock past a date | |
+| 36.1 | End-of-life dates (A, and the tables of d): the PHP, Node.js and MongoDB tables move from the code to `assets/lifecycle.json`; a catalog release keeps its last day of support (or a fixed mark when only "end of life" is known); the app, the CLI (`end_of_life` in `--json` unchanged) and the archive rule compare with today when shown; tests with a clock past a date | Done: `assets/lifecycle.json` (schema 1), `support_until` plus a fixed mark per release, MongoDB/MariaDB archive by date; snapshots unchanged |
 | 36.2 | The pinned PECL list moves from the code to `assets/pecl.json`; template Node.js minimums to `assets/templates.json` (e); the safety net after the scaffold step (stop with a plain message on templates, a note on Blank and Existing folder) | |
 | 36.3 | Local HTTPS: the CA's last day and Renew in Settings, the warning under 90 days, the daily project certificate check (f); design screen, preview and design-updates entry | |
 | 36.4 | Old PenDevo notice (b): the release date built into the exe; a one-line notice after 6 months; design screen, preview and design-updates entry | |
