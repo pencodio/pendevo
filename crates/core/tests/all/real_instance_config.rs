@@ -31,45 +31,11 @@ use pendevo_core::runtime::mysql::{MysqlServer, error_log, run_sql};
 use pendevo_core::runtime::shared::{redis_log, redis_override_path, redis_spec};
 use pendevo_core::services::mysql::my_override_path;
 
+use crate::common::fresh_instance;
 use crate::common::{clock, release, setup};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-/// Returns a new, never started instance whose folders are removed.
-///
-/// * `paths` - the app folders.
-/// * `name` - the instance name.
-/// * `engine` - its engine.
-/// * `version` - an installed version.
-/// * `port` - its port.
-/// * `config` - its config.
-fn fresh_instance(
-    paths: &Paths,
-    name: &str,
-    engine: Engine,
-    version: &str,
-    port: u16,
-    config: InstanceConfig,
-) -> Instance {
-    let instance = Instance {
-        pinned_build: None,
-        name: name.to_owned(),
-        engine,
-        version: version.to_owned(),
-        port: Port(port),
-        start_on_open: false,
-        initialized: false,
-        admin_password: None,
-        root_password: None,
-        users: Vec::new(),
-        config,
-    };
-    let _ = std::fs::remove_dir_all(instance.data_folder(paths.data()));
-    let _ = std::fs::remove_dir_all(paths.instance_logs(name));
-    let _ = std::fs::remove_dir_all(paths.instance_etc(name));
-    instance
-}
 
 /// Writes an override file, as the user would.
 ///

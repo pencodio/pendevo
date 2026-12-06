@@ -43,7 +43,7 @@ use pendevo_core::databases::instance::{Engine, Instance, save_instances};
 use pendevo_core::databases::secret::Secret;
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{
-    CommandLine, Job, SpawnRequest, Window, local_time_now, process_identity, spawn,
+    CommandLine, Job, SpawnRequest, Window, local_time_now, spawn,
 };
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
@@ -63,6 +63,7 @@ use crate::common::{
     clock, create, ensure_installed, http_get, new_project, release, root, run_program, setup,
     start,
 };
+use crate::common::{fresh_instance, wait_for_exit};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -149,28 +150,19 @@ fn meilisearch_setup() -> (Paths, String) {
 /// * `name` - the instance name.
 /// * `version` - an installed version.
 /// * `port` - its port.
-fn fresh_instance(paths: &Paths, name: &str, version: &str, port: u16) -> Instance {
-    let instance = Instance {
-        pinned_build: None,
-        name: name.to_owned(),
-        engine: Engine::Meilisearch,
-        version: version.to_owned(),
-        port: Port(port),
-        start_on_open: false,
-        initialized: false,
-        admin_password: None,
-        root_password: None,
-        users: Vec::new(),
-        config: InstanceConfig::default(),
-    };
+fn fresh_meilisearch(paths: &Paths, name: &str, version: &str, port: u16) -> Instance {
+    let instance = fresh_instance(
+        paths,
+        name,
+        Engine::Meilisearch,
+        version,
+        port,
+        InstanceConfig::default(),
+    );
     let data = instance.data_folder(paths.data());
     for folder in [
-        data.clone(),
         with_name_suffix(&data, ".before-restore"),
         with_name_suffix(&data, ".replaced"),
-        paths.instance_logs(name),
-        paths.instance_etc(name),
-        paths.instance_backups(name),
         meilisearch_dump_dir(paths, &instance),
     ] {
         let _ = std::fs::remove_dir_all(folder);
@@ -299,18 +291,6 @@ fn many_documents(count: u32) -> String {
     serde_json::Value::Array(list).to_string()
 }
 
-/// Waits until a process has ended.
-fn wait_for_exit(pid: u32) {
-    let started = Instant::now();
-    while process_identity(pid).is_ok() && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        process_identity(pid).is_err(),
-        "meilisearch.exe {pid} still runs"
-    );
-}
-
 /// Returns a new backup path in the instance's backup folder.
 fn backup_path(paths: &Paths, instance: &Instance, reason: BackupReason) -> PathBuf {
     new_backup_path(
@@ -330,7 +310,7 @@ fn an_instance_keeps_its_data_through_a_stop_and_is_re_attached() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = meilisearch_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "meilisearch-real-start", &version, 7951);
+    let mut instance = fresh_meilisearch(paths, "meilisearch-real-start", &version, 7951);
     instance.config.max_indexing_memory = "512 MiB".to_owned();
     instance.config.max_indexing_threads = "2".to_owned();
     let mut server = MeilisearchServer::new(paths, clock());
@@ -413,7 +393,7 @@ fn the_master_key_turns_on_and_off_and_the_dashboard_works_both_ways() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = meilisearch_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "meilisearch-real-key", &version, 7952);
+    let mut instance = fresh_meilisearch(paths, "meilisearch-real-key", &version, 7952);
     let mut server = MeilisearchServer::new(paths, clock());
     server.start(&mut instance).unwrap();
 
@@ -514,7 +494,7 @@ fn a_dump_is_restored_and_a_bad_one_puts_the_data_back() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = meilisearch_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "meilisearch-real-dump", &version, 7953);
+    let mut instance = fresh_meilisearch(paths, "meilisearch-real-dump", &version, 7953);
     let key = "PenDevoDumpKey0123456789";
     instance.config.master_key = true;
     instance.config.master_key_secret = Some(Secret::protect(key).unwrap());
@@ -628,7 +608,7 @@ fn a_dump_is_restored_and_a_bad_one_puts_the_data_back() {
     server.stop().unwrap();
 
     // A never started instance takes a dump as its first data.
-    let mut empty = fresh_instance(paths, "meilisearch-real-dump-new", &version, 7954);
+    let mut empty = fresh_meilisearch(paths, "meilisearch-real-dump-new", &version, 7954);
     let mut other = MeilisearchServer::new(paths, clock());
     other.restore(&mut empty, &manual, None).unwrap();
     assert!(empty.initialized);
@@ -1486,7 +1466,7 @@ fn a_laravel_scout_project_searches_with_the_master_key_on() {
 
     // The instance, with the master key on.
     let key = "PenDevoScoutKey0123456789";
-    let mut instance = fresh_instance(paths, SCOUT_INSTANCE, &version, 7958);
+    let mut instance = fresh_meilisearch(paths, SCOUT_INSTANCE, &version, 7958);
     instance.config.master_key = true;
     instance.config.master_key_secret = Some(Secret::protect(key).unwrap());
     let mut server = MeilisearchServer::new(paths, clock());

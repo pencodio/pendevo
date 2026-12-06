@@ -53,6 +53,7 @@ use pendevo_core::services::mongodb::mongod_log;
 
 use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, run_program, setup};
+use crate::common::{fresh_instance, wait_for_exit};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -223,28 +224,12 @@ fn mongodb_setup() -> (Paths, String) {
 /// * `version` - an installed version.
 /// * `port` - its port.
 /// * `auth` - whether authentication is on.
-fn fresh_instance(paths: &Paths, name: &str, version: &str, port: u16, auth: bool) -> Instance {
-    let instance = Instance {
-        pinned_build: None,
-        name: name.to_owned(),
-        engine: Engine::Mongodb,
-        version: version.to_owned(),
-        port: Port(port),
-        start_on_open: false,
-        initialized: false,
-        admin_password: None,
-        root_password: None,
-        users: Vec::new(),
-        config: InstanceConfig {
-            auth,
-            ..InstanceConfig::default()
-        },
+fn fresh_mongodb(paths: &Paths, name: &str, version: &str, port: u16, auth: bool) -> Instance {
+    let config = InstanceConfig {
+        auth,
+        ..InstanceConfig::default()
     };
-    let _ = std::fs::remove_dir_all(instance.data_folder(paths.data()));
-    let _ = std::fs::remove_dir_all(paths.instance_logs(name));
-    let _ = std::fs::remove_dir_all(paths.instance_etc(name));
-    let _ = std::fs::remove_dir_all(paths.instance_backups(name));
-    instance
+    fresh_instance(paths, name, Engine::Mongodb, version, port, config)
 }
 
 /// Runs a script as PenDevo does and returns what it printed, trimmed.
@@ -326,18 +311,6 @@ fn shut_down_cleanly_since(paths: &Paths, instance: &Instance, start: usize) -> 
     finished && added.contains("\"exitCode\":0")
 }
 
-/// Waits until a process has ended.
-fn wait_for_exit(pid: u32) {
-    let started = Instant::now();
-    while process_identity(pid).is_ok() && started.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    assert!(
-        process_identity(pid).is_err(),
-        "mongod.exe {pid} still runs"
-    );
-}
-
 #[test]
 #[ignore = "downloads MongoDB 8.0 and MongoDB Shell unless installed"]
 fn an_instance_starts_keeps_its_data_and_is_re_attached() {
@@ -346,7 +319,7 @@ fn an_instance_starts_keeps_its_data_and_is_re_attached() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = mongodb_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "mongodb-real-start", &version, 27951, false);
+    let mut instance = fresh_mongodb(paths, "mongodb-real-start", &version, 27951, false);
     let mut server = MongodbServer::new(paths, clock());
     let made = Arc::new(AtomicBool::new(false));
     let made_flag = Arc::clone(&made);
@@ -434,7 +407,7 @@ fn authentication_turns_on_and_off_with_pendevo_admin() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = mongodb_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "mongodb-real-auth", &version, 27952, false);
+    let mut instance = fresh_mongodb(paths, "mongodb-real-auth", &version, 27952, false);
     let mut server = MongodbServer::new(paths, clock());
     server.start(&mut instance).unwrap();
     assert!(instance.admin_password.is_none());
@@ -637,7 +610,7 @@ fn backup_and_import_round_trip_with_database_tools_fetched_on_first_use() {
     let (paths, version) = mongodb_setup();
     let paths = &paths;
     // Authentication on from the first start: pendevo_admin is made before it is needed.
-    let mut instance = fresh_instance(paths, "mongodb-real-backup", &version, 27953, true);
+    let mut instance = fresh_mongodb(paths, "mongodb-real-backup", &version, 27953, true);
     let mut server = MongodbServer::new(paths, clock());
     server.start(&mut instance).unwrap();
     assert!(instance.admin_password.is_some());
@@ -1276,7 +1249,7 @@ fn check_series(
     version: &str,
     port: u16,
 ) -> (Duration, Duration, Duration) {
-    let mut instance = fresh_instance(paths, name, version, port, false);
+    let mut instance = fresh_mongodb(paths, name, version, port, false);
     instance.config = tuned_config();
     let mut server = MongodbServer::new(paths, clock());
     let started = Instant::now();
@@ -1420,7 +1393,7 @@ fn an_override_cannot_move_the_port_or_the_data_folder() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = mongodb_setup();
     let paths = &paths;
-    let mut instance = fresh_instance(paths, "mongodb-real-override", &version, 27976, false);
+    let mut instance = fresh_mongodb(paths, "mongodb-real-override", &version, 27976, false);
     let elsewhere = root().join("mongodb-real-elsewhere");
     let _ = std::fs::remove_dir_all(&elsewhere);
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -1490,7 +1463,7 @@ fn a_mongodb_left_running_is_re_attached_after_a_pendevo_restart() {
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let (paths, version) = mongodb_setup();
     let name = "mongodb-real-reattach".to_owned();
-    let mut instance = fresh_instance(&paths, &name, &version, 27978, true);
+    let mut instance = fresh_mongodb(&paths, &name, &version, 27978, true);
 
     // The previous session, started outside any engine.
     let mut old = MongodbServer::new(&paths, clock());
@@ -1719,7 +1692,7 @@ fn a_php_page_reads_and_writes_mongodb_through_the_mongodb_extension() {
         ),
     ];
 
-    let mut instance = fresh_instance(paths, "mongodb-real-php", &version, 27979, true);
+    let mut instance = fresh_mongodb(paths, "mongodb-real-php", &version, 27979, true);
     let mut server = MongodbServer::new(paths, clock());
     server.start(&mut instance).unwrap();
     create_database(paths, &instance, "phpdb").unwrap();

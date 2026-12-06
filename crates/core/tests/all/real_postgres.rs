@@ -41,6 +41,7 @@ use pendevo_core::runtime::postgres::{
 use pendevo_core::runtime::shared::adminer_spec;
 use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 
+use crate::common::fresh_instance;
 use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, setup};
 
@@ -79,39 +80,6 @@ fn every_series_installs_without_pgadmin() {
     }
 }
 
-/// Returns a new, never started PostgreSQL instance whose folders are removed.
-///
-/// * `paths` - the app folders.
-/// * `name` - the instance name.
-/// * `version` - an installed version.
-/// * `port` - its port.
-/// * `config` - its config.
-fn fresh_instance(
-    paths: &Paths,
-    name: &str,
-    version: &str,
-    port: u16,
-    config: InstanceConfig,
-) -> Instance {
-    let instance = Instance {
-        pinned_build: None,
-        name: name.to_owned(),
-        engine: Engine::Postgresql,
-        version: version.to_owned(),
-        port: Port(port),
-        start_on_open: false,
-        initialized: false,
-        admin_password: None,
-        root_password: None,
-        users: Vec::new(),
-        config,
-    };
-    let _ = std::fs::remove_dir_all(instance.data_folder(paths.data()));
-    let _ = std::fs::remove_dir_all(paths.instance_logs(name));
-    let _ = std::fs::remove_dir_all(paths.instance_etc(name));
-    instance
-}
-
 /// Returns the one value a query prints, trimmed.
 ///
 /// * `paths` - the app folders.
@@ -141,6 +109,7 @@ fn series_runs(prefix: &str, port: u16) {
     let mut instance = fresh_instance(
         paths,
         &format!("postgresql-real-{prefix}"),
+        Engine::Postgresql,
         &version,
         port,
         config,
@@ -327,6 +296,7 @@ fn create_database_timings() {
         let mut instance = fresh_instance(
             paths,
             &format!("postgresql-timings-{series}"),
+            Engine::Postgresql,
             &version,
             port,
             InstanceConfig::default(),
@@ -656,6 +626,7 @@ fn adminer_signs_in_to_postgresql() {
     let mut instance = fresh_instance(
         paths,
         "postgresql-adminer",
+        Engine::Postgresql,
         &version,
         15437,
         InstanceConfig::default(),
@@ -738,6 +709,7 @@ fn a_left_over_postgresql_is_re_attached_and_stopped_gracefully() {
     let mut instance = fresh_instance(
         paths,
         "postgresql-reattach",
+        Engine::Postgresql,
         &version,
         15440,
         InstanceConfig::default(),

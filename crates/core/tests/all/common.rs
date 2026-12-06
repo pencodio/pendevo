@@ -25,8 +25,12 @@ use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::download::Downloader as PageDownloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
+use pendevo_core::databases::config::InstanceConfig;
+use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::paths::Paths;
-use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
+use pendevo_core::platform::windows::{
+    CommandLine, Job, SpawnRequest, Window, process_identity, spawn,
+};
 use pendevo_core::ports;
 use pendevo_core::ports::Port;
 use pendevo_core::power::{Clock, SleepAwareClock};
@@ -481,4 +485,55 @@ pub fn wait_for_snapshot(
         .map(|notice| notice.text.clone())
         .collect();
     panic!("timed out waiting for {what}; notices: {notices:?}");
+}
+
+/// Returns a new, never started instance whose data, logs, config and backups folders are
+/// removed.
+///
+/// * `paths` - the app folders.
+/// * `name` - the instance name.
+/// * `engine` - its engine.
+/// * `version` - an installed version.
+/// * `port` - its port.
+/// * `config` - its config.
+pub fn fresh_instance(
+    paths: &Paths,
+    name: &str,
+    engine: Engine,
+    version: &str,
+    port: u16,
+    config: InstanceConfig,
+) -> Instance {
+    let instance = Instance {
+        pinned_build: None,
+        name: name.to_owned(),
+        engine,
+        version: version.to_owned(),
+        port: Port(port),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+        config,
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(paths.data()));
+    let _ = std::fs::remove_dir_all(paths.instance_logs(name));
+    let _ = std::fs::remove_dir_all(paths.instance_etc(name));
+    let _ = std::fs::remove_dir_all(paths.instance_backups(name));
+    instance
+}
+
+/// Waits up to 30 seconds until a process has ended, and stops the test when it still runs.
+///
+/// * `pid` - the process ID.
+pub fn wait_for_exit(pid: u32) {
+    let started = Instant::now();
+    while process_identity(pid).is_ok() && started.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(
+        process_identity(pid).is_err(),
+        "process {pid} still runs 30 s after the stop"
+    );
 }
