@@ -21,6 +21,7 @@ use pendevo_core::runtime::meilisearch::is_meilisearch_dump;
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::{self, Part};
 use crate::ui::format;
+use crate::ui::pages::databases::backups;
 use crate::ui::pages::databases::connection;
 use crate::ui::pages::databases::tables;
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
@@ -37,6 +38,10 @@ const SIZE_COLUMN: f32 = 312.0;
 
 /// Width of the labels of the connection box (URL, Master key).
 const LABEL_WIDTH: f32 = 78.0;
+
+/// What the tooltip of Copy .env says first: the lines are for Laravel Scout.
+const SCOUT_ENV_INTRO: &str =
+    "Copies the lines for Laravel Scout with meilisearch/meilisearch-php:";
 
 /// What the master key looks like on screen until it is copied.
 const KEY_MASK: &str = "••••••••••••••••••••••••";
@@ -213,9 +218,7 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
     let key = instance.default_password().cloned();
     let pinned_tip = state.databases.preview_env_tip.as_deref() == Some(instance.name.as_str());
     let mut open_config = false;
-    pen::card(Margin::symmetric(16, 12)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
+    connection::connection_card(ui, |ui| {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
             Vec2::new(width, 32.0),
@@ -237,9 +240,10 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
                 let shown = connection::meilisearch_env_lines(instance, false);
                 let mut copy_env = ui.add(PenButton::new("Copy .env"));
                 if pinned_tip {
-                    copy_env.show_tooltip_ui(|ui| env_tip(ui, &shown));
+                    copy_env.show_tooltip_ui(|ui| connection::env_tip(ui, SCOUT_ENV_INTRO, &shown));
                 }
-                copy_env = copy_env.on_hover_ui(|ui| env_tip(ui, &shown));
+                copy_env =
+                    copy_env.on_hover_ui(|ui| connection::env_tip(ui, SCOUT_ENV_INTRO, &shown));
                 if copy_env.clicked() {
                     ui.ctx()
                         .copy_text(connection::meilisearch_env_lines(instance, true));
@@ -280,7 +284,10 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
                 &[
                     ("Projects send this key (", Part::Plain),
                     ("MEILISEARCH_KEY", Part::Code),
-                    (" in Copy .env); the dashboard asks for it once.", Part::Plain),
+                    (
+                        " in Copy .env); the dashboard asks for it once.",
+                        Part::Plain,
+                    ),
                 ],
                 12.0,
                 theme.muted,
@@ -301,13 +308,6 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
                 pen::text(ui, ".", theme.body(12.0), theme.muted);
             });
         }
-        ui.add_space(8.0);
-        pen::wrapped(
-            ui,
-            "Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where the server does not listen.",
-            theme.body(12.0),
-            theme.muted,
-        );
     });
     if open_config {
         state.dialog = Some(Dialog::InstanceConfig(instance.name.clone()));
@@ -357,24 +357,6 @@ fn code_box(ui: &mut Ui, text: &str) {
     );
 }
 
-/// Draws the tooltip of Copy .env: what it copies, then the Laravel Scout lines.
-///
-/// * `ui` - the tooltip.
-/// * `lines` - the lines, with the key masked.
-fn env_tip(ui: &mut Ui, lines: &str) {
-    let theme = theme();
-    ui.spacing_mut().item_spacing.y = 2.0;
-    pen::text(
-        ui,
-        "Copies the lines for Laravel Scout with meilisearch/meilisearch-php:",
-        theme.body(12.0),
-        theme.ink2,
-    );
-    for line in lines.lines() {
-        pen::text(ui, line, theme.mono(12.0), theme.ink);
-    }
-}
-
 /// Returns whether a Backup (a dump) of the instance runs.
 ///
 /// * `snapshot` - the tasks.
@@ -405,85 +387,45 @@ pub fn backups_card(
     core: &CoreHandle,
     view: &InstanceView,
 ) {
-    let theme = theme();
     let name = view.instance.name.clone();
     let backing_up = dump_runs(snapshot, &name);
     let restoring = view.status == InstanceStatus::Restoring;
     // Restore works on a stopped instance too; nothing runs while the instance is busy.
     let idle = view.busy.is_none() && !backing_up;
     let can_backup = idle && view.state == ProcessState::Running;
-    let total_bytes: u64 = view.backups.iter().map(|backup| backup.size_bytes).sum();
     let mut ask = state
         .databases
         .restore
         .take()
         .filter(|ask| ask.instance == name);
+    let count = (view.backups_read && !view.backups.is_empty())
+        .then(|| backups::count_text(view.backups.len(), "dump", view.backups.iter()));
     tables::card(ui, |ui| {
-        let width = ui.available_width();
-        let (bar, _) =
-            ui.allocate_exact_size(Vec2::new(width, tables::TITLE_HEIGHT), Sense::hover());
-        let mut left = ui.new_child(
-            UiBuilder::new()
-                .max_rect(bar.shrink2(Vec2::new(16.0, 0.0)))
-                .layout(Layout::left_to_right(Align::Center)),
+        backups::title_bar(
+            ui,
+            count,
+            |_| {},
+            |right| {
+                let mut backup = right.add(PenButton::new("Backup").enabled(can_backup));
+                backup = if can_backup {
+                    backup.on_hover_text("Makes a dump of every index")
+                } else if backing_up {
+                    backup.on_disabled_hover_text("A dump is being made; it cannot be cancelled")
+                } else if restoring {
+                    backup.on_disabled_hover_text("Wait for the restore to end")
+                } else {
+                    backup.on_disabled_hover_text("Start the instance first")
+                };
+                if backup.clicked() {
+                    core.send(Command::BackupInstance(name.clone()));
+                }
+                let from_file = right.add(PenButton::new("Restore from file…").enabled(idle));
+                if from_file.clicked() {
+                    restore_from_file(core, &name, &mut ask);
+                }
+                backups::open_folder_button(right, core, view);
+            },
         );
-        left.spacing_mut().item_spacing.x = 8.0;
-        pen::text(&mut left, "Backups", theme.bold(13.0), theme.ink);
-        if view.backups_read && !view.backups.is_empty() {
-            let count = format!(
-                "{} · {}",
-                format::plural(view.backups.len() as u64, "dump"),
-                format::megabytes(total_bytes)
-            );
-            pen::text(&mut left, count, theme.body(12.0), theme.muted);
-        }
-        let mut right = ui.new_child(
-            UiBuilder::new()
-                .max_rect(bar.shrink2(Vec2::new(16.0, 0.0)))
-                .layout(Layout::right_to_left(Align::Center)),
-        );
-        right.spacing_mut().item_spacing.x = 8.0;
-        let mut backup = right.add(PenButton::new("Backup").enabled(can_backup));
-        backup = if can_backup {
-            backup.on_hover_text("Makes a dump of every index")
-        } else if backing_up {
-            backup.on_disabled_hover_text("A dump is being made; it cannot be cancelled")
-        } else if restoring {
-            backup.on_disabled_hover_text("Wait for the restore to end")
-        } else {
-            backup.on_disabled_hover_text("Start the instance first")
-        };
-        if backup.clicked() {
-            core.send(Command::BackupInstance(name.clone()));
-        }
-        let from_file = right.add(PenButton::new("Restore from file…").enabled(idle));
-        if from_file.clicked()
-            && let Some(path) = rfd::FileDialog::new()
-                .add_filter("Meilisearch dumps", &["dump"])
-                .pick_file()
-        {
-            let file = path
-                .file_name()
-                .map(|file| file.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            // Another file is refused before the red box (design updates AP.7).
-            if is_meilisearch_dump(&path) {
-                ask = Some(RestoreAsk {
-                    instance: name.clone(),
-                    dump: path,
-                    what: format!("the dump {file}"),
-                    from_file: true,
-                    backup_first: true,
-                });
-            } else {
-                core.send(Command::RefuseDump(path));
-            }
-        }
-        if right.add(PenButton::new("Open folder")).clicked() {
-            core.send(Command::Open(OpenTarget::Folder(
-                view.backups_folder.clone(),
-            )));
-        }
         let columns = [
             ("Made", 16.0),
             ("Reason", REASON_COLUMN),
@@ -501,24 +443,12 @@ pub fn backups_card(
         }
         tables::column_header(ui, &columns);
         if backing_up {
-            let rect = tables::row(ui);
-            let mut cell = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            cell.spacing_mut().item_spacing.x = 8.0;
-            pen::spinner(&mut cell, 14.0, theme.primary);
-            pen::text(&mut cell, "Backing up…", theme.body(12.0), theme.muted);
+            backing_up_row(ui);
         }
         if asks_from_file {
             restore_box(ui, core, &mut ask);
         }
-        let limit = if state.databases.backups.show_all {
-            view.backups.len()
-        } else {
-            tables::BACKUPS_SHOWN
-        };
+        let limit = backups::shown_count(&state.databases.backups, view.backups.len());
         for backup in view.backups.iter().take(limit) {
             dump_row(ui, state, core, view, idle, backup, &mut ask);
             let asks_here = ask
@@ -528,26 +458,62 @@ pub fn backups_card(
                 restore_box(ui, core, &mut ask);
             }
         }
-        if view.backups.len() > tables::BACKUPS_SHOWN {
-            let rect = tables::row(ui);
-            let mut cell = ui.new_child(
-                UiBuilder::new()
-                    .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
-                    .layout(Layout::left_to_right(Align::Center)),
-            );
-            let text = if state.databases.backups.show_all {
-                format!("Show the newest {}", tables::BACKUPS_SHOWN)
-            } else {
-                format!("Show all ({})", view.backups.len())
-            };
-            if pen::link(&mut cell, &text, 12.0).clicked() {
-                state.databases.backups.show_all = !state.databases.backups.show_all;
-            }
-        }
+        backups::show_all_row(
+            ui,
+            &mut state.databases.backups.show_all,
+            view.backups.len(),
+        );
     });
     if ask.is_some() {
         state.databases.restore = ask;
     }
+}
+
+/// Asks for a dump file to restore; a Meilisearch dump opens the red box, another file is
+/// refused (design updates AP.7).
+///
+/// * `core` - for the refusal.
+/// * `instance` - the Meilisearch instance.
+/// * `ask` - the Restore waiting for its confirmation; a dump sets it.
+fn restore_from_file(core: &CoreHandle, instance: &str, ask: &mut Option<RestoreAsk>) {
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Meilisearch dumps", &["dump"])
+        .pick_file()
+    else {
+        return;
+    };
+    let file = path
+        .file_name()
+        .map(|file| file.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // Another file is refused before the red box (design updates AP.7).
+    if is_meilisearch_dump(&path) {
+        *ask = Some(RestoreAsk {
+            instance: instance.to_owned(),
+            dump: path,
+            what: format!("the dump {file}"),
+            from_file: true,
+            backup_first: true,
+        });
+    } else {
+        core.send(Command::RefuseDump(path));
+    }
+}
+
+/// Draws the greyed "Backing up…" row with a spinner while a dump is made.
+///
+/// * `ui` - the card.
+fn backing_up_row(ui: &mut Ui) {
+    let theme = theme();
+    let rect = tables::row(ui);
+    let mut cell = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect.shrink2(Vec2::new(16.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    cell.spacing_mut().item_spacing.x = 8.0;
+    pen::spinner(&mut cell, 14.0, theme.primary);
+    pen::text(&mut cell, "Backing up…", theme.body(12.0), theme.muted);
 }
 
 /// Draws one dump of the Backups card: when it was made, why and its size, and Restore, Show
@@ -574,11 +540,7 @@ fn dump_row(
     let name = &view.instance.name;
     let rect = tables::row(ui);
     let middle = rect.center().y;
-    let made = format!(
-        "{}, {}",
-        format::month_day(backup.made_ms),
-        format::clock(backup.made_ms)
-    );
+    let made = backups::made_text(backup);
     let confirming = state.databases.backups.confirm_delete.as_ref() == Some(&backup.path);
     let painter = ui.painter();
     painter.text(
@@ -606,51 +568,17 @@ fn dump_row(
             theme.ink2,
         );
     }
-    let file = backup
-        .path
-        .file_name()
-        .map(|file| file.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let file = backups::file_name(backup);
     let asking = ask
         .as_ref()
         .is_some_and(|ask| !ask.from_file && ask.dump == backup.path);
     tables::row_buttons(ui, rect, |ui| {
         if confirming {
-            if ui
-                .add(PenButton::new("Cancel").size(ButtonSize::Row))
-                .clicked()
-            {
-                state.databases.backups.confirm_delete = None;
-            }
-            let delete = PenButton::new("Delete")
-                .kind(ButtonKind::Danger)
-                .size(ButtonSize::Row)
-                .enabled(idle);
-            if ui
-                .add(delete)
-                .accessible_name(format!("Delete {file}"))
-                .clicked()
-            {
-                core.send(Command::DeleteBackup {
-                    instance: name.clone(),
-                    path: backup.path.clone(),
-                });
-                state.databases.backups.confirm_delete = None;
-            }
-            pen::text(ui, "Delete this backup file?", theme.body(12.0), theme.ink);
+            backups::delete_question(ui, state, core, name, backup, idle);
             return;
         }
-        let mut delete = ui
-            .add(
-                PenButton::new("")
-                    .icon(icon::TRASH)
-                    .kind(ButtonKind::DangerOutline)
-                    .size(ButtonSize::RowSmall)
-                    .min_width(tables::ICON_BUTTON_WIDTH)
-                    .enabled(idle),
-            )
-            .accessible_name(format!("Delete {file}"));
-        delete = if idle {
+        let delete = backups::delete_icon(ui, &file, idle);
+        let delete = if idle {
             delete.on_hover_text("Delete this backup")
         } else {
             delete.on_disabled_hover_text("Wait for the backup or restore to end")
@@ -658,18 +586,7 @@ fn dump_row(
         if delete.clicked() {
             state.databases.backups.confirm_delete = Some(backup.path.clone());
         }
-        let show = ui
-            .add(
-                PenButton::new("")
-                    .icon(icon::FOLDER)
-                    .size(ButtonSize::RowSmall)
-                    .min_width(tables::ICON_BUTTON_WIDTH),
-            )
-            .accessible_name(format!("Show {file} in folder"))
-            .on_hover_text("Show in folder");
-        if show.clicked() {
-            core.send(Command::Open(OpenTarget::ShowInFolder(backup.path.clone())));
-        }
+        backups::show_in_folder_icon(ui, core, backup, &file);
         let mut restore = ui
             .add(
                 PenButton::new("Restore")

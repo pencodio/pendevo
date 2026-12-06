@@ -6,6 +6,7 @@
 //! connection details; a Meilisearch instance shows its indexes, connection box and dumps
 //! instead (design updates AO).
 
+pub mod backups;
 pub mod connection;
 pub mod search;
 mod tables;
@@ -858,13 +859,13 @@ fn instance_detail(
                             tables::users_card(ui, state, view);
                         }
                         ui.add_space(12.0);
-                        tables::backups_card(ui, state, snapshot, core, view);
+                        backups::backups_card(ui, state, snapshot, core, view);
                         ui.add_space(12.0);
                     } else {
                         tables::redis_card(ui, view);
                         ui.add_space(12.0);
                     }
-                    tables::connection_box(ui, core, view, snapshot, &mut state.cancelling);
+                    connection::connection_box(ui, core, view, snapshot, &mut state.cancelling);
                 });
         });
     ui.painter()

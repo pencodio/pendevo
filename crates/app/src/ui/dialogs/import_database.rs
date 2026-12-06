@@ -20,6 +20,7 @@ use pendevo_core::databases::instance::Engine;
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::format;
+use crate::ui::pages::databases::backups::{running_backup, running_import};
 use crate::ui::pages::project::form;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
@@ -234,32 +235,6 @@ fn stops_following(snapshot: &Snapshot, task: Option<&Task>, seen: bool) -> bool
         }
         None => seen,
     }
-}
-
-/// Returns the running backup of a database, if any.
-///
-/// * `snapshot` - the tasks.
-/// * `instance` - the instance.
-/// * `database` - the database.
-fn running_backup<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
-    snapshot.tasks.iter().find(|task| {
-        task.state == TaskState::Running
-            && matches!(&task.kind, TaskKind::Backup { instance: task_instance, database: task_database }
-                if task_instance == instance && task_database == database)
-    })
-}
-
-/// Returns the newest running import of a database.
-///
-/// * `snapshot` - the tasks.
-/// * `instance` - the instance.
-/// * `database` - the database.
-fn running_import<'a>(snapshot: &'a Snapshot, instance: &str, database: &str) -> Option<&'a Task> {
-    snapshot
-        .tasks
-        .iter()
-        .rev()
-        .find(|task| task.state == TaskState::Running && imports_into(task, instance, database))
 }
 
 /// Returns the newest task id in the snapshot, among the tasks and the imports that ended and
