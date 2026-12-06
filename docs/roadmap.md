@@ -37,7 +37,7 @@ How work is done here:
 | 34 | Security review: a deep check of PenDevo's risks and their fixes, cross-checked with outside security skills and tools; after 35 (maintainability review), before 23 (user guide) (owner, 2026-12-05). Asked on 2026-12-05 | Scope only |
 | 35 | Maintainability review: split very long files by purpose, merge repeated code, consistent names and comments; no change in behaviour, every test passes before and after each step. Asked on 2026-12-05; after 27, before 34 | ✅ Done (2026-12-06) |
 | 37 | Project check: PenDevo tells when a project no longer matches its folder (missing or empty folder, another framework, web root or index missing, PHP or Node.js not fitting the code, config files missing or pointing at missing databases, package.json or its start script gone, another package manager, the app listening on another port) and says where; it only reports, never fixes. Asked on 2026-12-06; after 36, before 34 | Scope only |
-| 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 37 and 34 | Scope only |
+| 36 | End-of-life marks that do not go stale, and a very old PenDevo that can still update itself: the last day of support stored in place of a fixed flag, an update contract with checks and tests from the first release, a notice when PenDevo is very old. Asked on 2026-12-06; after 35, before 37 and 34 | ✅ Done (2026-12-06) |
 
 ## Milestone 11: config of each database instance
 
