@@ -33,6 +33,7 @@ use crate::common::{
     BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
     setup, wait_for_page,
 };
+use crate::common::{TestEngine, wait_for_free_port};
 use crate::common::{blank_project, php_choice, php_runtime, web_server};
 
 use pendevo_core::catalog::install::component_dir;
@@ -44,7 +45,6 @@ use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::services::proxy::ShareRoute;
 use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
-use std::sync::Arc;
 use std::time::Instant;
 
 use pendevo_core::api::{Command, ProjectStatus, ShareRequest, ShareState, Snapshot};
@@ -65,7 +65,8 @@ fn cloudflared_installs_and_reports_its_version() {
     paths.create_folders().unwrap();
     let catalog = Catalog::built_in().unwrap();
     let releases = catalog.releases(ComponentKind::Cloudflared);
-    assert_eq!(releases.len(), 1);
+    // The newest is listed first; older releases stay in the catalog for pinned projects.
+    assert!(!releases.is_empty());
     ensure_installed(&paths, releases[0]);
     let builds = list_builds(&paths.bin(), ComponentKind::Cloudflared);
     let build = builds
@@ -192,7 +193,7 @@ fn cloudflare_connects_with_the_owners_account() {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let setup = setup(&[(ComponentKind::Cloudflared, "")]);
-    let core = pendevo_core::engine::start(setup.paths, Arc::new(|| {})).unwrap();
+    let core = TestEngine::start(setup.paths);
     if core.snapshot().cloudflare.connected {
         println!("already connected: {:?}", core.snapshot().cloudflare);
         return;
@@ -259,7 +260,7 @@ fn share_php_through_engine(request: ShareRequest) {
     settings.restart_running_projects = false;
     settings.save(paths.data()).unwrap();
 
-    let core = pendevo_core::engine::start(paths.clone(), Arc::new(|| {})).unwrap();
+    let core = TestEngine::start(paths.clone());
     wait_for_snapshot(
         &core,
         "the Web proxy",
@@ -314,7 +315,7 @@ fn share_php_through_engine(request: ShareRequest) {
     }
     assert!(!route_file.exists(), "the share route stays");
     drop(core);
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for_free_port(Port(18000), Duration::from_secs(60));
     let _ = std::fs::remove_dir_all(paths.data().join("projects").join(name));
 }
 
@@ -454,6 +455,7 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
         hosts.push(host);
     }
     let proxy_port = Port(18000);
+    wait_for_free_port(proxy_port, Duration::from_secs(60));
     let nginx_dir = component_dir(&paths.bin(), ComponentKind::Nginx, &setup.nginx.version);
     let proxy = ProxyServer::new(&paths, &nginx_dir, proxy_port, clock());
     proxy.set_share_routes(routes);

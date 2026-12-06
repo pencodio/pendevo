@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use pendevo_core::api::{CoreHandle, Snapshot};
+use pendevo_core::api::{Command, CoreHandle, Snapshot};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::download::Downloader as PageDownloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
@@ -685,4 +685,51 @@ pub fn node_project(name: &str, folder: &Path, version: &str, app_port: u16) -> 
         app_port: Port(app_port),
     });
     blank_project(name, folder, runtime)
+}
+
+/// Waits until a port on 127.0.0.1 is free again, for example after an engine that ran the
+/// Web proxy there was dropped (the engine stops its services on its own thread).
+///
+/// * `port` - the port.
+/// * `timeout` - how long to wait before the test stops.
+pub fn wait_for_free_port(port: Port, timeout: Duration) {
+    let started = Instant::now();
+    while !ports::is_free(port) {
+        assert!(
+            started.elapsed() < timeout,
+            "port {port} is still in use after {timeout:?}"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// An engine for a test that stops every service it runs when it goes out of scope, also
+/// when the test fails, and waits until it has, as when Windows shuts down. Dropping a plain
+/// handle is not enough: the engine's power and session watchers keep its command channel
+/// open, so it would run on, holding its ports, until the test process ends.
+pub struct TestEngine(CoreHandle);
+
+impl TestEngine {
+    /// Starts the engine on a data folder.
+    ///
+    /// * `paths` - the app folders.
+    pub fn start(paths: Paths) -> TestEngine {
+        TestEngine(pendevo_core::engine::start(paths, Arc::new(|| {})).unwrap())
+    }
+}
+
+impl std::ops::Deref for TestEngine {
+    type Target = CoreHandle;
+
+    fn deref(&self) -> &CoreHandle {
+        &self.0
+    }
+}
+
+impl Drop for TestEngine {
+    fn drop(&mut self) {
+        let (done, finished) = std::sync::mpsc::channel();
+        self.0.send(Command::SessionEnding(done));
+        let _ = finished.recv_timeout(Duration::from_secs(120));
+    }
 }
