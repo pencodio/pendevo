@@ -1482,6 +1482,21 @@ which never changes, so every later release must fit what it expects.
 - Real test: the first released `pendevo.exe` updates itself to the current build through a test
   GitHub server; the new version runs and the projects are still there (extends `real_update`).
 
+**d. The catalog kept up to date by a GitHub Actions workflow** (owner, 2026-12-06). Until now
+`assets/catalog.json` was updated by hand by Claude during milestone steps.
+- A separate workflow, weekly and on demand, that only changes `assets/catalog.json`: the 14
+  refreshed components through PenDevo's own refresh code (run from the command line), the five
+  fixed ones (Apache, Nginx, MySQL, PostgreSQL, CA bundle) read from their download pages,
+  downloaded, and pinned with their SHA-256, size and archive root (`scripts/pin-component.ps1`,
+  also usable by hand); links that no longer download are reported or dropped; the catalog tests
+  run. It opens a pull request listing what was added and removed; the owner merges. No build, no
+  tag, no release, no auto-merge. A download page it can no longer read is reported (an issue),
+  never skipped silently.
+- The release workflow (on a tag) first checks that every link in `assets/catalog.json` still
+  downloads, and stops when one does not.
+- Proposed, waiting for the owner: the end-of-life tables (PHP, Node.js, MongoDB) and the pinned
+  PECL list moved from the code into data files the same workflow updates.
+
 **b. A notice when PenDevo is very old**, for example more than 6 months after its release date:
 one line asking to update. Nothing is downloaded by itself.
 
