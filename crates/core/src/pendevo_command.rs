@@ -38,6 +38,12 @@ Node.js by other means.
   builds, database logins and log files. `pendevo help --json` is a short
   map of every command (usage, options, result fields);
   `pendevo help <command> --json` gives one command's full help and examples.
+- Builds: check the versions first with `pendevo components list <kind> --json`
+  or `pendevo create --dry-run --json`. create, components install and config
+  download and check the builds themselves (and check the official source once
+  when a version is missing); do not fetch PHP or Node.js by other means. On
+  not_found, follow the steps of the message in their order, and ask the user
+  before `pendevo update --yes` or before adding a build by hand.
 - Add --json to pendevo commands and read \"ok\", \"result\" and \"error\".
   Exit codes: 0 done; 1 it did not work (the message says why and what to do
   next); 2 wrong command line; 3 PenDevo cannot be reached; 4 not found.

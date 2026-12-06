@@ -538,10 +538,17 @@ pub fn missing_version(
     } else {
         format!("The nearest PenDevo has: {}.", listed.join(", "))
     };
-    let installed_text = if installed.is_empty() {
-        format!("no {name} is installed")
+    let use_installed = if installed.is_empty() {
+        format!(
+            "(1) no {name} build is installed, so there is none to use instead (pendevo \
+             components list {word} --json shows every version)"
+        )
     } else {
-        format!("installed: {}", installed.join(", "))
+        format!(
+            "(1) use an installed {name} build that fits ({}; pendevo components list {word} \
+             --json shows every version)",
+            installed.join(", ")
+        )
     };
     let first = match failure_kind {
         FailureKind::Offline => "Check the internet connection and the HTTP proxy in \
@@ -555,11 +562,11 @@ pub fn missing_version(
     let bin = snapshot.folders.data.join("bin").join(kind.folder_name());
     let message = format!(
         "{name} {typed} is not installed and not in PenDevo's list. {why} {nearest_text} \
-         What to do, in this order: {first}(1) use a {name} build that is installed and that \
-         the project allows ({installed_text}; pendevo components list {word} shows every \
-         version); (2) update PenDevo, which lists newer builds; (3) only after asking the \
-         user, add it by hand: unpack the official Windows build of {name} {typed} into a \
-         folder of its own in {}, then run pendevo components rescan.",
+         What to do, in this order: {first}{use_installed}; (2) run pendevo update --check: \
+         newer PenDevo releases bring new builds to download (ask the user before pendevo \
+         update --yes); (3) only after asking the user, add the build by hand: unpack the \
+         official Windows build of {name} {typed} into a folder of its own in {}, then run \
+         pendevo components rescan.",
         bin.display()
     );
     Failure::new(failure_kind, message)
@@ -1010,11 +1017,28 @@ mod tests {
         );
         assert!(failure.message.contains("24.11.1"), "{}", failure.message);
         let first = failure.message.find("(1)").unwrap();
-        let second = failure.message.find("(2) update PenDevo").unwrap();
+        let second = failure
+            .message
+            .find("(2) run pendevo update --check")
+            .unwrap();
         let third = failure.message.find("(3) only after asking").unwrap();
         assert!(first < second && second < third, "{}", failure.message);
         assert!(
             failure.message.contains("pendevo components rescan"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure
+                .message
+                .contains("ask the user before pendevo update --yes"),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure
+                .message
+                .contains("(1) no Node.js build is installed"),
             "{}",
             failure.message
         );
@@ -1058,6 +1082,52 @@ mod tests {
             failure.message.contains("built-in list"),
             "{}",
             failure.message
+        );
+    }
+
+    #[test]
+    fn a_missing_version_names_the_installed_builds_first() {
+        let mut snapshot = snapshot_with(ComponentKind::Node, None);
+        for version in ["22.21.1", "24.11.1"] {
+            snapshot.components.installed.push(InstalledComponent {
+                kind: ComponentKind::Node,
+                id: Some(format!("node-{version}")),
+                folder_name: format!("node-{version}"),
+                folder: std::path::PathBuf::from(format!("node-{version}")),
+                version: version.to_owned(),
+                build: "x64".to_owned(),
+                added_by_hand: false,
+                health: Health::Ready,
+                folder_name_says: None,
+                xdebug: None,
+                php_extensions: Vec::new(),
+                pecl_offers: Vec::new(),
+                corepack: false,
+                size_bytes: 0,
+                used_by_projects: Vec::new(),
+                used_by_instances: Vec::new(),
+                used_by_proxy: false,
+                used_by_adminer: false,
+                on_terminal_path: false,
+            });
+        }
+        let nearest = vec!["24.11.1".to_owned()];
+        let failure = missing_version(&snapshot, ComponentKind::Node, "99", &nearest);
+        let message = &failure.message;
+        assert!(message.contains("24.11.1 (installed)"), "{message}");
+        let first = message
+            .find("(1) use an installed Node.js build that fits (24.11.1, 22.21.1;")
+            .expect(message);
+        let second = message
+            .find("(2) run pendevo update --check")
+            .expect(message);
+        let third = message
+            .find("(3) only after asking the user, add the build by hand")
+            .expect(message);
+        let rescan = message.find("pendevo components rescan").expect(message);
+        assert!(
+            first < second && second < third && third < rescan,
+            "{message}"
         );
     }
 

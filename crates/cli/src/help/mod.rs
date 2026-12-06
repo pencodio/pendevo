@@ -125,7 +125,8 @@ A version PenDevo does not list: components install, create and config check
 that component's official source once before they give up. Then, in this order:
   1. use a build that is installed and that the repo allows
      (pendevo components list node)
-  2. update PenDevo, which lists newer builds
+  2. pendevo update --check: newer PenDevo releases bring new builds (ask the
+     user before pendevo update --yes)
   3. only after asking the user: add the build by hand (unpack it into a
      folder of its own in <data>\\bin\\<component>, then pendevo components
      rescan)
@@ -349,6 +350,8 @@ mod tests {
             "pendevo db restore",
             "pendevo db drop",
             "pendevo create --dry-run --json",
+            "pendevo components list <kind> --json",
+            "before `pendevo update --yes` or before adding a build by hand",
             "\"warnings\"",
         ] {
             assert!(text.contains(rule), "{rule} is missing:\n{text}");
@@ -358,6 +361,38 @@ mod tests {
         }
         assert!(HELP.contains("help ai"));
         assert!(command_help("help").contains("pendevo help ai"));
+    }
+
+    #[test]
+    fn create_help_says_to_check_versions_first_and_the_order_after_not_found() {
+        let text = command_help("create");
+        let check = text
+            .find("check them first with pendevo components list <kind> --json")
+            .expect(&text);
+        let installed = text
+            .find("an installed build that fits (the message names them)")
+            .expect(&text);
+        let update = text
+            .find("update --check (newer PenDevo releases")
+            .expect(&text);
+        let by_hand = text
+            .find("only after asking the user, adding")
+            .expect(&text);
+        assert!(
+            check < installed && installed < update && update < by_hand,
+            "{text}"
+        );
+        assert!(text.contains("pendevo create --dry-run --json"), "{text}");
+        assert!(
+            text.contains("ask the user before\npendevo update --yes"),
+            "{text}"
+        );
+        for line in text
+            .lines()
+            .chain(command_help("components install").lines())
+        {
+            assert!(line.chars().count() <= 90, "too long for a console: {line}");
+        }
     }
 
     #[test]

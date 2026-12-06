@@ -904,9 +904,23 @@ fn config_prints_changes_and_refuses_unknown_versions() {
     assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
     let document = ran.json();
     assert_eq!(document["error"]["kind"], "offline", "{document}");
+    // The error keeps its shape: only the message says the next steps.
+    let keys: Vec<&String> = document["error"].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["kind", "message"], "{document}");
     let message = document["error"]["message"].as_str().unwrap();
     assert!(message.contains("99.1"), "{message}");
-    assert!(message.contains("pendevo components rescan"), "{message}");
+    let installed = message.find("(1) ").expect(message);
+    let update = message
+        .find("(2) run pendevo update --check")
+        .expect(message);
+    let by_hand = message
+        .find("(3) only after asking the user")
+        .expect(message);
+    let rescan = message.find("pendevo components rescan").expect(message);
+    assert!(
+        installed < update && update < by_hand && by_hand < rescan,
+        "{message}"
+    );
 }
 
 #[test]

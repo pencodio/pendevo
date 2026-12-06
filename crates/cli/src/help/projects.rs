@@ -115,10 +115,10 @@ Usage: pendevo create [--dry-run] [options]
   with a Bun lockfile or packageManager) with its dev or start script; HTML files
   are served as static files. A Python, Go, Ruby, Rust, Java or .NET folder is
   refused (exit 1), and so is a package.json without a dev or start script
-  unless --command is given. An unknown framework is created with a warning: the app must listen on
-  the port in the PORT variable.
-  --template T      {templates}; the folder must be
-                    empty or new
+  unless --command is given. An unknown framework is created with a warning:
+  the app must listen on the port in the PORT variable.
+  --template T      {templates};
+                    the folder must be empty or new
   --name N          the project name (default: from the folder's name)
   --folder F        the project folder, full or from the current folder
                     (default: the current folder; with --template
@@ -188,12 +188,16 @@ are yours to run after it, through pendevo (pendevo composer install).
 Next: pendevo start (it returns once the URL answers), then pendevo describe
 --json for the URL and database logins.
 
-A version PenDevo does not list makes it check that component's official source
-once (pendevo components refresh); one the source does not offer either is
-refused (exit 4, not_found) with the nearest versions, and a source that cannot
-be read gives exit 1 (source_failed or offline). AI tools, in this order: an
-installed build the repo allows, then updating PenDevo, then adding the build
-by hand (the steps are in the message) only after asking the user.
+Versions: check them first with pendevo components list <kind> --json or
+pendevo create --dry-run --json. create downloads and checks the builds itself,
+and a version PenDevo does not list makes it check that component's official
+source once (pendevo components refresh); one the source does not offer either
+is refused (exit 4, not_found) with the nearest versions, and a source that
+cannot be read gives exit 1 (source_failed or offline). AI tools, in this
+order: an installed build that fits (the message names them), then pendevo
+update --check (newer PenDevo releases bring new builds; ask the user before
+pendevo update --yes), then, only after asking the user, adding the build by
+hand (the steps are in the message; then pendevo components rescan).
 
 A framework without a template (Astro, SvelteKit, Remix, Symfony, ...):
 scaffold it with its own tool in a new folder, then run pendevo create in it:

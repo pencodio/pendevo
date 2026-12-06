@@ -45,8 +45,8 @@ A version PenDevo does not list makes it check that component's source once
 first. Then a version the source does not offer either gives exit 4
 (not_found) with the nearest versions; a source that cannot be read gives
 exit 1 (source_failed or offline). AI tools, in this order: an installed build
-the repo allows, then updating PenDevo, then adding the build by hand only
-after asking the user.
+that fits, then pendevo update --check (ask the user before running pendevo
+update --yes), then adding the build by hand only after asking the user.
 
 --json result: {{\"kind\", \"name\", \"version\", \"id\", \"folder\",
   \"already_installed\", \"message\"}}
@@ -151,8 +151,8 @@ Commands:
   refresh [component ...]       Check the official sources for new versions
 
 A version PenDevo does not list: install, create and config check its source
-once first. AI tools then try, in this order: an installed build the repo
-allows, updating PenDevo, and only after asking the user a build added by hand.
+once first. AI tools then try, in this order: an installed build that fits,
+pendevo update --check, and only after asking the user a build added by hand.
 
 Examples:
   pendevo components list node
