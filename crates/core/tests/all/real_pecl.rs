@@ -16,7 +16,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -31,15 +30,13 @@ use pendevo_core::paths::Paths;
 use pendevo_core::ports::Port;
 use pendevo_core::process::state::StateKind;
 use pendevo_core::process::supervisor::Service;
-use pendevo_core::project::{
-    Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
-    Template, WebServer,
-};
+use pendevo_core::project::Project;
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::runtime::shared::redis_spec;
 use pendevo_core::settings::WebServerKind;
 
 use crate::common::{Setup, clock, release, root, setup, start, wait_for_page};
+use crate::common::{blank_project, php_runtime, web_server};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -103,40 +100,17 @@ fn project(setup: &Setup, name: &str, php_version: &str, backend: u16, fastcgi: 
     let folder = root().join("www").join(name);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("index.php"), PAGE).unwrap();
-    let mut php = PhpOverrides::default();
+    let runtime = php_runtime(
+        php_version,
+        web_server(setup, WebServerKind::Nginx),
+        (backend, fastcgi),
+        1,
+    );
+    let mut project = blank_project(name, &folder, runtime);
     for (extension, _) in pecl::EXTENSIONS {
-        php.extensions.insert(extension.to_owned(), true);
+        project.php.extensions.insert(extension.to_owned(), true);
     }
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder,
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Php(PhpRuntime {
-            php: php_version.to_owned(),
-            web_server: WebServer {
-                kind: WebServerKind::Nginx,
-                version: setup.nginx.version.clone(),
-            },
-            backend_port: Port(backend),
-            fastcgi_port: Port(fastcgi),
-            workers: 1,
-            node: None,
-        }),
-        php,
-        node: NodeOptions::default(),
-        environment: BTreeMap::new(),
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    project
 }
 
 /// Returns the project's generated `php.ini`.

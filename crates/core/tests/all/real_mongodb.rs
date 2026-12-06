@@ -1586,52 +1586,19 @@ fn php_project(
     ports: (u16, u16),
     url: &str,
 ) -> pendevo_core::project::Project {
-    use pendevo_core::project::{
-        Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
-        Template, WebServer,
-    };
-    use pendevo_core::settings::WebServerKind;
-
     let folder = root().join("www").join(name);
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("index.php"), PHP_PAGE.replace("{url}", url)).unwrap();
-    let mut php = PhpOverrides::default();
-    php.extensions.insert("mongodb".to_owned(), true);
-    let web_server_version = match web_server {
-        WebServerKind::Apache => setup.apache.version.clone(),
-        WebServerKind::Nginx => setup.nginx.version.clone(),
-    };
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder,
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Php(PhpRuntime {
-            php: php_version.to_owned(),
-            web_server: WebServer {
-                kind: web_server,
-                version: web_server_version,
-            },
-            backend_port: Port(ports.0),
-            fastcgi_port: Port(ports.1),
-            workers: 1,
-            node: None,
-        }),
-        php,
-        node: NodeOptions::default(),
-        environment: std::collections::BTreeMap::new(),
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    let runtime = crate::common::php_runtime(
+        php_version,
+        crate::common::web_server(setup, web_server),
+        ports,
+        1,
+    );
+    let mut project = crate::common::blank_project(name, &folder, runtime);
+    project.php.extensions.insert("mongodb".to_owned(), true);
+    project
 }
 
 /// A PHP page talks to MongoDB through the `mongodb` extension from PenDevo's pinned list:

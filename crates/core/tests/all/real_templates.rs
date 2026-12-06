@@ -22,13 +22,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use crate::common::{new_project, php_choice};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::Step;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::{self, Access};
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::ports::{self, Port};
-use pendevo_core::project::{JsEngine, Project, Runtime, Template, WebServer};
+use pendevo_core::project::{JsEngine, Project, Runtime, Template};
 use pendevo_core::runtime::mysql::{MysqlServer, run_sql};
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::settings::{PortRanges, WebServerKind};
@@ -195,30 +196,6 @@ fn create_and_cancel(
         !setup.paths.data().join("projects").join(name).exists(),
         "{name} settings stay"
     );
-}
-
-fn php_choice(setup: &Setup, kind: WebServerKind, node: Option<String>) -> RuntimeChoice {
-    let version = match kind {
-        WebServerKind::Apache => setup.apache.version.clone(),
-        WebServerKind::Nginx => setup.nginx.version.clone(),
-    };
-    RuntimeChoice::Php {
-        php: setup.php.version.clone(),
-        web_server: WebServer { kind, version },
-        node,
-        workers: 2,
-    }
-}
-
-fn new_project(name: &str, template: Template, runtime: RuntimeChoice) -> NewProject {
-    NewProject {
-        name: name.to_owned(),
-        folder: folder(name),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template,
-        runtime,
-    }
 }
 
 /// Sends a form like a browser and returns the response.

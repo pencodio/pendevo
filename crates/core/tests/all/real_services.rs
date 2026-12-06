@@ -19,7 +19,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -34,8 +33,8 @@ use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::process::supervisor::Service;
 use pendevo_core::project::{
-    Behaviour, Commands, InstallStep, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime,
-    ProcessCommand, Project, ProjectId, Runtime, Template, WebServer,
+    Commands, InstallStep, JsEngine, JsRuntime, PhpRuntime, ProcessCommand, Project, Runtime,
+    Template, WebServer,
 };
 use pendevo_core::runtime::env::Environment;
 use pendevo_core::runtime::mysql::{
@@ -52,6 +51,7 @@ use pendevo_core::settings::WebServerKind;
 
 use crate::common::wait_for_snapshot;
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use crate::common::{blank_project, php_runtime, web_server};
 use crate::common::{cookies_of, http_raw};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
@@ -428,28 +428,11 @@ fn redis_command(port: Port, command: &str) -> String {
 }
 
 fn base_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
-    let mut environment = BTreeMap::new();
-    environment.insert("PENDEVO_TEST".to_owned(), name.to_owned());
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder: folder.to_path_buf(),
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime,
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment,
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    let mut project = blank_project(name, folder, runtime);
+    project
+        .environment
+        .insert("PENDEVO_TEST".to_owned(), name.to_owned());
+    project
 }
 
 fn php_project(
@@ -466,22 +449,13 @@ fn php_project(
         "<?php echo 'hello from ' . getenv('PENDEVO_TEST') . ' on PHP ' . PHP_VERSION . ' via ' . PHP_SAPI;\n",
     )
     .unwrap();
-    let version = match kind {
-        WebServerKind::Apache => setup.apache.version.clone(),
-        WebServerKind::Nginx => setup.nginx.version.clone(),
-    };
-    let mut project = base_project(
-        name,
-        &folder,
-        Runtime::Php(PhpRuntime {
-            php: setup.php.version.clone(),
-            web_server: WebServer { kind, version },
-            backend_port: Port(backend),
-            fastcgi_port: Port(fastcgi),
-            workers: 4,
-            node: None,
-        }),
+    let runtime = php_runtime(
+        &setup.php.version,
+        web_server(setup, kind),
+        (backend, fastcgi),
+        4,
     );
+    let mut project = base_project(name, &folder, runtime);
     project.web_root = "public".to_owned();
     project.template = Template::Laravel;
     project

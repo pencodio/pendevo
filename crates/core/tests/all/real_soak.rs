@@ -16,7 +16,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
@@ -26,13 +25,11 @@ use std::time::{Duration, Instant};
 use pendevo_core::api::{Command, ProcessState, Snapshot};
 use pendevo_core::platform::windows::{handle_count, process_identity, terminate_process};
 use pendevo_core::ports::{self, Port};
-use pendevo_core::project::{
-    Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
-    Template, WebServer,
-};
+use pendevo_core::project::{Project, ProjectId, Runtime, WebServer};
 use pendevo_core::settings::{Settings, WebServerKind};
 
 use crate::common::poll_snapshot;
+use crate::common::{blank_project, php_runtime};
 use crate::common::{http_get, root, setup};
 
 /// How many projects run at once.
@@ -109,38 +106,12 @@ fn soak_project(index: u16, php: &str, apache: &str, nginx: &str) -> Project {
             version: apache.to_owned(),
         }
     };
-    let mut environment = BTreeMap::new();
-    environment.insert("PENDEVO_TEST".to_owned(), name.clone());
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(&name).unwrap(),
-        folder,
-        web_root: "public".to_owned(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Php(PhpRuntime {
-            php: php.to_owned(),
-            web_server,
-            backend_port: Port(18400 + index),
-            fastcgi_port: Port(19400 + index * 10),
-            workers: 4,
-            node: None,
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment,
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour {
-            restart_on_crash: true,
-            ..Behaviour::default()
-        },
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    let runtime = php_runtime(php, web_server, (18400 + index, 19400 + index * 10), 4);
+    let mut project = blank_project(&name, &folder, runtime);
+    project.web_root = "public".to_owned();
+    project.environment.insert("PENDEVO_TEST".to_owned(), name);
+    project.behaviour.restart_on_crash = true;
+    project
 }
 
 /// Requests the project's page until it answers or the time is up.

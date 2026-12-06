@@ -12,6 +12,7 @@
     reason = "a test stops at the first failure"
 )]
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -34,10 +35,12 @@ use pendevo_core::platform::windows::{
 use pendevo_core::ports;
 use pendevo_core::ports::Port;
 use pendevo_core::power::{Clock, SleepAwareClock};
-use pendevo_core::project::Template;
-use pendevo_core::project::{Project, Runtime};
+use pendevo_core::project::{
+    Behaviour, Commands, JsEngine, JsRuntime, NodeOptions, PhpOverrides, PhpRuntime, Project,
+    ProjectId, Runtime, Template, WebServer,
+};
 use pendevo_core::runtime::project::{ProjectRunner, StartStep};
-use pendevo_core::settings::{PortRanges, Settings};
+use pendevo_core::settings::{PortRanges, Settings, WebServerKind};
 use pendevo_core::templates::{
     CreateStep, Creator, NewProject, RuntimeChoice, TemplateError, ViteFlavour, build_project,
 };
@@ -588,4 +591,91 @@ pub fn fetch_public(url: &str) -> Result<String, String> {
         std::thread::sleep(Duration::from_secs(3));
     }
     Err(last)
+}
+
+/// Returns a project with nothing set but its runtime: a blank template served at
+/// `<name>.localhost`, no commands, no PHP or Node options and no environment variables.
+///
+/// * `name` - the project name.
+/// * `folder` - the project folder.
+/// * `runtime` - what it runs on.
+pub fn blank_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
+    Project {
+        start_with: Vec::new(),
+        pinned_builds: Default::default(),
+        schema: 1,
+        name: ProjectId::new(name).unwrap(),
+        folder: folder.to_path_buf(),
+        web_root: String::new(),
+        domain: format!("{name}.localhost"),
+        aliases: Vec::new(),
+        template: Template::Blank,
+        runtime,
+        php: PhpOverrides::default(),
+        node: NodeOptions::default(),
+        environment: BTreeMap::new(),
+        commands: Commands::default(),
+        proxy_read_timeout_secs: 300,
+        behaviour: Behaviour::default(),
+        xdebug: false,
+        needs_reinstall: false,
+    }
+}
+
+/// Returns the installed web server of a kind: the Apache or Nginx build of the setup.
+///
+/// * `setup` - the installed components.
+/// * `kind` - Apache or Nginx.
+pub fn web_server(setup: &Setup, kind: WebServerKind) -> WebServer {
+    let version = match kind {
+        WebServerKind::Apache => setup.apache.version.clone(),
+        WebServerKind::Nginx => setup.nginx.version.clone(),
+    };
+    WebServer { kind, version }
+}
+
+/// Returns a PHP runtime without Node.js.
+///
+/// * `php` - the PHP version.
+/// * `web_server` - the web server.
+/// * `ports` - the backend port and the first FastCGI port.
+/// * `workers` - the number of PHP workers.
+pub fn php_runtime(php: &str, web_server: WebServer, ports: (u16, u16), workers: u16) -> Runtime {
+    Runtime::Php(PhpRuntime {
+        php: php.to_owned(),
+        web_server,
+        backend_port: Port(ports.0),
+        fastcgi_port: Port(ports.1),
+        workers,
+        node: None,
+    })
+}
+
+/// Returns New project's PHP choice on the setup's PHP and web server, with two workers.
+///
+/// * `setup` - the installed components.
+/// * `kind` - Apache or Nginx.
+/// * `node` - the Node.js version for the project's npm commands, if any.
+pub fn php_choice(setup: &Setup, kind: WebServerKind, node: Option<String>) -> RuntimeChoice {
+    RuntimeChoice::Php {
+        php: setup.php.version.clone(),
+        web_server: web_server(setup, kind),
+        node,
+        workers: 2,
+    }
+}
+
+/// Returns a Node.js project with nothing else set.
+///
+/// * `name` - the project name.
+/// * `folder` - the project folder.
+/// * `version` - the Node.js version.
+/// * `app_port` - the port its app listens on.
+pub fn node_project(name: &str, folder: &Path, version: &str, app_port: u16) -> Project {
+    let runtime = Runtime::Js(JsRuntime {
+        engine: JsEngine::Node,
+        version: version.to_owned(),
+        app_port: Port(app_port),
+    });
+    blank_project(name, folder, runtime)
 }

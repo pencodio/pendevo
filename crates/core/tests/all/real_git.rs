@@ -28,15 +28,11 @@ use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{
     CommandLine, Job, PathScope, SpawnRequest, Window, read_path_value, spawn,
 };
-use pendevo_core::ports::Port;
-use pendevo_core::project::{
-    Behaviour, Commands, JsEngine, JsRuntime, NodeOptions, PhpOverrides, Project, ProjectId,
-    Runtime, Template,
-};
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::settings::PhpSettings;
 use pendevo_core::terminal_path::{PathSlot, point_slot, slot_folder};
 
+use crate::common::node_project;
 use crate::common::{release, run_program, setup};
 use crate::real_terminal_path::{
     RestoreUserPath, assert_pendevo_wins, in_new_terminal, sync_user_path,
@@ -63,34 +59,6 @@ fn run_in(program: &Path, arguments: &[&str], work: &Path) -> (u32, String) {
         output.trim_end()
     );
     (code, output)
-}
-
-/// A Node.js project with nothing else, for its terminal environment.
-fn node_project(folder: &Path, version: &str) -> Project {
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new("real-git").unwrap(),
-        folder: folder.to_path_buf(),
-        web_root: String::new(),
-        domain: "real-git.localhost".to_owned(),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Js(JsRuntime {
-            engine: JsEngine::Node,
-            version: version.to_owned(),
-            app_port: Port(13031),
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment: Default::default(),
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
 }
 
 /// Installs the newest Git of the built-in catalog (once) and returns the app folders and the
@@ -275,7 +243,7 @@ fn new_terminals_and_project_terminals_run_pendevos_git() {
     let node = release(&catalog, ComponentKind::Node, "24.");
     let project_folder = work.join("project");
     std::fs::create_dir_all(&project_folder).unwrap();
-    let project = node_project(&project_folder, &node.version);
+    let project = node_project("real-git", &project_folder, &node.version, 13031);
     let settings = pendevo_core::settings::Settings::default();
     let environment = ProjectRunner::terminal_environment(&paths, &settings, &project).unwrap();
     let path = environment

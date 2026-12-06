@@ -16,7 +16,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::time::Duration;
 
@@ -24,16 +23,13 @@ use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{ComponentKind, Release};
 use pendevo_core::paths::Paths;
-use pendevo_core::ports::Port;
-use pendevo_core::project::{
-    Behaviour, Commands, InstallStep, JsEngine, JsRuntime, NodeOptions, PhpOverrides,
-    ProcessCommand, Project, ProjectId, Runtime, Template,
-};
+use pendevo_core::project::{Commands, InstallStep, ProcessCommand, Project};
 use pendevo_core::runtime::oneshot::{self, OneShot};
 use pendevo_core::runtime::project::{ProjectRunner, arguments};
 use pendevo_core::runtime::write_dns_preload;
 use pendevo_core::settings::Settings;
 
+use crate::common::node_project;
 use crate::common::{clock, ensure_installed, root, start};
 
 /// Returns a Node.js release from nodejs.org with the SHA-256 its SHASUMS256.txt gives.
@@ -68,38 +64,17 @@ fn node_release(version: &str) -> Release {
 /// * `name` - the project name.
 /// * `folder` - the project folder.
 /// * `version` - the Node.js version.
-fn node_project(name: &str, folder: &std::path::Path, version: &str) -> Project {
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder: folder.to_path_buf(),
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Js(JsRuntime {
-            engine: JsEngine::Node,
-            version: version.to_owned(),
-            app_port: Port(13007),
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment: BTreeMap::new(),
-        commands: Commands {
-            install: vec![InstallStep::Node],
-            processes: vec![ProcessCommand {
-                name: "server".to_owned(),
-                command: "node server.js {port}".to_owned(),
-                auto_restart: false,
-            }],
-        },
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+fn npm_project(name: &str, folder: &std::path::Path, version: &str) -> Project {
+    let mut project = node_project(name, folder, version, 13007);
+    project.commands = Commands {
+        install: vec![InstallStep::Node],
+        processes: vec![ProcessCommand {
+            name: "server".to_owned(),
+            command: "node server.js {port}".to_owned(),
+            auto_restart: false,
+        }],
+    };
+    project
 }
 
 #[test]
@@ -152,7 +127,7 @@ fn old_node_builds_resolve_localhost_install_once_and_report_corepack() {
             "require('http').createServer(function (request, response) { response.end('ok'); })\n  .listen(Number(process.argv[2]), '127.0.0.1');\n",
         )
         .unwrap();
-        let project = node_project(&name, &folder, version);
+        let project = npm_project(&name, &folder, version);
 
         // The preload: a .localhost name answers from 127.0.0.1, with no warning in the log.
         let environment = ProjectRunner::terminal_environment(&paths, &settings, &project).unwrap();

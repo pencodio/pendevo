@@ -33,6 +33,7 @@ use crate::common::{
     BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
     setup, wait_for_page,
 };
+use crate::common::{blank_project, php_choice, php_runtime, web_server};
 
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::process::state::StateKind;
@@ -43,15 +44,11 @@ use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::services::proxy::ShareRoute;
 use pendevo_core::templates::{RuntimeChoice, ViteFlavour};
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Instant;
 
 use pendevo_core::api::{Command, ProjectStatus, ShareRequest, ShareState, Snapshot};
-use pendevo_core::project::{
-    Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
-    Template, WebServer,
-};
+use pendevo_core::project::{Project, ProjectId, Template};
 use pendevo_core::services::proxy::ProxyFolders;
 use pendevo_core::settings::WebServerKind;
 
@@ -247,36 +244,13 @@ fn share_php_through_engine(request: ShareRequest) {
         "<?php echo 'scheme=' . ((($_SERVER['HTTPS'] ?? '') === 'on') ? 'https' : 'http') . ' host=' . $_SERVER['HTTP_HOST'];\n",
     )
     .unwrap();
-    let project = Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder,
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Php(PhpRuntime {
-            php: setup.php.version.clone(),
-            web_server: WebServer {
-                kind: WebServerKind::Apache,
-                version: setup.apache.version,
-            },
-            backend_port: Port(18190),
-            fastcgi_port: Port(19192),
-            workers: 2,
-            node: None,
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment: BTreeMap::new(),
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    };
+    let runtime = php_runtime(
+        &setup.php.version,
+        web_server(&setup, WebServerKind::Apache),
+        (18190, 19192),
+        2,
+    );
+    let project = blank_project(name, &folder, runtime);
     pendevo_core::project::save(paths.data(), &project).unwrap();
     let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
     settings.proxy.port = Port(18000);
@@ -396,18 +370,7 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
         engine: JsEngine::Node,
         version: node_version.clone(),
     };
-    let php = |kind: WebServerKind, node: Option<String>| {
-        let version = match kind {
-            WebServerKind::Apache => setup.apache.version.clone(),
-            WebServerKind::Nginx => setup.nginx.version.clone(),
-        };
-        RuntimeChoice::Php {
-            php: setup.php.version.clone(),
-            web_server: WebServer { kind, version },
-            node,
-            workers: 2,
-        }
-    };
+    let php = |kind: WebServerKind, node: Option<String>| php_choice(&setup, kind, node);
     // (project, path to open, marker the page has once it is ready, hot reload expected)
     let mut reserved = Vec::new();
     let mut cases: Vec<(Project, &str, &str, bool)> = Vec::new();

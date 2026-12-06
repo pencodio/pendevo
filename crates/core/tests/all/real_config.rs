@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use crate::common::{blank_project, php_runtime};
 use pendevo_core::catalog::download::Downloader;
 use pendevo_core::catalog::install::{install, install_from_file, is_installed};
 use pendevo_core::catalog::{Catalog, ComponentKind, Release};
@@ -27,10 +28,7 @@ use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{CommandLine, Job, SpawnRequest, Window, spawn};
 use pendevo_core::ports::Port;
-use pendevo_core::project::{
-    Behaviour, Commands, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId, Runtime,
-    Template, WebServer,
-};
+use pendevo_core::project::{Project, Template, WebServer};
 use pendevo_core::runtime::project::nginx_arguments;
 use pendevo_core::services::mysql::write_my_ini;
 use pendevo_core::services::proxy::{Listen, ProxyFolders, ShareRoute, write_proxy_files};
@@ -117,36 +115,15 @@ fn project(
 ) -> Project {
     let folder = root().join("www").join(name);
     std::fs::create_dir_all(folder.join("public")).unwrap();
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder,
-        web_root: "public".to_owned(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Laravel,
-        runtime: Runtime::Php(PhpRuntime {
-            php: php.to_owned(),
-            web_server: WebServer {
-                kind,
-                version: server_version.to_owned(),
-            },
-            backend_port: Port(backend),
-            fastcgi_port: Port(fastcgi),
-            workers: 4,
-            node: None,
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment: Default::default(),
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    let web_server = WebServer {
+        kind,
+        version: server_version.to_owned(),
+    };
+    let runtime = php_runtime(php, web_server, (backend, fastcgi), 4);
+    let mut project = blank_project(name, &folder, runtime);
+    project.web_root = "public".to_owned();
+    project.template = Template::Laravel;
+    project
 }
 
 #[test]

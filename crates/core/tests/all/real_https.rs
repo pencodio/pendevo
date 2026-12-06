@@ -14,7 +14,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -23,6 +22,7 @@ use crate::common::{
     BrowserReport, Setup, clock, create, http_get, is_loopback, new_project, open_in_edge, release,
     root, run_program, setup, start, wait_for_page,
 };
+use crate::common::{blank_project, php_choice, php_runtime, web_server};
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::certs::{
@@ -31,10 +31,7 @@ use pendevo_core::certs::{
 use pendevo_core::paths::Paths;
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
-use pendevo_core::project::{
-    Behaviour, Commands, JsEngine, NodeOptions, PhpOverrides, PhpRuntime, Project, ProjectId,
-    Runtime, Template, WebServer,
-};
+use pendevo_core::project::{JsEngine, Project, Template};
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::runtime::proxy::ProxyServer;
 use pendevo_core::settings::WebServerKind;
@@ -78,39 +75,17 @@ fn php_project(
         "<?php $c = curl_init($_GET['url']); curl_setopt($c, CURLOPT_RETURNTRANSFER, true); $body = curl_exec($c); echo $body === false ? 'curl error: ' . curl_error($c) : 'curl ok: ' . $body;\n",
     )
     .unwrap();
-    let version = match kind {
-        WebServerKind::Apache => setup.apache.version.clone(),
-        WebServerKind::Nginx => setup.nginx.version.clone(),
-    };
-    let mut environment = BTreeMap::new();
-    environment.insert("PENDEVO_TEST".to_owned(), name.to_owned());
-    Project {
-        start_with: Vec::new(),
-        pinned_builds: Default::default(),
-        schema: 1,
-        name: ProjectId::new(name).unwrap(),
-        folder,
-        web_root: String::new(),
-        domain: format!("{name}.localhost"),
-        aliases: Vec::new(),
-        template: Template::Blank,
-        runtime: Runtime::Php(PhpRuntime {
-            php: setup.php.version.clone(),
-            web_server: WebServer { kind, version },
-            backend_port: Port(backend),
-            fastcgi_port: Port(fastcgi),
-            workers: 2,
-            node: None,
-        }),
-        php: PhpOverrides::default(),
-        node: NodeOptions::default(),
-        environment,
-        commands: Commands::default(),
-        proxy_read_timeout_secs: 300,
-        behaviour: Behaviour::default(),
-        xdebug: false,
-        needs_reinstall: false,
-    }
+    let runtime = php_runtime(
+        &setup.php.version,
+        web_server(setup, kind),
+        (backend, fastcgi),
+        2,
+    );
+    let mut project = blank_project(name, &folder, runtime);
+    project
+        .environment
+        .insert("PENDEVO_TEST".to_owned(), name.to_owned());
+    project
 }
 
 /// The Node script that fetches a page over HTTPS from 127.0.0.1 with a given name (SNI and
@@ -374,18 +349,7 @@ fn pages_over_https_have_no_mixed_content() {
         engine: JsEngine::Bun,
         version: bun_version,
     };
-    let php = |kind: WebServerKind, node: Option<String>| {
-        let version = match kind {
-            WebServerKind::Apache => setup.apache.version.clone(),
-            WebServerKind::Nginx => setup.nginx.version.clone(),
-        };
-        RuntimeChoice::Php {
-            php: setup.php.version.clone(),
-            web_server: WebServer { kind, version },
-            node,
-            workers: 2,
-        }
-    };
+    let php = |kind: WebServerKind, node: Option<String>| php_choice(&setup, kind, node);
 
     // (project, path to open, marker the page has once it is ready, hot reload expected)
     let mut reserved = vec![Port(18182), Port(19200), Port(19201)];
