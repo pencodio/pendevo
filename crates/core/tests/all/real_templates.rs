@@ -644,7 +644,9 @@ fn a_cancel_during_composer_or_npm_deletes_the_new_folder() {
             },
         ),
         &scaffolder,
-        Duration::from_secs(4),
+        // With npm's cache warm, create-vite is done within a few seconds: Cancel while npm
+        // still loads.
+        Duration::from_millis(300),
         SCAFFOLDER_STOP,
     );
 }
