@@ -50,6 +50,7 @@ fn service(shell: &Shell, folder: &Path, line: &str, keep_open: bool) -> Arc<Ser
         ready_port: None,
         start_timeout: Duration::from_secs(10),
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: Some(TerminalRun {
             exit_file,

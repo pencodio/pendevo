@@ -28,13 +28,14 @@ use crate::runtime::env::Environment;
 use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::slow_start::{
+    DATABASE_START_LIMIT, StartControl, finish_start, start_limit_passed,
+};
 use crate::runtime::temp_files::TempFile;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::postgres::{postgres_log, write_postgres_conf};
 use crate::services::slashed;
 
-/// PostgreSQL must accept connections within this time; a crash recovery can take a while.
-const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long PostgreSQL may take to exit after `pg_ctl stop -m fast`.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 /// `initdb` may take this long on a slow disk.
@@ -55,6 +56,8 @@ pub struct PostgresServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Lets Stop reach a start that runs on another thread.
+    control: Arc<StartControl>,
 }
 
 impl std::fmt::Debug for PostgresServer {
@@ -76,7 +79,13 @@ impl PostgresServer {
             paths: paths.clone(),
             clock,
             service: None,
+            control: StartControl::new(),
         }
+    }
+
+    /// Returns what lets Stop reach a start of this server from another thread.
+    pub fn start_control(&self) -> Arc<StartControl> {
+        Arc::clone(&self.control)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -142,6 +151,10 @@ impl PostgresServer {
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
         let label = service_label(&self.paths, instance);
+        if !self.control.begin(&service) {
+            return Err(RunError::StoppedDuringStart { service: label });
+        }
+        let since = self.clock.now();
         let result = if made_now {
             service.start_after_initializing()
         } else {
@@ -151,43 +164,13 @@ impl PostgresServer {
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
-            ready = wait_until_ready(&self.paths, instance, &service);
-            if !ready {
-                let _ = service.stop();
-            }
+            ready = wait_until_ready(&self.paths, instance, &service, &*self.clock, since);
         }
-        let status = match result {
-            Ok(status) => status,
-            Err(error) => return Err(self.explain(instance, error.into())),
-        };
-        if status.state.kind() == StateKind::Running && !ready {
-            return Err(self.explain(
-                instance,
-                RunError::ServiceFailed {
-                    service: label,
-                    reason: "did not accept connections in time".to_owned(),
-                    log: postgres_log(&self.paths, instance),
-                    log_tail: Vec::new(),
-                },
-            ));
+        if let Err(error) = result {
+            return Err(self.explain(instance, error.into()));
         }
-        if status.state.kind() != StateKind::Running {
-            let mut reason = status.state.kind().to_string();
-            if let crate::process::state::ServiceState::Crashed { reason: crash, .. } =
-                &status.state
-            {
-                reason = crash.to_string();
-            }
-            return Err(self.explain(
-                instance,
-                RunError::ServiceFailed {
-                    service: label,
-                    reason,
-                    log: postgres_log(&self.paths, instance),
-                    log_tail: Vec::new(),
-                },
-            ));
-        }
+        let status = finish_start(&service, ready, label, postgres_log(&self.paths, instance))
+            .map_err(|error| self.explain(instance, error))?;
         instance.initialized = true;
         Ok(status)
     }
@@ -226,6 +209,9 @@ impl PostgresServer {
     /// Replaces a start error with a clear message when the log says PostgreSQL refused to
     /// run with administrator rights.
     fn explain(&self, instance: &Instance, error: RunError) -> RunError {
+        if matches!(error, RunError::StoppedDuringStart { .. }) {
+            return error;
+        }
         let log = std::fs::read_to_string(postgres_log(&self.paths, instance)).unwrap_or_default();
         let tail: String = log.lines().rev().take(20).collect::<Vec<&str>>().join("\n");
         if tail.contains(ADMIN_REFUSAL) {
@@ -313,8 +299,9 @@ impl PostgresServer {
             ports: vec![instance.port],
             ipv6_optional: false,
             ready_port: Some(instance.port),
-            start_timeout: START_TIMEOUT,
+            start_timeout: DATABASE_START_LIMIT,
             auto_restart: false,
+            slow_start: true,
             graceful_stop: Some(graceful),
             terminal: None,
         }
@@ -338,10 +325,17 @@ fn service_label(paths: &Paths, instance: &Instance) -> String {
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
 /// * `service` - the server; the wait ends early when it is no longer running.
+/// * `clock` - the server's clock.
+/// * `since` - when the start began on that clock; the wait ends at the start limit.
 ///
 /// Returns `true` once it accepts connections.
-fn wait_until_ready(paths: &Paths, instance: &Instance, service: &Service) -> bool {
-    let deadline = std::time::Instant::now() + START_TIMEOUT;
+fn wait_until_ready(
+    paths: &Paths,
+    instance: &Instance,
+    service: &Service,
+    clock: &dyn Clock,
+    since: Duration,
+) -> bool {
     let output = paths.run().join(format!("{}-ready.out", instance.name));
     loop {
         let command = OneShot {
@@ -362,7 +356,7 @@ fn wait_until_ready(paths: &Paths, instance: &Instance, service: &Service) -> bo
             return true;
         }
         let running = service.status().state.kind() == StateKind::Running;
-        if !running || std::time::Instant::now() > deadline {
+        if !running || start_limit_passed(clock, since) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));

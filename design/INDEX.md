@@ -62,6 +62,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.1sb | Databases · Meilisearch with the master key on, Restore asking before it replaces all data | [`screens/2.1sb-databases-meilisearch-key.html`](screens/2.1sb-databases-meilisearch-key.html) | 1100×1000 | `crates/app/src/ui/pages/databases/mod.rs`, `tables.rs`, `connection.rs` |
 | 2.1g | Databases · ten instances in six groups, the engine filter, MONGODB folded, the tooltip of a line | [`screens/2.1g-databases-many.html`](screens/2.1g-databases-many.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.1gf | Databases · the engine filter set to MySQL | [`screens/2.1gf-databases-filtered.html`](screens/2.1gf-databases-filtered.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
+| 2.1t | Databases · a long start: Starting · 2:31, the server's last log line, Stop works | [`screens/2.1t-databases-slow-start.html`](screens/2.1t-databases-slow-start.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.2m | Add database instance · MongoDB, mongosh comes with the first instance | [`screens/2.2m-add-instance-mongodb.html`](screens/2.2m-add-instance-mongodb.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.2s | Add database instance · Meilisearch, the Version list open with end of life lines | [`screens/2.2s-add-instance-meilisearch.html`](screens/2.2s-add-instance-meilisearch.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
@@ -119,6 +120,8 @@ The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the sp
 The milestone 27 screens 1.1p, 4.1 (the Updates group), 4.1f to 4.1i and 4.2 to 4.2e are not in the spec: read `docs/design-updates.md` section AW for them. They wait for the owner's approval.
 
 The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them.
+
+The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 

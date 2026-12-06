@@ -69,6 +69,9 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     }
     adminer_screens(snapshot, screen);
     add_pending_rows(snapshot, screen, now);
+    if screen == "2.1t" {
+        slow_start(snapshot, now);
+    }
     if screen == "2.1bkf" {
         backup_made_toast(snapshot, now);
     }
@@ -87,6 +90,30 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             state: TaskState::Running,
         });
     }
+}
+
+/// A long start (2.1t, design updates AZ): MySQL 8.4 recovers after a crash and has been
+/// starting for 2:31; its row shows the time and the last line of its log.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn slow_start(snapshot: &mut Snapshot, now: u64) {
+    let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "mysql-8.4")
+    else {
+        return;
+    };
+    view.state = ProcessState::Starting;
+    view.busy = Some("Starting".to_owned());
+    view.status = InstanceStatus::Starting;
+    view.started_ms = Some(now - 151_000);
+    view.databases.clear();
+    view.start_line = Some(
+        "2026-12-06T16:53:02.118405Z 1 [Note] [MY-013083] [InnoDB] Applying a batch of 18452 redo log records ... 70%"
+            .to_owned(),
+    );
 }
 
 /// Adds the instances and builds of the screens about other engines (PostgreSQL, MongoDB,

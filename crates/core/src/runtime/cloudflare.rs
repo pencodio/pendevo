@@ -210,6 +210,7 @@ pub fn login_spec(paths: &Paths, program: &Path) -> ServiceSpec {
         ready_port: None,
         start_timeout: Duration::from_secs(10),
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     }
@@ -560,6 +561,7 @@ pub fn runner_spec(paths: &Paths, program: &Path, tunnel_id: &str) -> ServiceSpe
         ready_port: None,
         start_timeout: Duration::from_secs(10),
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     }

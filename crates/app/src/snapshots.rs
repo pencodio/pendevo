@@ -1049,6 +1049,13 @@ fn screen_2_1gf_databases_filtered() {
     check("2.1gf");
 }
 
+/// A long start: the tag shows the time spent and the line under the title the server's last
+/// log line; Stop works (design updates AZ).
+#[test]
+fn screen_2_1t_databases_slow_start() {
+    check("2.1t");
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

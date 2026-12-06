@@ -221,6 +221,7 @@ impl ProjectRunner {
                 ready_port: Some(port),
                 start_timeout: SERVER_START_TIMEOUT,
                 auto_restart: true,
+                slow_start: false,
                 graceful_stop: None,
                 terminal: None,
             }
@@ -271,6 +272,7 @@ impl ProjectRunner {
                     start_timeout: SERVER_START_TIMEOUT,
                     // A web server keeps no data, so it restarts after a crash like php-cgi.
                     auto_restart: true,
+                    slow_start: false,
                     graceful_stop: None,
                     terminal: None,
                 }
@@ -299,6 +301,7 @@ impl ProjectRunner {
                     start_timeout: SERVER_START_TIMEOUT,
                     // A web server keeps no data, so it restarts after a crash like php-cgi.
                     auto_restart: true,
+                    slow_start: false,
                     graceful_stop: None,
                     terminal: None,
                 }
@@ -554,6 +557,7 @@ impl ProjectRunner {
                 ready_port,
                 start_timeout,
                 auto_restart: command.auto_restart || project.behaviour.restart_on_crash,
+                slow_start: false,
                 graceful_stop: None,
                 terminal: None,
             };

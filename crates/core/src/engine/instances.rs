@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
 use crate::api::{
-    BackupInfo, DatabaseInfo, IndexInfo, InstanceStatus, InstanceView, NoticeLevel, OpenTarget,
-    PasswordChange, ProcessState,
+    BackupInfo, DatabaseInfo, IndexInfo, InstanceStatus, InstanceView, LogFile, NoticeLevel,
+    OpenTarget, PasswordChange, ProcessState, START_LINE_AFTER_MS,
 };
 use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
 use crate::catalog::ComponentKind;
@@ -28,6 +28,7 @@ use crate::runtime::mongodb::{MongodbServer, installed_client};
 use crate::runtime::mysql::{DatabaseSize, MysqlServer, error_log};
 use crate::runtime::postgres::PostgresServer;
 use crate::runtime::shared::{redis_log, redis_override_path, redis_override_text, redis_spec};
+use crate::runtime::slow_start::StartControl;
 use crate::services::create_if_missing;
 use crate::services::meilisearch::{
     meilisearch_log, meilisearch_override_path, meilisearch_override_text,
@@ -95,6 +96,17 @@ impl SqlServer {
         }
     }
 
+    /// Returns what lets Stop reach a start of the server from another thread; `None` for
+    /// Meilisearch, whose start is short.
+    fn start_control(&self) -> Option<Arc<StartControl>> {
+        match self {
+            SqlServer::Mysql(server) => Some(server.start_control()),
+            SqlServer::Postgres(server) => Some(server.start_control()),
+            SqlServer::Mongodb(server) => Some(server.start_control()),
+            SqlServer::Meilisearch(_) => None,
+        }
+    }
+
     /// Stops the server gracefully.
     ///
     /// Returns the status after the stop, or `None` when it never ran.
@@ -142,6 +154,12 @@ pub(super) struct InstanceEntry {
     /// Why the last start did not work, for a project that waited for it; cleared at each
     /// start.
     pub last_start_error: Option<String>,
+    /// Lets Stop reach a MySQL, MariaDB, PostgreSQL or MongoDB start on its worker.
+    start_control: Option<Arc<StartControl>>,
+    /// Stop was pressed while a worker started the server: the start's worker and the stop's
+    /// worker each report their end, and the instance shows Stopping until both have.
+    /// Counts the ends still to come.
+    stop_during_start: u8,
     /// Tests: the server counts as running without a process.
     #[cfg(test)]
     pub running_for_test: bool,
@@ -172,6 +190,7 @@ impl InstanceEntry {
             }
             Engine::Redis => None,
         };
+        let start_control = server.as_ref().and_then(SqlServer::start_control);
         let mysql = server.map(|server| Arc::new(Mutex::new(server)));
         // Counted on a worker thread after PenDevo opens (Core::count_folder_sizes).
         let disk_bytes = None;
@@ -191,6 +210,8 @@ impl InstanceEntry {
             backups_reading: false,
             backups_read_again: false,
             last_start_error: None,
+            start_control,
+            stop_during_start: 0,
             #[cfg(test)]
             running_for_test: false,
         }
@@ -247,6 +268,18 @@ impl InstanceEntry {
     /// Marks the instance as no longer busy with a worker.
     pub fn end_busy(&mut self) {
         self.busy = None;
+    }
+
+    /// Marks the instance as busy with a start ("Starting", "Initializing", "Restarting"):
+    /// the time spent counts from now, and an earlier Stop no longer applies.
+    ///
+    /// * `what` - what the worker does.
+    fn begin_start(&mut self, what: &str) {
+        self.busy = Some(what.to_owned());
+        self.started_ms = Some(now_ms());
+        if let Some(control) = &self.start_control {
+            control.reset();
+        }
     }
 
     /// Records now as the time the server (re)started, for its uptime.
@@ -323,12 +356,11 @@ impl Core {
         let mut instance = entry.instance.clone();
         let id = name.to_owned();
         if let Some(mysql) = entry.mysql.clone() {
-            entry.busy = Some(if instance.initialized {
-                "Starting".to_owned()
+            entry.begin_start(if instance.initialized {
+                "Starting"
             } else {
-                "Initializing".to_owned()
+                "Initializing"
             });
-            entry.started_ms = Some(now_ms());
             std::thread::spawn(move || {
                 let made_events = events.clone();
                 let made_name = id.clone();
@@ -340,7 +372,7 @@ impl Core {
                 let result = lock(&mysql).start(&mut instance, &data_folder_made);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
-                    result: result.map(|_| ()).map_err(|error| error.to_string()),
+                    result: start_result(result),
                     updated: Some(Box::new(instance)),
                 });
             });
@@ -366,8 +398,7 @@ impl Core {
             },
         };
         let entry = &mut self.instances[index];
-        entry.busy = Some("Starting".to_owned());
-        entry.started_ms = Some(now_ms());
+        entry.begin_start("Starting");
         std::thread::spawn(move || {
             let result = service.start();
             let _ = events.send(Event::InstanceDone {
@@ -628,8 +659,13 @@ impl Core {
             return;
         }
         let entry = &mut self.instances[index];
-        if entry.busy.is_some() {
-            return;
+        match entry.busy.as_deref() {
+            None => {}
+            Some("Starting" | "Initializing" | "Restarting") => {
+                self.stop_while_starting(index);
+                return;
+            }
+            Some(_) => return,
         }
         let mysql = entry.mysql.clone();
         let redis = entry.redis.clone();
@@ -648,6 +684,40 @@ impl Core {
             }
             let _ = events.send(Event::InstanceDone {
                 name: id,
+                result: Ok(()),
+                updated: None,
+            });
+        });
+    }
+
+    /// Stops an instance whose start runs on a worker (Stop during a long start, roadmap
+    /// 36.10). The server process is stopped at once (graceful command, then the kill); a
+    /// start that is still making the data folder finishes that first and then does not
+    /// start the server. The instance shows Stopping until both workers have ended.
+    ///
+    /// * `index` - the instance.
+    fn stop_while_starting(&mut self, index: usize) {
+        let entry = &mut self.instances[index];
+        let name = entry.instance.name.clone();
+        tracing::info!("{name}: Stop while it starts");
+        let control = entry.start_control.clone();
+        let mysql = entry.mysql.clone();
+        let redis = entry.redis.clone();
+        entry.busy = Some("Stopping".to_owned());
+        entry.stop_during_start = 2;
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            if let Some(control) = &control {
+                control.ask_stop();
+            }
+            if let Some(redis) = redis {
+                let _ = redis.stop();
+            }
+            if let Some(mysql) = mysql {
+                stop_after_start(&mysql, control.as_deref());
+            }
+            let _ = events.send(Event::InstanceDone {
+                name,
                 result: Ok(()),
                 updated: None,
             });
@@ -691,8 +761,7 @@ impl Core {
             return;
         }
         if let Some(redis) = entry.redis.clone() {
-            self.instances[index].busy = Some("Restarting".to_owned());
-            self.instances[index].started_ms = Some(now_ms());
+            self.instances[index].begin_start("Restarting");
             let events = self.events.clone();
             let id = name.to_owned();
             std::thread::spawn(move || {
@@ -708,8 +777,7 @@ impl Core {
         if let Some(mysql) = entry.mysql.clone() {
             let events = self.events.clone();
             let mut instance = entry.instance.clone();
-            self.instances[index].busy = Some("Restarting".to_owned());
-            self.instances[index].started_ms = Some(now_ms());
+            self.instances[index].begin_start("Restarting");
             let id = name.to_owned();
             std::thread::spawn(move || {
                 let mut server = lock(&mysql);
@@ -718,7 +786,7 @@ impl Core {
                 drop(server);
                 let _ = events.send(Event::InstanceDone {
                     name: id,
-                    result: result.map(|_| ()).map_err(|error| error.to_string()),
+                    result: start_result(result),
                     updated: Some(Box::new(instance)),
                 });
             });
@@ -753,10 +821,19 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
-        let data = self.paths.data().to_path_buf();
         let entry = &mut self.instances[index];
-        entry.busy = None;
-        entry.disk_bytes = Some(folder_size(&entry.instance.data_folder(&data)));
+        // Stop during a start: the start's worker and the stop's worker each end here; the
+        // instance stays Stopping until the second, and the stopped start is no error.
+        let mut result = result;
+        if entry.stop_during_start > 0 {
+            entry.stop_during_start -= 1;
+            result = Ok(());
+        }
+        if entry.stop_during_start == 0 {
+            entry.busy = None;
+        }
+        self.count_instance_size(index);
+        let entry = &mut self.instances[index];
         if let Some(instance) = updated
             && (instance.initialized != entry.instance.initialized
                 || instance.admin_password != entry.instance.admin_password
@@ -782,6 +859,29 @@ impl Core {
         } else {
             self.instances[index].databases.clear();
             self.instances[index].indexes.clear();
+        }
+    }
+
+    /// Counts the size of an instance's data folder on a worker thread: a big database on a
+    /// hard disk can take seconds, and the engine must not stop for it (roadmap 36.10). The
+    /// size arrives as [`Event::FolderSizes`].
+    ///
+    /// * `index` - the instance.
+    pub(super) fn count_instance_size(&self, index: usize) {
+        let folder = self.instances[index]
+            .instance
+            .data_folder(self.paths.data());
+        let events = self.events.clone();
+        let spawned = std::thread::Builder::new()
+            .name("pendevo-instance-size".to_owned())
+            .spawn(move || {
+                let size = folder_size(&folder);
+                let _ = events.send(Event::FolderSizes {
+                    sizes: vec![(folder, size)],
+                });
+            });
+        if let Err(error) = spawned {
+            tracing::warn!("cannot count the size of a data folder: {error}");
         }
     }
 
@@ -812,8 +912,7 @@ impl Core {
         }
         let events = self.events.clone();
         let mut instance = entry.instance.clone();
-        self.instances[index].busy = Some("Restarting".to_owned());
-        self.instances[index].started_ms = Some(now_ms());
+        self.instances[index].begin_start("Restarting");
         let id = name.to_owned();
         std::thread::spawn(move || {
             let result = match &mut *lock(&mysql) {
@@ -831,7 +930,7 @@ impl Core {
             let worked = result.is_ok();
             let _ = events.send(Event::InstanceDone {
                 name: id.clone(),
-                result: result.map(|_| ()).map_err(|error| error.to_string()),
+                result: start_result(result),
                 updated: Some(Box::new(instance)),
             });
             if worked {
@@ -1078,8 +1177,7 @@ impl Core {
         // The server runs with the old switch; set_authentication changes it.
         instance.config.auth = old_auth;
         let entry = &mut self.instances[index];
-        entry.busy = Some("Restarting".to_owned());
-        entry.started_ms = Some(now_ms());
+        entry.begin_start("Restarting");
         let events = self.events.clone();
         let id = instance.name.clone();
         std::thread::spawn(move || {
@@ -1089,9 +1187,13 @@ impl Core {
                     .map(|_| ()),
                 _ => Ok(()),
             };
+            let result = match result {
+                Err(RunError::StoppedDuringStart { .. }) => Ok(()),
+                other => other.map_err(|error| error.to_string()),
+            };
             let _ = events.send(Event::InstanceDone {
                 name: id,
-                result: result.map_err(|error| error.to_string()),
+                result,
                 updated: Some(Box::new(instance)),
             });
         });
@@ -1121,8 +1223,7 @@ impl Core {
         let service = Service::new(spec, self.clock());
         let entry = &mut self.instances[index];
         entry.redis = Some(Arc::clone(&service));
-        entry.busy = Some("Restarting".to_owned());
-        entry.started_ms = Some(now_ms());
+        entry.begin_start("Restarting");
         let events = self.events.clone();
         let id = instance.name;
         std::thread::spawn(move || {
@@ -1241,6 +1342,12 @@ impl Core {
         let linked_by = self.projects_linking(&instance.name);
         let connection = crate::api::ConnectionDetails::for_instance(&instance, &databases);
         let indexes = entry.indexes.clone();
+        let start_error = entry.last_start_error.clone();
+        let start_line = if instance_status.is_coming_up() {
+            started_ms.and_then(|since| start_line(&logs, since, now_ms()))
+        } else {
+            None
+        };
         InstanceView {
             instance,
             state,
@@ -1260,6 +1367,8 @@ impl Core {
             linked_by,
             connection,
             indexes,
+            start_line,
+            start_error,
         }
     }
 
@@ -1310,6 +1419,69 @@ fn new_master_key() -> Result<Secret, String> {
     })?;
     Secret::protect(&plain)
         .map_err(|error| format!("Cannot encrypt the master key with Windows DPAPI: {error}"))
+}
+
+/// Returns the last line a server log got since a start began, once the start has run for
+/// [`START_LINE_AFTER_MS`]: a long start shows it is working (design updates AZ).
+///
+/// * `logs` - the instance's logs; the first is the server log.
+/// * `since_ms` - when the start began, milliseconds since 1970.
+/// * `now_ms` - the time now.
+///
+/// Returns the line, trimmed, or `None` before the delay or when the log got nothing.
+fn start_line(logs: &[LogFile], since_ms: u64, now_ms: u64) -> Option<String> {
+    if now_ms.saturating_sub(since_ms) < START_LINE_AFTER_MS {
+        return None;
+    }
+    let log = logs.first()?;
+    let buffer = lock(&log.buffer);
+    buffer
+        .lines()
+        .iter()
+        .rev()
+        .take_while(|line| line.time_ms >= since_ms)
+        .map(|line| line.line.text().trim().to_owned())
+        .find(|text| !text.is_empty())
+}
+
+/// Turns the result of a database start on a worker into what the worker reports: a start
+/// the user stopped is no error.
+///
+/// * `result` - the start's result.
+///
+/// Returns `Ok` when it runs or was stopped by the user, otherwise the message.
+fn start_result(result: Result<ServiceStatus, RunError>) -> Result<(), String> {
+    match result {
+        Ok(_) | Err(RunError::StoppedDuringStart { .. }) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Waits until the start worker has let go of the server, stopping any process it still
+/// starts meanwhile, then stops the server as usual. Runs on the stop's worker.
+///
+/// * `server` - the server, locked by the start worker until its start ends.
+/// * `control` - reaches the start's process; `None` for Meilisearch, whose start is
+///   waited for.
+fn stop_after_start(server: &Mutex<SqlServer>, control: Option<&StartControl>) {
+    loop {
+        match server.try_lock() {
+            Ok(server) => {
+                server.stop();
+                return;
+            }
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                poisoned.into_inner().stop();
+                return;
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {}
+        }
+        // A process spawned after the first try is stopped too.
+        if let Some(control) = control {
+            control.stop_current();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
 }
 
 /// Returns the state an instance shows while a worker starts, restarts or stops it; the

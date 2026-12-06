@@ -1207,6 +1207,8 @@ mod tests {
             override_file: PathBuf::new(),
             linked_by: Vec::new(),
             indexes: Vec::new(),
+            start_line: None,
+            start_error: None,
         }
     }
 

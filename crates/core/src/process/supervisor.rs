@@ -68,8 +68,15 @@ pub struct ServiceSpec {
     /// The port that must accept a connection before the service counts as Running. `None`
     /// for services without a port (a queue worker): they are Running once started.
     pub ready_port: Option<Port>,
-    /// How long the ready port may take to answer (php-cgi about 10 s, MySQL 40 s, Node 60 s).
+    /// How long the ready port may take to answer (php-cgi about 10 s, a database 20 minutes,
+    /// Node 120 s by default).
     pub start_timeout: Duration,
+    /// A server that may take long to start, such as a database that recovers after a crash
+    /// or loads a big buffer pool (roadmap 36.10). While its process is alive it stays
+    /// Starting for the whole `start_timeout`; when that runs out it is stopped (Stopped, not
+    /// Crashed) and [`Service::start_timed_out`] says so. A process that ends is Crashed as
+    /// usual.
+    pub slow_start: bool,
     /// Whether the service restarts by itself after a crash (only php-cgi).
     pub auto_restart: bool,
     /// How to ask the service to stop before its job is terminated (MySQL: `mysqladmin
@@ -137,6 +144,8 @@ struct Inner {
     /// The newest process. Kept after a crash so its leftovers can be cleaned up before the
     /// next start.
     process: Option<Arc<LiveProcess>>,
+    /// The generation of a slow start that ran out of time and was stopped.
+    timed_out: Option<u64>,
 }
 
 /// Writes a state change to PenDevo's log with the service, its PID and, for a crash, the
@@ -217,6 +226,7 @@ impl Service {
             inner: Mutex::new(Inner {
                 machine,
                 process: None,
+                timed_out: None,
             }),
             quiet_start: AtomicBool::new(false),
             worker_label: None,
@@ -249,6 +259,7 @@ impl Service {
             inner: Mutex::new(Inner {
                 machine,
                 process: None,
+                timed_out: None,
             }),
             quiet_start: AtomicBool::new(false),
             worker_label: Some(label),
@@ -271,6 +282,13 @@ impl Service {
             return None;
         }
         process.job.active_process_count().ok()
+    }
+
+    /// Returns whether the newest start of a slow-starting service ran out of time and was
+    /// stopped by PenDevo (see [`ServiceSpec::slow_start`]).
+    pub fn start_timed_out(&self) -> bool {
+        let inner = lock(&self.inner);
+        inner.timed_out == Some(inner.machine.generation())
     }
 
     /// Returns the current state, generation and PID.
@@ -833,10 +851,35 @@ impl Service {
             }
             if self.clock.now().saturating_sub(started) >= self.spec.start_timeout {
                 let mut inner = lock(&self.inner);
+                if self.spec.slow_start {
+                    return self.stop_slow_start(&mut inner, generation);
+                }
                 return self.report(&mut inner, Event::StartTimedOut { generation, port });
             }
             std::thread::sleep(READY_POLL_INTERVAL);
         }
+    }
+
+    /// Stops a slow start whose time ran out while its process was still alive: it ends
+    /// Stopped, and [`Service::start_timed_out`] says why. The caller holds the lock.
+    ///
+    /// * `inner` - the service's state.
+    /// * `generation` - the start that ran out of time.
+    ///
+    /// Returns the stop's slow work, or `None` when the start has ended meanwhile.
+    fn stop_slow_start(self: &Arc<Self>, inner: &mut Inner, generation: u64) -> Option<Work> {
+        let still_starting = inner.machine.state() == &ServiceState::Starting
+            && inner.machine.generation() == generation;
+        if !still_starting {
+            return None;
+        }
+        tracing::warn!(
+            "{}: still starting after {}; PenDevo stops it",
+            self.spec.name,
+            long_duration(self.spec.start_timeout)
+        );
+        inner.timed_out = Some(generation);
+        self.report(inner, Event::Stop)
     }
 
     /// Returns whether the service is still Starting the given generation.
@@ -844,6 +887,17 @@ impl Service {
         let inner = lock(&self.inner);
         inner.machine.state() == &ServiceState::Starting && inner.machine.generation() == generation
     }
+}
+
+/// Returns a duration for PenDevo's log: "20 minutes", "90 s".
+///
+/// * `duration` - the duration.
+pub fn long_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds >= 120 && seconds.is_multiple_of(60) {
+        return format!("{} minutes", seconds / 60);
+    }
+    format!("{seconds} s")
 }
 
 /// Returns the line PenDevo writes in a php-cgi worker's log when the worker exits on its

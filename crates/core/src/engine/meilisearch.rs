@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use super::instances::SqlServer;
-use super::{Core, Event, folder_size};
+use super::{Core, Event};
 use crate::api::{BackupReason, DUMPING_STEP, NoticeAction, NoticeLevel, TaskKind, TaskState};
 use crate::databases::backup::{
     MEILISEARCH_BACKUP_SUFFIX, MEILISEARCH_DUMP_NAME, MEILISEARCH_DUMP_SUBJECT, new_backup_path,
@@ -205,10 +205,9 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
-        let data = self.paths.data().to_path_buf();
+        self.instances[index].end_busy();
+        self.count_instance_size(index);
         let entry = &mut self.instances[index];
-        entry.end_busy();
-        entry.set_disk_bytes(folder_size(&entry.instance.data_folder(&data)));
         if outcome.updated.initialized != entry.instance.initialized {
             entry.instance.initialized = outcome.updated.initialized;
             self.save_instances();

@@ -967,3 +967,31 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    --check --json`, which also carries `up_to_date_checked_ms`. `pendevo update --check`
    that just found nothing newer ends with "This PenDevo is from 12 May 2026." without
    "over 6 months old".
+
+## AZ. Database starts that take long (2.1t, 1.1 Services strip; roadmap 36.10)
+
+1. **The wait.** MySQL, MariaDB, PostgreSQL and MongoDB wait for their port and their first
+   answer as long as the server process is alive, up to 20 minutes (a crash recovery or a big
+   buffer pool on a hard disk can take ten). A process that ends is Crashed as before, with its
+   log. When the 20 minutes run out PenDevo stops the server and the instance is **Stopped**,
+   never Crashed; the error toast says "mysql-8.4 did not start. MySQL mysql-8.4 took longer
+   than 20 minutes to start, so PenDevo stopped it. See …\mysql-error.log." The
+   `pendevo` command keeps its status words (`stopped`), and its failure text is the same
+   message.
+2. **The time spent (2.1t).** While an instance is Initializing, Starting or Restarting, the
+   tag beside its title shows the time spent: `Starting · 2:31` (the warning tag as before);
+   the tooltip of its line in the list says `127.0.0.1:3307 · starting 2:31`, and its chip on
+   the Services strip `MySQL 8.4 · starting 2:31` (preview `strip-starting`). The time counts
+   every second. The tray keeps `· starting` without the time.
+3. **The last log line (2.1t).** After 10 s, a line under the address shows the last line the
+   server's log (`mysql-error.log`, `postgresql.log`, `mongod.log`) got since the start, as
+   written, in mono 12 px `ink2`, one line cut with "…" (the whole line on hover). Lines from
+   before the start are never shown.
+4. **Stop at any moment.** Stop (red outline) works while the instance is Initializing,
+   Starting or Restarting: the server process is stopped at once (its clean stop command, then
+   the kill) and nothing is left running; a data folder that is being made is finished first
+   and the server is then not started. The instance shows Stopping, then Stopped, with no
+   error. Restart, Config and Root password stay grey until it runs.
+5. **Projects that start with it** wait for it as long as it is coming up, with their usual
+   "Waiting for mysql-8.4…" line and time (1.1m); its own 20-minute limit ends the wait with
+   its message. The wait's own safety limit is 30 minutes.

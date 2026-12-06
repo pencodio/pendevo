@@ -593,7 +593,8 @@ pub fn observe(snapshot: &Snapshot, target: &Resolved) -> Option<Observation> {
                 phase,
                 status: view.status.word().to_lowercase(),
                 started_ms: view.started_ms,
-                error: crash_reason(&view.state),
+                // A start that ran out of time ends Stopped; its error says why.
+                error: crash_reason(&view.state).or_else(|| view.start_error.clone()),
             })
         }
         TargetKind::Service => {
@@ -802,6 +803,8 @@ mod tests {
             override_file: PathBuf::new(),
             linked_by: Vec::new(),
             indexes: Vec::new(),
+            start_line: None,
+            start_error: None,
         }
     }
 

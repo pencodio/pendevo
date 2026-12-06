@@ -1,4 +1,4 @@
-// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf, 2.1t: Databases.
 
 //! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, one
 //! line each, with an engine filter from six instances up (design updates AP), and the
@@ -561,7 +561,11 @@ fn instance_item(
         galley,
         theme.ink,
     );
-    let detail = format!("127.0.0.1:{} · {}", view.instance.port.0, state_line(view));
+    let detail = format!(
+        "127.0.0.1:{} · {}",
+        view.instance.port.0,
+        state_line(ui, view)
+    );
     let pinned = state.databases.preview_row_tip.as_deref() == Some(view.instance.name.as_str());
     let mut tooltip = if pinned {
         egui::Tooltip::for_widget(&response)
@@ -596,11 +600,12 @@ fn dot_color(status: InstanceStatus) -> egui::Color32 {
 }
 
 /// Returns what follows the address in a line's tooltip: "3 databases" or "3 indexes" while
-/// it runs, otherwise its state ("running" for Redis).
+/// it runs, otherwise its state ("running" for Redis, "starting · 2:31" while it comes up).
 ///
+/// * `ui` - asks for a repaint while the time spent shows.
 /// * `view` - the instance.
-fn state_line(view: &InstanceView) -> String {
-    count_line(view).unwrap_or_else(|| view.status.word().to_lowercase())
+fn state_line(ui: &Ui, view: &InstanceView) -> String {
+    count_line(view).unwrap_or_else(|| format::instance_status_text(ui, view, " ").to_lowercase())
 }
 
 /// Returns the database count ("3 databases") or, for Meilisearch, the index count ("3
@@ -699,6 +704,11 @@ fn instance_detail(
     let auth_off = view.instance.engine == Engine::Mongodb && !view.instance.config.auth;
     let busy = view.busy.is_some();
     let running = view.state == ProcessState::Running;
+    // Stop works at any moment of a start, also a long one (design updates AZ).
+    let stoppable_start = matches!(
+        view.status,
+        InstanceStatus::Starting | InstanceStatus::Initializing | InstanceStatus::Restarting
+    );
 
     // Title, state tag and the buttons on the right.
     ui.allocate_ui_with_layout(
@@ -722,7 +732,7 @@ fn instance_detail(
                     .add(
                         PenButton::new("Stop")
                             .kind(ButtonKind::DangerOutline)
-                            .enabled(running && !busy),
+                            .enabled((running && !busy) || stoppable_start),
                     )
                     .clicked()
                 {
@@ -755,7 +765,7 @@ fn instance_detail(
                     theme.bold(20.0),
                     theme.ink,
                 );
-                let (word, fill, color) = state_tag(view);
+                let (word, fill, color) = state_tag(ui, view);
                 pen::tag(ui, &word, fill, color);
                 if view.status == InstanceStatus::Restoring {
                     pen::spinner(ui, 14.0, theme.warn_text);
@@ -808,6 +818,11 @@ fn instance_detail(
             );
         },
     );
+    if let Some(line) = &view.start_line {
+        // A long start shows the server's last log line, so it is seen working (AZ).
+        ui.add_space(6.0);
+        start_line(ui, line, rect.width());
+    }
     ui.add_space(8.0);
     let mut start_on_open = view.instance.start_on_open;
     if pen::checkbox(ui, &mut start_on_open, "Start when PenDevo opens", true).changed() {
@@ -872,12 +887,37 @@ fn instance_detail(
         .rect_stroke(frame_rect, radius, theme.line_stroke(), StrokeKind::Inside);
 }
 
-/// Returns the state tag beside the title: its word and colours.
+/// Draws the last line of the server log during a long start, in one line cut with "…"; the
+/// whole line shows on hover.
 ///
-/// * `view` - the instance.
-fn state_tag(view: &InstanceView) -> (String, egui::Color32, egui::Color32) {
+/// * `ui` - where to draw.
+/// * `line` - the log line.
+/// * `width` - the widest it may be.
+fn start_line(ui: &mut Ui, line: &str, width: f32) {
     let theme = theme();
-    let word = view.status.word().to_owned();
+    let mut job = egui::text::LayoutJob::simple(
+        line.to_owned(),
+        theme.mono(12.0),
+        theme.ink2,
+        width.max(10.0),
+    );
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, theme.ink2);
+    response.on_hover_text(line);
+}
+
+/// Returns the state tag beside the title: its word, with the time spent while it comes up
+/// ("Starting · 2:31"), and its colours.
+///
+/// * `ui` - asks for a repaint while the time spent shows.
+/// * `view` - the instance.
+fn state_tag(ui: &Ui, view: &InstanceView) -> (String, egui::Color32, egui::Color32) {
+    let theme = theme();
+    let word = format::instance_status_text(ui, view, " · ");
     match view.status {
         InstanceStatus::Running => (word, theme.ok_tint, theme.ok),
         InstanceStatus::Crashed => (word, theme.error_box, theme.error_text),

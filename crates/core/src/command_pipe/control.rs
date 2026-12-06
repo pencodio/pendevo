@@ -699,6 +699,7 @@ fn failed(core: &CoreHandle, target: &Resolved, now: &Observation) -> TargetOutc
     let snapshot = core.snapshot();
     let what = match &now.error {
         Some(error) => format!("{} did not start: {error}", target.name),
+        None if now.phase == Phase::Down => format!("{} stopped before it ran.", target.name),
         None => format!("{} crashed.", target.name),
     };
     let mut done = outcome(

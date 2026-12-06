@@ -308,6 +308,8 @@ pub(super) fn instance_view(
         started_ms,
         override_file,
         indexes: Vec::new(),
+        start_line: None,
+        start_error: None,
     }
 }
 

@@ -571,6 +571,7 @@ pub(super) fn projects_start_with(snapshot: &mut Snapshot, now: u64) {
                 view.state = ProcessState::Starting;
                 view.busy = Some("Starting".to_owned());
                 view.status = InstanceStatus::Starting;
+                view.started_ms = Some(now - 7_000);
             }
             "mysql-8.0" => {
                 view.state = ProcessState::Crashed {

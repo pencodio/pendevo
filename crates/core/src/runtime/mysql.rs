@@ -27,13 +27,14 @@ use crate::runtime::database_helpers::{
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::slow_start::{
+    DATABASE_START_LIMIT, StartControl, finish_start, start_limit_passed,
+};
 use crate::runtime::temp_files::TempFile;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::mysql::write_my_ini;
 use crate::services::slashed;
 
-/// MySQL must answer within this time (spec: MySQL 40 s).
-const START_TIMEOUT: Duration = Duration::from_secs(40);
 /// How long MySQL may take to exit after `mysqladmin shutdown`.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(20);
 /// `--initialize-insecure` may take this long on a slow disk.
@@ -100,6 +101,8 @@ pub struct MysqlServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Lets Stop reach a start that runs on another thread.
+    control: Arc<StartControl>,
 }
 
 impl std::fmt::Debug for MysqlServer {
@@ -121,7 +124,13 @@ impl MysqlServer {
             paths: paths.clone(),
             clock,
             service: None,
+            control: StartControl::new(),
         }
+    }
+
+    /// Returns what lets Stop reach a start of this server from another thread.
+    pub fn start_control(&self) -> Arc<StartControl> {
+        Arc::clone(&self.control)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -271,6 +280,14 @@ impl MysqlServer {
         let spec = self.spec(instance, &my_ini, init_file.as_deref())?;
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
+        let label = format!("{} {}", instance.engine.display_name(), instance.name);
+        if !self.control.begin(&service) {
+            if let Some(path) = &init_file {
+                remove_init_file(path);
+            }
+            return Err(RunError::StoppedDuringStart { service: label });
+        }
+        let since = self.clock.now();
         let result = if made_now {
             service.start_after_initializing()
         } else {
@@ -280,39 +297,15 @@ impl MysqlServer {
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
-            ready = wait_for_greeting(instance.port, &service);
-            if !ready {
-                let _ = service.stop();
-            }
+            ready = wait_for_greeting(instance.port, &service, &*self.clock, since);
         }
         // MySQL greets clients only after it ran the init file, so it can go now. It is
         // deleted on every outcome: a password never stays on disk.
         if let Some(path) = &init_file {
             remove_init_file(path);
         }
-        let status = result?;
-        if status.state.kind() == StateKind::Running && !ready {
-            return Err(RunError::ServiceFailed {
-                service: format!("{} {}", instance.engine.display_name(), instance.name),
-                reason: "did not become ready in time".to_owned(),
-                log: error_log(&self.paths, instance),
-                log_tail: Vec::new(),
-            });
-        }
-        if status.state.kind() != StateKind::Running {
-            let mut reason = status.state.kind().to_string();
-            if let crate::process::state::ServiceState::Crashed { reason: crash, .. } =
-                &status.state
-            {
-                reason = crash.to_string();
-            }
-            return Err(RunError::ServiceFailed {
-                service: format!("{} {}", instance.engine.display_name(), instance.name),
-                reason,
-                log: error_log(&self.paths, instance),
-                log_tail: Vec::new(),
-            });
-        }
+        result?;
+        let status = finish_start(&service, ready, label, error_log(&self.paths, instance))?;
         instance.initialized = true;
         Ok(status)
     }
@@ -423,8 +416,9 @@ impl MysqlServer {
             ports: vec![instance.port],
             ipv6_optional: false,
             ready_port: Some(instance.port),
-            start_timeout: START_TIMEOUT,
+            start_timeout: DATABASE_START_LIMIT,
             auto_restart: false,
+            slow_start: true,
             graceful_stop: Some(graceful),
             terminal: None,
         })
@@ -802,11 +796,17 @@ fn remove_init_file(path: &Path) {
 ///
 /// * `port` - the instance port.
 /// * `service` - the server; the wait ends early when it is no longer running.
+/// * `clock` - the server's clock.
+/// * `since` - when the start began on that clock; the wait ends at the start limit.
 ///
 /// Returns `true` once a greeting (protocol version 10) arrived.
-fn wait_for_greeting(port: crate::ports::Port, service: &Service) -> bool {
+fn wait_for_greeting(
+    port: crate::ports::Port,
+    service: &Service,
+    clock: &dyn Clock,
+    since: Duration,
+) -> bool {
     use std::io::Read;
-    let deadline = std::time::Instant::now() + START_TIMEOUT;
     loop {
         let address = std::net::SocketAddr::from(([127, 0, 0, 1], port.0));
         if let Ok(mut stream) =
@@ -819,7 +819,7 @@ fn wait_for_greeting(port: crate::ports::Port, service: &Service) -> bool {
             }
         }
         let running = service.status().state.kind() == StateKind::Running;
-        if !running || std::time::Instant::now() > deadline {
+        if !running || start_limit_passed(clock, since) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));

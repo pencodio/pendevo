@@ -277,6 +277,44 @@ pub fn duration(milliseconds: u64) -> String {
     format!("{} h {} min", minutes / 60, minutes % 60)
 }
 
+/// Returns a time spent as a stopwatch shows it: "0:07", "2:31", "1:02:31".
+///
+/// * `milliseconds` - the time spent.
+pub fn stopwatch(milliseconds: u64) -> String {
+    let seconds = milliseconds / 1000;
+    let minutes = seconds / 60;
+    if minutes < 60 {
+        return format!("{minutes}:{:02}", seconds % 60);
+    }
+    format!("{}:{:02}:{:02}", minutes / 60, minutes % 60, seconds % 60)
+}
+
+/// Returns an instance's status in words with, while it comes up, the time spent:
+/// "Starting · 2:31", "Running". A repaint follows each second while the time shows.
+///
+/// * `ui` - asks for the repaint.
+/// * `view` - the instance.
+/// * `separator` - between the word and the time: " · " on the tag, " " in a chip that
+///   has a dot already.
+pub fn instance_status_text(
+    ui: &eframe::egui::Ui,
+    view: &pendevo_core::api::InstanceView,
+    separator: &str,
+) -> String {
+    let word = view.status.word();
+    match view.started_ms {
+        Some(started) if view.status.is_coming_up() => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs(1));
+            format!(
+                "{word}{separator}{}",
+                stopwatch(now_ms().saturating_sub(started))
+            )
+        }
+        _ => word.to_owned(),
+    }
+}
+
 /// Returns "1 minute" or "2 minutes".
 ///
 /// * `count` - the number.
@@ -400,6 +438,13 @@ pub fn task_title(kind: &TaskKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stopwatch_shows_minutes_and_seconds() {
+        assert_eq!(stopwatch(7_400), "0:07");
+        assert_eq!(stopwatch(151_000), "2:31");
+        assert_eq!(stopwatch(3_751_000), "1:02:31");
+    }
 
     #[test]
     fn versions_are_shortened() {

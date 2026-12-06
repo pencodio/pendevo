@@ -14,6 +14,7 @@ pub mod postgres;
 pub mod project;
 pub mod proxy;
 pub mod shared;
+pub mod slow_start;
 pub mod temp_files;
 pub mod terminal;
 pub mod tunnel;
@@ -79,6 +80,9 @@ pub enum RunError {
     Illegal(#[from] Illegal),
     #[error("{message}")]
     Database { message: String },
+    /// The user stopped a database server before it was ready; nothing went wrong.
+    #[error("{service} was stopped before it was ready.")]
+    StoppedDuringStart { service: String },
     #[error("Cannot {action} {path}: {source}")]
     Io {
         action: &'static str,

@@ -46,7 +46,17 @@ pub struct InstanceView {
     /// Meilisearch: the indexes with their document counts, read from the running server
     /// (design updates AO.4); empty for the other engines and while the instance is stopped.
     pub indexes: Vec<IndexInfo>,
+    /// While the instance has been coming up for [`START_LINE_AFTER_MS`] or more: the last
+    /// line its server log got since the start, so a long start shows it is working (design
+    /// updates AZ). `None` otherwise.
+    pub start_line: Option<String>,
+    /// Why the last start did not work ("MySQL mysql-8.4 took longer than 20 minutes to
+    /// start, so PenDevo stopped it. See …"); `None` after a start that worked or before any.
+    pub start_error: Option<String>,
 }
+
+/// How long an instance comes up before its row shows the last line of its server log.
+pub const START_LINE_AFTER_MS: u64 = 10_000;
 
 /// One index of a Meilisearch instance (design updates AO.4).
 #[derive(Debug, Clone, PartialEq, Eq)]

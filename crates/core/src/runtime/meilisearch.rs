@@ -422,6 +422,7 @@ impl MeilisearchServer {
                 START_TIMEOUT
             },
             auto_restart: false,
+            slow_start: false,
             graceful_stop: None,
             terminal: None,
         })

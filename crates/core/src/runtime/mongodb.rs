@@ -48,12 +48,13 @@ use crate::runtime::env::Environment;
 use crate::runtime::mysql::DatabaseSize;
 use crate::runtime::oneshot::{self, OneShot, write_heading};
 use crate::runtime::project::arguments;
+use crate::runtime::slow_start::{
+    DATABASE_START_LIMIT, StartControl, finish_start, start_limit_passed,
+};
 use crate::runtime::temp_files::TempFile;
 use crate::runtime::{RunError, STOP_EXTRA_WAIT};
 use crate::services::mongodb::{mongod_log, write_mongod_cfg};
 
-/// MongoDB must answer `ping` within this time; a recovery after a crash can take a while.
-const START_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long MongoDB may take to exit after `shutdown`.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
 /// One readiness check may take this long (`mongosh` itself needs about a second).
@@ -78,6 +79,8 @@ pub struct MongodbServer {
     paths: Paths,
     clock: Arc<dyn Clock>,
     service: Option<Arc<Service>>,
+    /// Lets Stop reach a start that runs on another thread.
+    control: Arc<StartControl>,
 }
 
 impl std::fmt::Debug for MongodbServer {
@@ -99,7 +102,13 @@ impl MongodbServer {
             paths: paths.clone(),
             clock,
             service: None,
+            control: StartControl::new(),
         }
+    }
+
+    /// Returns what lets Stop reach a start of this server from another thread.
+    pub fn start_control(&self) -> Arc<StartControl> {
+        Arc::clone(&self.control)
     }
 
     /// Returns the server's status, or `None` before its first start.
@@ -285,6 +294,10 @@ impl MongodbServer {
         let service = Service::new(spec, Arc::clone(&self.clock));
         self.service = Some(Arc::clone(&service));
         let label = service_label(&self.paths, instance);
+        if !self.control.begin(&service) {
+            return Err(RunError::StoppedDuringStart { service: label });
+        }
+        let since = self.clock.now();
         let result = if made_now {
             service.start_after_initializing()
         } else {
@@ -294,34 +307,10 @@ impl MongodbServer {
         if let Ok(status) = &result
             && status.state.kind() == StateKind::Running
         {
-            ready = wait_until_ready(&self.paths, instance, &service);
-            if !ready {
-                let _ = service.stop();
-            }
+            ready = wait_until_ready(&self.paths, instance, &service, &*self.clock, since);
         }
-        let status = result?;
-        if status.state.kind() == StateKind::Running && !ready {
-            return Err(RunError::ServiceFailed {
-                service: label,
-                reason: "did not answer in time".to_owned(),
-                log: mongod_log(&self.paths, instance),
-                log_tail: Vec::new(),
-            });
-        }
-        if status.state.kind() != StateKind::Running {
-            let mut reason = status.state.kind().to_string();
-            if let crate::process::state::ServiceState::Crashed { reason: crash, .. } =
-                &status.state
-            {
-                reason = crash.to_string();
-            }
-            return Err(RunError::ServiceFailed {
-                service: label,
-                reason,
-                log: mongod_log(&self.paths, instance),
-                log_tail: Vec::new(),
-            });
-        }
+        result?;
+        let status = finish_start(&service, ready, label, mongod_log(&self.paths, instance))?;
         instance.initialized = true;
         Ok(status)
     }
@@ -359,8 +348,9 @@ impl MongodbServer {
             ports: vec![instance.port],
             ipv6_optional: false,
             ready_port: Some(instance.port),
-            start_timeout: START_TIMEOUT,
+            start_timeout: DATABASE_START_LIMIT,
             auto_restart: false,
+            slow_start: true,
             graceful_stop: Some(graceful),
             terminal: None,
         })
@@ -512,10 +502,17 @@ fn shell_environment(paths: &Paths, instance: &Instance) -> Result<Environment, 
 /// * `paths` - the app folders.
 /// * `instance` - the instance.
 /// * `service` - the server; the wait ends early when it is no longer running.
+/// * `clock` - the server's clock.
+/// * `since` - when the start began on that clock; the wait ends at the start limit.
 ///
 /// Returns `true` once it answers.
-fn wait_until_ready(paths: &Paths, instance: &Instance, service: &Service) -> bool {
-    let deadline = std::time::Instant::now() + START_TIMEOUT;
+fn wait_until_ready(
+    paths: &Paths,
+    instance: &Instance,
+    service: &Service,
+    clock: &dyn Clock,
+    since: Duration,
+) -> bool {
     let output = paths.run().join(format!("{}-ready.out", instance.name));
     let (Ok(program), Ok(environment)) =
         (mongosh_program(paths), shell_environment(paths, instance))
@@ -545,7 +542,7 @@ fn wait_until_ready(paths: &Paths, instance: &Instance, service: &Service) -> bo
             return true;
         }
         let running = service.status().state.kind() == StateKind::Running;
-        if !running || std::time::Instant::now() > deadline {
+        if !running || start_limit_passed(clock, since) {
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));

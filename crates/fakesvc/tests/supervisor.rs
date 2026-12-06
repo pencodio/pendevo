@@ -108,6 +108,7 @@ fn spec(folder: &Path, port: Port, flags: &[&str], auto_restart: bool) -> Servic
         ready_port: Some(port),
         start_timeout: Duration::from_secs(10),
         auto_restart,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     }
@@ -741,5 +742,196 @@ fn an_adopted_process_that_exits_is_a_crash() {
     assert!(
         service.adopt(std::process::id() + 1_000_000).is_err(),
         "no such process"
+    );
+}
+
+/// Returns a clock that moves only when the test moves it.
+fn manual_clock() -> Arc<ManualClock> {
+    Arc::new(ManualClock {
+        now_ms: AtomicU64::new(0),
+        resumes: AtomicU64::new(0),
+        resume_reads: AtomicU64::new(0),
+        resume_seen: AtomicBool::new(false),
+    })
+}
+
+/// A database server as PenDevo runs it (roadmap 36.10): a slow start of 20 minutes, its
+/// ready port opened by the test.
+///
+/// * `folder` - the test folder.
+/// * `flags` - extra fakesvc flags.
+///
+/// Returns the spec and the ready port.
+fn slow_spec(folder: &Path, flags: &[&str]) -> (ServiceSpec, Port) {
+    let ready = free_port();
+    let mut spec = spec(folder, free_port(), flags, false);
+    spec.ready_port = Some(ready);
+    spec.start_timeout = Duration::from_secs(20 * 60);
+    spec.slow_start = true;
+    (spec, ready)
+}
+
+/// Starts a service on its own thread and waits until the wait for its ready port has begun.
+fn start_and_wait_for_the_port_wait(
+    service: &Arc<Service>,
+    clock: &ManualClock,
+) -> std::thread::JoinHandle<Result<ServiceStatus, Illegal>> {
+    clock.resume_reads.store(0, Ordering::SeqCst);
+    let starter = Arc::clone(service);
+    let start_thread = std::thread::spawn(move || starter.start());
+    wait_until("the wait for the ready port did not begin", || {
+        clock.resume_reads.load(Ordering::SeqCst) >= 2
+    });
+    start_thread
+}
+
+#[test]
+fn a_slow_start_stays_starting_while_the_process_is_alive() {
+    let folder = temp_dir("slow-start-alive");
+    let (spec, ready) = slow_spec(&folder, &[]);
+    let clock = manual_clock();
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+    let start_thread = start_and_wait_for_the_port_wait(&service, &clock);
+    let pid = service.status().pid.unwrap();
+
+    // Past the 40 s that killed a busy MySQL before, and almost at the limit.
+    for seconds in [41, 10 * 60, 20 * 60 - 1] {
+        clock.now_ms.store(seconds * 1000, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(400));
+        let status = service.status();
+        assert_eq!(status.state, ServiceState::Starting, "after {seconds} s");
+        assert!(process_is_running(pid).unwrap());
+    }
+    let _listener = TcpListener::bind(("127.0.0.1", ready.0)).unwrap();
+    let status = start_thread.join().unwrap().unwrap();
+    assert_eq!(status.state, ServiceState::Running);
+    assert!(!service.start_timed_out());
+    service.stop().unwrap();
+}
+
+#[test]
+fn a_slow_start_that_runs_out_of_time_is_stopped_not_crashed() {
+    let folder = temp_dir("slow-start-limit");
+    let (spec, _ready) = slow_spec(&folder, &[]);
+    let clock = manual_clock();
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+    let start_thread = start_and_wait_for_the_port_wait(&service, &clock);
+    let pid = service.status().pid.unwrap();
+    let process = open_processes(&[pid]);
+
+    clock.now_ms.store(20 * 60 * 1000, Ordering::SeqCst);
+    let status = start_thread.join().unwrap().unwrap();
+    assert_eq!(status.state, ServiceState::Stopped);
+    assert!(service.start_timed_out());
+    assert_all_exit(&process, Duration::ZERO);
+    // A new start forgets the time-out.
+    let start_thread = start_and_wait_for_the_port_wait(&service, &clock);
+    assert!(!service.start_timed_out());
+    service.stop().unwrap();
+    assert_eq!(
+        start_thread.join().unwrap().unwrap().state,
+        ServiceState::Stopped
+    );
+}
+
+#[test]
+fn a_slow_start_whose_process_ends_is_a_crash() {
+    let folder = temp_dir("slow-start-exit");
+    let stop_file = folder.join("exit.flag");
+    let (spec, _ready) = slow_spec(&folder, &["--stop-file", stop_file.to_str().unwrap()]);
+    let clock = manual_clock();
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+    let start_thread = start_and_wait_for_the_port_wait(&service, &clock);
+
+    clock.now_ms.store(5 * 60 * 1000, Ordering::SeqCst);
+    std::fs::write(&stop_file, "").unwrap();
+    let status = start_thread.join().unwrap().unwrap();
+    assert!(
+        matches!(
+            status.state,
+            ServiceState::Crashed {
+                reason: CrashReason::ExitedDuringStart,
+                ..
+            }
+        ),
+        "{status:?}"
+    );
+    assert!(!service.start_timed_out());
+}
+
+#[test]
+fn stop_works_at_any_moment_of_a_long_start_and_leaves_no_process() {
+    use pendevo_core::runtime::slow_start::StartControl;
+
+    let folder = temp_dir("slow-start-stop");
+    let (spec, _ready) = slow_spec(&folder, &["--children", "2"]);
+    let clock = manual_clock();
+    let service = Service::new(spec, Arc::clone(&clock) as Arc<dyn Clock>);
+    let control = StartControl::new();
+    assert!(control.begin(&service));
+    let start_thread = start_and_wait_for_the_port_wait(&service, &clock);
+    let pid = service.status().pid.unwrap();
+    let process = open_processes(&[pid]);
+
+    clock.now_ms.store(12 * 60 * 1000, Ordering::SeqCst);
+    let asked = Instant::now();
+    control.ask_stop();
+    assert!(
+        asked.elapsed() < Duration::from_secs(10),
+        "the stop took too long"
+    );
+    let status = start_thread.join().unwrap().unwrap();
+    assert_eq!(status.state, ServiceState::Stopped);
+    assert!(
+        !service.start_timed_out(),
+        "a stop by the user is no time-out"
+    );
+    assert_all_exit(&process, Duration::ZERO);
+    // A start that has not begun yet does not begin after Stop.
+    assert!(!control.begin(&service));
+    control.reset();
+    assert!(control.begin(&service));
+}
+
+/// Item 4 of roadmap 36.10: one service that is slow to start never holds back another one.
+#[test]
+fn a_slow_start_never_holds_back_another_service() {
+    let folder = temp_dir("slow-start-other");
+    let (spec_slow, _ready) = slow_spec(&folder.join("slow"), &[]);
+    let clock = manual_clock();
+    let slow = Service::new(spec_slow, Arc::clone(&clock) as Arc<dyn Clock>);
+    let slow_thread = start_and_wait_for_the_port_wait(&slow, &clock);
+
+    let port = free_port();
+    let fast = service(spec(
+        &folder.join("fast"),
+        port,
+        &["--listen-delay", "300"],
+        false,
+    ));
+    let starter = Arc::clone(&fast);
+    let fast_thread = std::thread::spawn(move || starter.start());
+    let started = Instant::now();
+    let status = wait_for_status(&fast, Duration::from_secs(10), |status| {
+        status.state == ServiceState::Running
+    });
+    // Running as soon as its port opened: 300 ms plus a poll, not after the slow one.
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(status.state, ServiceState::Running);
+    fast_thread.join().unwrap().unwrap();
+    // Reading the slow one's state never waits either.
+    let read = Instant::now();
+    assert_eq!(slow.status().state, ServiceState::Starting);
+    assert!(read.elapsed() < Duration::from_millis(200));
+
+    fast.stop().unwrap();
+    slow.stop().unwrap();
+    assert_eq!(
+        slow_thread.join().unwrap().unwrap().state,
+        ServiceState::Stopped
     );
 }

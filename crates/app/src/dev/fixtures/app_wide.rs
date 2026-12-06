@@ -77,11 +77,14 @@ pub(super) fn leftovers(snapshot: &mut Snapshot) {
 /// project row.
 ///
 /// * `snapshot` - the snapshot to change.
-pub(super) fn strip_starting(snapshot: &mut Snapshot) {
+/// * `now` - the fixtures' clock.
+pub(super) fn strip_starting(snapshot: &mut Snapshot, now: u64) {
     let view = &mut snapshot.instances[1];
     view.state = ProcessState::Starting;
     view.busy = Some("Starting".to_owned());
     view.status = InstanceStatus::Starting;
+    // Starting for 2:31, shown on its chip (design updates AZ).
+    view.started_ms = Some(now - 151_000);
 }
 
 /// Quit with thirty more running projects, so the list of running projects is long.

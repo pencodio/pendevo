@@ -201,6 +201,7 @@ pub fn redis_spec(paths: &Paths, instance: &Instance) -> Result<ServiceSpec, Run
         // Not in the spec, which stops Redis with a kill: on Windows a kill cannot be caught,
         // so every write since the last save point would be lost (sessions, queued jobs).
         // `shutdown` saves `dump.rdb` first; if it fails or takes too long, the kill follows.
+        slow_start: false,
         graceful_stop: Some(GracefulStop {
             program: folder.join("redis-cli.exe"),
             command_line: arguments(&[
@@ -281,6 +282,7 @@ pub fn mailpit_spec(
         ready_port: Some(web),
         start_timeout: START_TIMEOUT,
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     })
@@ -343,6 +345,7 @@ pub fn adminer_spec(
         ready_port: Some(port),
         start_timeout: START_TIMEOUT,
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     })

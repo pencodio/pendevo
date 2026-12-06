@@ -120,7 +120,7 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
     match screen {
         "toasts" => toasts(snapshot, now),
         "leftovers" => leftovers(snapshot),
-        "strip-starting" => strip_starting(snapshot),
+        "strip-starting" => strip_starting(snapshot, now),
         "quit-long" => quit_long(snapshot),
         _ if screen.starts_with("closing") => closing_screens(snapshot, screen),
         "1.1b" => node_starting(snapshot, now),

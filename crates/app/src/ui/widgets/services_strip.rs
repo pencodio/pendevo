@@ -7,7 +7,7 @@ use eframe::egui::{self, Margin, Ui};
 use pendevo_core::api::{InstanceStatus, ProcessState, SharedService, Snapshot};
 
 use crate::app::{Page, UiState};
-use crate::ui::format::{engine_name, short_version};
+use crate::ui::format::{engine_name, instance_status_text, short_version};
 use crate::ui::pen;
 use crate::ui::theme::theme;
 
@@ -41,7 +41,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
         // page; a running one shows its port.
         let status = match instance.status {
             InstanceStatus::Running => format!(":{}", instance.instance.port.0),
-            other => other.word().to_lowercase(),
+            // While it comes up, the time spent: "starting 2:31" (design updates AZ).
+            _ => instance_status_text(ui, instance, " ").to_lowercase(),
         };
         chips.push(StripChip {
             text: format!("{name} · {status}"),

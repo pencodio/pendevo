@@ -10,13 +10,16 @@ use super::{Core, Event};
 use crate::api::NoticeLevel;
 use crate::power::Clock;
 use crate::project::{self, ProjectId, Runtime};
+#[cfg(doc)]
+use crate::runtime::slow_start::DATABASE_START_LIMIT;
 use crate::sync::lock;
 
 /// The longest a project waits for its linked instances. Each instance start already ends
-/// at its own time limit (MySQL 40 s, PostgreSQL 60 s, Redis 15 s) and reports why, which
-/// ends the wait; only the first start, which makes the data folder (75 s seen on a hard
-/// disk), has none. This limit only ends a wait that would never end.
-const WAIT_LIMIT: Duration = Duration::from_secs(10 * 60);
+/// at its own time limit and reports why, which ends the wait: a database may take
+/// [`DATABASE_START_LIMIT`] (20 minutes) while its server is alive (roadmap 36.10), Redis
+/// 15 s, and a first start makes the data folder before that (up to 5 minutes). This limit
+/// is longer than all of them together, so it only ends a wait that would never end.
+const WAIT_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// One linked instance a start waits for.
 #[derive(Debug)]

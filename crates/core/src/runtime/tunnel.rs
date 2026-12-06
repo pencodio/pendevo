@@ -67,6 +67,7 @@ pub fn quick_tunnel_spec(
         ready_port: None,
         start_timeout: Duration::from_secs(10),
         auto_restart: false,
+        slow_start: false,
         graceful_stop: None,
         terminal: None,
     }

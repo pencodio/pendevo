@@ -120,6 +120,7 @@ impl ProxyServer {
             start_timeout: START_TIMEOUT,
             // Spec: "It restarts automatically on crash (3 times per 60 s, like php-cgi)".
             auto_restart: true,
+            slow_start: false,
             graceful_stop: None,
             terminal: None,
         };
