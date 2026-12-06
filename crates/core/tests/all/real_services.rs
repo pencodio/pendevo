@@ -1858,3 +1858,114 @@ fn services_left_by_a_previous_session_are_re_attached() {
     pendevo_core::project::delete_files(&setup.paths, &project.name).unwrap();
     pendevo_core::databases::instance::save_instances(setup.paths.data(), &[]).unwrap();
 }
+
+/// A clock that runs with the real one and jumps ahead when the test says so.
+struct JumpingClock {
+    started: Instant,
+    ahead_ms: std::sync::atomic::AtomicU64,
+}
+
+impl pendevo_core::power::Clock for JumpingClock {
+    fn now(&self) -> Duration {
+        self.started.elapsed()
+            + Duration::from_millis(self.ahead_ms.load(std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn resume_count(&self) -> u64 {
+        0
+    }
+}
+
+/// Roadmap 36.10: a MySQL start may take long. With the clock moved past the old 40 s limit
+/// during the start, MySQL still runs; moved past 20 minutes, PenDevo stops it and says it
+/// took too long; Stop during a start ends it at once. Each time no process is left and the
+/// port is free.
+#[test]
+#[ignore = "downloads MySQL once; run with --ignored"]
+fn mysql_waits_long_for_a_slow_start_and_stops_at_the_limit_or_on_stop() {
+    use pendevo_core::runtime::RunError;
+    use std::sync::atomic::Ordering;
+
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Mysql, "8.4.")]);
+    let catalog = Catalog::built_in().unwrap();
+    let mysql = release(&catalog, ComponentKind::Mysql, "8.4.");
+    let mut instance = Instance {
+        pinned_build: None,
+        name: "mysql-slow-start-test".to_owned(),
+        engine: Engine::Mysql,
+        version: mysql.version,
+        port: Port(13327),
+        start_on_open: false,
+        initialized: false,
+        admin_password: None,
+        root_password: None,
+        users: Vec::new(),
+        config: Default::default(),
+    };
+    let _ = std::fs::remove_dir_all(instance.data_folder(setup.paths.data()));
+    let _ = std::fs::remove_dir_all(setup.paths.instance_logs(&instance.name));
+    let clock = std::sync::Arc::new(JumpingClock {
+        started: Instant::now(),
+        ahead_ms: std::sync::atomic::AtomicU64::new(0),
+    });
+    let server = std::sync::Arc::new(Mutex::new(MysqlServer::new(
+        &setup.paths,
+        std::sync::Arc::clone(&clock) as std::sync::Arc<dyn pendevo_core::power::Clock>,
+    )));
+    let control = server.lock().unwrap().start_control();
+
+    // Starts on a thread, waits a moment, moves the clock and returns the start's result.
+    let start_with_jump = |instance: &Instance, jump: Duration, ask_stop: bool| {
+        let starter = std::sync::Arc::clone(&server);
+        let mut start_instance = instance.clone();
+        let start_thread = std::thread::spawn(move || {
+            let result = starter.lock().unwrap().start(&mut start_instance);
+            (result, start_instance)
+        });
+        std::thread::sleep(Duration::from_millis(300));
+        clock
+            .ahead_ms
+            .fetch_add(u64::try_from(jump.as_millis()).unwrap(), Ordering::SeqCst);
+        if ask_stop {
+            control.ask_stop();
+        }
+        start_thread.join().unwrap()
+    };
+
+    // The first start makes the data folder and runs, though the clock passed 41 s.
+    let (result, started) = start_with_jump(&instance, Duration::from_secs(41), false);
+    let status = result.unwrap();
+    assert_eq!(status.state.kind(), StateKind::Running);
+    instance = started;
+    server.lock().unwrap().stop().unwrap();
+    assert!(ports::is_free(instance.port));
+
+    // Past 20 minutes: stopped, with the reason; nothing is left.
+    control.reset();
+    let (result, _) = start_with_jump(&instance, Duration::from_secs(21 * 60), false);
+    let error = result.unwrap_err().to_string();
+    println!("past the limit: {error}");
+    assert!(
+        error.contains("took longer than 20 minutes to start"),
+        "{error}"
+    );
+    assert!(!error.contains("crash"), "{error}");
+    assert!(ports::is_free(instance.port), "the port is still in use");
+
+    // Stop during the start.
+    control.reset();
+    let asked = Instant::now();
+    let (result, _) = start_with_jump(&instance, Duration::ZERO, true);
+    println!(
+        "stop during the start: ended {:.1}s after Stop",
+        asked.elapsed().as_secs_f32() - 0.3
+    );
+    assert!(
+        matches!(result, Err(RunError::StoppedDuringStart { .. })),
+        "{result:?}"
+    );
+    assert!(ports::is_free(instance.port), "the port is still in use");
+}
