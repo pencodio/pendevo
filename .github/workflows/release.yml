@@ -55,6 +55,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Stops the release when a link in assets/catalog.json or assets/pecl.json no longer
+      # downloads (HTTP 404 or 410; the catalog tool's "links" check, exit 3) or the tool cannot
+      # run. Fix the catalog first (the catalog workflow, docs/catalog-updates.md).
+      - name: Check every catalog link
+        shell: pwsh
+        run: |
+          cargo run --release --locked -p pendevo-catalog-tool -- links
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "::error::The catalog link check failed (exit code $LASTEXITCODE); see the list above"
+            exit 1
+          }
+
       - name: Run tests (only when asked)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_tests }}
         run: cargo test --workspace --locked

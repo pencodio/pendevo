@@ -1,0 +1,145 @@
+# Keeps the catalog data files up to date (roadmap 36.7, docs/catalog-updates.md). Every Monday
+# early (UTC) and on demand from the Actions tab, it runs scripts/update-catalog.ps1 (the same
+# script a PC can run): the catalog tool updates assets/catalog.json, pecl.json, lifecycle.json
+# and templates.json from the official sources, then the catalog tests run.
+# - Data files changed and the tests pass: the change is pushed to the bot branch catalog/update
+#   and a pull request is opened (or the open one updated) with the tool's summary as its body.
+#   The owner reviews and merges by hand.
+# - A page could not be read, the tests failed or the tool stopped: an issue labelled "catalog" is
+#   opened (or the open one gets a comment) with the summary and the run link, and the run fails.
+#   Data files the tool could still update go to the pull request as well when the tests pass.
+# - Nothing changed and nothing went wrong: nothing happens.
+# It never merges, tags, builds or releases anything. Only assets/*.json may change; any other
+# changed file stops the run. Needs the repo setting Settings > Actions > General > "Allow GitHub
+# Actions to create and approve pull requests".
+name: Catalog
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  BOT_BRANCH: catalog/update
+  ISSUE_LABEL: catalog
+
+jobs:
+  update:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (from rust-toolchain.toml)
+        shell: pwsh
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Runs the tool and the catalog tests. Its result (changed, changed_files, page_error,
+      # tool_failed, unexpected_changes, tests_failed, summary) goes to the step outputs; a
+      # problem is handled by the steps below and fails the run at the end.
+      - name: Update the catalog and run the catalog tests
+        id: update
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/update-catalog.ps1 -SummaryPath target/catalog-tool/summary.md -ResultPath $env:GITHUB_OUTPUT
+
+      - name: Open or update the pull request
+        if: ${{ steps.update.outputs.changed == 'true' && steps.update.outputs.tests_failed == 'false' && steps.update.outputs.unexpected_changes == 'false' && steps.update.outputs.tool_failed == 'false' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_BRANCH: ${{ github.event.repository.default_branch }}
+          CHANGED_FILES: ${{ steps.update.outputs.changed_files }}
+          SUMMARY: ${{ steps.update.outputs.summary }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @($env:CHANGED_FILES -split ',' | Where-Object { $_ -ne '' })
+          foreach ($path in $files) {
+            if ($path -notmatch '^assets/[^/]+\.json$') { throw "Not a data file: $path" }
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B $env:BOT_BRANCH
+          git add -- $files
+          git commit -m "Update the catalog data files (catalog workflow)"
+          if ($LASTEXITCODE -ne 0) { throw 'git commit failed' }
+          # Only the bot branch is ever force-pushed: one commit on top of the default branch.
+          git push --force origin "HEAD:refs/heads/$env:BOT_BRANCH"
+          if ($LASTEXITCODE -ne 0) { throw 'git push failed' }
+
+          $body = Get-Content $env:SUMMARY -Raw
+          if ($body.Length -gt 60000) { $body = $body.Substring(0, 60000) + "`n`n(cut; the full summary is in the run log)`n" }
+          $body += "`n---`nRun: $env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID`n"
+          $bodyFile = Join-Path $env:RUNNER_TEMP 'pull-request.md'
+          [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+
+          $open = gh pr list --head $env:BOT_BRANCH --base $env:BASE_BRANCH --state open --json number --jq '.[].number' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'gh pr list failed' }
+          if ($open) {
+            gh pr edit $open --body-file $bodyFile
+            if ($LASTEXITCODE -ne 0) { throw 'gh pr edit failed' }
+            Write-Host "Updated pull request #$open"
+          } else {
+            gh pr create --base $env:BASE_BRANCH --head $env:BOT_BRANCH --title "Catalog update" --body-file $bodyFile
+            if ($LASTEXITCODE -ne 0) { throw 'gh pr create failed' }
+          }
+
+      - name: Open an issue or add a comment
+        if: ${{ steps.update.outcome == 'failure' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PAGE_ERROR: ${{ steps.update.outputs.page_error }}
+          TOOL_FAILED: ${{ steps.update.outputs.tool_failed }}
+          UNEXPECTED_CHANGES: ${{ steps.update.outputs.unexpected_changes }}
+          TESTS_FAILED: ${{ steps.update.outputs.tests_failed }}
+          SUMMARY: ${{ steps.update.outputs.summary }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
+          $problems = @()
+          if ($env:PAGE_ERROR -eq 'true') { $problems += '- A page or source could not be read.' }
+          if ($env:TESTS_FAILED -eq 'true') { $problems += '- The catalog tests failed.' }
+          if ($env:TOOL_FAILED -eq 'true') { $problems += '- The catalog tool stopped.' }
+          if ($env:UNEXPECTED_CHANGES -eq 'true') { $problems += '- Files other than assets/*.json changed.' }
+          if ($problems.Count -eq 0) { $problems += '- The update script stopped before it gave a result.' }
+          $body = "The catalog workflow needs a look.`n`n$($problems -join "`n")`n`nRun: $run`n`n"
+          if ($env:SUMMARY -and (Test-Path $env:SUMMARY)) {
+            $summary = Get-Content $env:SUMMARY -Raw
+            if ($summary.Length -gt 60000) { $summary = $summary.Substring(0, 60000) + "`n`n(cut; the full summary is in the run log)`n" }
+            $body += $summary
+          }
+          $bodyFile = Join-Path $env:RUNNER_TEMP 'issue.md'
+          [System.IO.File]::WriteAllText($bodyFile, $body, (New-Object System.Text.UTF8Encoding($false)))
+
+          gh label create $env:ISSUE_LABEL --color "d93f0b" --description "Reported by the catalog workflow" --force
+          if ($LASTEXITCODE -ne 0) { throw 'gh label create failed' }
+          $open = gh issue list --label $env:ISSUE_LABEL --state open --json number --jq '.[].number' | Select-Object -First 1
+          if ($LASTEXITCODE -ne 0) { throw 'gh issue list failed' }
+          if ($open) {
+            gh issue comment $open --body-file $bodyFile
+            if ($LASTEXITCODE -ne 0) { throw 'gh issue comment failed' }
+            Write-Host "Added a comment to issue #$open"
+          } else {
+            gh issue create --title "Catalog workflow: a page could not be read or the tests failed" --label $env:ISSUE_LABEL --body-file $bodyFile
+            if ($LASTEXITCODE -ne 0) { throw 'gh issue create failed' }
+          }
+
+      - name: Fail the run when the update reported a problem
+        if: ${{ steps.update.outcome == 'failure' }}
+        shell: pwsh
+        run: |
+          Write-Host "::error::The catalog update reported a problem; see the open issue labelled $env:ISSUE_LABEL"
+          exit 1

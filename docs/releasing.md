@@ -15,6 +15,10 @@ versions update themselves with their own, never-changing code. `make-release.ps
 packed release with `scripts/check-update-contract.ps1` and stops when it breaks a rule; the
 workflow first tests that check (`scripts/test-update-contract.ps1`).
 
+Before the build the workflow checks that every link of `assets/catalog.json` and
+`assets/pecl.json` still downloads, and stops the release when one does not (see
+`docs/catalog-updates.md`).
+
 There is no signature (owner decision 2026-12-05): the hash comes from the same release as the
 zip, so the GitHub account must be kept safe (two-factor sign-in on).
 
