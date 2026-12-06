@@ -1443,6 +1443,7 @@ lockfile than the project's; `node_modules/` missing (a note only: packages are 
 start); when a start times out, the log shows the app listening on another port than the one
 PenDevo gave it through PORT ("The app listens on 5173; PenDevo gave it 41234 through PORT").
 
+## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
 (steps, tools, fixes) is agreed with the owner before work starts.
