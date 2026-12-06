@@ -1,0 +1,702 @@
+//! Fixtures of the Databases screens (2.x) and of the instances other screens link to.
+
+use std::path::PathBuf;
+
+use pendevo_core::api::{
+    BackupInfo, BackupReason, IndexInfo, InstanceStatus, InstanceView, Notice, NoticeAction,
+    NoticeLevel, ProcessState, Snapshot, Task, TaskKind, TaskState,
+};
+use pendevo_core::catalog::ComponentKind;
+use pendevo_core::databases::admin::Access;
+use pendevo_core::databases::instance::{DbUser, Engine};
+use pendevo_core::databases::secret::Secret;
+use pendevo_core::ports::Port;
+
+use super::builders::{
+    build_id, database, download_folder_name, id, installed_build, instance, instance_view,
+    release, simple_builds,
+};
+
+pub(super) fn instances(now: u64) -> Vec<InstanceView> {
+    vec![
+        instance_view(
+            instance("mysql-8.4", Engine::Mysql, "8.4.7", 3307),
+            ProcessState::Running,
+            Some(now - 3_600_000),
+        ),
+        instance_view(
+            instance("mysql-8.0", Engine::Mysql, "8.0.44", 3308),
+            ProcessState::Stopped,
+            None,
+        ),
+        instance_view(
+            instance("redis", Engine::Redis, "8.10.0", 6379),
+            ProcessState::Stopped,
+            None,
+        ),
+    ]
+}
+
+/// The Databases screens: MySQL 8.4 running with joomla_demo, shop and old_test (crm too in
+/// 2.5) and the user shop; MySQL 8.0 and Redis stopped; an import running in 2.7.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let day = 86_400_000;
+    let installed = [
+        (ComponentKind::Mysql, "8.4.11"),
+        (ComponentKind::Mysql, "8.0.46"),
+        (ComponentKind::Redis, "8.10.0"),
+        (ComponentKind::Adminer, "5.4.1"),
+    ];
+    snapshot.components.installed = simple_builds(&installed);
+    if screen == "2.1p" || screen == "2.8c" {
+        add_postgresql(snapshot, now);
+    }
+    if matches!(screen, "2.1m" | "2.1mb" | "2.8m") {
+        add_mongodb(snapshot, screen, now);
+    }
+    if matches!(screen, "2.1s" | "2.1sb" | "2.2s" | "2.8s") {
+        add_meilisearch(snapshot, screen, now);
+    }
+    if matches!(screen, "2.1g" | "2.1gf") {
+        add_many_instances(snapshot, now);
+    }
+    if screen == "2.2m" {
+        // MongoDB 8.0 is installed, MongoDB Shell not yet: the first instance brings it.
+        let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
+        snapshot.components.installed.append(&mut installed);
+    }
+    if screen == "2.2" {
+        // The design adds the MySQL 8.0 instance, so it does not exist yet.
+        snapshot
+            .instances
+            .retain(|view| view.instance.name != "mysql-8.0");
+    }
+    for view in &mut snapshot.instances {
+        match view.instance.name.as_str() {
+            "mysql-8.4" => {
+                view.instance.version = "8.4.11".to_owned();
+                view.instance.start_on_open = true;
+                view.disk_bytes = Some(88_000_000);
+                let mut databases = vec![
+                    database("joomla_demo", 24, None),
+                    database("shop", 61, Some(now - day)),
+                    database("old_test", 3, Some(now - 2 * day)),
+                ];
+                if screen == "2.5" {
+                    databases.insert(2, database("crm", 2, None));
+                }
+                view.databases = databases;
+                if screen != "2.4" {
+                    let access = if screen == "2.5" {
+                        Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()])
+                    } else {
+                        Access::Databases(vec!["shop".to_owned()])
+                    };
+                    if let Ok(password) = Secret::protect("fixture-password") {
+                        view.instance.users.push(DbUser {
+                            name: "shop".to_owned(),
+                            password,
+                            access,
+                        });
+                    }
+                }
+                let backups = snapshot.folders.data.join("backups").join("mysql-8.4");
+                view.backups = (0..5)
+                    .map(|index| {
+                        // The newest one has its reason in its name; older ones were made
+                        // before PenDevo recorded it.
+                        let (tag, reason) = if index == 0 {
+                            ("-manual", Some(BackupReason::Manual))
+                        } else {
+                            ("", None)
+                        };
+                        BackupInfo {
+                            database: "shop".to_owned(),
+                            path: backups
+                                .join(format!("shop-2026-11-{}-1012{tag}.sql.gz", 29 - index)),
+                            size_bytes: 61_000_000,
+                            made_ms: now - (index + 1) * day,
+                            reason,
+                        }
+                    })
+                    .collect();
+                if matches!(screen, "2.1bk" | "2.1bkf") {
+                    view.backups = backups_card_list(&backups, now);
+                }
+            }
+            "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
+            "redis" => view.instance.port = Port(6380),
+            _ => {}
+        }
+        if screen == "2.9" && view.instance.name == "mysql-8.4" {
+            view.linked_by = vec![id("shop-api"), id("blog-wp")];
+        }
+        if (screen == "2.8" || screen == "2.8d") && view.instance.name == "mysql-8.4" {
+            view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
+            view.instance.config.max_connections = 300;
+        }
+        if screen == "2.8d" && view.instance.name == "mysql-8.4" {
+            // Changed elsewhere while Instance config was open (see set_up_databases).
+            view.instance.config.innodb_buffer_pool_size = "1G".to_owned();
+            view.instance.config.max_allowed_packet = "256M".to_owned();
+        }
+        if screen == "2.8b" && view.instance.name == "redis" {
+            view.instance.config.maxmemory = "256M".to_owned();
+            view.instance.config.maxmemory_policy = "allkeys-lru".to_owned();
+            view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
+        }
+    }
+    if screen == "2.1y" {
+        // Not a design screen: the Adminer button before Adminer is installed.
+        snapshot
+            .components
+            .installed
+            .retain(|build| build.kind != ComponentKind::Adminer);
+    }
+    if screen == "2.1x" {
+        // The connection box while the first Adminer click downloads Adminer.
+        snapshot
+            .components
+            .installed
+            .retain(|build| build.kind != ComponentKind::Adminer);
+        snapshot.tasks.push(Task {
+            id: 8,
+            kind: TaskKind::Install {
+                kind: ComponentKind::Adminer,
+                version: "5.4.1".to_owned(),
+                arch: pendevo_core::builds::Arch::X64,
+            },
+            step: "Downloading".to_owned(),
+            done_bytes: 300_000,
+            total_bytes: Some(500_000),
+            state: TaskState::Running,
+        });
+    }
+    add_pending_rows(snapshot, screen, now);
+    if screen == "2.1bkf" {
+        // The toast of the backup just made, with Show in folder.
+        let file = "shop-2026-11-29-1012-manual.sql.gz";
+        snapshot.notices.push(Notice {
+            id: 20,
+            level: NoticeLevel::Success,
+            text: format!("Backed up shop to {file}."),
+            at_ms: now,
+            action: Some(NoticeAction::ShowInFolder(
+                snapshot
+                    .folders
+                    .data
+                    .join("backups")
+                    .join("mysql-8.4")
+                    .join(file),
+            )),
+        });
+    }
+    if screen == "2.7" {
+        snapshot.tasks.push(Task {
+            id: 7,
+            kind: TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+                file: "shop-live-2026-11-28.sql.gz".to_owned(),
+                collation_changes: vec!["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci".to_owned()],
+            },
+            step: "Backup done · now importing".to_owned(),
+            done_bytes: 182_000_000,
+            total_bytes: Some(412_000_000),
+            state: TaskState::Running,
+        });
+    }
+}
+
+/// Adds the rows of design updates AL: in 2.1p crm is being created and old_logs dropped
+/// (its backup runs), in 2.1bk shop is being backed up, and in 2.1m analytics is being
+/// backed up while its row asks "Cancel this backup?".
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn add_pending_rows(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let backup = |id: u64, instance: &str, database: &str| Task {
+        id,
+        kind: TaskKind::Backup {
+            instance: instance.to_owned(),
+            database: database.to_owned(),
+        },
+        step: "Dumping".to_owned(),
+        done_bytes: 0,
+        total_bytes: None,
+        state: TaskState::Running,
+    };
+    match screen {
+        "2.1p" => {
+            if let Some(view) = snapshot
+                .instances
+                .iter_mut()
+                .find(|view| view.instance.name == "postgresql-18")
+            {
+                view.creating.push("crm".to_owned());
+                view.databases
+                    .push(database("old_logs", 8, Some(now - 5 * 86_400_000)));
+                view.dropping.push("old_logs".to_owned());
+            }
+            snapshot.tasks.push(backup(11, "postgresql-18", "old_logs"));
+        }
+        "2.1bk" => snapshot.tasks.push(backup(12, "mysql-8.4", "shop")),
+        "2.1m" => snapshot.tasks.push(backup(13, "mongodb-8.0", "analytics")),
+        _ => {}
+    }
+}
+
+/// Returns the backups of mysql-8.4 in the Backups card screens (2.1bk, 2.1bkf): twelve
+/// backups, newest first, of shop and old_test, and of crm_old and blog_test, which were
+/// dropped; the older ones were made before PenDevo recorded the reason.
+///
+/// * `folder` - the instance's backups folder.
+/// * `now` - the fixtures' clock.
+pub(super) fn backups_card_list(folder: &std::path::Path, now: u64) -> Vec<BackupInfo> {
+    let hour = 3_600_000;
+    let day = 24 * hour;
+    let rows: [(&str, u64, Option<BackupReason>, u64, &str); 12] = [
+        (
+            "shop",
+            day,
+            Some(BackupReason::Manual),
+            61,
+            "2026-11-29-1012-manual",
+        ),
+        (
+            "shop",
+            2 * day,
+            Some(BackupReason::BeforeImport),
+            60,
+            "2026-11-28-1640-before-import",
+        ),
+        (
+            "old_test",
+            2 * day + 3 * hour,
+            Some(BackupReason::Manual),
+            3,
+            "2026-11-28-1312-manual",
+        ),
+        (
+            "crm_old",
+            3 * day,
+            Some(BackupReason::BeforeDrop),
+            9,
+            "2026-11-27-1012-before-drop",
+        ),
+        ("shop", 4 * day, None, 59, "2026-11-26-1012"),
+        ("shop", 5 * day, None, 59, "2026-11-25-1012"),
+        ("shop", 6 * day, None, 58, "2026-11-24-1012"),
+        (
+            "blog_test",
+            7 * day,
+            Some(BackupReason::BeforeDrop),
+            14,
+            "2026-11-23-1012-before-drop",
+        ),
+        ("shop", 8 * day, None, 57, "2026-11-22-1012"),
+        (
+            "old_test",
+            9 * day,
+            Some(BackupReason::BeforeImport),
+            3,
+            "2026-11-21-1012-before-import",
+        ),
+        ("shop", 10 * day, None, 57, "2026-11-20-1012"),
+        ("shop", 12 * day, None, 56, "2026-11-18-1012"),
+    ];
+    rows.into_iter()
+        .map(|(database, ago, reason, megabytes, stamp)| BackupInfo {
+            database: database.to_owned(),
+            path: folder.join(format!("{database}-{stamp}.sql.gz")),
+            size_bytes: megabytes * 1_000_000,
+            made_ms: now - ago,
+            reason,
+        })
+        .collect()
+}
+
+/// Adds the running PostgreSQL 18 instance of 2.1p and 2.8c, with the database shop and its
+/// user.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+pub(super) fn add_postgresql(snapshot: &mut Snapshot, now: u64) {
+    let day = 86_400_000;
+    let mut installed = simple_builds(&[(ComponentKind::Postgresql, "18.7")]);
+    snapshot.components.installed.append(&mut installed);
+    let mut instance = instance("postgresql-18", Engine::Postgresql, "18.7", 5433);
+    instance.config.shared_buffers = "256MB".to_owned();
+    instance.config.work_mem = "16MB".to_owned();
+    instance.config.log_min_duration_statement = 500;
+    if let Ok(password) = Secret::protect("fixture-password") {
+        instance.users.push(DbUser {
+            name: "shop".to_owned(),
+            password,
+            access: Access::Databases(vec!["shop".to_owned()]),
+        });
+    }
+    let mut view = instance_view(instance, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(47_000_000);
+    view.databases = vec![
+        database("shop", 12, Some(now - day)),
+        database("analytics", 31, None),
+    ];
+    snapshot.instances.push(view);
+}
+
+/// Adds the MongoDB screens' instances (2.1m, 2.1mb, 2.8m): MongoDB 8.0 running with shop
+/// and analytics, PostgreSQL 18 stopped, and no MySQL 8.0. In 2.1mb authentication is on with
+/// the user shop, Compass is installed and the first Backup of shop gets MongoDB Database
+/// Tools; in 2.8m the Authentication switch is being turned on.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn add_mongodb(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let day = 86_400_000;
+    snapshot
+        .instances
+        .retain(|view| view.instance.name != "mysql-8.0");
+    add_postgresql(snapshot, now);
+    if let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "postgresql-18")
+    {
+        view.state = ProcessState::Stopped;
+        view.status = InstanceStatus::from_parts(None, &view.state);
+        view.started_ms = None;
+        view.databases.clear();
+        view.disk_bytes = None;
+    }
+    let mut installed = simple_builds(&[
+        (ComponentKind::Mongodb, "8.0.38"),
+        (ComponentKind::Mongosh, "2.14.3"),
+    ]);
+    snapshot.components.installed.append(&mut installed);
+    let mut instance = instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018);
+    if screen == "2.1mb" {
+        instance.config.auth = true;
+        instance.admin_password = Secret::protect("fixture-admin-password").ok();
+        if let Ok(password) = Secret::protect("fixture-password") {
+            instance.users.push(DbUser {
+                name: "shop".to_owned(),
+                password,
+                access: Access::Databases(vec!["shop".to_owned()]),
+            });
+        }
+        snapshot.compass = Some(PathBuf::from(
+            r"C:\Users\you\AppData\Local\MongoDBCompass\MongoDBCompass.exe",
+        ));
+        snapshot.tasks.push(Task {
+            id: 9,
+            kind: TaskKind::Backup {
+                instance: "mongodb-8.0".to_owned(),
+                database: "shop".to_owned(),
+            },
+            step: pendevo_core::api::GETTING_DATABASE_TOOLS_STEP.to_owned(),
+            done_bytes: 12_000_000,
+            total_bytes: Some(46_000_000),
+            state: TaskState::Running,
+        });
+    }
+    let mut view = instance_view(instance, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(164_000_000);
+    view.databases = vec![
+        database("shop", 18, Some(now - day)),
+        database("analytics", 140, None),
+    ];
+    snapshot.instances.push(view);
+}
+
+/// Adds the instances of the many-instances screens (2.1g, 2.1gf): ten instances in six
+/// groups, MySQL 5.7 running with five databases, MariaDB 11.8 crashed, PostgreSQL 17
+/// stopped, Redis 8.10 running, a second Redis stopped and Meilisearch running, with the
+/// MONGODB group folded (design updates AP).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+pub(super) fn add_many_instances(snapshot: &mut Snapshot, now: u64) {
+    let started = Some(now - 3_600_000);
+    add_postgresql(snapshot, now);
+    let mut installed = simple_builds(&[
+        (ComponentKind::Mysql, "5.7.44"),
+        (ComponentKind::Mariadb, "11.8.10"),
+        (ComponentKind::Postgresql, "17.6"),
+        (ComponentKind::Mongodb, "8.0.38"),
+        (ComponentKind::Redis, "7.4.7"),
+        (ComponentKind::Meilisearch, "1.59.0"),
+    ]);
+    snapshot.components.installed.append(&mut installed);
+    if let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "redis")
+    {
+        view.state = ProcessState::Running;
+        view.status = InstanceStatus::from_parts(None, &view.state);
+        view.started_ms = started;
+    }
+    let mut mysql = instance_view(
+        instance("mysql-5.7", Engine::Mysql, "5.7.44", 3310),
+        ProcessState::Running,
+        started,
+    );
+    mysql.databases = ["legacy", "forum", "wiki", "crm_old", "stats"]
+        .into_iter()
+        .map(|name| database(name, 4, None))
+        .collect();
+    let crashed = ProcessState::Crashed {
+        reason: "exited with code 1".to_owned(),
+        exit_code: Some(1),
+        will_restart: false,
+    };
+    let mariadb = instance_view(
+        instance("mariadb-11.8", Engine::Mariadb, "11.8.10", 3309),
+        crashed,
+        None,
+    );
+    let postgresql = instance_view(
+        instance("postgresql-17", Engine::Postgresql, "17.6", 5434),
+        ProcessState::Stopped,
+        None,
+    );
+    let mut mongodb = instance_view(
+        instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018),
+        ProcessState::Running,
+        started,
+    );
+    mongodb.databases = vec![database("shop", 18, None)];
+    let redis = instance_view(
+        instance("redis-7.4", Engine::Redis, "7.4.7", 6381),
+        ProcessState::Stopped,
+        None,
+    );
+    let mut search = instance_view(
+        instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701),
+        ProcessState::Running,
+        started,
+    );
+    search.indexes = ["posts", "users", "products"]
+        .into_iter()
+        .map(|name| IndexInfo {
+            name: name.to_owned(),
+            documents: 100,
+        })
+        .collect();
+    snapshot
+        .instances
+        .extend([mysql, mariadb, postgresql, mongodb, redis, search]);
+    snapshot.settings.databases_folded = vec![Engine::Mongodb];
+}
+
+/// Adds the Meilisearch screens' instances (2.1s, 2.1sb, 2.2s, 2.8s): Meilisearch 1.59 running
+/// with three indexes and three dumps, MongoDB 8.0 stopped, and no MySQL 8.0. In 2.1sb the
+/// master key is on; 2.2s has the newest build of the three newest lines installed, the two
+/// older lines past their end of life.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    let minute = 60_000;
+    let hour = 60 * minute;
+    let day = 24 * hour;
+    snapshot
+        .instances
+        .retain(|view| view.instance.name != "mysql-8.0");
+    let versions: &[&str] = if screen == "2.2s" {
+        &["1.59.0", "1.58.3", "1.57.2"]
+    } else {
+        &["1.59.0"]
+    };
+    for version in versions {
+        let mut installed = simple_builds(&[(ComponentKind::Meilisearch, version)]);
+        snapshot.components.installed.append(&mut installed);
+        let mut entry = release(ComponentKind::Meilisearch, version, "x64", 353, false);
+        entry.end_of_life = *version != "1.59.0";
+        snapshot.components.catalog.push(entry);
+    }
+    if screen == "2.2s" {
+        // The design adds the first Meilisearch instance.
+        return;
+    }
+    let mongodb = instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018);
+    let mut installed = simple_builds(&[(ComponentKind::Mongodb, "8.0.38")]);
+    snapshot.components.installed.append(&mut installed);
+    snapshot
+        .instances
+        .push(instance_view(mongodb, ProcessState::Stopped, None));
+    let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+    if screen == "2.1sb" {
+        search.config.master_key = true;
+        search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
+    }
+    let mut view = instance_view(search, ProcessState::Running, Some(now - 3_600_000));
+    view.disk_bytes = Some(42_000_000);
+    view.indexes = [("posts", 10_214), ("users", 2_140), ("products", 126)]
+        .into_iter()
+        .map(|(name, documents)| IndexInfo {
+            name: name.to_owned(),
+            documents,
+        })
+        .collect();
+    let folder = view.backups_folder.clone();
+    // The fixtures' clock reads Nov 30, 12:00.
+    let dumps = [
+        (
+            day + hour + 48 * minute,
+            BackupReason::Manual,
+            6_100_000,
+            "2026-11-29-1012-manual",
+        ),
+        (
+            day + 17 * hour + 20 * minute,
+            BackupReason::BeforeRestore,
+            6_000_000,
+            "2026-11-28-1840-before-restore",
+        ),
+        (
+            10 * day + 2 * hour + 55 * minute,
+            BackupReason::Manual,
+            5_800_000,
+            "2026-11-20-0905-manual",
+        ),
+    ];
+    view.backups = dumps
+        .into_iter()
+        .map(|(ago, reason, size_bytes, stamp)| BackupInfo {
+            database: "dump".to_owned(),
+            path: folder.join(format!("dump-{stamp}.dump")),
+            size_bytes,
+            made_ms: now - ago,
+            reason: Some(reason),
+        })
+        .collect();
+    view.connection = pendevo_core::api::ConnectionDetails::for_instance(&view.instance, &[]);
+    snapshot.instances.push(view);
+}
+
+/// The instances of the milestone 30 screens (design updates AE): Redis 8.10 as
+/// `redis-8.10` on :6380, and in 1.4d MariaDB 11.8 (stopped) and PostgreSQL 18 (running) too;
+/// 1.4e has none. The variants 1.4ds and 1.3js (no design file; design updates AO.10) add
+/// Meilisearch 1.59 (running, its master key on in 1.3js).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    for view in &mut snapshot.instances {
+        if view.instance.engine == Engine::Redis {
+            view.instance.name = "redis-8.10".to_owned();
+            view.instance.port = Port(6380);
+        }
+    }
+    if screen == "1.4ds" || screen == "1.3js" {
+        let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+        if screen == "1.3js" {
+            search.config.master_key = true;
+            search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
+        }
+        snapshot.instances.push(instance_view(
+            search,
+            ProcessState::Running,
+            Some(now - 3_600_000),
+        ));
+    }
+    match screen {
+        "1.4d" | "1.4ds" => {
+            snapshot.instances.insert(
+                2,
+                instance_view(
+                    instance("mariadb-11.8", Engine::Mariadb, "11.8.5", 3309),
+                    ProcessState::Stopped,
+                    None,
+                ),
+            );
+            snapshot.instances.insert(
+                3,
+                instance_view(
+                    instance("postgresql-18", Engine::Postgresql, "18.7", 5433),
+                    ProcessState::Running,
+                    Some(now - 3_600_000),
+                ),
+            );
+        }
+        "1.4e" => snapshot.instances.clear(),
+        "1.3j" | "1.3js" => {
+            for view in &mut snapshot.instances {
+                match view.instance.name.as_str() {
+                    "mysql-8.4" => {
+                        view.databases = vec![
+                            database("joomla_demo", 24, None),
+                            database("shop", 61, None),
+                            database("old_test", 3, None),
+                        ];
+                    }
+                    "redis-8.10" => {
+                        view.state = ProcessState::Running;
+                        view.status = InstanceStatus::Running;
+                        view.started_ms = Some(now - 3_600_000);
+                        view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
+                    }
+                    _ => {}
+                }
+            }
+            for view in &mut snapshot.projects {
+                if view.name() == "joomla-demo" {
+                    let second = if screen == "1.3js" {
+                        "meilisearch-1.59"
+                    } else {
+                        "redis-8.10"
+                    };
+                    view.project.start_with = vec!["mysql-8.4".to_owned(), second.to_owned()];
+                }
+            }
+        }
+        _ => {}
+    }
+    refresh_connections(snapshot);
+}
+
+/// Works out the connection details of every instance again after a fixture changed it.
+///
+/// * `snapshot` - the snapshot to change.
+pub(super) fn refresh_connections(snapshot: &mut Snapshot) {
+    for view in &mut snapshot.instances {
+        view.connection =
+            pendevo_core::api::ConnectionDetails::for_instance(&view.instance, &view.databases);
+    }
+}
+
+/// Pins the MySQL instances to installed builds, so lists that name an instance's build
+/// folder (the closing view) show one: mysql-8.4 runs `mysql-8.4.11-winx64`, mysql-8.0 runs
+/// `mysql-8.0.46-winx64`.
+///
+/// * `snapshot` - the snapshot to change.
+pub(super) fn pin_mysql_instances_to_builds(snapshot: &mut Snapshot) {
+    let pins = [("mysql-8.4", "8.4.11"), ("mysql-8.0", "8.0.46")];
+    for (name, version) in pins {
+        if snapshot
+            .components
+            .build(ComponentKind::Mysql, version)
+            .is_none()
+        {
+            let folder_name = download_folder_name(ComponentKind::Mysql, version);
+            let build = installed_build(ComponentKind::Mysql, version, &folder_name, 260);
+            snapshot.components.installed.push(build);
+        }
+        let id = build_id(snapshot, ComponentKind::Mysql, version);
+        for view in &mut snapshot.instances {
+            if view.instance.name == name {
+                view.instance.version = id.clone();
+            }
+        }
+    }
+}
