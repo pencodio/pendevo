@@ -35,6 +35,16 @@ impl Core {
                     };
                     running.push((owner, pid));
                 }
+                // The other php-cgi workers of PHP 5.6 and 7.0, one process each.
+                if process.kind == ProcessKind::FastCgi {
+                    for (member, pid) in self.worker_pids(view).into_iter().skip(1) {
+                        let owner = Owner::Process {
+                            project: view.project.name.as_str().to_owned(),
+                            process: super::projects::worker_key(&process.key, member),
+                        };
+                        running.push((owner, pid));
+                    }
+                }
             }
         }
         for view in instances {
@@ -74,5 +84,20 @@ impl Core {
             }
             Err(error) => tracing::warn!("Cannot write the process records: {error}"),
         }
+    }
+
+    /// Returns the place and PID of each php-cgi process of a PHP project that runs one
+    /// php-cgi per worker (PHP 5.6 and 7.0); a single php-cgi gives one entry.
+    ///
+    /// * `view` - the project's view.
+    fn worker_pids(&self, view: &ProjectView) -> Vec<(usize, u32)> {
+        let Some(entry) = self
+            .projects
+            .iter()
+            .find(|entry| entry.project.name == view.project.name)
+        else {
+            return Vec::new();
+        };
+        entry.worker_pids()
     }
 }

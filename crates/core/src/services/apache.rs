@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use crate::ports::Port;
 use crate::project::{PhpRuntime, Project};
+use crate::services::php_cgi::worker_ports;
 use crate::services::{ConfigError, EffectivePhp, Installed, ProjectFolders, render, slashed};
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/httpd.conf");
@@ -55,7 +57,9 @@ pub fn httpd_conf(input: &ApacheInput) -> Result<String, ConfigError> {
     values.insert("server_root", slashed(&installed.web_server_dir));
     values.insert("port", input.runtime.backend_port.to_string());
     values.insert("pid_file", slashed(&input.folders.run.join("httpd.pid")));
-    values.insert("modules", module_lines(&installed.apache_modules));
+    let ports = worker_ports(input.runtime, &installed.php_version);
+    let balanced = ports.len() >= 2;
+    values.insert("modules", module_lines(&installed.apache_modules, balanced));
     values.insert(
         "timeout",
         input.effective.fastcgi_timeout_secs.max(60).to_string(),
@@ -79,14 +83,33 @@ pub fn httpd_conf(input: &ApacheInput) -> Result<String, ConfigError> {
         "fastcgi_timeout",
         input.effective.fastcgi_timeout_secs.to_string(),
     );
-    values.insert("fastcgi_port", input.runtime.fastcgi_port.to_string());
+    let (handler, balancer) =
+        php_handler(&ports, &installed.php_version, &installed.apache_modules);
+    values.insert("php_handler", handler);
+    values.insert("php_balancer", balancer);
     render("httpd.conf", TEMPLATE, &values)
 }
 
+/// Modules a project with one php-cgi per worker loads too, when their file exists: the
+/// balancer, its shared memory and the two ways it picks a worker.
+const BALANCER_MODULES: [&str; 4] = [
+    "proxy_balancer",
+    "slotmem_shm",
+    "lbmethod_bybusyness",
+    "lbmethod_byrequests",
+];
+
 /// The `LoadModule` lines for wanted modules whose file exists.
-fn module_lines(available: &[String]) -> String {
+///
+/// * `available` - the module names found in `modules`.
+/// * `balanced` - the project runs one php-cgi per worker, so the balancer modules load too.
+fn module_lines(available: &[String], balanced: bool) -> String {
     let mut lines = Vec::new();
-    for wanted in WANTED_MODULES {
+    let mut wanted_modules: Vec<&str> = WANTED_MODULES.to_vec();
+    if balanced {
+        wanted_modules.extend(BALANCER_MODULES);
+    }
+    for wanted in wanted_modules {
         if available.iter().any(|name| name == wanted) {
             lines.push(format!(
                 "LoadModule {wanted}_module modules/mod_{wanted}.so"
@@ -94,6 +117,41 @@ fn module_lines(available: &[String]) -> String {
         }
     }
     lines.join("\n")
+}
+
+/// Returns the handler of PHP files and the balancer that goes with it.
+///
+/// * `ports` - the php-cgi ports, from [`worker_ports`].
+/// * `php_version` - the PHP build's version, for the comment.
+/// * `available` - the module names found in `modules`, to pick how a worker is chosen.
+///
+/// Returns the `SetHandler` target and the balancer block (empty for one php-cgi port). With
+/// one php-cgi per worker, each request goes to the least busy worker, a refused connection
+/// (a worker that is restarting) goes on to the next one, and a worker is tried again at
+/// once after an error (`retry=0`).
+fn php_handler(ports: &[Port], php_version: &str, available: &[String]) -> (String, String) {
+    if ports.len() < 2 {
+        let port = ports.first().map(|port| port.0).unwrap_or_default();
+        return (format!("proxy:fcgi://127.0.0.1:{port}/"), String::new());
+    }
+    let method = if available.iter().any(|name| name == "lbmethod_bybusyness") {
+        "bybusyness"
+    } else {
+        "byrequests"
+    };
+    let mut block = format!(
+        "# PHP {php_version}: one php-cgi per worker, as its php-cgi ignores PHP_FCGI_CHILDREN on\n# Windows.\n<Proxy \"balancer://pendevo-php\">\n"
+    );
+    for port in ports {
+        block.push_str(&format!(
+            "    BalancerMember \"fcgi://127.0.0.1:{port}\" retry=0\n"
+        ));
+    }
+    block.push_str(&format!("    ProxySet lbmethod={method}\n</Proxy>\n"));
+    block.push_str(
+        "ProxyFCGISetEnvIf \"reqenv('SCRIPT_FILENAME') =~ m#^proxy:balancer://[^/]+/([A-Za-z]:/.*)$#\" SCRIPT_FILENAME \"$1\"\n",
+    );
+    ("proxy:balancer://pendevo-php/".to_owned(), block)
 }
 
 /// A log destination: piped through `rotatelogs.exe` (keeps three files of the size limit)
@@ -158,6 +216,52 @@ mod tests {
                 generate(&project, &installed)
             );
         }
+    }
+
+    #[test]
+    fn old_php_gets_a_balancer_with_one_member_per_worker() {
+        let mut project = apache_project("2.4.71");
+        if let Runtime::Php(php) = &mut project.runtime {
+            php.workers = 3;
+        }
+        let mut installed = fixture_installed("7.0.33");
+        for name in BALANCER_MODULES {
+            installed.apache_modules.push(name.to_owned());
+        }
+        let text = generate(&project, &installed);
+        assert!(
+            text.contains(
+                "<Proxy \"balancer://pendevo-php\">\n    BalancerMember \"fcgi://127.0.0.1:9104\" retry=0\n    BalancerMember \"fcgi://127.0.0.1:9105\" retry=0\n    BalancerMember \"fcgi://127.0.0.1:9106\" retry=0\n    ProxySet lbmethod=bybusyness\n</Proxy>\n"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("    SetHandler \"proxy:balancer://pendevo-php/\"\n"),
+            "{text}"
+        );
+        for name in BALANCER_MODULES {
+            assert!(
+                text.contains(&format!("LoadModule {name}_module modules/mod_{name}.so")),
+                "{name}: {text}"
+            );
+        }
+        assert!(!text.contains("9107"), "{text}");
+
+        // Without mod_lbmethod_bybusyness the balancer counts requests instead.
+        installed
+            .apache_modules
+            .retain(|name| name != "lbmethod_bybusyness");
+        let text = generate(&project, &installed);
+        assert!(text.contains("ProxySet lbmethod=byrequests"), "{text}");
+
+        // PHP 7.1 and newer keep one php-cgi on the first port and load no balancer.
+        installed.php_version = "7.1.33".to_owned();
+        let text = generate(&project, &installed);
+        assert!(!text.contains("balancer"), "{text}");
+        assert!(
+            text.contains("    SetHandler \"proxy:fcgi://127.0.0.1:9104/\"\n"),
+            "{text}"
+        );
     }
 
     #[test]

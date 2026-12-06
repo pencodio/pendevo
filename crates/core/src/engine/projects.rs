@@ -199,6 +199,29 @@ impl ProjectEntry {
         list
     }
 
+    /// Returns the place and PID of each php-cgi process that starts or runs; a project on
+    /// PHP 5.6 or 7.0 has one per worker, other PHP projects one.
+    pub(super) fn worker_pids(&self) -> Vec<(usize, u32)> {
+        let Some(runner) = &self.runner else {
+            return Vec::new();
+        };
+        let Some(cgi) = runner.services().first() else {
+            return Vec::new();
+        };
+        let mut list = Vec::new();
+        for (member, service) in cgi.service.members().iter().enumerate() {
+            let status = service.status();
+            let is_up = matches!(
+                status.state.kind(),
+                StateKind::Starting | StateKind::Running
+            );
+            if let (true, Some(pid)) = (is_up, status.pid) {
+                list.push((member, pid));
+            }
+        }
+        list
+    }
+
     /// Returns whether the project is starting or any of its services is up.
     pub fn is_up(&self) -> bool {
         if matches!(self.phase, Phase::Starting | Phase::WaitingForLinks) {
@@ -365,6 +388,8 @@ struct ProcessDefinition {
     prefix: String,
     kind: ProcessKind,
     port: Option<Port>,
+    /// The last port of a range: php-cgi of PHP 5.6 and 7.0, one process per worker.
+    last_port: Option<Port>,
     workers: Option<u16>,
     /// Log files and their tab labels; the first is the main one.
     logs: Vec<(PathBuf, String)>,
@@ -382,12 +407,18 @@ fn definitions(project: &Project, logs: &Path, bin: &Path) -> Vec<ProcessDefinit
     let mut command_port = project.backend_port();
     match &project.runtime {
         Runtime::Php(php) => {
+            let ports = crate::services::php_cgi::worker_ports(php, &php.php);
+            let last_port = match ports.last() {
+                Some(last) if ports.len() >= 2 => Some(*last),
+                _ => None,
+            };
             list.push(ProcessDefinition {
                 key: "php-cgi".to_owned(),
                 label: format!("php-cgi {}", php.php),
                 prefix: "php".to_owned(),
                 kind: ProcessKind::FastCgi,
                 port: Some(php.fastcgi_port),
+                last_port,
                 workers: Some(php.workers),
                 logs: vec![
                     (logs.join("php-error.log"), "php-error.log".to_owned()),
@@ -415,6 +446,7 @@ fn definitions(project: &Project, logs: &Path, bin: &Path) -> Vec<ProcessDefinit
                 prefix: key.to_owned(),
                 kind: ProcessKind::WebServer,
                 port: Some(php.backend_port),
+                last_port: None,
                 workers: None,
                 logs: server_logs,
             });
@@ -443,11 +475,26 @@ fn definitions(project: &Project, logs: &Path, bin: &Path) -> Vec<ProcessDefinit
             prefix: command.name.clone(),
             kind: ProcessKind::App,
             port: if is_dev_server { dev_server_port } else { None },
+            last_port: None,
             workers: None,
             logs: vec![(logs.join(format!("{file}.log")), format!("{file}.log"))],
         });
     }
     list
+}
+
+/// Returns the key a process is recorded under in `run\processes.json`: the process key for
+/// the first (or only) process, "php-cgi:2" and on for the other php-cgi workers of PHP 5.6
+/// and 7.0.
+///
+/// * `key` - the process key ("php-cgi").
+/// * `member` - the worker's place, from 0.
+pub(super) fn worker_key(key: &str, member: usize) -> String {
+    if member == 0 {
+        key.to_owned()
+    } else {
+        format!("{key}:{}", member + 1)
+    }
 }
 
 /// Turns a service state into the state the UI shows.
@@ -783,13 +830,27 @@ impl Core {
         let mut adopted: Vec<u32> = Vec::new();
         let mut missing = Vec::new();
         for (position, part) in runner.services().iter().enumerate() {
-            let recorded = keys
-                .get(position)
-                .and_then(|key| pids.iter().find(|(process, _)| process == key))
-                .map(|(_, pid)| *pid);
-            match recorded {
-                Some(pid) if part.service.adopt(pid).is_ok() => adopted.push(pid),
-                _ => missing.push(position),
+            let Some(key) = keys.get(position) else {
+                missing.push(position);
+                continue;
+            };
+            // One php-cgi per worker (PHP 5.6 and 7.0): each was recorded with its own key.
+            let mut all_adopted = true;
+            for member in 0..part.service.members().len() {
+                let member_key = worker_key(key, member);
+                let recorded = pids
+                    .iter()
+                    .find(|(process, _)| *process == member_key)
+                    .map(|(_, pid)| *pid);
+                match recorded {
+                    Some(pid) if part.service.adopt_member(member, pid).is_ok() => {
+                        adopted.push(pid);
+                    }
+                    _ => all_adopted = false,
+                }
+            }
+            if !all_adopted {
+                missing.push(position);
             }
         }
         // Processes that could not be taken over would block the ports of their restart.
@@ -1089,6 +1150,7 @@ impl Core {
                 kind: ProcessKind::Install,
                 state,
                 port: None,
+                last_port: None,
                 pid: None,
                 workers: None,
                 restarts_used: 0,
@@ -1149,6 +1211,7 @@ impl Core {
                 kind: definition.kind,
                 state: state.clone(),
                 port: definition.port,
+                last_port: definition.last_port,
                 pid,
                 workers: definition.workers,
                 restarts_used: 0,

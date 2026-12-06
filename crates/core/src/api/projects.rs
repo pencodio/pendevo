@@ -318,6 +318,9 @@ pub struct ProcessView {
     pub kind: ProcessKind,
     pub state: ProcessState,
     pub port: Option<Port>,
+    /// The last port when the process listens on a range: php-cgi of PHP 5.6 and 7.0 runs
+    /// one process per worker, on `port` to `last_port`.
+    pub last_port: Option<Port>,
     pub pid: Option<u32>,
     /// php-cgi workers.
     pub workers: Option<u16>,

@@ -20,7 +20,8 @@ use crate::platform::windows::{self, ChildProcess, CommandLine, Job, SpawnReques
 use crate::ports::{self, Port};
 use crate::power::Clock;
 use crate::process::state::{
-    Action, CrashReason, Event, Illegal, ServiceMachine, ServiceState, StateKind, Transition,
+    AUTO_RESTART_LIMIT, Action, CrashReason, Event, Illegal, ServiceMachine, ServiceState,
+    StateKind, Transition,
 };
 use crate::runtime::external::tree_to_stop;
 use crate::sync::lock;
@@ -164,10 +165,11 @@ fn log_transition(name: &str, inner: &Inner, transition: &Transition) {
 /// Slow work that a transition asks for, done outside the lock.
 #[derive(Debug)]
 enum Work {
-    /// Clean up an old process tree, then spawn the given generation.
+    /// Clean up an old process tree, if any, then spawn the given generation. A php-cgi
+    /// worker first waits for its group's start gate.
     CleanUpThenSpawn {
         generation: u64,
-        leftover: Arc<LiveProcess>,
+        leftover: Option<Arc<LiveProcess>>,
     },
     /// Wait until the ready port answers or the start timeout passes.
     WaitUntilReady { generation: u64 },
@@ -191,6 +193,13 @@ pub struct Service {
     /// The next Stopped -> Starting is not logged: the log already says "Initializing ->
     /// Starting" for it (see [`Service::start_after_initializing`]).
     quiet_start: AtomicBool,
+    /// Set for one php-cgi of several (PHP 5.6 and 7.0), such as "php-cgi :9102": an exit
+    /// while it runs is noted in its log, and a clean exit starts it again at once.
+    worker_label: Option<String>,
+    /// Shared by the php-cgi workers of one project: one of them starts at a time, as PHP
+    /// 5.6 php-cgi processes that start at the same moment can crash (access violation)
+    /// while they set up the OPcache memory they share.
+    start_gate: Option<Arc<Mutex<()>>>,
 }
 
 impl Service {
@@ -210,6 +219,40 @@ impl Service {
                 process: None,
             }),
             quiet_start: AtomicBool::new(false),
+            worker_label: None,
+            start_gate: None,
+        })
+    }
+
+    /// Creates a stopped php-cgi worker: one of several php-cgi processes that serve a
+    /// project together (PHP 5.6 and 7.0, whose php-cgi ignores `PHP_FCGI_CHILDREN` on
+    /// Windows). A worker that exits with code 0 while it runs (after
+    /// `PHP_FCGI_MAX_REQUESTS`) starts again at once, outside the restart limit; a crash
+    /// follows the usual rules. Each exit is noted in the shared log.
+    ///
+    /// * `spec` - what to run, with the worker's own port.
+    /// * `label` - names the worker in the notes, such as "php-cgi :9102".
+    /// * `start_gate` - shared by the project's workers, so one starts at a time.
+    /// * `clock` - the clock used for start timeouts and the retry budget.
+    ///
+    /// Returns the service, shared so its exit watchers can report to it.
+    pub fn new_worker(
+        spec: ServiceSpec,
+        label: String,
+        start_gate: Arc<Mutex<()>>,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Service> {
+        let machine = ServiceMachine::new(spec.auto_restart).restarting_after_clean_exit();
+        Arc::new(Service {
+            spec,
+            clock,
+            inner: Mutex::new(Inner {
+                machine,
+                process: None,
+            }),
+            quiet_start: AtomicBool::new(false),
+            worker_label: Some(label),
+            start_gate: Some(start_gate),
         })
     }
 
@@ -415,11 +458,11 @@ impl Service {
         match transition.action {
             Action::None => None,
             Action::Spawn { generation } => match inner.process.take() {
-                Some(leftover) => Some(Work::CleanUpThenSpawn {
+                None if self.start_gate.is_none() => self.spawn_locked(inner, generation),
+                leftover => Some(Work::CleanUpThenSpawn {
                     generation,
                     leftover,
                 }),
-                None => self.spawn_locked(inner, generation),
             },
             Action::Stop { generation } => {
                 let process = inner.process.take();
@@ -442,13 +485,22 @@ impl Service {
     /// Does slow work outside the lock until no more follows.
     fn run(self: &Arc<Self>, first: Option<Work>) {
         let mut next = first;
+        // Held from a worker's spawn until its port answers or the start has failed.
+        let mut gate = None;
         while let Some(work) = next {
             next = match work {
                 Work::CleanUpThenSpawn {
                     generation,
                     leftover,
                 } => {
-                    self.release(Some(&leftover));
+                    if gate.is_none()
+                        && let Some(start_gate) = &self.start_gate
+                    {
+                        gate = Some(lock(start_gate));
+                    }
+                    if let Some(leftover) = &leftover {
+                        self.release(Some(leftover));
+                    }
                     let mut inner = lock(&self.inner);
                     // A Stop may have arrived while the old tree was being cleaned up.
                     let still_wanted = inner.machine.state() == &ServiceState::Starting
@@ -459,7 +511,11 @@ impl Service {
                         None
                     }
                 }
-                Work::WaitUntilReady { generation } => self.wait_until_ready(generation),
+                Work::WaitUntilReady { generation } => {
+                    let after = self.wait_until_ready(generation);
+                    gate = None;
+                    after
+                }
                 Work::FinishStop {
                     generation,
                     process,
@@ -641,15 +697,28 @@ impl Service {
             return;
         }
         let log_tail = read_log_tail(&self.spec.log_file, CRASH_LOG_LINES);
+        let mut note = None;
         let work = {
             let mut inner = lock(&self.inner);
+            let was_up = inner.machine.generation() == process.generation
+                && matches!(
+                    inner.machine.state().kind(),
+                    StateKind::Starting | StateKind::Running
+                );
             let event = Event::Exited {
                 generation: process.generation,
                 exit_code,
                 log_tail,
             };
-            self.report(&mut inner, event)
+            let work = self.report(&mut inner, event);
+            if was_up && let Some(label) = &self.worker_label {
+                note = Some(worker_exit_note(label, exit_code, inner.machine.state()));
+            }
+            work
         };
+        if let Some(note) = note {
+            append_note(&self.spec.log_file, &note);
+        }
         // An automatic restart runs on this thread; the new process gets its own watcher.
         self.run(work);
     }
@@ -777,6 +846,44 @@ impl Service {
     }
 }
 
+/// Returns the line PenDevo writes in a php-cgi worker's log when the worker exits on its
+/// own.
+///
+/// * `label` - the worker, such as "php-cgi :9102".
+/// * `exit_code` - its exit code, when known.
+/// * `state` - the worker's state after the exit.
+fn worker_exit_note(label: &str, exit_code: Option<u32>, state: &ServiceState) -> String {
+    let code = match exit_code {
+        Some(code) => format!(" (exit code {code})"),
+        None => String::new(),
+    };
+    match state {
+        ServiceState::Starting => format!("PenDevo: {label} ended{code}; starting it again."),
+        ServiceState::Crashed {
+            will_restart: true, ..
+        } => format!("PenDevo: {label} stopped unexpectedly{code}; starting it again."),
+        _ => format!(
+            "PenDevo: {label} stopped unexpectedly{code} and is not started again (it stopped {AUTO_RESTART_LIMIT} times within a minute). Restart the project."
+        ),
+    }
+}
+
+/// Appends one line to a log file. A log that cannot be written loses the line.
+///
+/// * `path` - the log file.
+/// * `line` - the text, without a line break.
+fn append_note(path: &Path, line: &str) {
+    use std::io::Write;
+    let written = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(format!("{line}\r\n").as_bytes()));
+    if let Err(error) = written {
+        tracing::warn!("Cannot write to {}: {error}", path.display());
+    }
+}
+
 /// Reads the exit code a terminal window's shell wrote. PowerShell may write a byte order
 /// mark, and a negative code (an NTSTATUS) is read as its unsigned value.
 ///
@@ -847,5 +954,28 @@ mod tests {
         assert_eq!(tail, vec!["line 28", "line 29", "line 30"]);
         assert!(read_log_tail(&folder.join("missing.log"), 3).is_empty());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn a_worker_exit_is_noted_plainly() {
+        assert_eq!(
+            worker_exit_note("php-cgi :9102", Some(0), &ServiceState::Starting),
+            "PenDevo: php-cgi :9102 ended (exit code 0); starting it again."
+        );
+        let crashed = |will_restart| ServiceState::Crashed {
+            reason: CrashReason::UnexpectedExit,
+            exit_code: Some(1),
+            log_tail: Vec::new(),
+            will_restart,
+        };
+        assert_eq!(
+            worker_exit_note("php-cgi :9102", Some(1), &crashed(true)),
+            "PenDevo: php-cgi :9102 stopped unexpectedly (exit code 1); starting it again."
+        );
+        assert!(
+            worker_exit_note("php-cgi :9102", None, &crashed(false)).ends_with(
+                "is not started again (it stopped 3 times within a minute). Restart the project."
+            )
+        );
     }
 }

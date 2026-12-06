@@ -116,10 +116,24 @@ fn detail(process: &ProcessView, view: &ProjectView) -> String {
         ProcessState::Stopped => "stopped".to_owned(),
         ProcessState::Skipped => "not needed".to_owned(),
         ProcessState::Running => match process.port {
-            Some(port) if process.label.contains(process.prefix.as_str()) => format!(":{port}"),
-            Some(port) => format!("{} :{port}", process.prefix),
+            Some(port) if process.label.contains(process.prefix.as_str()) => {
+                format!(":{}", port_text(port, process))
+            }
+            Some(port) => format!("{} :{}", process.prefix, port_text(port, process)),
             None => String::new(),
         },
+    }
+}
+
+/// Returns a process's port, or its range when it listens on several ("9101-9104": php-cgi
+/// of PHP 5.6 and 7.0 runs one process per worker).
+///
+/// * `port` - the first port.
+/// * `process` - the process.
+fn port_text(port: pendevo_core::ports::Port, process: &ProcessView) -> String {
+    match process.last_port {
+        Some(last) if last != port => format!("{port}-{last}"),
+        _ => port.to_string(),
     }
 }
 
@@ -754,5 +768,29 @@ mod tests {
             .find(|project| project.name() == "shop-api")
             .expect("fixture");
         assert_eq!(current_source(None, shop_api), Some(LogSource::All));
+    }
+
+    #[test]
+    fn php_cgi_with_one_process_per_worker_shows_its_port_range() {
+        let snapshot = fixtures::snapshot("1.3d");
+        let shop_api = snapshot
+            .projects
+            .iter()
+            .find(|project| project.name() == "shop-api")
+            .expect("fixture");
+        let mut php_cgi = shop_api
+            .processes
+            .iter()
+            .find(|process| process.key == "php-cgi")
+            .expect("fixture")
+            .clone();
+        php_cgi.state = ProcessState::Running;
+        let first = php_cgi.port.expect("fixture");
+        assert_eq!(detail(&php_cgi, shop_api), format!(":{first}"));
+        php_cgi.last_port = Some(pendevo_core::ports::Port(first.0 + 3));
+        assert_eq!(
+            detail(&php_cgi, shop_api),
+            format!(":{first}-{}", first.0 + 3)
+        );
     }
 }

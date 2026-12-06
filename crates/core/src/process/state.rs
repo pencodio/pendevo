@@ -210,6 +210,10 @@ pub struct ServiceMachine {
     auto_restart: bool,
     /// When the recent automatic restarts happened, oldest first.
     auto_restarts: VecDeque<Duration>,
+    /// A process that exits with code 0 while it runs starts again at once, outside the
+    /// restart limit: a php-cgi worker of PHP 5.6 or 7.0 ends by itself after
+    /// `PHP_FCGI_MAX_REQUESTS` requests.
+    restart_after_clean_exit: bool,
 }
 
 impl ServiceMachine {
@@ -224,7 +228,17 @@ impl ServiceMachine {
             generation: 0,
             auto_restart,
             auto_restarts: VecDeque::new(),
+            restart_after_clean_exit: false,
         }
+    }
+
+    /// Makes a process that exits with code 0 while it runs start again at once, without
+    /// counting against the restart limit (one php-cgi per worker).
+    ///
+    /// Returns the changed state machine.
+    pub fn restarting_after_clean_exit(mut self) -> ServiceMachine {
+        self.restart_after_clean_exit = true;
+        self
     }
 
     /// Returns the current state.
@@ -472,6 +486,9 @@ impl ServiceMachine {
         match &self.state {
             ServiceState::Starting => {
                 self.crash(CrashReason::ExitedDuringStart, exit_code, log_tail, now)
+            }
+            ServiceState::Running if self.restart_after_clean_exit && exit_code == Some(0) => {
+                self.begin_start()
             }
             ServiceState::Running => {
                 self.crash(CrashReason::UnexpectedExit, exit_code, log_tail, now)
@@ -1211,5 +1228,67 @@ mod tests {
             )
             .unwrap();
         assert_eq!(transition.action, Action::AutoRestart { generation: 1 });
+    }
+
+    #[test]
+    fn a_worker_that_ends_cleanly_starts_again_outside_the_budget() {
+        let mut machine = ServiceMachine::new(true).restarting_after_clean_exit();
+        machine.apply(Event::Start, T0).unwrap();
+        for generation in 1..=10 {
+            machine.apply(Event::Ready { generation }, T0).unwrap();
+            let transition = machine.apply(exited(generation, 0), T0).unwrap();
+            assert_transition(
+                &transition,
+                StateKind::Running,
+                StateKind::Starting,
+                Action::Spawn {
+                    generation: generation + 1,
+                },
+            );
+        }
+        // A real crash still counts: three restarts in a minute, then it stays down.
+        for _ in 0..AUTO_RESTART_LIMIT {
+            let generation = machine.generation();
+            machine.apply(Event::Ready { generation }, T0).unwrap();
+            machine.apply(exited(generation, 1), T0).unwrap();
+            assert!(matches!(
+                machine.state(),
+                ServiceState::Crashed {
+                    will_restart: true,
+                    ..
+                }
+            ));
+            machine
+                .apply(Event::AutoRestart { generation }, T0)
+                .unwrap();
+        }
+        let generation = machine.generation();
+        machine.apply(Event::Ready { generation }, T0).unwrap();
+        machine.apply(exited(generation, 1), T0).unwrap();
+        assert!(matches!(
+            machine.state(),
+            ServiceState::Crashed {
+                will_restart: false,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn a_clean_exit_is_a_crash_without_the_worker_rule() {
+        let mut machine = running(true);
+        machine.apply(exited(1, 0), T0).unwrap();
+        assert!(matches!(
+            machine.state(),
+            ServiceState::Crashed {
+                reason: CrashReason::UnexpectedExit,
+                ..
+            }
+        ));
+        // A worker that ends cleanly while it starts is a crash too.
+        let mut machine = ServiceMachine::new(true).restarting_after_clean_exit();
+        machine.apply(Event::Start, T0).unwrap();
+        machine.apply(exited(1, 0), T0).unwrap();
+        assert_eq!(machine.state().kind(), StateKind::Crashed);
     }
 }

@@ -4,7 +4,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::ports::Port;
 use crate::project::{PhpRuntime, Project, Template};
+use crate::services::php_cgi::worker_ports;
 use crate::services::{ConfigError, EffectivePhp, Installed, ProjectFolders, render, slashed};
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/nginx.conf");
@@ -52,7 +54,10 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     values.insert("port", input.runtime.backend_port.to_string());
     values.insert("document_root", slashed(&input.project.web_root_path()));
     values.insert("try_files", try_files(input.project.template).to_owned());
-    values.insert("fastcgi_port", input.runtime.fastcgi_port.to_string());
+    let ports = worker_ports(input.runtime, &installed.php_version);
+    let (fastcgi_pass, fastcgi_upstream) = fastcgi_target(&ports, &installed.php_version);
+    values.insert("fastcgi_pass", fastcgi_pass);
+    values.insert("fastcgi_upstream", fastcgi_upstream);
     values.insert(
         "fastcgi_timeout",
         input.effective.fastcgi_timeout_secs.to_string(),
@@ -62,6 +67,29 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
         template_for(&installed.web_server_version),
         &values,
     )
+}
+
+/// Returns where Nginx sends PHP requests and the `upstream` block that goes with it.
+///
+/// * `ports` - the php-cgi ports, from [`worker_ports`].
+/// * `php_version` - the PHP build's version, for the comment.
+///
+/// Returns the `fastcgi_pass` target and the block (empty for one php-cgi port): with one
+/// php-cgi per worker, each request goes to the least busy worker, and a refused connection
+/// (a worker that is restarting) goes on to the next one.
+fn fastcgi_target(ports: &[Port], php_version: &str) -> (String, String) {
+    if ports.len() < 2 {
+        let port = ports.first().map(|port| port.0).unwrap_or_default();
+        return (format!("127.0.0.1:{port}"), String::new());
+    }
+    let mut block = format!(
+        "    # PHP {php_version}: one php-cgi per worker, as its php-cgi ignores PHP_FCGI_CHILDREN\n    # on Windows.\n    upstream pendevo_php {{\n        least_conn;\n"
+    );
+    for port in ports {
+        block.push_str(&format!("        server 127.0.0.1:{port} max_fails=0;\n"));
+    }
+    block.push_str("    }\n\n");
+    ("pendevo_php".to_owned(), block)
 }
 
 /// The standard front-controller rule for CMS and framework templates; plain files for the
@@ -92,10 +120,17 @@ mod tests {
         let Runtime::Php(runtime) = &project.runtime else {
             panic!("a PHP project");
         };
+        generate_on(project, &runtime.php)
+    }
+
+    fn generate_on(project: &Project, php_version: &str) -> String {
+        let Runtime::Php(runtime) = &project.runtime else {
+            panic!("a PHP project");
+        };
         let paths = fixture_paths();
         let folders = ProjectFolders::of(&paths, &project.name);
         let effective = EffectivePhp::resolve(&PhpSettings::default(), project).unwrap();
-        let mut installed = fixture_installed(&runtime.php);
+        let mut installed = fixture_installed(php_version);
         installed.web_server_dir = paths.bin().join("nginx").join(&runtime.web_server.version);
         installed.web_server_version = runtime.web_server.version.clone();
         nginx_conf(&NginxInput {
@@ -123,6 +158,28 @@ mod tests {
                 generate(&project)
             );
         }
+    }
+
+    #[test]
+    fn old_php_gets_an_upstream_with_one_server_per_worker() {
+        let mut project = php_project("legacy", 8084, 9121);
+        if let Runtime::Php(php) = &mut project.runtime {
+            php.workers = 3;
+        }
+        let text = generate_on(&project, "5.6.40");
+        assert!(
+            text.contains(
+                "    upstream pendevo_php {\n        least_conn;\n        server 127.0.0.1:9121 max_fails=0;\n        server 127.0.0.1:9122 max_fails=0;\n        server 127.0.0.1:9123 max_fails=0;\n    }\n\n    server {"
+            ),
+            "{text}"
+        );
+        assert!(text.contains("fastcgi_pass pendevo_php;"), "{text}");
+        assert!(!text.contains("9124"), "{text}");
+
+        // PHP 7.1 and newer keep one php-cgi with its children on the first port.
+        let text = generate_on(&project, "7.1.33");
+        assert!(!text.contains("upstream"), "{text}");
+        assert!(text.contains("fastcgi_pass 127.0.0.1:9121;"), "{text}");
     }
 
     #[test]

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use crate::ports::Port;
-use crate::project::Project;
+use crate::project::{PhpRuntime, Project};
 use crate::services::{ConfigError, EffectivePhp, Installed, ProjectFolders, render};
 
 const TEMPLATE: &str = include_str!("../../../../assets/templates/php.ini");
@@ -337,6 +337,50 @@ fn tidy(text: &str) -> String {
     output
 }
 
+/// Returns whether a PHP build runs one php-cgi per worker. Windows php-cgi starts the
+/// children of `PHP_FCGI_CHILDREN` only from PHP 7.1; older builds ignore it and answer one
+/// request at a time, so PenDevo starts one php-cgi per worker on the project's port block
+/// for them (roadmap 36.9).
+///
+/// * `php_version` - the version of the build ("5.6.40", "8.4.28").
+///
+/// Returns `true` for PHP 7.0 and older; `false` for newer builds and for a version that
+/// cannot be read.
+pub fn one_process_per_worker(php_version: &str) -> bool {
+    let mut parts = php_version.trim().split('.');
+    let major: Option<u32> = parts.next().and_then(|part| part.parse().ok());
+    let minor: u32 = parts
+        .next()
+        .and_then(|part| {
+            let digits: String = part.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .unwrap_or(0);
+    match major {
+        Some(major) => major < 7 || (major == 7 && minor < 1),
+        None => false,
+    }
+}
+
+/// Returns the ports a project's php-cgi listens on: one per worker from the first php-cgi
+/// port when the build runs one process per worker, else the first port alone.
+///
+/// * `runtime` - the project's PHP settings (first port and worker count).
+/// * `php_version` - the version of the project's PHP build.
+pub fn worker_ports(runtime: &PhpRuntime, php_version: &str) -> Vec<Port> {
+    if !one_process_per_worker(php_version) {
+        return vec![runtime.fastcgi_port];
+    }
+    let mut ports = Vec::new();
+    for offset in 0..runtime.workers.max(1) {
+        match runtime.fastcgi_port.0.checked_add(offset) {
+            Some(port) => ports.push(Port(port)),
+            None => break,
+        }
+    }
+    ports
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +529,37 @@ mod tests {
         let lines = xdebug_lines(true, &installed);
         assert!(lines.contains("xdebug.mode = debug"), "{lines}");
         assert!(xdebug_lines(false, &installed).is_empty());
+    }
+
+    #[test]
+    fn php_before_7_1_runs_one_process_per_worker() {
+        for version in ["5.6.40", "7.0.33", "7.0", "5.4"] {
+            assert!(one_process_per_worker(version), "{version}");
+        }
+        for version in ["7.1.33", "7.4.33", "8.4.28", "8.6.0RC1", "", "unknown"] {
+            assert!(!one_process_per_worker(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn workers_get_the_ports_of_the_block_only_on_old_php() {
+        let project = php_project("old", 8090, 9101);
+        let crate::project::Runtime::Php(mut runtime) = project.runtime else {
+            panic!("a PHP project");
+        };
+        runtime.workers = 4;
+        assert_eq!(worker_ports(&runtime, "8.4.28"), vec![Port(9101)]);
+        assert_eq!(
+            worker_ports(&runtime, "7.0.33"),
+            vec![Port(9101), Port(9102), Port(9103), Port(9104)]
+        );
+        runtime.workers = 0;
+        assert_eq!(worker_ports(&runtime, "5.6.40"), vec![Port(9101)]);
+        runtime.workers = 3;
+        runtime.fastcgi_port = Port(65534);
+        assert_eq!(
+            worker_ports(&runtime, "5.6.40"),
+            vec![Port(65534), Port(65535)]
+        );
     }
 }

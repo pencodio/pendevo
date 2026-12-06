@@ -191,6 +191,7 @@ pub(super) fn process(
         kind,
         state,
         port: port.map(Port),
+        last_port: None,
         pid: None,
         workers: None,
         restarts_used: 0,

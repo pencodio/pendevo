@@ -20,6 +20,7 @@ use crate::paths::Paths;
 use crate::platform::windows::CommandLine;
 use crate::ports::Port;
 use crate::power::Clock;
+use crate::process::group::ServiceGroup;
 use crate::process::state::{ServiceState, StateKind};
 use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus, TerminalRun};
 use crate::project::{InstallStep, JsEngine, JsRuntime, PhpRuntime, Project, RunIn, Runtime};
@@ -27,6 +28,7 @@ use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, cmd_arguments, cmd_exe, write_heading};
 use crate::runtime::terminal::{WindowRun, pick_shell, window_arguments};
 use crate::runtime::{RunError, write_dns_preload};
+use crate::services::php_cgi::{one_process_per_worker, worker_ports};
 use crate::services::{Installed, ProjectFolders, slashed, write_php_project};
 use crate::settings::{Settings, WebServerKind};
 
@@ -40,7 +42,8 @@ const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 pub struct ProjectService {
     /// Shown in the UI: "php-cgi 8.4.28", "nginx 1.30.8", "app", "queue".
     pub name: String,
-    pub service: Arc<Service>,
+    /// The process, or for PHP 5.6 and 7.0 one php-cgi per worker.
+    pub service: Arc<ServiceGroup>,
     /// Files the process reads when it starts (`php.ini`, the web server's config, the
     /// script of a terminal window). A change to one restarts it after a save.
     inputs: Vec<PathBuf>,
@@ -188,40 +191,64 @@ impl ProjectRunner {
         // The environment of php-cgi and of the project's PHP commands.
         self.php_environment(php, &installed)?;
 
-        let mut cgi_environment = self.environment.clone();
-        cgi_environment.set("PHP_FCGI_CHILDREN", php.workers.max(1).to_string());
-        cgi_environment.set("PHP_FCGI_MAX_REQUESTS", "0");
         let php_ini = etc.join("php.ini");
-        let cgi = ServiceSpec {
-            name: format!("php-cgi {} ({})", installed.php_version, project.name),
-            program: installed.php_dir.join("php-cgi.exe"),
-            command_line: arguments(&[
-                "-b",
-                &format!("127.0.0.1:{}", php.fastcgi_port),
-                "-c",
-                &php_ini.to_string_lossy(),
-            ]),
-            working_dir: project.folder.clone(),
-            environment: cgi_environment.to_list(),
-            log_file: logs.join("php-console.log"),
-            ports: vec![php.fastcgi_port],
-            ipv6_optional: false,
-            ready_port: Some(php.fastcgi_port),
-            start_timeout: SERVER_START_TIMEOUT,
-            auto_restart: true,
-            graceful_stop: None,
-            terminal: None,
-        };
+        let cgi_log = logs.join("php-console.log");
         self.watched
-            .push((cgi.log_file.clone(), WatchKind::CopyTruncate));
+            .push((cgi_log.clone(), WatchKind::CopyTruncate));
         self.watched
             .push((logs.join("php-error.log"), WatchKind::CopyTruncate));
-        self.push_service(
-            format!("php-cgi {}", installed.php_version),
-            cgi,
-            vec![php_ini.clone()],
-            clock,
-        );
+        let cgi_spec = |port: Port, children: Option<u16>| {
+            let mut cgi_environment = self.environment.clone();
+            match children {
+                Some(children) => cgi_environment.set("PHP_FCGI_CHILDREN", children.to_string()),
+                None => cgi_environment.remove("PHP_FCGI_CHILDREN"),
+            }
+            cgi_environment.set("PHP_FCGI_MAX_REQUESTS", "0");
+            ServiceSpec {
+                name: format!("php-cgi {} ({})", installed.php_version, project.name),
+                program: installed.php_dir.join("php-cgi.exe"),
+                command_line: arguments(&[
+                    "-b",
+                    &format!("127.0.0.1:{port}"),
+                    "-c",
+                    &php_ini.to_string_lossy(),
+                ]),
+                working_dir: project.folder.clone(),
+                environment: cgi_environment.to_list(),
+                log_file: cgi_log.clone(),
+                ports: vec![port],
+                ipv6_optional: false,
+                ready_port: Some(port),
+                start_timeout: SERVER_START_TIMEOUT,
+                auto_restart: true,
+                graceful_stop: None,
+                terminal: None,
+            }
+        };
+        let cgi_name = format!("php-cgi {}", installed.php_version);
+        if one_process_per_worker(&installed.php_version) {
+            // PHP 5.6 and 7.0 ignore PHP_FCGI_CHILDREN on Windows: one php-cgi per worker,
+            // each on its own port of the block, all in one Logs source.
+            let mut members = Vec::new();
+            for port in worker_ports(php, &installed.php_version) {
+                let mut spec = cgi_spec(port, None);
+                spec.name = format!(
+                    "php-cgi {} ({}) :{port}",
+                    installed.php_version, project.name
+                );
+                members.push((spec, format!("php-cgi :{port}")));
+            }
+            if let Some(group) = ServiceGroup::of_workers(members, clock) {
+                self.services.push(ProjectService {
+                    name: cgi_name,
+                    service: group,
+                    inputs: vec![php_ini.clone()],
+                });
+            }
+        } else {
+            let cgi = cgi_spec(php.fastcgi_port, Some(php.workers.max(1)));
+            self.push_service(cgi_name, cgi, vec![php_ini.clone()], clock);
+        }
 
         let mut server_environment = Environment::from_system();
         let server = match php.web_server.kind {
@@ -585,7 +612,7 @@ impl ProjectRunner {
     ) {
         self.services.push(ProjectService {
             name,
-            service: Service::new(spec, Arc::clone(clock)),
+            service: ServiceGroup::single(Service::new(spec, Arc::clone(clock))),
             inputs,
         });
     }
@@ -629,7 +656,7 @@ impl ProjectRunner {
         let mut positions = Vec::new();
         for (position, old_part) in old.services.iter().enumerate() {
             let new_part = &self.services[position];
-            let spec_changed = new_part.service.spec() != old_part.service.spec();
+            let spec_changed = !new_part.service.runs_the_same_as(&old_part.service);
             let mut input_changed = false;
             for path in &new_part.inputs {
                 let now = std::fs::read(path).ok();
@@ -654,7 +681,11 @@ impl ProjectRunner {
     /// * `positions` - from [`ProjectRunner::take_over`], in ascending order.
     ///
     /// Returns the first process that did not start, as an error.
-    pub fn restart_parts(&self, old: &[Arc<Service>], positions: &[usize]) -> Result<(), RunError> {
+    pub fn restart_parts(
+        &self,
+        old: &[Arc<ServiceGroup>],
+        positions: &[usize],
+    ) -> Result<(), RunError> {
         for service in old.iter().rev() {
             let _ = service.stop();
         }
