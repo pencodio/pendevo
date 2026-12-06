@@ -1,0 +1,22 @@
+[package]
+name = "pendevo-catalog-tool"
+description = "Keeps PenDevo's data files (assets/catalog.json, pecl.json, lifecycle.json, templates.json) up to date from the official download pages. A developer tool, never part of a release."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pendevo-catalog-tool"
+path = "src/main.rs"
+
+[dependencies]
+pendevo-core.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

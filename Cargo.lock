@@ -2916,6 +2916,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "pendevo-catalog-tool"
+version = "0.1.0"
+dependencies = [
+ "pendevo-core",
+ "regex",
+ "serde",
+ "serde_json",
+ "ureq",
+ "zip",
+]
+
+[[package]]
 name = "pendevo-cli"
 version = "0.1.0"
 dependencies = [
