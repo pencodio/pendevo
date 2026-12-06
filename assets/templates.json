@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "note": "The oldest Node.js each template runs on: engines.node of the npm package that runs it (next for Next.js, nuxt for Nuxt, vite for Vite and for Laravel, whose dev server is Vite), as npm writes a range. Rewritten by the catalog workflow from the npm registry.",
+  "node_engines": {
+    "next": ">=20.9.0",
+    "nuxt": ">=22.0.0",
+    "vite": "^20.19.0 || >=22.12.0"
+  }
+}

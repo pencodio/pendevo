@@ -7,6 +7,7 @@ pub mod cms;
 pub mod detect;
 pub mod env_file;
 pub mod repo;
+pub mod requirements;
 pub mod versions;
 
 use std::path::{Path, PathBuf};
@@ -30,6 +31,7 @@ use crate::runtime::project::ProjectRunner;
 use crate::settings::{PortRanges, Settings, SettingsError};
 
 use detect::{FolderRuntime, detect, suggest_command};
+pub use requirements::{NodeMinimum, node_minimum};
 
 /// How long a scaffolder (`composer create-project`, `create-next-app`, ...) may run.
 pub const SCAFFOLD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
@@ -94,6 +96,10 @@ pub enum TemplateError {
         "The create was cancelled, but PenDevo could not delete {left} in {folder}. Empty the folder before you create a project in it again."
     )]
     LeftAfterCancel { folder: PathBuf, left: String },
+    /// The scaffolded `package.json` asks for a newer Node.js than the project's (roadmap
+    /// milestone 36); the message names the Node.js needed.
+    #[error("{message}")]
+    NodeTooOld { message: String },
 }
 
 impl TemplateError {
@@ -181,64 +187,6 @@ pub fn needs_php(template: Template) -> Option<bool> {
         Template::Joomla | Template::WordPress | Template::Laravel => Some(true),
         Template::NextJs | Template::Nuxt | Template::Vite => Some(false),
         Template::Blank | Template::Existing => None,
-    }
-}
-
-/// The oldest Node.js a template runs on, from the docs of what it runs: Next.js 20.9, Nuxt
-/// 22, Vite 20.19 or 22.12 (also for Laravel, whose dev server is Vite). Their scaffolders run
-/// with `npx --yes` or `npm create`, which need npm 7 (Node 15) anyway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeMinimum {
-    /// The first supported `major.minor` of each supported major, oldest first. A major
-    /// between two entries is not supported; every major after the last entry is.
-    pub lines: &'static [(u32, u32)],
-    /// The minimum as shown to the user, such as "20.19+ or 22.12+".
-    pub text: &'static str,
-}
-
-impl NodeMinimum {
-    /// Returns whether a Node.js version is new enough. A version that cannot be read is
-    /// let through.
-    ///
-    /// * `version` - the version, such as "20.18.1".
-    pub fn allows(&self, version: &str) -> bool {
-        let Some((major, minor)) = crate::node::major_minor(version) else {
-            return true;
-        };
-        let Some(index) = self
-            .lines
-            .iter()
-            .rposition(|(line_major, _)| *line_major <= major)
-        else {
-            return false;
-        };
-        let (line_major, line_minor) = self.lines[index];
-        if line_major == major {
-            return minor >= line_minor;
-        }
-        index == self.lines.len() - 1
-    }
-}
-
-/// Returns the oldest Node.js a template runs on, or `None` when any version does.
-///
-/// * `template` - the template.
-pub fn node_minimum(template: Template) -> Option<NodeMinimum> {
-    const VITE: NodeMinimum = NodeMinimum {
-        lines: &[(20, 19), (22, 12)],
-        text: "20.19+ or 22.12+",
-    };
-    match template {
-        Template::NextJs => Some(NodeMinimum {
-            lines: &[(20, 9)],
-            text: "20.9+",
-        }),
-        Template::Nuxt => Some(NodeMinimum {
-            lines: &[(22, 0)],
-            text: "22+",
-        }),
-        Template::Vite | Template::Laravel => Some(VITE),
-        Template::Blank | Template::Joomla | Template::WordPress | Template::Existing => None,
     }
 }
 
@@ -547,6 +495,20 @@ impl Creator<'_> {
                     None => Err(TemplateError::Download(DownloadError::Cancelled)),
                 }
             }
+            // A scaffold made for a newer Node.js is removed like a cancelled one, so the
+            // project can be created again in the same folder; the create still failed.
+            Err(TemplateError::NodeTooOld { message }) => {
+                progress(CreateStep::RemovingFiles);
+                let message = match self.clean_up_cancelled(project, start) {
+                    Some(left) => format!(
+                        "{message} PenDevo could not delete {left} in {}. Empty the folder \
+                         before you create a project in it again.",
+                        project.folder.display()
+                    ),
+                    None => message,
+                };
+                Err(TemplateError::NodeTooOld { message })
+            }
             Err(error) => Err(error),
         }
     }
@@ -654,6 +616,11 @@ impl Creator<'_> {
                     progress,
                     cancel,
                 )?;
+                if let Runtime::Php(php) = &project.runtime
+                    && let Some(node) = &php.node
+                {
+                    self.check_engines(project, node)?;
+                }
                 self.build_laravel_assets(&runner, &project.folder, progress, cancel)
             }
             Template::NextJs | Template::Nuxt | Template::Vite => {
@@ -668,7 +635,11 @@ impl Creator<'_> {
                 };
                 let runner = self.runner(project)?;
                 let label = line.clone();
-                self.run(&runner, &label, &line, progress, cancel)
+                self.run(&runner, &label, &line, progress, cancel)?;
+                if js.engine == JsEngine::Node {
+                    self.check_engines(project, &js.version)?;
+                }
+                Ok(())
             }
             // Blank with Node.js or Bun: the empty folder is the whole project.
             Template::Blank | Template::Existing => Ok(()),
@@ -702,6 +673,23 @@ impl Creator<'_> {
             self.run(runner, &line, &line, progress, cancel)?;
         }
         Ok(())
+    }
+
+    /// Checks `engines.node` of the `package.json` the scaffolder wrote against the project's
+    /// Node.js (see [`requirements::check_scaffolded_engines`]).
+    ///
+    /// * `project` - the project being created.
+    /// * `node_pin` - its Node.js build id or version.
+    ///
+    /// Returns nothing when the Node.js fits, or [`TemplateError::NodeTooOld`].
+    fn check_engines(&self, project: &Project, node_pin: &str) -> Result<(), TemplateError> {
+        let version = crate::builds::version_of_pin(
+            &self.paths.bin(),
+            crate::catalog::ComponentKind::Node,
+            node_pin,
+        );
+        requirements::check_scaffolded_engines(&project.folder, project.template, &version)
+            .map_err(|message| TemplateError::NodeTooOld { message })
     }
 
     /// Prepares the runner whose environment the scaffolder runs in.
@@ -941,30 +929,6 @@ pub fn suggested_runtime(folder: &Path) -> FolderRuntime {
 mod tests {
     use super::*;
 
-    #[test]
-    fn node_templates_need_the_node_their_docs_name() {
-        let next = node_minimum(Template::NextJs).unwrap();
-        assert!(!next.allows("18.20.8"));
-        assert!(!next.allows("20.8.1"));
-        assert!(next.allows("20.9.0"));
-        assert!(next.allows("21.7.3"));
-        assert!(next.allows("24.11.0"));
-        let vite = node_minimum(Template::Vite).unwrap();
-        assert!(!vite.allows("14.21.3"));
-        assert!(!vite.allows("20.18.3"));
-        assert!(vite.allows("20.19.0"));
-        assert!(!vite.allows("21.7.3"));
-        assert!(!vite.allows("22.11.0"));
-        assert!(vite.allows("22.12.0"));
-        assert!(vite.allows("25.1.0"));
-        assert_eq!(node_minimum(Template::Laravel), Some(vite));
-        let nuxt = node_minimum(Template::Nuxt).unwrap();
-        assert!(!nuxt.allows("20.19.5"));
-        assert!(nuxt.allows("22.0.0"));
-        assert!(nuxt.allows(""));
-        assert_eq!(node_minimum(Template::Blank), None);
-        assert_eq!(node_minimum(Template::Existing), None);
-    }
     use crate::settings::WebServerKind;
 
     fn php_choice(node: Option<&str>) -> RuntimeChoice {
@@ -1413,6 +1377,123 @@ mod tests {
         creator.clean_up_cancelled(&blank, start);
         assert!(new.folder.is_dir());
         assert!(is_empty(&new.folder).unwrap(), "the scaffold stays");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A scaffold whose `package.json` asks for a newer Node.js than the project's stops the
+    /// create with a plain message, saves no project and removes the folder it made, so the
+    /// project can be created again; on a Node.js that fits, the same scaffold is saved.
+    #[test]
+    fn a_scaffold_for_a_newer_node_stops_the_create() {
+        use crate::builds::resolve::fake_build;
+        use crate::catalog::ComponentKind;
+        let root =
+            std::env::temp_dir().join(format!("pendevo-create-engines-{}", std::process::id()));
+        let (paths, settings, downloader) = cancel_setup(&root);
+        let node = fake_build(
+            &paths.bin(),
+            ComponentKind::Node,
+            "node-v20.19.0-win-x64",
+            "20.19.0",
+        );
+        // The scaffolder: `npm create vite` runs this npm.cmd, which writes the package.json.
+        let scaffold = node.folder.join("scaffold.json");
+        std::fs::write(
+            node.folder.join("npm.cmd"),
+            "@copy /y \"%~dp0scaffold.json\" package.json >nul\r\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &scaffold,
+            r#"{"name":"web","engines":{"node":">=22.12.0"}}"#,
+        )
+        .unwrap();
+        let creator = Creator {
+            task: 0,
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut new = new_project(
+            "web",
+            Template::Vite,
+            RuntimeChoice::Js {
+                engine: JsEngine::Node,
+                version: node.manifest.id,
+            },
+        );
+        new.folder = root.join("www").join("web");
+        let vite = build(&new).unwrap();
+        let saved = root.join("data").join("projects").join("web");
+
+        let mut steps = Vec::new();
+        let mut record = |step: CreateStep| steps.push(step);
+        let error = creator
+            .create(&vite, ViteFlavour::React, &mut record, &cancel)
+            .unwrap_err();
+        assert!(matches!(error, TemplateError::NodeTooOld { .. }), "{error}");
+        assert!(!error.is_cancelled());
+        assert_eq!(
+            error.to_string(),
+            "This Vite needs Node.js 22.12 or newer; the project uses 20.19.0. Install Node.js \
+             22 in Components and create it again."
+        );
+        assert!(matches!(steps.last(), Some(CreateStep::RemovingFiles)));
+        assert!(!new.folder.exists(), "the scaffold stays");
+        assert!(!saved.exists(), "the project was saved");
+
+        std::fs::write(
+            &scaffold,
+            r#"{"name":"web","engines":{"node":">=20.19.0"}}"#,
+        )
+        .unwrap();
+        let mut ignore = |_step: CreateStep| {};
+        creator
+            .create(&vite, ViteFlavour::React, &mut ignore, &cancel)
+            .unwrap();
+        assert!(new.folder.join("package.json").is_file());
+        assert!(saved.join("project.json").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Existing folder is never blocked by `engines.node`: the project page shows it as a note.
+    #[test]
+    fn an_existing_folder_is_never_blocked_by_its_engines() {
+        let root = std::env::temp_dir().join(format!(
+            "pendevo-create-engines-existing-{}",
+            std::process::id()
+        ));
+        let (paths, settings, downloader) = cancel_setup(&root);
+        let creator = Creator {
+            task: 0,
+            paths: &paths,
+            settings: &settings,
+            downloader: &downloader,
+            clock: Arc::new(crate::power::SleepAwareClock::new()),
+        };
+        let cancel = AtomicBool::new(false);
+        let mut ignore = |_step: CreateStep| {};
+        let mut new = new_project("old", Template::Existing, node_choice());
+        new.folder = root.join("www").join("old");
+        std::fs::create_dir_all(&new.folder).unwrap();
+        std::fs::write(
+            new.folder.join("package.json"),
+            r#"{"engines":{"node":">=99.0.0"}}"#,
+        )
+        .unwrap();
+        let existing = build(&new).unwrap();
+        creator
+            .create(&existing, ViteFlavour::React, &mut ignore, &cancel)
+            .unwrap();
+        assert!(
+            root.join("data")
+                .join("projects")
+                .join("old")
+                .join("project.json")
+                .is_file()
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
