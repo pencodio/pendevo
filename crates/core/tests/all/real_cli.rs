@@ -69,6 +69,7 @@ use crate::cli_support::{
     Cli, fresh_app_folder, refuse_a_running_pendevo, running_app, terminal_environment,
     test_settings,
 };
+use crate::common::fetch_public;
 use crate::common::{http_get, root as builds_root};
 
 /// The test project's name.
@@ -971,27 +972,6 @@ fn quick_tunnels_reachable() -> bool {
     }
 }
 
-/// Fetches a public address until it answers 200, as a visitor would.
-///
-/// * `url` - the address.
-///
-/// Returns the body, or `None` when it did not answer 200 within 90 s.
-fn fetch_public(url: &str) -> Option<String> {
-    let started = Instant::now();
-    while started.elapsed() < Duration::from_secs(90) {
-        let output = std::process::Command::new("curl.exe")
-            .args(["-s", "--max-time", "15", "-w", "\n%{http_code}", url])
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if let Some(body) = text.trim_end().strip_suffix("200") {
-            return Some(body.trim_end().to_owned());
-        }
-        std::thread::sleep(Duration::from_secs(3));
-    }
-    None
-}
-
 #[test]
 #[ignore = "opens a real PenDevo in the tray and a real quick tunnel on trycloudflare.com"]
 fn share_gives_a_public_url_and_stop_ends_it() {
@@ -1051,7 +1031,7 @@ fn share_gives_a_public_url_and_stop_ends_it() {
         url.starts_with("https://") && url.ends_with(".trycloudflare.com"),
         "{shared}"
     );
-    let body = fetch_public(&url).unwrap_or_else(|| panic!("{url} did not answer 200"));
+    let body = fetch_public(&url).unwrap_or_else(|last| panic!("{url} did not answer 200: {last}"));
     assert!(body.contains(PAGE_TEXT), "{body}");
 
     // list and describe give the public URL; a second share keeps it.

@@ -52,6 +52,7 @@ use pendevo_core::settings::WebServerKind;
 
 use crate::common::wait_for_snapshot;
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
+use crate::common::{cookies_of, http_raw};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -1512,29 +1513,6 @@ fn redis_and_mailpit_start_and_stop() {
     assert_eq!(page.status, 200);
     service.stop().unwrap();
     assert!(ports::is_free(Port(11025)) && ports::is_free(Port(18025)));
-}
-
-/// Sends a raw HTTP request to 127.0.0.1 and returns the whole response, headers included.
-fn http_raw(port: Port, request: &str) -> String {
-    let mut stream = TcpStream::connect(("127.0.0.1", port.0)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(60)))
-        .unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut response = Vec::new();
-    let _ = stream.read_to_end(&mut response);
-    String::from_utf8_lossy(&response).into_owned()
-}
-
-/// Returns the `name=value` parts of every Set-Cookie header, joined for a Cookie header.
-fn cookies_of(response: &str) -> String {
-    let mut cookies = Vec::new();
-    for line in response.lines() {
-        if let Some(value) = line.strip_prefix("Set-Cookie: ") {
-            cookies.push(value.split(';').next().unwrap_or("").to_owned());
-        }
-    }
-    cookies.join("; ")
 }
 
 #[test]

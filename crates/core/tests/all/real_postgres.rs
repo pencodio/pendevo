@@ -15,7 +15,6 @@
     reason = "a test stops at the first failure"
 )]
 
-use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -44,6 +43,7 @@ use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 use crate::common::fresh_instance;
 use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, setup};
+use crate::common::{cookies_of, http_raw};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -564,34 +564,6 @@ fn the_engine_runs_every_database_step_on_postgresql() {
     drop(core);
     std::thread::sleep(Duration::from_secs(1));
     pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
-}
-
-/// Sends a raw HTTP request to 127.0.0.1 and returns the whole answer.
-///
-/// * `port` - the port.
-/// * `request` - the request, headers and body.
-fn http_raw(port: Port, request: &str) -> String {
-    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port.0)).unwrap();
-    stream
-        .set_read_timeout(Some(Duration::from_secs(30)))
-        .unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut bytes = Vec::new();
-    let _ = stream.read_to_end(&mut bytes);
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Returns the cookies a response sets, as one Cookie header value.
-///
-/// * `response` - the whole response.
-fn cookies_of(response: &str) -> String {
-    let mut cookies = Vec::new();
-    for line in response.lines() {
-        if let Some(value) = line.strip_prefix("Set-Cookie: ") {
-            cookies.push(value.split(';').next().unwrap_or("").to_owned());
-        }
-    }
-    cookies.join("; ")
 }
 
 /// Adminer's full build signs in to PostgreSQL as `postgres` without a password, through PHP's

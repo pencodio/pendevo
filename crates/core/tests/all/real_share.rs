@@ -27,6 +27,7 @@ use pendevo_core::runtime::tunnel::{
     QUICK_ADDRESS_TIMEOUT, log_length, quick_tunnel_spec, share_log, wait_for_quick_address,
 };
 
+use crate::common::fetch_public;
 use crate::common::wait_for_snapshot;
 use crate::common::{
     BrowserReport, clock, create, ensure_installed, is_loopback, new_project, open_in_edge, root,
@@ -133,35 +134,6 @@ fn echo_server() -> (u16, std::sync::Arc<AtomicBool>) {
     (port, stop)
 }
 
-/// Fetches a public URL with Windows' curl.exe, retrying while Cloudflare's DNS learns the
-/// new name.
-///
-/// * `url` - the address.
-///
-/// Returns the body of the first 200 answer.
-fn fetch_public(url: &str) -> String {
-    let started = std::time::Instant::now();
-    let mut last = String::new();
-    while started.elapsed() < Duration::from_secs(90) {
-        let output = std::process::Command::new("curl.exe")
-            .args(["-s", "-S", "--max-time", "15", "-w", "\n%{http_code}", url])
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if text.trim_end().ends_with("200") {
-            let body = text
-                .trim_end()
-                .trim_end_matches("200")
-                .trim_end()
-                .to_owned();
-            return body;
-        }
-        last = format!("{text} {}", String::from_utf8_lossy(&output.stderr));
-        std::thread::sleep(Duration::from_secs(3));
-    }
-    panic!("{url} did not answer 200: {last}");
-}
-
 #[test]
 #[ignore = "opens a real quick tunnel on trycloudflare.com"]
 fn a_quick_tunnel_passes_the_public_host() {
@@ -189,7 +161,8 @@ fn a_quick_tunnel_passes_the_public_host() {
     service.start().unwrap();
     let address = wait_for_quick_address(&service, &log, from, QUICK_ADDRESS_TIMEOUT).unwrap();
     println!("quick tunnel: {address}");
-    let body = fetch_public(&address);
+    let body = fetch_public(&address)
+        .unwrap_or_else(|last| panic!("{address} did not answer 200: {last}"));
     println!("answer: {body}");
     let host = address.trim_start_matches("https://");
     assert!(body.contains(&format!("host={host}")), "{body}");
@@ -349,7 +322,7 @@ fn share_php_through_engine(request: ShareRequest) {
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(route_file.is_file(), "no share route");
-    let body = fetch_public(&url);
+    let body = fetch_public(&url).unwrap_or_else(|last| panic!("{url} did not answer 200: {last}"));
     println!("answer: {body}");
     let host = url.trim_start_matches("https://");
     assert_eq!(body, format!("scheme=https host={host}"));
@@ -574,7 +547,8 @@ fn every_kind_of_project_works_through_a_named_tunnel() {
             continue;
         }
         let url = format!("https://{host}{path}");
-        let body = fetch_public(&url);
+        let body =
+            fetch_public(&url).unwrap_or_else(|last| panic!("{url} did not answer 200: {last}"));
         if !body.contains(marker) {
             failures.push(format!("{url}: the public page has no {marker}"));
         }

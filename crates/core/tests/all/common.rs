@@ -537,3 +537,55 @@ pub fn wait_for_exit(pid: u32) {
         "process {pid} still runs 30 s after the stop"
     );
 }
+
+/// Sends a raw HTTP request to 127.0.0.1 and returns the whole response, headers included.
+///
+/// * `port` - the port.
+/// * `request` - the request, headers and body.
+pub fn http_raw(port: Port, request: &str) -> String {
+    let mut stream = TcpStream::connect(("127.0.0.1", port.0)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut response = Vec::new();
+    let _ = stream.read_to_end(&mut response);
+    String::from_utf8_lossy(&response).into_owned()
+}
+
+/// Returns the `name=value` parts of every Set-Cookie header, joined for a Cookie header.
+///
+/// * `response` - the whole response.
+pub fn cookies_of(response: &str) -> String {
+    let mut cookies = Vec::new();
+    for line in response.lines() {
+        if let Some(value) = line.strip_prefix("Set-Cookie: ") {
+            cookies.push(value.split(';').next().unwrap_or("").to_owned());
+        }
+    }
+    cookies.join("; ")
+}
+
+/// Fetches a public address with Windows' curl.exe until it answers 200, as a visitor would,
+/// retrying for 90 seconds while a new tunnel name reaches the DNS.
+///
+/// * `url` - the address.
+///
+/// Returns the body of the first 200 answer, or what the last try printed.
+pub fn fetch_public(url: &str) -> Result<String, String> {
+    let started = Instant::now();
+    let mut last = String::new();
+    while started.elapsed() < Duration::from_secs(90) {
+        let output = std::process::Command::new("curl.exe")
+            .args(["-s", "-S", "--max-time", "15", "-w", "\n%{http_code}", url])
+            .output()
+            .map_err(|error| format!("curl.exe did not run: {error}"))?;
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if let Some(body) = text.trim_end().strip_suffix("200") {
+            return Ok(body.trim_end().to_owned());
+        }
+        last = format!("{text} {}", String::from_utf8_lossy(&output.stderr));
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    Err(last)
+}
