@@ -476,3 +476,29 @@ pub fn problem(ui: &mut Ui, problem: Option<&str>) {
         });
     }
 }
+
+/// What was clicked in the buttons row of Create database or Create user.
+pub struct CreateClicks {
+    /// The create button was clicked (it is only enabled when the form is valid).
+    pub create: bool,
+    /// Cancel was clicked.
+    pub cancel: bool,
+}
+
+/// Draws the buttons row of Create database and Create user: the create button, enabled
+/// once the form is valid, Cancel, and the form's problem.
+///
+/// * `ui` - the buttons row.
+/// * `label` - the create button's text ("Create user").
+/// * `request` - the command the form makes, or its problem (empty while it says nothing).
+///
+/// Returns what was clicked.
+pub fn create_buttons<T>(ui: &mut Ui, label: &str, request: &Result<T, String>) -> CreateClicks {
+    let create = ui
+        .add(PenButton::primary(label).enabled(request.is_ok()))
+        .clicked();
+    let cancel = ui.add(PenButton::new("Cancel")).clicked();
+    let message = request.as_ref().err().filter(|message| !message.is_empty());
+    problem(ui, message.map(String::as_str));
+    CreateClicks { create, cancel }
+}

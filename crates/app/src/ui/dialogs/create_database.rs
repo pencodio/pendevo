@@ -14,7 +14,7 @@ use pendevo_core::databases::instance::Engine;
 use crate::app::UiState;
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::pages::project::form;
-use crate::ui::pen::{self, PenButton};
+use crate::ui::pen::{self};
 use crate::ui::theme::theme;
 
 /// Width of the dialog.
@@ -126,15 +126,9 @@ pub fn show(
         &mut form,
         |ui, form| body(ui, form, snapshot),
         |ui, _| {
-            let button = PenButton::primary("Create database").enabled(request.is_ok());
-            if ui.add(button).clicked() {
-                create = true;
-            }
-            if ui.add(PenButton::new("Cancel")).clicked() {
-                cancel = true;
-            }
-            let problem = request.as_ref().err().filter(|problem| !problem.is_empty());
-            db_form::problem(ui, problem.map(String::as_str));
+            let clicks = db_form::create_buttons(ui, "Create database", &request);
+            create = clicks.create;
+            cancel = clicks.cancel;
         },
     );
     if create && let Ok(command) = request {

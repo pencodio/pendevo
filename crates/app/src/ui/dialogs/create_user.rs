@@ -12,7 +12,6 @@ use pendevo_core::databases::{mongodb, postgres};
 use crate::app::UiState;
 use crate::ui::dialogs::db_form::Ticks;
 use crate::ui::dialogs::{self, Part, db_form};
-use crate::ui::pen::PenButton;
 
 /// Width of the dialog.
 const WIDTH: f32 = 600.0;
@@ -109,17 +108,9 @@ pub fn show(
         &mut form,
         |ui, form| create_body(ui, form, snapshot),
         |ui, _| {
-            if ui
-                .add(PenButton::primary("Create user").enabled(request.is_ok()))
-                .clicked()
-            {
-                create = true;
-            }
-            if ui.add(PenButton::new("Cancel")).clicked() {
-                cancel = true;
-            }
-            let problem = request.as_ref().err().filter(|problem| !problem.is_empty());
-            db_form::problem(ui, problem.map(String::as_str));
+            let clicks = db_form::create_buttons(ui, "Create user", &request);
+            create = clicks.create;
+            cancel = clicks.cancel;
         },
     );
     if create && let Ok(command) = request {
