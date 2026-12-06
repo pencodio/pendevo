@@ -16,7 +16,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pendevo_core::command_pipe::client::{ClientError, connect_to};
 use pendevo_core::command_pipe::pipe_name;
@@ -200,8 +200,16 @@ pub fn fresh_app_folder(root: &Path) -> Paths {
     if paths.bin().exists() {
         std::fs::remove_dir(paths.bin()).unwrap();
     }
-    if root.exists() {
-        std::fs::remove_dir_all(root).unwrap();
+    // The programs a failed test left running may take a moment to end and let go of files.
+    let started = Instant::now();
+    while root.exists() {
+        match std::fs::remove_dir_all(root) {
+            Ok(()) => break,
+            Err(error) if started.elapsed() > Duration::from_secs(20) => {
+                panic!("{} cannot be removed: {error}", root.display())
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(500)),
+        }
     }
     paths.create_folders().unwrap();
     paths
