@@ -1,6 +1,6 @@
 //! Fixtures of the Databases screens (2.x) and of the instances other screens link to.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use pendevo_core::api::{
     BackupInfo, BackupReason, IndexInfo, InstanceStatus, InstanceView, Notice, NoticeAction,
@@ -17,6 +17,12 @@ use super::builders::{
     release, simple_builds,
 };
 
+/// Returns the instances every screen starts with: MySQL 8.4 running, MySQL 8.0 and Redis
+/// stopped.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns the instances.
 pub(super) fn instances(now: u64) -> Vec<InstanceView> {
     vec![
         instance_view(
@@ -44,7 +50,6 @@ pub(super) fn instances(now: u64) -> Vec<InstanceView> {
 /// * `screen` - the screen number.
 /// * `now` - the fixtures' clock.
 pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
-    let day = 86_400_000;
     let installed = [
         (ComponentKind::Mysql, "8.4.11"),
         (ComponentKind::Mysql, "8.0.46"),
@@ -52,6 +57,45 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         (ComponentKind::Adminer, "5.4.1"),
     ];
     snapshot.components.installed = simple_builds(&installed);
+    add_engine_instances(snapshot, screen, now);
+    let backups = snapshot.folders.data.join("backups").join("mysql-8.4");
+    for view in &mut snapshot.instances {
+        match view.instance.name.as_str() {
+            "mysql-8.4" => mysql_84(view, screen, now, &backups),
+            "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
+            "redis" => redis(view, screen),
+            _ => {}
+        }
+    }
+    adminer_screens(snapshot, screen);
+    add_pending_rows(snapshot, screen, now);
+    if screen == "2.1bkf" {
+        backup_made_toast(snapshot, now);
+    }
+    if screen == "2.7" {
+        snapshot.tasks.push(Task {
+            id: 7,
+            kind: TaskKind::Import {
+                instance: "mysql-8.4".to_owned(),
+                database: "shop".to_owned(),
+                file: "shop-live-2026-11-28.sql.gz".to_owned(),
+                collation_changes: vec!["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci".to_owned()],
+            },
+            step: "Backup done · now importing".to_owned(),
+            done_bytes: 182_000_000,
+            total_bytes: Some(412_000_000),
+            state: TaskState::Running,
+        });
+    }
+}
+
+/// Adds the instances and builds of the screens about other engines (PostgreSQL, MongoDB,
+/// Meilisearch, many instances), and takes out MySQL 8.0 where the design adds it.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn add_engine_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if screen == "2.1p" || screen == "2.8c" {
         add_postgresql(snapshot, now);
     }
@@ -75,94 +119,116 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             .instances
             .retain(|view| view.instance.name != "mysql-8.0");
     }
-    for view in &mut snapshot.instances {
-        match view.instance.name.as_str() {
-            "mysql-8.4" => {
-                view.instance.version = "8.4.11".to_owned();
-                view.instance.start_on_open = true;
-                view.disk_bytes = Some(88_000_000);
-                let mut databases = vec![
-                    database("joomla_demo", 24, None),
-                    database("shop", 61, Some(now - day)),
-                    database("old_test", 3, Some(now - 2 * day)),
-                ];
-                if screen == "2.5" {
-                    databases.insert(2, database("crm", 2, None));
-                }
-                view.databases = databases;
-                if screen != "2.4" {
-                    let access = if screen == "2.5" {
-                        Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()])
-                    } else {
-                        Access::Databases(vec!["shop".to_owned()])
-                    };
-                    if let Ok(password) = Secret::protect("fixture-password") {
-                        view.instance.users.push(DbUser {
-                            name: "shop".to_owned(),
-                            password,
-                            access,
-                        });
-                    }
-                }
-                let backups = snapshot.folders.data.join("backups").join("mysql-8.4");
-                view.backups = (0..5)
-                    .map(|index| {
-                        // The newest one has its reason in its name; older ones were made
-                        // before PenDevo recorded it.
-                        let (tag, reason) = if index == 0 {
-                            ("-manual", Some(BackupReason::Manual))
-                        } else {
-                            ("", None)
-                        };
-                        BackupInfo {
-                            database: "shop".to_owned(),
-                            path: backups
-                                .join(format!("shop-2026-11-{}-1012{tag}.sql.gz", 29 - index)),
-                            size_bytes: 61_000_000,
-                            made_ms: now - (index + 1) * day,
-                            reason,
-                        }
-                    })
-                    .collect();
-                if matches!(screen, "2.1bk" | "2.1bkf") {
-                    view.backups = backups_card_list(&backups, now);
-                }
+}
+
+/// Fills in MySQL 8.4 of the Databases screens: its databases, the user shop, its backups,
+/// the projects linked to it (2.9) and its config (2.8, 2.8d).
+///
+/// * `view` - the mysql-8.4 instance.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+/// * `backups` - its backups folder.
+fn mysql_84(view: &mut InstanceView, screen: &str, now: u64, backups: &Path) {
+    let day = 86_400_000;
+    view.instance.version = "8.4.11".to_owned();
+    view.instance.start_on_open = true;
+    view.disk_bytes = Some(88_000_000);
+    let mut databases = vec![
+        database("joomla_demo", 24, None),
+        database("shop", 61, Some(now - day)),
+        database("old_test", 3, Some(now - 2 * day)),
+    ];
+    if screen == "2.5" {
+        databases.insert(2, database("crm", 2, None));
+    }
+    view.databases = databases;
+    if screen != "2.4" {
+        let access = if screen == "2.5" {
+            Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()])
+        } else {
+            Access::Databases(vec!["shop".to_owned()])
+        };
+        if let Ok(password) = Secret::protect("fixture-password") {
+            view.instance.users.push(DbUser {
+                name: "shop".to_owned(),
+                password,
+                access,
+            });
+        }
+    }
+    view.backups = if matches!(screen, "2.1bk" | "2.1bkf") {
+        backups_card_list(backups, now)
+    } else {
+        recent_shop_backups(backups, now)
+    };
+    if screen == "2.9" {
+        view.linked_by = vec![id("shop-api"), id("blog-wp")];
+    }
+    if screen == "2.8" || screen == "2.8d" {
+        view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
+        view.instance.config.max_connections = 300;
+    }
+    if screen == "2.8d" {
+        // Changed elsewhere while Instance config was open (see set_up_databases).
+        view.instance.config.innodb_buffer_pool_size = "1G".to_owned();
+        view.instance.config.max_allowed_packet = "256M".to_owned();
+    }
+}
+
+/// Returns the five daily backups of shop most Databases screens show. The newest one has its
+/// reason in its name; older ones were made before PenDevo recorded it.
+///
+/// * `folder` - the instance's backups folder.
+/// * `now` - the fixtures' clock.
+///
+/// Returns the backups, newest first.
+fn recent_shop_backups(folder: &Path, now: u64) -> Vec<BackupInfo> {
+    let day = 86_400_000;
+    (0..5)
+        .map(|index| {
+            let (tag, reason) = if index == 0 {
+                ("-manual", Some(BackupReason::Manual))
+            } else {
+                ("", None)
+            };
+            BackupInfo {
+                database: "shop".to_owned(),
+                path: folder.join(format!("shop-2026-11-{}-1012{tag}.sql.gz", 29 - index)),
+                size_bytes: 61_000_000,
+                made_ms: now - (index + 1) * day,
+                reason,
             }
-            "mysql-8.0" => view.instance.version = "8.0.46".to_owned(),
-            "redis" => view.instance.port = Port(6380),
-            _ => {}
-        }
-        if screen == "2.9" && view.instance.name == "mysql-8.4" {
-            view.linked_by = vec![id("shop-api"), id("blog-wp")];
-        }
-        if (screen == "2.8" || screen == "2.8d") && view.instance.name == "mysql-8.4" {
-            view.instance.config.innodb_buffer_pool_size = "512M".to_owned();
-            view.instance.config.max_connections = 300;
-        }
-        if screen == "2.8d" && view.instance.name == "mysql-8.4" {
-            // Changed elsewhere while Instance config was open (see set_up_databases).
-            view.instance.config.innodb_buffer_pool_size = "1G".to_owned();
-            view.instance.config.max_allowed_packet = "256M".to_owned();
-        }
-        if screen == "2.8b" && view.instance.name == "redis" {
-            view.instance.config.maxmemory = "256M".to_owned();
-            view.instance.config.maxmemory_policy = "allkeys-lru".to_owned();
-            view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
-        }
+        })
+        .collect()
+}
+
+/// Fills in Redis of the Databases screens: port 6380, and its config in 2.8b.
+///
+/// * `view` - the redis instance.
+/// * `screen` - the screen number.
+fn redis(view: &mut InstanceView, screen: &str) {
+    view.instance.port = Port(6380);
+    if screen == "2.8b" {
+        view.instance.config.maxmemory = "256M".to_owned();
+        view.instance.config.maxmemory_policy = "allkeys-lru".to_owned();
+        view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
     }
-    if screen == "2.1y" {
-        // Not a design screen: the Adminer button before Adminer is installed.
-        snapshot
-            .components
-            .installed
-            .retain(|build| build.kind != ComponentKind::Adminer);
+}
+
+/// The Adminer screens with no design file: the Adminer button before Adminer is installed
+/// (2.1y), and the connection box while the first Adminer click downloads it (2.1x).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number; other screens get nothing.
+fn adminer_screens(snapshot: &mut Snapshot, screen: &str) {
+    if screen != "2.1y" && screen != "2.1x" {
+        return;
     }
+    snapshot
+        .components
+        .installed
+        .retain(|build| build.kind != ComponentKind::Adminer);
     if screen == "2.1x" {
-        // The connection box while the first Adminer click downloads Adminer.
-        snapshot
-            .components
-            .installed
-            .retain(|build| build.kind != ComponentKind::Adminer);
         snapshot.tasks.push(Task {
             id: 8,
             kind: TaskKind::Install {
@@ -176,40 +242,28 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
             state: TaskState::Running,
         });
     }
-    add_pending_rows(snapshot, screen, now);
-    if screen == "2.1bkf" {
-        // The toast of the backup just made, with Show in folder.
-        let file = "shop-2026-11-29-1012-manual.sql.gz";
-        snapshot.notices.push(Notice {
-            id: 20,
-            level: NoticeLevel::Success,
-            text: format!("Backed up shop to {file}."),
-            at_ms: now,
-            action: Some(NoticeAction::ShowInFolder(
-                snapshot
-                    .folders
-                    .data
-                    .join("backups")
-                    .join("mysql-8.4")
-                    .join(file),
-            )),
-        });
-    }
-    if screen == "2.7" {
-        snapshot.tasks.push(Task {
-            id: 7,
-            kind: TaskKind::Import {
-                instance: "mysql-8.4".to_owned(),
-                database: "shop".to_owned(),
-                file: "shop-live-2026-11-28.sql.gz".to_owned(),
-                collation_changes: vec!["utf8mb4_uca1400_ai_ci → utf8mb4_0900_ai_ci".to_owned()],
-            },
-            step: "Backup done · now importing".to_owned(),
-            done_bytes: 182_000_000,
-            total_bytes: Some(412_000_000),
-            state: TaskState::Running,
-        });
-    }
+}
+
+/// The toast of the backup just made, with Show in folder (2.1bkf).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn backup_made_toast(snapshot: &mut Snapshot, now: u64) {
+    let file = "shop-2026-11-29-1012-manual.sql.gz";
+    snapshot.notices.push(Notice {
+        id: 20,
+        level: NoticeLevel::Success,
+        text: format!("Backed up shop to {file}."),
+        at_ms: now,
+        action: Some(NoticeAction::ShowInFolder(
+            snapshot
+                .folders
+                .data
+                .join("backups")
+                .join("mysql-8.4")
+                .join(file),
+        )),
+    });
 }
 
 /// Adds the rows of design updates AL: in 2.1p crm is being created and old_logs dropped

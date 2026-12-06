@@ -14,6 +14,10 @@ use super::projects::http_wait;
 
 /// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
 /// terminal window of the projects whose pages are shown.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
 pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if screen == "1.3x" {
         // Not a design screen: the PHP tab while the Xdebug DLL downloads.
@@ -154,6 +158,10 @@ pub(super) fn missing_builds(snapshot: &mut Snapshot, screen: &str) {
 }
 
 /// 1.3c, 1.3d: shop-next crashed on a MySQL connection to ::1.
+///
+/// * `view` - the project to change.
+/// * `logs` - the project's log folder.
+/// * `now` - the fixtures' clock.
 pub(super) fn shop_next_logs(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
     const GREY: Option<u8> = Some(8);
     const WHITE: Option<u8> = Some(15);
@@ -225,6 +233,10 @@ pub(super) fn shop_next_logs(view: &mut ProjectView, logs: &std::path::Path, now
 }
 
 /// 1.3e: the six processes of shop-api, merged by time.
+///
+/// * `view` - the project to change.
+/// * `logs` - the project's log folder.
+/// * `now` - the fixtures' clock.
 pub(super) fn shop_api_logs(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
     const RED: Option<u8> = Some(9);
     let at = |second: u64| now - 10 * 60_000 + second * 1000;
@@ -314,6 +326,10 @@ pub(super) fn shop_api_logs(view: &mut ProjectView, logs: &std::path::Path, now:
 }
 
 /// 1.3g: docs-vite runs its dev server in a terminal window; only `npm ci` has a log.
+///
+/// * `view` - the project to change.
+/// * `logs` - the project's log folder.
+/// * `now` - the fixtures' clock.
 pub(super) fn docs_vite_terminal(view: &mut ProjectView, logs: &std::path::Path, now: u64) {
     view.project.behaviour.run_in = RunIn::TerminalWindow;
     let mut install = process(

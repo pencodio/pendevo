@@ -5,14 +5,17 @@ use std::path::{Path, PathBuf};
 use pendevo_core::api::{
     FoundCommand, PathChoice, PathSlotView, PathWinner, PendevoCommandView, TerminalPathView,
 };
+use pendevo_core::api::{Leftover, Snapshot, Task, TaskKind, TaskState};
 use pendevo_core::api::{RolledBack, UpdateFailure, UpdateInstall, UpdateStage};
-use pendevo_core::api::{Snapshot, Task, TaskKind, TaskState};
 use pendevo_core::catalog::ComponentKind;
+use pendevo_core::ports::Port;
+use pendevo_core::settings::WebServerKind;
 use pendevo_core::terminal_path::PathSlot;
 use pendevo_core::update::check::{AvailableUpdate, CheckError};
 use pendevo_core::update::manifest::ReleaseManifest;
 
 use super::builders::build_id;
+use super::components::components;
 
 /// The Settings screen: the defaults the design shows.
 ///
@@ -33,6 +36,8 @@ pub(super) fn settings_page(snapshot: &mut Snapshot) {
 
 /// Settings with the custom suffix .test saved: project domains on .test, the DNS server
 /// running and the Windows rule not set up yet.
+///
+/// * `snapshot` - the snapshot to change.
 pub(super) fn custom_suffix(snapshot: &mut Snapshot) {
     snapshot.settings.proxy.domain_suffix = "test".to_owned();
     for view in &mut snapshot.projects {
@@ -113,6 +118,8 @@ pub(super) fn update_check(snapshot: &mut Snapshot, screen: &str, now: u64) {
 }
 
 /// The newer release the update screens offer.
+///
+/// Returns the release.
 pub(super) fn newer_release() -> AvailableUpdate {
     let version = "0.3.0";
     AvailableUpdate {
@@ -164,7 +171,149 @@ pub(super) fn terminal_path_page(snapshot: &mut Snapshot, screen: &str) {
             winner: PathWinner::PenDevo,
         }),
     };
-    let choice = |id: &str, kind: ComponentKind, version: &str, folder_name: &str| PathChoice {
+    snapshot.terminal_path = TerminalPathView {
+        slots: terminal_path_slots(&folder),
+        first_on_user_path: true,
+        busy: false,
+        folder,
+        command,
+    };
+}
+
+/// Returns the rows of the Terminal PATH page, PHP to Git.
+///
+/// * `folder` - the Terminal PATH folder.
+///
+/// Returns one row per slot.
+fn terminal_path_slots(folder: &Path) -> Vec<PathSlotView> {
+    vec![
+        path_slot(
+            PathSlot::Php,
+            Some("php-8415a1c2"),
+            vec![
+                path_choice(
+                    "php-8415a1c2",
+                    ComponentKind::Php,
+                    "8.4.15",
+                    "php-8.4.15-nts-Win32-vs17-x64",
+                ),
+                path_choice(
+                    "php-8328b7d0",
+                    ComponentKind::Php,
+                    "8.3.28",
+                    "php-8.3.28-nts-Win32-vs16-x64",
+                ),
+            ],
+            Some(FoundCommand {
+                file: PathBuf::from(r"C:\xampp\php\php.exe"),
+                folder: PathBuf::from(r"C:\xampp\php"),
+                winner: PathWinner::System,
+            }),
+        ),
+        path_slot(
+            PathSlot::Composer,
+            Some("composer-29e4f001"),
+            vec![path_choice(
+                "composer-29e4f001",
+                ComponentKind::Composer,
+                "2.9.2",
+                "composer-2.9.2",
+            )],
+            found_in_pendevo(folder.join(r"shims\composer.cmd")),
+        ),
+        path_slot(
+            PathSlot::Node,
+            Some("node-24c3d2e1"),
+            vec![
+                path_choice(
+                    "node-24c3d2e1",
+                    ComponentKind::Node,
+                    "24.23.0",
+                    "node-v24.23.0-win-x64",
+                ),
+                path_choice(
+                    "node-22a0b1c4",
+                    ComponentKind::Node,
+                    "22.21.1",
+                    "node-v22.21.1-win-x64",
+                ),
+            ],
+            found_in_pendevo(folder.join(r"node\node.exe")),
+        ),
+        path_slot(
+            PathSlot::Bun,
+            None,
+            vec![path_choice(
+                "bun-13f0e2a9",
+                ComponentKind::Bun,
+                "1.3.4",
+                "bun-windows-x64",
+            )],
+            None,
+        ),
+        path_slot(
+            PathSlot::Mysql,
+            Some("mariadb-12d4c7b3"),
+            vec![
+                path_choice(
+                    "mariadb-12d4c7b3",
+                    ComponentKind::Mariadb,
+                    "12.3.1",
+                    "mariadb-12.3.1-winx64",
+                ),
+                path_choice(
+                    "mysql-84b2a6e0",
+                    ComponentKind::Mysql,
+                    "8.4.7",
+                    "mysql-8.4.7-winx64",
+                ),
+            ],
+            found_in_pendevo(folder.join(r"mysql\mysql.exe")),
+        ),
+        path_slot(
+            PathSlot::Postgresql,
+            None,
+            Vec::new(),
+            Some(FoundCommand {
+                file: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin\psql.exe"),
+                folder: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin"),
+                winner: PathWinner::System,
+            }),
+        ),
+        path_slot(PathSlot::Redis, None, Vec::new(), None),
+        path_slot(PathSlot::Cloudflared, None, Vec::new(), None),
+        path_slot(
+            PathSlot::Git,
+            Some("git-2561a2b7"),
+            vec![
+                path_choice(
+                    "git-2561a2b7",
+                    ComponentKind::Git,
+                    "2.56.1.2",
+                    "Git-2.56.1.2-64-bit",
+                ),
+                path_choice(
+                    "git-2550c5d1",
+                    ComponentKind::Git,
+                    "2.55.0.5",
+                    "Git-2.55.0.5-64-bit",
+                ),
+            ],
+            found_in_pendevo(folder.join(r"git\git.exe")),
+        ),
+    ]
+}
+
+/// Returns a build a Terminal PATH row offers.
+///
+/// * `id` - the build id.
+/// * `kind` - the component.
+/// * `version` - the version.
+/// * `folder_name` - the folder under `bin\<component>`.
+///
+/// Returns the choice.
+fn path_choice(id: &str, kind: ComponentKind, version: &str, folder_name: &str) -> PathChoice {
+    PathChoice {
         id: id.to_owned(),
         kind,
         version: version.to_owned(),
@@ -174,146 +323,112 @@ pub(super) fn terminal_path_page(snapshot: &mut Snapshot, screen: &str) {
         } else {
             "x64".to_owned()
         },
-    };
-    let pendevo = |file: PathBuf| {
-        let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
-        Some(FoundCommand {
-            file,
-            folder,
-            winner: PathWinner::PenDevo,
-        })
-    };
-    let slot = |slot: PathSlot,
-                chosen: Option<&str>,
-                choices: Vec<PathChoice>,
-                found: Option<FoundCommand>| PathSlotView {
+    }
+}
+
+/// Returns a command a terminal finds in PenDevo's Terminal PATH folder.
+///
+/// * `file` - the program or shim.
+///
+/// Returns what the terminal finds.
+fn found_in_pendevo(file: PathBuf) -> Option<FoundCommand> {
+    let folder = file.parent().map(Path::to_path_buf).unwrap_or_default();
+    Some(FoundCommand {
+        file,
+        folder,
+        winner: PathWinner::PenDevo,
+    })
+}
+
+/// Returns a row of the Terminal PATH page.
+///
+/// * `slot` - the slot.
+/// * `chosen` - the build id chosen for it, if any.
+/// * `choices` - the builds it offers.
+/// * `found` - what a terminal finds for its command.
+///
+/// Returns the row.
+fn path_slot(
+    slot: PathSlot,
+    chosen: Option<&str>,
+    choices: Vec<PathChoice>,
+    found: Option<FoundCommand>,
+) -> PathSlotView {
+    PathSlotView {
         slot,
         chosen: chosen.map(str::to_owned),
         choices,
         found,
         own_php_ini: false,
         commands: slot.commands_of(true),
-    };
-    snapshot.terminal_path = TerminalPathView {
-        slots: vec![
-            slot(
-                PathSlot::Php,
-                Some("php-8415a1c2"),
-                vec![
-                    choice(
-                        "php-8415a1c2",
-                        ComponentKind::Php,
-                        "8.4.15",
-                        "php-8.4.15-nts-Win32-vs17-x64",
-                    ),
-                    choice(
-                        "php-8328b7d0",
-                        ComponentKind::Php,
-                        "8.3.28",
-                        "php-8.3.28-nts-Win32-vs16-x64",
-                    ),
-                ],
-                Some(FoundCommand {
-                    file: PathBuf::from(r"C:\xampp\php\php.exe"),
-                    folder: PathBuf::from(r"C:\xampp\php"),
-                    winner: PathWinner::System,
-                }),
-            ),
-            slot(
-                PathSlot::Composer,
-                Some("composer-29e4f001"),
-                vec![choice(
-                    "composer-29e4f001",
-                    ComponentKind::Composer,
-                    "2.9.2",
-                    "composer-2.9.2",
-                )],
-                pendevo(folder.join(r"shims\composer.cmd")),
-            ),
-            slot(
-                PathSlot::Node,
-                Some("node-24c3d2e1"),
-                vec![
-                    choice(
-                        "node-24c3d2e1",
-                        ComponentKind::Node,
-                        "24.23.0",
-                        "node-v24.23.0-win-x64",
-                    ),
-                    choice(
-                        "node-22a0b1c4",
-                        ComponentKind::Node,
-                        "22.21.1",
-                        "node-v22.21.1-win-x64",
-                    ),
-                ],
-                pendevo(folder.join(r"node\node.exe")),
-            ),
-            slot(
-                PathSlot::Bun,
-                None,
-                vec![choice(
-                    "bun-13f0e2a9",
-                    ComponentKind::Bun,
-                    "1.3.4",
-                    "bun-windows-x64",
-                )],
-                None,
-            ),
-            slot(
-                PathSlot::Mysql,
-                Some("mariadb-12d4c7b3"),
-                vec![
-                    choice(
-                        "mariadb-12d4c7b3",
-                        ComponentKind::Mariadb,
-                        "12.3.1",
-                        "mariadb-12.3.1-winx64",
-                    ),
-                    choice(
-                        "mysql-84b2a6e0",
-                        ComponentKind::Mysql,
-                        "8.4.7",
-                        "mysql-8.4.7-winx64",
-                    ),
-                ],
-                pendevo(folder.join(r"mysql\mysql.exe")),
-            ),
-            slot(
-                PathSlot::Postgresql,
-                None,
-                Vec::new(),
-                Some(FoundCommand {
-                    file: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin\psql.exe"),
-                    folder: PathBuf::from(r"C:\Program Files\PostgreSQL\17\bin"),
-                    winner: PathWinner::System,
-                }),
-            ),
-            slot(PathSlot::Redis, None, Vec::new(), None),
-            slot(PathSlot::Cloudflared, None, Vec::new(), None),
-            slot(
-                PathSlot::Git,
-                Some("git-2561a2b7"),
-                vec![
-                    choice(
-                        "git-2561a2b7",
-                        ComponentKind::Git,
-                        "2.56.1.2",
-                        "Git-2.56.1.2-64-bit",
-                    ),
-                    choice(
-                        "git-2550c5d1",
-                        ComponentKind::Git,
-                        "2.55.0.5",
-                        "Git-2.55.0.5-64-bit",
-                    ),
-                ],
-                pendevo(folder.join(r"git\git.exe")),
-            ),
-        ],
-        first_on_user_path: true,
-        busy: false,
-        folder,
-        command,
-    };
+    }
+}
+
+/// The Settings screens: the Components fixtures and the defaults of the Settings page, and
+/// what each screen adds. "sharing" is not a design screen: Web and domains down to the
+/// Sharing group; "https", "dns", "suffix" and "orphans" are not either (local HTTPS on, the
+/// custom suffix, a WordPress address from the database, processes left behind).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    components(snapshot, now);
+    settings_page(snapshot);
+    match screen {
+        "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "sharing" => {
+            if screen == "4.1e" {
+                // Changed elsewhere while the page had an unsaved edit (see set_up).
+                snapshot.settings.defaults.php =
+                    Some(build_id(snapshot, ComponentKind::Php, "8.4.15"));
+                snapshot.settings.defaults.web_server = WebServerKind::Nginx;
+            }
+            connect_cloudflare(snapshot);
+        }
+        "https" => {
+            // Not a design screen: Settings with local HTTPS on (design updates M).
+            snapshot.https = pendevo_core::api::HttpsView {
+                state: pendevo_core::certs::TrustState::Trusted,
+                port: Port(443),
+                busy: false,
+                ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
+            };
+        }
+        "dns" => custom_suffix(snapshot),
+        "suffix" => wordpress_address_from_database(snapshot),
+        "orphans" => orphans(snapshot),
+        _ => {}
+    }
+}
+
+/// A WordPress project whose address comes from the database, for the suffix change.
+///
+/// * `snapshot` - the snapshot to change.
+fn wordpress_address_from_database(snapshot: &mut Snapshot) {
+    for view in &mut snapshot.projects {
+        if view.name() == "wp-test" || view.name() == "blog-wp" {
+            view.folder_info.wordpress = Some(pendevo_core::wordpress::SiteAddress::Fixed {
+                read_only: view.name() == "blog-wp",
+            });
+        }
+    }
+}
+
+/// Processes PenDevo started that run on with no project or instance.
+///
+/// * `snapshot` - the snapshot to change.
+fn orphans(snapshot: &mut Snapshot) {
+    let bin = PathBuf::from(r"D:\PenDevo\data\bin");
+    snapshot.orphans = Some(vec![
+        Leftover {
+            label: "node.exe".to_owned(),
+            pid: 9012,
+            program: bin.join(r"node\22.21.1\node.exe"),
+        },
+        Leftover {
+            label: "php-cgi.exe".to_owned(),
+            pid: 7344,
+            program: bin.join(r"php\8.4.15\php-cgi.exe"),
+        },
+    ]);
 }

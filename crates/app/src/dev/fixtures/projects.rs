@@ -21,9 +21,29 @@ use super::builders::{
 use super::databases::linked_instances;
 use super::settings::connect_cloudflare;
 
+/// Returns the ten projects every screen starts with, in list order.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns their views.
 pub(super) fn projects(now: u64) -> Vec<ProjectView> {
-    let mut list = Vec::new();
+    let mut list = vec![
+        joomla_demo(now),
+        shop_next(now),
+        shop_api(now),
+        docs_vite(now),
+        api_bun(now),
+    ];
+    list.extend(stopped_projects());
+    list
+}
 
+/// joomla-demo: Joomla on Apache with PHP 8.3 and Xdebug, running with npm run watch.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns its view.
+fn joomla_demo(now: u64) -> ProjectView {
     let mut joomla = project(
         "joomla-demo",
         Template::Joomla,
@@ -38,8 +58,15 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
         .processes
         .push(running("watch", "npm run watch", ProcessKind::App, None));
     joomla.last_started_ms = Some(now - 40 * 60_000);
-    list.push(joomla);
+    joomla
+}
 
+/// shop-next: Next.js on Node.js 22, crashed on a MySQL connection to ::1.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns its view.
+fn shop_next(now: u64) -> ProjectView {
     let mut shop_next = project(
         "shop-next",
         Template::NextJs,
@@ -80,8 +107,15 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
         ),
     ];
     shop_next.last_started_ms = Some(now - 3 * 60_000);
-    list.push(shop_next);
+    shop_next
+}
 
+/// shop-api: Laravel on Nginx with PHP 8.4, running with Vite, queue, schedule and reverb.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns its view.
+fn shop_api(now: u64) -> ProjectView {
     let mut shop_api = project(
         "shop-api",
         Template::Laravel,
@@ -112,8 +146,15 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
         Some(8090),
     ));
     shop_api.last_started_ms = Some(now - 30 * 60_000);
-    list.push(shop_api);
+    shop_api
+}
 
+/// docs-vite: Vite on Node.js 24, running.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns its view.
+fn docs_vite(now: u64) -> ProjectView {
     let mut docs_vite = project(
         "docs-vite",
         Template::Vite,
@@ -131,8 +172,15 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
     docs_vite_app.prefix = "vite".to_owned();
     docs_vite.processes = vec![docs_vite_app];
     docs_vite.last_started_ms = Some(now - 20 * 60_000);
-    list.push(docs_vite);
+    docs_vite
+}
 
+/// api-bun: Hono on Bun, running.
+///
+/// * `now` - the fixtures' clock.
+///
+/// Returns its view.
+fn api_bun(now: u64) -> ProjectView {
     let mut api_bun = project(
         "api-bun",
         Template::Existing,
@@ -143,8 +191,15 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
     api_bun.framework = Some("Hono".to_owned());
     api_bun.processes = vec![running("app", "bun run dev", ProcessKind::App, Some(3002))];
     api_bun.last_started_ms = Some(now - 10 * 60_000);
-    list.push(api_bun);
+    api_bun
+}
 
+/// The stopped projects of the list: wp-test, blog-wp, crm-laravel, landing-nuxt and
+/// legacy-site.
+///
+/// Returns their views, in list order.
+fn stopped_projects() -> Vec<ProjectView> {
+    let mut list = Vec::new();
     list.push(view(
         project(
             "wp-test",
@@ -189,6 +244,9 @@ pub(super) fn projects(now: u64) -> Vec<ProjectView> {
 }
 
 /// 1.1b: shop-next reinstalls its dependencies after a Node 22 → 24 change.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
 pub(super) fn node_starting(snapshot: &mut Snapshot, now: u64) {
     let Some(shop_next) = snapshot
         .projects
@@ -355,6 +413,9 @@ pub(super) fn terminal_hot(snapshot: &mut Snapshot) {
 }
 
 /// 1.1g: projects that are not set up, suggested commands and processes from a terminal.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
 pub(super) fn blank_states(snapshot: &mut Snapshot, now: u64) {
     let mut list = Vec::new();
 
@@ -427,6 +488,9 @@ pub(super) fn blank_states(snapshot: &mut Snapshot, now: u64) {
 
 /// 1.1h: only the Web proxy's Nginx installed, and the proxy running since that install; the
 /// catalog offers the basics.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
 pub(super) fn first_run(snapshot: &mut Snapshot, now: u64) {
     snapshot.projects.clear();
     snapshot.instances.clear();

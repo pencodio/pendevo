@@ -21,6 +21,11 @@ use pendevo_core::project::{
 };
 use pendevo_core::settings::WebServerKind;
 
+/// Returns the id of a sample project.
+///
+/// * `name` - a valid project name.
+///
+/// Returns the id.
 #[expect(
     clippy::expect_used,
     reason = "fixture names are constants that are known to be valid"
@@ -29,7 +34,13 @@ pub(super) fn id(name: &str) -> ProjectId {
     ProjectId::new(name).expect("fixture names are valid")
 }
 
-/// A project with the settings every fixture shares.
+/// Returns a project with the settings every fixture shares.
+///
+/// * `name` - its name; its folder and domain follow from it.
+/// * `template` - its template.
+/// * `runtime` - its runtime.
+///
+/// Returns the project.
 pub(super) fn project(name: &str, template: Template, runtime: Runtime) -> Project {
     Project {
         start_with: Vec::new(),
@@ -53,6 +64,15 @@ pub(super) fn project(name: &str, template: Template, runtime: Runtime) -> Proje
     }
 }
 
+/// Returns a PHP runtime with four FastCGI workers.
+///
+/// * `version` - the PHP version or build id.
+/// * `server` - the web server.
+/// * `server_version` - the web server's version.
+/// * `port` - the web server's port.
+/// * `fastcgi` - the FastCGI port.
+///
+/// Returns the runtime.
 pub(super) fn php(
     version: &str,
     server: WebServerKind,
@@ -73,6 +93,13 @@ pub(super) fn php(
     })
 }
 
+/// Returns a JavaScript runtime.
+///
+/// * `engine` - Node.js or Bun.
+/// * `version` - its version.
+/// * `port` - the app's port.
+///
+/// Returns the runtime.
 pub(super) fn js(engine: JsEngine, version: &str, port: u16) -> Runtime {
     Runtime::Js(JsRuntime {
         engine,
@@ -81,6 +108,11 @@ pub(super) fn js(engine: JsEngine, version: &str, port: u16) -> Runtime {
     })
 }
 
+/// Returns a project's environment variables.
+///
+/// * `pairs` - each name and value.
+///
+/// Returns them by name.
 pub(super) fn environment(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
     pairs
         .iter()
@@ -88,6 +120,12 @@ pub(super) fn environment(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<
         .collect()
 }
 
+/// Returns a project process command that restarts by itself.
+///
+/// * `name` - the process name.
+/// * `command` - the command line.
+///
+/// Returns the command.
 pub(super) fn command(name: &str, command: &str) -> ProcessCommand {
     ProcessCommand {
         name: name.to_owned(),
@@ -96,7 +134,12 @@ pub(super) fn command(name: &str, command: &str) -> ProcessCommand {
     }
 }
 
-/// A view of a project with no processes and nothing to report.
+/// Returns a view of a project with no processes and nothing to report.
+///
+/// * `project` - the project.
+/// * `status` - its status.
+///
+/// Returns the view.
 pub(super) fn view(project: Project, status: ProjectStatus) -> ProjectView {
     let log_folder = Paths::at(Path::new(r"D:\PenDevo")).project_logs(project.name.as_str());
     ProjectView {
@@ -125,6 +168,15 @@ pub(super) fn view(project: Project, status: ProjectStatus) -> ProjectView {
     }
 }
 
+/// Returns a project process with no logs, pid or restarts.
+///
+/// * `key` - its key, also its log prefix.
+/// * `label` - what its row says.
+/// * `kind` - its kind.
+/// * `state` - its state.
+/// * `port` - the port it listens on, if any.
+///
+/// Returns the process.
 pub(super) fn process(
     key: &str,
     label: &str,
@@ -149,10 +201,26 @@ pub(super) fn process(
     }
 }
 
+/// Returns a running project process.
+///
+/// * `key` - its key, also its log prefix.
+/// * `label` - what its row says.
+/// * `kind` - its kind.
+/// * `port` - the port it listens on, if any.
+///
+/// Returns the process.
 pub(super) fn running(key: &str, label: &str, kind: ProcessKind, port: Option<u16>) -> ProcessView {
     process(key, label, kind, ProcessState::Running, port)
 }
 
+/// Returns the web server and php-cgi processes of a running PHP project.
+///
+/// * `server` - the web server's key and label.
+/// * `php` - the PHP version php-cgi's label shows.
+/// * `port` - the web server's port.
+/// * `fastcgi` - the FastCGI port.
+///
+/// Returns the two processes.
 pub(super) fn php_processes(server: &str, php: &str, port: u16, fastcgi: u16) -> Vec<ProcessView> {
     let mut fastcgi_view = running(
         "php-cgi",
@@ -168,6 +236,14 @@ pub(super) fn php_processes(server: &str, php: &str, port: u16, fastcgi: u16) ->
     ]
 }
 
+/// Returns a database instance that has been set up, with no users.
+///
+/// * `name` - its name.
+/// * `engine` - its engine.
+/// * `version` - its version or build id.
+/// * `port` - its port.
+///
+/// Returns the instance.
 pub(super) fn instance(name: &str, engine: Engine, version: &str, port: u16) -> Instance {
     Instance {
         pinned_build: None,
@@ -184,6 +260,14 @@ pub(super) fn instance(name: &str, engine: Engine, version: &str, port: u16) -> 
     }
 }
 
+/// Returns a view of an instance, with its override file, backups folder and connection
+/// details.
+///
+/// * `instance` - the instance.
+/// * `state` - its process state.
+/// * `started_ms` - when it started, if it runs.
+///
+/// Returns the view.
 pub(super) fn instance_view(
     instance: Instance,
     state: ProcessState,
@@ -231,6 +315,8 @@ pub(super) fn instance_view(
 /// * `name` - its name.
 /// * `megabytes` - its size.
 /// * `last_backup_ms` - when it was last backed up.
+///
+/// Returns the database.
 pub(super) fn database(name: &str, megabytes: u64, last_backup_ms: Option<u64>) -> DatabaseInfo {
     DatabaseInfo {
         name: name.to_owned(),
@@ -245,6 +331,8 @@ pub(super) fn database(name: &str, megabytes: u64, last_backup_ms: Option<u64>) 
 /// * `size` - its size in bytes.
 /// * `start_ms` - the time of the first line.
 /// * `lines` - each line as spans of text and an ANSI colour.
+///
+/// Returns the log file.
 pub(super) fn log_file(
     path: PathBuf,
     size: u64,
@@ -285,6 +373,8 @@ pub(super) fn log_file(
 ///
 /// * `path` - the file.
 /// * `lines` - (time, text, colour) of each line.
+///
+/// Returns the log file.
 pub(super) fn timed_log(path: PathBuf, lines: &[(u64, &str, Option<u8>)]) -> LogFile {
     let mut file = log_file(path, 40_000, 0, &[]);
     let mut buffer = LogBuffer::default();
@@ -407,6 +497,15 @@ pub(super) fn build_id(snapshot: &Snapshot, kind: ComponentKind, version: &str) 
         .unwrap_or_else(|| version.to_owned())
 }
 
+/// Returns a catalog release with no download address or checksum.
+///
+/// * `kind` - the component.
+/// * `version` - the version.
+/// * `build` - the build label.
+/// * `megabytes` - the download size.
+/// * `lts` - whether it is a long-term support release.
+///
+/// Returns the release.
 pub(super) fn release(
     kind: ComponentKind,
     version: &str,

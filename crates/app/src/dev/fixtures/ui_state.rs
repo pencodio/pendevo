@@ -26,6 +26,39 @@ use crate::ui::pages::settings::{self, SettingsTab};
 /// * `screen` - the screen number.
 /// * `state` - the UI state to change.
 pub fn set_up(screen: &str, state: &mut UiState) {
+    set_up_projects_list(screen, state);
+    if screen.starts_with("1.3") {
+        set_up_project_page(screen, state);
+    }
+    if screen.starts_with("2.") {
+        set_up_databases(screen, state);
+    }
+    set_up_new_project(screen, state);
+    set_up_components(screen, state);
+    set_up_settings(screen, state);
+    set_up_other_dialogs(screen, state);
+    for (screens, names) in OPEN_ROWS {
+        if screens.contains(&screen) {
+            for name in *names {
+                state.projects.open_rows.insert(id(name), true);
+            }
+        }
+    }
+}
+
+/// The project rows that are open (show their details) on each Projects list screen.
+const OPEN_ROWS: &[(&[&str], &[&str])] = &[
+    (&["1.1o"], &["shop-next", "landing-nuxt"]),
+    (&["1.1m"], &["wp-test", "blog-wp"]),
+    (&["1.1f"], &["joomla-demo", "shop-api"]),
+];
+
+/// Sets the Projects list of a screen: the pointer, the filters, the sort, the row menu and
+/// the closing state.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state to change.
+fn set_up_projects_list(screen: &str, state: &mut UiState) {
     if screen == "1.1" || screen == "1.1p" {
         // The design shows the row under the pointer; a preview has no pointer.
         state.projects.preview_hover = ProjectId::new("docs-vite").ok();
@@ -78,26 +111,32 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             state.projects.menu = Some(id("shop-api"));
             state.projects.preview_hover = Some(id("shop-api"));
         }
+        "1.1n" => {
+            // Running only, so shop-api's open row is above the fold.
+            state.projects.preview_terminal_tip = Some(id("joomla-demo"));
+            state.projects.view.status = StatusTab::Running;
+        }
+        "1.1i" => {
+            // Running only, so shop-api's open row is above the fold.
+            state.projects.open_rows.insert(id("shop-api"), true);
+            state.projects.view.status = StatusTab::Running;
+        }
         _ => {}
     }
     if screen != "1.1" {
         state.projects.view_loaded = true;
     }
-    if screen.starts_with("1.3") {
-        set_up_project_page(screen, state);
-    }
-    match screen {
-        "1.4" => {
-            let mut form = new_project::Form::new(Template::Joomla);
-            form.name = "joomla-demo-2".to_owned();
-            form.name_edited = true;
-            state.dialog = Some(Dialog::NewProject);
-            state.dialogs.new_project = Some(form);
-        }
+}
+
+/// Opens New project with the form of a 1.4 screen.
+///
+/// * `screen` - the screen number; screens other than 1.4 to 1.4g get nothing.
+/// * `state` - the UI state to change.
+fn set_up_new_project(screen: &str, state: &mut UiState) {
+    let form = match screen {
+        "1.4" => named_form(Template::Joomla, "joomla-demo-2"),
         "1.4c" | "1.4d" | "1.4ds" | "1.4e" => {
-            let mut form = new_project::Form::new(Template::Joomla);
-            form.name = "joomla-demo-2".to_owned();
-            form.name_edited = true;
+            let mut form = named_form(Template::Joomla, "joomla-demo-2");
             if screen == "1.4d" {
                 form.start_with = vec!["mysql-8.4".to_owned(), "redis-8.10".to_owned()];
                 form.start_with_edited = true;
@@ -107,8 +146,7 @@ pub fn set_up(screen: &str, state: &mut UiState) {
                 form.start_with_edited = true;
             }
             form.start_with_open = screen != "1.4c";
-            state.dialog = Some(Dialog::NewProject);
-            state.dialogs.new_project = Some(form);
+            form
         }
         "1.4f" | "1.4g" => {
             let (template, name) = if screen == "1.4f" {
@@ -116,53 +154,84 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             } else {
                 (Template::Blank, "api-php")
             };
-            let mut form = new_project::Form::new(template);
-            form.name = name.to_owned();
-            form.name_edited = true;
+            let mut form = named_form(template, name);
             form.php = build_id(&snapshot(screen), ComponentKind::Php, "8.4.15");
-            state.dialog = Some(Dialog::NewProject);
-            state.dialogs.new_project = Some(form);
-        }
-        "1.1n" => {
-            // Running only, so shop-api's open row is above the fold.
-            state.projects.preview_terminal_tip = Some(id("joomla-demo"));
-            state.projects.view.status = StatusTab::Running;
+            form
         }
         "1.4b" => {
-            let mut form = new_project::Form::new(Template::Blank);
-            form.name = "landing".to_owned();
-            form.name_edited = true;
+            let mut form = named_form(Template::Blank, "landing");
             form.runtime = new_project::RuntimeKind::Node;
-            state.dialog = Some(Dialog::NewProject);
-            state.dialogs.new_project = Some(form);
+            form
         }
-        "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
-        _ if screen.starts_with("2.") => set_up_databases(screen, state),
-        "3.1" => state.navigate(Page::Services),
-        "3.1b" => {
-            state.navigate(Page::Services);
-            state.mailpit_build_open = true;
+        _ => return,
+    };
+    state.dialog = Some(Dialog::NewProject);
+    state.dialogs.new_project = Some(form);
+}
+
+/// Returns a New project form whose name was typed in.
+///
+/// * `template` - the template picked.
+/// * `name` - the name typed.
+///
+/// Returns the form.
+fn named_form(template: Template, name: &str) -> new_project::Form {
+    let mut form = new_project::Form::new(template);
+    form.name = name.to_owned();
+    form.name_edited = true;
+    form
+}
+
+/// Opens the Components page, and Install component, of a 3.2 or 3.3 screen.
+///
+/// * `screen` - the screen number; other screens get nothing.
+/// * `state` - the UI state to change.
+fn set_up_components(screen: &str, state: &mut UiState) {
+    let tab = match screen {
+        "3.2" | "3.2c" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => ComponentKind::Php,
+        "3.2a" => ComponentKind::Adminer,
+        "3.2g" => ComponentKind::Git,
+        "3.2d" => ComponentKind::Mariadb,
+        "3.3d" => ComponentKind::Node,
+        _ => return,
+    };
+    state.navigate(Page::Components);
+    state.components.tab = Some(tab);
+    match screen {
+        "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => {
+            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
+            let mut form = install_component::Form::new(ComponentKind::Php);
+            if screen == "3.3" {
+                form.search = "8.5".to_owned();
+            } else if screen.starts_with("3.3c") {
+                form.search = "8.5".to_owned();
+                form.picked = Some(("8.5.12".to_owned(), Arch::X64));
+            } else {
+                form.search = "5.6".to_owned();
+                form.picked = Some(("5.6.40".to_owned(), Arch::X86));
+            }
+            state.dialogs.install_component = Some(form);
+            if screen == "3.3c-cancelling" {
+                // Not a design screen: 3.3c after Cancel was clicked (design updates U).
+                state.cancelling.remember(8);
+            }
         }
-        "3.2" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Php);
+        "3.3d" => {
+            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Node)));
+            state.dialogs.install_component =
+                Some(install_component::Form::new(ComponentKind::Node));
         }
-        "3.2a" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Adminer);
-        }
-        "3.2g" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Git);
-        }
-        "3.2c" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Php);
-        }
-        "3.2d" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Mariadb);
-        }
+        _ => {}
+    }
+}
+
+/// Opens the Settings page of a 4.x screen (and of the Settings screens with no design file),
+/// with its tab, unsaved edits and dialog.
+///
+/// * `screen` - the screen number; other screens get nothing.
+/// * `state` - the UI state to change.
+fn set_up_settings(screen: &str, state: &mut UiState) {
+    match screen {
         "4.1" | "4.1f" | "4.1g" | "4.1h" | "4.1i" => state.navigate(Page::Settings),
         "4.2" | "4.2b" | "4.2c" | "4.2d" => {
             state.navigate(Page::Settings);
@@ -203,22 +272,9 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             form.https_port = form.proxy_port.clone();
             state.settings.form = Some(form);
         }
-        "5.1" | "5.1g" | "5.1h" | "5.1n" => state.navigate(Page::TerminalPath),
-        "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
-        "1.8b" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
-        "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
-        "1.1i" => {
-            // Running only, so shop-api's open row is above the fold.
-            state.projects.open_rows.insert(id("shop-api"), true);
-            state.projects.view.status = StatusTab::Running;
-        }
         "orphans" => {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Orphans);
-        }
-        "quit" | "quit-long" => {
-            state.dialog = Some(Dialog::ConfirmQuit);
-            state.tray_available = true;
         }
         "suffix" => {
             state.navigate(Page::Settings);
@@ -227,72 +283,82 @@ pub fn set_up(screen: &str, state: &mut UiState) {
             settings.proxy.domain_suffix = "test".to_owned();
             state.dialog = Some(Dialog::ChangeSuffix(Box::new(settings)));
         }
-        "0.1c" => state.proxy_quit_warning = true,
-        // Not a design screen: 0.1b after Cancel was clicked (design updates U).
-        "0.1b-cancelling" => state.cancelling.remember(3),
-        "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Php);
-            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Php)));
-            let mut form = install_component::Form::new(ComponentKind::Php);
-            if screen == "3.3" {
-                form.search = "8.5".to_owned();
-            } else if screen.starts_with("3.3c") {
-                form.search = "8.5".to_owned();
-                form.picked = Some(("8.5.12".to_owned(), Arch::X64));
-            } else {
-                form.search = "5.6".to_owned();
-                form.picked = Some(("5.6.40".to_owned(), Arch::X86));
-            }
-            state.dialogs.install_component = Some(form);
-            if screen == "3.3c-cancelling" {
-                // Not a design screen: 3.3c after Cancel was clicked (design updates U).
-                state.cancelling.remember(8);
-            }
-        }
-        "3.3d" => {
-            state.navigate(Page::Components);
-            state.components.tab = Some(ComponentKind::Node);
-            state.dialog = Some(Dialog::InstallComponent(Some(ComponentKind::Node)));
-            state.dialogs.install_component =
-                Some(install_component::Form::new(ComponentKind::Node));
+        _ => {}
+    }
+}
+
+/// Opens the page or dialog of the remaining screens: project dialogs, Services, Terminal
+/// PATH, quit and the first start.
+///
+/// * `screen` - the screen number; other screens get nothing.
+/// * `state` - the UI state to change.
+fn set_up_other_dialogs(screen: &str, state: &mut UiState) {
+    match screen {
+        "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
+        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
+        "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
+        "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
+        "1.8b" | "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
+        "3.1" => state.navigate(Page::Services),
+        "3.1b" => {
+            state.navigate(Page::Services);
+            state.mailpit_build_open = true;
         }
         "3.4" => {
             state.navigate(Page::Services);
             state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
         }
-        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
-        "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
+        "5.1" | "5.1g" | "5.1h" | "5.1n" => state.navigate(Page::TerminalPath),
+        "quit" | "quit-long" => {
+            state.dialog = Some(Dialog::ConfirmQuit);
+            state.tray_available = true;
+        }
+        "0.1c" => state.proxy_quit_warning = true,
+        // Not a design screen: 0.1b after Cancel was clicked (design updates U).
+        "0.1b-cancelling" => state.cancelling.remember(3),
         _ => {}
     }
-    if screen == "1.1o" {
-        for name in ["shop-next", "landing-nuxt"] {
-            state.projects.open_rows.insert(id(name), true);
-        }
-    }
-    if screen == "1.1m" {
-        for name in ["wp-test", "blog-wp"] {
-            state.projects.open_rows.insert(id(name), true);
-        }
-    }
-    if screen == "1.1f" {
-        for name in ["joomla-demo", "shop-api"] {
-            state.projects.open_rows.insert(id(name), true);
-        }
-    }
 }
+
+/// The password the database dialogs show, the one of the designs instead of a random one.
+const PASSWORD: &str = "kq8-Vt2r-Xw9p-4mZ";
+
+/// The instance most Databases screens show.
+const MYSQL: &str = "mysql-8.4";
 
 /// Opens the Databases page and the dialog of a 2.x screen, with the passwords of the
 /// designs instead of random ones.
 ///
 /// * `screen` - the screen number.
 /// * `state` - the UI state.
-pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
-    const PASSWORD: &str = "kq8-Vt2r-Xw9p-4mZ";
-    let instance = "mysql-8.4";
+fn set_up_databases(screen: &str, state: &mut UiState) {
     state.navigate(Page::Databases);
-    state.databases.selected = Some(instance.to_owned());
-    let dialog = match screen {
+    state.databases.selected = Some(MYSQL.to_owned());
+    state.dialog = match screen {
+        "2.2" | "2.3" | "2.4" | "2.5" | "2.6" | "2.6r" | "2.8" | "2.8d" | "2.9" => {
+            mysql_dialog(screen, state)
+        }
+        "2.7" | "2.7b" | "2.7c" | "2.7d" => import_dialog(screen, state),
+        "2.1bk" | "2.1bkf" => {
+            backups_card(screen, state);
+            None
+        }
+        "2.1g" | "2.1gf" | "2.8b" | "2.1p" | "2.8c" => other_instance(screen, state),
+        "2.1m" | "2.1mb" | "2.2m" | "2.8m" => mongodb_screen(screen, state),
+        "2.1s" | "2.1sb" | "2.2s" | "2.8s" => meilisearch_screen(screen, state),
+        _ => None,
+    };
+}
+
+/// Opens the dialogs of the MySQL 8.4 instance: Add instance, Create database, Create user,
+/// Edit access, the password dialogs, Instance config and Remove instance.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn mysql_dialog(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    match screen {
         "2.2" => {
             state.dialogs.add_instance = Some(add_instance::Form {
                 version: "8.0.46".to_owned(),
@@ -301,56 +367,53 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
             Some(Dialog::AddInstance)
         }
         "2.3" => {
-            let mut form = create_database::Form::new(instance);
+            let mut form = create_database::Form::new(MYSQL);
             form.name = "crm".to_owned();
             form.user = "crm".to_owned();
             form.password = PASSWORD.to_owned();
             state.dialogs.create_database = Some(form);
-            Some(Dialog::CreateDatabase(instance.to_owned()))
+            Some(Dialog::CreateDatabase(MYSQL.to_owned()))
         }
         "2.4" => {
-            let mut form = create_user::Form::new(instance);
+            let mut form = create_user::Form::new(MYSQL);
             form.name = "shop".to_owned();
             form.password = PASSWORD.to_owned();
             form.ticks.databases = vec!["shop".to_owned()];
             state.dialogs.create_user = Some(form);
-            Some(Dialog::CreateUser(instance.to_owned()))
+            Some(Dialog::CreateUser(MYSQL.to_owned()))
         }
         "2.5" => {
             state.dialogs.edit_access = Some(edit_access::Form {
-                instance: instance.to_owned(),
+                instance: MYSQL.to_owned(),
                 user: "shop".to_owned(),
                 ticks: Ticks {
                     all: false,
                     databases: vec!["shop".to_owned(), "crm".to_owned()],
                 },
             });
-            Some(Dialog::EditAccess(instance.to_owned(), "shop".to_owned()))
+            Some(Dialog::EditAccess(MYSQL.to_owned(), "shop".to_owned()))
         }
         "2.6" => {
-            let mut form = reset_password::Form::new(instance, Some("shop"));
+            let mut form = reset_password::Form::new(MYSQL, Some("shop"));
             form.password = PASSWORD.to_owned();
             state.dialogs.reset_password = Some(form);
-            Some(Dialog::ResetPassword(
-                instance.to_owned(),
-                "shop".to_owned(),
-            ))
+            Some(Dialog::ResetPassword(MYSQL.to_owned(), "shop".to_owned()))
         }
         "2.6r" => {
             // Not a design screen: Root password, with Recover root.
-            let mut form = reset_password::Form::new(instance, None);
+            let mut form = reset_password::Form::new(MYSQL, None);
             form.password = PASSWORD.to_owned();
             state.dialogs.reset_password = Some(form);
-            Some(Dialog::RootPassword(instance.to_owned()))
+            Some(Dialog::RootPassword(MYSQL.to_owned()))
         }
-        "2.8" => Some(Dialog::InstanceConfig(instance.to_owned())),
+        "2.8" => Some(Dialog::InstanceConfig(MYSQL.to_owned())),
         "2.8d" => {
             // An unsaved edit, and two options changed outside the dialog meanwhile.
             let snapshot = snapshot("2.8d");
             if let Some(view) = snapshot
                 .instances
                 .iter()
-                .find(|view| view.instance.name == instance)
+                .find(|view| view.instance.name == MYSQL)
             {
                 // The dialog was opened before the two options changed elsewhere.
                 let mut opened = view.clone();
@@ -360,9 +423,109 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
                 form.max_connections = "500".to_owned();
                 state.dialogs.instance_config = Some(form);
             }
-            Some(Dialog::InstanceConfig(instance.to_owned()))
+            Some(Dialog::InstanceConfig(MYSQL.to_owned()))
         }
-        "2.9" => Some(Dialog::RemoveInstance(instance.to_owned())),
+        "2.9" => Some(Dialog::RemoveInstance(MYSQL.to_owned())),
+        _ => None,
+    }
+}
+
+/// Opens Import database into shop of MySQL 8.4: a restore from the Backups card (2.7b),
+/// the Drop all tables question (2.7c, 2.7d) or an import running (2.7).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn import_dialog(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    let form = match screen {
+        "2.7b" => {
+            // Restore on the Backups card: the third backup of shop is the source.
+            let backup = PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
+                .join("shop-2026-11-27-1012.sql.gz");
+            import_database::Form::restore(MYSQL, "shop", &backup)
+        }
+        "2.7c" | "2.7d" => {
+            // Import clicked with Drop all tables ticked: the dialog asks first (design
+            // updates AM); 2.7c backs up first, 2.7d does not.
+            let mut form = import_database::Form::new(MYSQL, Some("shop"));
+            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
+            form.backup_first = screen == "2.7c";
+            form.confirm_drop = true;
+            form
+        }
+        "2.7" => {
+            let mut form = import_database::Form::new(MYSQL, Some("shop"));
+            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
+            form.following = Some(import_database::Following {
+                instance: MYSQL.to_owned(),
+                database: "shop".to_owned(),
+                after: 6,
+                seen: false,
+                cancel_asked: false,
+                close_when_asked: false,
+            });
+            form
+        }
+        _ => return None,
+    };
+    state.dialogs.import_database = Some(form);
+    Some(Dialog::ImportDatabase(
+        MYSQL.to_owned(),
+        Some("shop".to_owned()),
+    ))
+}
+
+/// Sets the Backups card of MySQL 8.4: a Delete waiting for its confirmation (2.1bk), or the
+/// list filtered to shop (2.1bkf).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+fn backups_card(screen: &str, state: &mut UiState) {
+    state.databases.backups = if screen == "2.1bk" {
+        // Delete of a dropped database's backup waits for its confirmation.
+        BackupsCardState {
+            instance: Some(MYSQL.to_owned()),
+            confirm_delete: Some(
+                PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
+                    .join("blog_test-2026-11-23-1012-before-drop.sql.gz"),
+            ),
+            ..BackupsCardState::default()
+        }
+    } else {
+        // The date of shop in the Backups column was clicked.
+        BackupsCardState {
+            instance: Some(MYSQL.to_owned()),
+            filter: Some("shop".to_owned()),
+            scroll_frames: 30,
+            ..BackupsCardState::default()
+        }
+    };
+}
+
+/// Sets the screens of the instance list, Redis and PostgreSQL: the hovered line (2.1g), the
+/// MySQL filter (2.1gf), Redis's Instance config (2.8b) and PostgreSQL 18 (2.1p, 2.8c).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn other_instance(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    match screen {
+        "2.1g" => {
+            // The pointer rests on MySQL 5.7: its line is hovered and shows its tooltip.
+            state.databases.preview_hover = Some("mysql-5.7".to_owned());
+            state.databases.preview_row_tip = Some("mysql-5.7".to_owned());
+            None
+        }
+        "2.1gf" => {
+            state.databases.filter = Some(Engine::Mysql);
+            None
+        }
+        "2.8b" => {
+            state.databases.selected = Some("redis".to_owned());
+            Some(Dialog::InstanceConfig("redis".to_owned()))
+        }
         "2.1p" => {
             state.databases.selected = Some("postgresql-18".to_owned());
             None
@@ -371,13 +534,26 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
             state.databases.selected = Some("postgresql-18".to_owned());
             Some(Dialog::InstanceConfig("postgresql-18".to_owned()))
         }
+        _ => None,
+    }
+}
+
+/// Sets the MongoDB screens: the instance page (2.1m, 2.1mb), Add instance (2.2m) and
+/// Instance config with Authentication being turned on (2.8m).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn mongodb_screen(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    let mongodb = "mongodb-8.0";
+    match screen {
         "2.1m" | "2.1mb" => {
-            state.databases.selected = Some("mongodb-8.0".to_owned());
+            state.databases.selected = Some(mongodb.to_owned());
             if screen == "2.1m" {
                 state.databases.preview_env_tip = Some("shop".to_owned());
                 // The backup of analytics asks whether to cancel it (design updates AL).
-                state.databases.cancel_backup =
-                    Some(("mongodb-8.0".to_owned(), "analytics".to_owned()));
+                state.databases.cancel_backup = Some((mongodb.to_owned(), "analytics".to_owned()));
             }
             None
         }
@@ -388,8 +564,37 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
             });
             Some(Dialog::AddInstance)
         }
+        "2.8m" => {
+            state.databases.selected = Some(mongodb.to_owned());
+            // Authentication is being turned on and is not saved yet.
+            let fixture = snapshot(screen);
+            if let Some(view) = fixture
+                .instances
+                .iter()
+                .find(|view| view.instance.name == mongodb)
+            {
+                let mut form = instance_config::Form::new(view);
+                form.auth = true;
+                state.dialogs.instance_config = Some(form);
+            }
+            Some(Dialog::InstanceConfig(mongodb.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// Sets the Meilisearch screens: the instance page with its env tip (2.1s) or a Restore
+/// question (2.1sb), Add instance (2.2s) and Instance config with the master key being
+/// turned on (2.8s).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn meilisearch_screen(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    let search = "meilisearch-1.59";
+    match screen {
         "2.1s" | "2.1sb" => {
-            let search = "meilisearch-1.59";
             state.databases.selected = Some(search.to_owned());
             state.databases.indexes_asked = Some(search.to_owned());
             if screen == "2.1s" {
@@ -414,7 +619,6 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
             Some(Dialog::AddInstance)
         }
         "2.8s" => {
-            let search = "meilisearch-1.59";
             state.databases.selected = Some(search.to_owned());
             // The master key is being turned on, with a memory limit, and is not saved yet.
             let fixture = snapshot(screen);
@@ -430,101 +634,8 @@ pub(super) fn set_up_databases(screen: &str, state: &mut UiState) {
             }
             Some(Dialog::InstanceConfig(search.to_owned()))
         }
-        "2.8m" => {
-            state.databases.selected = Some("mongodb-8.0".to_owned());
-            // Authentication is being turned on and is not saved yet.
-            let fixture = snapshot(screen);
-            if let Some(view) = fixture
-                .instances
-                .iter()
-                .find(|view| view.instance.name == "mongodb-8.0")
-            {
-                let mut form = instance_config::Form::new(view);
-                form.auth = true;
-                state.dialogs.instance_config = Some(form);
-            }
-            Some(Dialog::InstanceConfig("mongodb-8.0".to_owned()))
-        }
-        "2.1g" => {
-            // The pointer rests on MySQL 5.7: its line is hovered and shows its tooltip.
-            state.databases.preview_hover = Some("mysql-5.7".to_owned());
-            state.databases.preview_row_tip = Some("mysql-5.7".to_owned());
-            None
-        }
-        "2.1gf" => {
-            state.databases.filter = Some(Engine::Mysql);
-            None
-        }
-        "2.8b" => {
-            state.databases.selected = Some("redis".to_owned());
-            Some(Dialog::InstanceConfig("redis".to_owned()))
-        }
-        "2.1bk" => {
-            // Delete of a dropped database's backup waits for its confirmation.
-            state.databases.backups = BackupsCardState {
-                instance: Some(instance.to_owned()),
-                confirm_delete: Some(
-                    PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
-                        .join("blog_test-2026-11-23-1012-before-drop.sql.gz"),
-                ),
-                ..BackupsCardState::default()
-            };
-            None
-        }
-        "2.1bkf" => {
-            // The date of shop in the Backups column was clicked.
-            state.databases.backups = BackupsCardState {
-                instance: Some(instance.to_owned()),
-                filter: Some("shop".to_owned()),
-                scroll_frames: 30,
-                ..BackupsCardState::default()
-            };
-            None
-        }
-        "2.7b" => {
-            // Restore on the Backups card: the third backup of shop is the source.
-            let backup = PathBuf::from(r"D:\PenDevo\data\backups\mysql-8.4")
-                .join("shop-2026-11-27-1012.sql.gz");
-            state.dialogs.import_database =
-                Some(import_database::Form::restore(instance, "shop", &backup));
-            Some(Dialog::ImportDatabase(
-                instance.to_owned(),
-                Some("shop".to_owned()),
-            ))
-        }
-        "2.7c" | "2.7d" => {
-            // Import clicked with Drop all tables ticked: the dialog asks first (design
-            // updates AM); 2.7c backs up first, 2.7d does not.
-            let mut form = import_database::Form::new(instance, Some("shop"));
-            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
-            form.backup_first = screen == "2.7c";
-            form.confirm_drop = true;
-            state.dialogs.import_database = Some(form);
-            Some(Dialog::ImportDatabase(
-                instance.to_owned(),
-                Some("shop".to_owned()),
-            ))
-        }
-        "2.7" => {
-            let mut form = import_database::Form::new(instance, Some("shop"));
-            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
-            form.following = Some(import_database::Following {
-                instance: instance.to_owned(),
-                database: "shop".to_owned(),
-                after: 6,
-                seen: false,
-                cancel_asked: false,
-                close_when_asked: false,
-            });
-            state.dialogs.import_database = Some(form);
-            Some(Dialog::ImportDatabase(
-                instance.to_owned(),
-                Some("shop".to_owned()),
-            ))
-        }
         _ => None,
-    };
-    state.dialog = dialog;
+    }
 }
 
 /// Opens the project page of a 1.3 screen and makes the unsaved edits it shows.

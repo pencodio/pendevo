@@ -3,11 +3,11 @@
 
 use std::path::PathBuf;
 
-use pendevo_core::api::{Snapshot, Task, TaskKind, TaskState};
+use pendevo_core::api::{InstalledComponent, Snapshot, Task, TaskKind, TaskState};
 use pendevo_core::builds::Arch;
 use pendevo_core::builds::detect::Health;
 use pendevo_core::builds::vcruntime::VcRuntime;
-use pendevo_core::catalog::ComponentKind;
+use pendevo_core::catalog::{ComponentKind, Release};
 use pendevo_core::project::Runtime;
 
 use super::builders::{installed_build, release};
@@ -17,8 +17,40 @@ use super::builders::{installed_build, release};
 /// * `snapshot` - the snapshot to change.
 /// * `now` - the fixtures' clock.
 pub(super) fn components(snapshot: &mut Snapshot, now: u64) {
+    let mut builds = installed_builds();
+    for build in &mut builds {
+        mark_build(build);
+    }
+    for view in &mut snapshot.projects {
+        let folder_name = match view.name() {
+            "shop-api" => "php-8.4.15-nts-Win32-vs17-x64",
+            "crm-laravel" => "php84-custom-pecl",
+            "joomla-demo" | "blog-wp" => "php-8.3.14-nts-Win32-vs17-x64",
+            "wp-test" => "php-8.2.29-nts-Win32-vs17-x64",
+            "legacy-site" => "php-7.4.33-nts-Win32-vc15-x64",
+            _ => continue,
+        };
+        let id = builds
+            .iter()
+            .find(|build| build.folder_name == folder_name)
+            .and_then(|build| build.id.clone());
+        if let (Runtime::Php(php), Some(id)) = (&mut view.project.runtime, id) {
+            php.php = id;
+        }
+        view.project.xdebug = view.name() == "joomla-demo";
+    }
+    snapshot.components.installed = builds;
+    snapshot.components.bin = PathBuf::from("D:\\PenDevo\\data\\bin");
+    snapshot.components.catalog = catalog();
+    snapshot.components.checked_at = Some((now - (2 * 60 + 48) * 60_000) / 1000);
+}
+
+/// Returns the builds the Components screens list, before they are marked used.
+///
+/// Returns the installed builds.
+fn installed_builds() -> Vec<InstalledComponent> {
     let php = ComponentKind::Php;
-    let mut builds = vec![
+    vec![
         installed_build(php, "8.5.13", "php-8.5.13-nts-Win32-vs17-x64", 36),
         installed_build(php, "8.4.16", "php-8.4.16-nts-Win32-vs17-x64", 34),
         installed_build(php, "8.4.15", "php-8.4.15-nts-Win32-vs17-x64", 33),
@@ -50,73 +82,64 @@ pub(super) fn components(snapshot: &mut Snapshot, now: u64) {
         installed_build(ComponentKind::Composer, "2.8.12", "composer-2.8.12", 3),
         installed_build(ComponentKind::Adminer, "5.4.1", "adminer-5.4.1", 1),
         installed_build(ComponentKind::Adminer, "5.3.0", "adminer-5.3.0", 1),
-    ];
-    for build in &mut builds {
-        let users: &[&str] = match build.folder_name.as_str() {
-            "php-8.4.15-nts-Win32-vs17-x64" => &["shop-api"],
-            "php84-custom-pecl" => &["crm-laravel"],
-            "php-8.3.14-nts-Win32-vs17-x64" => &["joomla-demo", "blog-wp"],
-            "php-8.2.29-nts-Win32-vs17-x64" => &["wp-test"],
-            "php-7.4.33-nts-Win32-vc15-x64" => &["legacy-site"],
-            "httpd-2.4.71-250101-win64-VS18" => &["joomla-demo", "blog-wp", "legacy-site"],
-            "nginx-1.30.8" => &["shop-api", "wp-test", "crm-laravel"],
-            "node-v24.11.0-win-x64" => &["docs-vite"],
-            "node-v22.21.1-win-x64" => &["shop-next"],
-            "bun-windows-x64-1.3.2" => &["api-bun", "landing-nuxt"],
-            _ => &[],
-        };
-        build.used_by_projects = users.iter().map(|name| (*name).to_owned()).collect();
-        match build.folder_name.as_str() {
-            "php84-custom-pecl" => {
-                build.added_by_hand = true;
-                build.xdebug = Some("3.4.7".to_owned());
-            }
-            "php-8.4.16-nts-Win32-vs17-x64"
-            | "php-8.4.15-nts-Win32-vs17-x64"
-            | "php-8.3.14-nts-Win32-vs17-x64" => build.xdebug = Some("3.4.7".to_owned()),
-            "php-5.6.40-nts-Win32-VC11-x86" => {
-                build.id = None;
-                build.build = "NTS x86".to_owned();
-                build.health = Health::CantRun {
-                    dll: "msvcr110.dll".to_owned(),
-                    runtime: VcRuntime::Vc2012,
-                    arch: Arch::X86,
-                };
-            }
-            "xampp" => {
-                build.id = None;
-                build.build = String::new();
-                build.health = Health::NotRecognised {
-                    reason: "no php-cgi.exe inside".to_owned(),
-                };
-            }
-            "mysql-8.4.11-winx64" => build.used_by_instances = vec!["mysql-8.4".to_owned()],
-            "mysql-8.0.46-winx64" => build.used_by_instances = vec!["mysql-8.0".to_owned()],
-            "Redis-8.10.1-Windows-x64-cygwin" => build.used_by_instances = vec!["redis".to_owned()],
-            "nginx-1.30.8" => build.used_by_proxy = true,
-            _ => {}
+    ]
+}
+
+/// Marks which projects, instances and services use a build of the Components screens, and
+/// the builds that were added by hand, have Xdebug or cannot run.
+///
+/// * `build` - the build to mark.
+fn mark_build(build: &mut InstalledComponent) {
+    let users: &[&str] = match build.folder_name.as_str() {
+        "php-8.4.15-nts-Win32-vs17-x64" => &["shop-api"],
+        "php84-custom-pecl" => &["crm-laravel"],
+        "php-8.3.14-nts-Win32-vs17-x64" => &["joomla-demo", "blog-wp"],
+        "php-8.2.29-nts-Win32-vs17-x64" => &["wp-test"],
+        "php-7.4.33-nts-Win32-vc15-x64" => &["legacy-site"],
+        "httpd-2.4.71-250101-win64-VS18" => &["joomla-demo", "blog-wp", "legacy-site"],
+        "nginx-1.30.8" => &["shop-api", "wp-test", "crm-laravel"],
+        "node-v24.11.0-win-x64" => &["docs-vite"],
+        "node-v22.21.1-win-x64" => &["shop-next"],
+        "bun-windows-x64-1.3.2" => &["api-bun", "landing-nuxt"],
+        _ => &[],
+    };
+    build.used_by_projects = users.iter().map(|name| (*name).to_owned()).collect();
+    match build.folder_name.as_str() {
+        "php84-custom-pecl" => {
+            build.added_by_hand = true;
+            build.xdebug = Some("3.4.7".to_owned());
         }
-    }
-    for view in &mut snapshot.projects {
-        let folder_name = match view.name() {
-            "shop-api" => "php-8.4.15-nts-Win32-vs17-x64",
-            "crm-laravel" => "php84-custom-pecl",
-            "joomla-demo" | "blog-wp" => "php-8.3.14-nts-Win32-vs17-x64",
-            "wp-test" => "php-8.2.29-nts-Win32-vs17-x64",
-            "legacy-site" => "php-7.4.33-nts-Win32-vc15-x64",
-            _ => continue,
-        };
-        let id = builds
-            .iter()
-            .find(|build| build.folder_name == folder_name)
-            .and_then(|build| build.id.clone());
-        if let (Runtime::Php(php), Some(id)) = (&mut view.project.runtime, id) {
-            php.php = id;
+        "php-8.4.16-nts-Win32-vs17-x64"
+        | "php-8.4.15-nts-Win32-vs17-x64"
+        | "php-8.3.14-nts-Win32-vs17-x64" => build.xdebug = Some("3.4.7".to_owned()),
+        "php-5.6.40-nts-Win32-VC11-x86" => {
+            build.id = None;
+            build.build = "NTS x86".to_owned();
+            build.health = Health::CantRun {
+                dll: "msvcr110.dll".to_owned(),
+                runtime: VcRuntime::Vc2012,
+                arch: Arch::X86,
+            };
         }
-        view.project.xdebug = view.name() == "joomla-demo";
+        "xampp" => {
+            build.id = None;
+            build.build = String::new();
+            build.health = Health::NotRecognised {
+                reason: "no php-cgi.exe inside".to_owned(),
+            };
+        }
+        "mysql-8.4.11-winx64" => build.used_by_instances = vec!["mysql-8.4".to_owned()],
+        "mysql-8.0.46-winx64" => build.used_by_instances = vec!["mysql-8.0".to_owned()],
+        "Redis-8.10.1-Windows-x64-cygwin" => build.used_by_instances = vec!["redis".to_owned()],
+        "nginx-1.30.8" => build.used_by_proxy = true,
+        _ => {}
     }
-    snapshot.components.installed = builds;
-    snapshot.components.bin = PathBuf::from("D:\\PenDevo\\data\\bin");
+}
+
+/// Returns the catalog of the Components screens.
+///
+/// Returns the releases.
+fn catalog() -> Vec<Release> {
     let mut catalog = vec![
         release(ComponentKind::Php, "8.5.13", "NTS x64", 36, false),
         release(ComponentKind::Php, "8.4.16", "NTS x64", 34, false),
@@ -155,8 +178,7 @@ pub(super) fn components(snapshot: &mut Snapshot, now: u64) {
             _ => {}
         }
     }
-    snapshot.components.catalog = catalog;
-    snapshot.components.checked_at = Some((now - (2 * 60 + 48) * 60_000) / 1000);
+    catalog
 }
 
 /// Adds two Git builds for the Git tab: the newest, on the Terminal PATH, and one of an older
@@ -387,5 +409,33 @@ pub(super) fn install_releases(snapshot: &mut Snapshot, screen: &str) {
             arch.label()
         )];
         snapshot.components.catalog.push(entry);
+    }
+}
+
+/// The Components screens after the base Components fixtures: the Adminer tab while Adminer
+/// is open (3.2a), the Git tab (3.2g), Check for new versions (3.2c, 3.2d) and Install
+/// component (3.3 to 3.3d).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+pub(super) fn components_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    components(snapshot, now);
+    match screen {
+        "3.2" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling" | "3.3d" => {
+            install_releases(snapshot, screen);
+        }
+        // Not a design screen: the Git tab (roadmap milestone 31).
+        "3.2g" => git_builds(snapshot),
+        "3.2c" | "3.2d" => version_check(snapshot, screen == "3.2c"),
+        "3.2a" => {
+            // Not a design screen: the Adminer tab while Adminer is open.
+            for build in &mut snapshot.components.installed {
+                if build.folder_name == "adminer-5.4.1" {
+                    build.used_by_adminer = true;
+                }
+            }
+        }
+        _ => {}
     }
 }
