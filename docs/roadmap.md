@@ -1494,8 +1494,10 @@ which never changes, so every later release must fit what it expects.
   never skipped silently.
 - The release workflow (on a tag) first checks that every link in `assets/catalog.json` still
   downloads, and stops when one does not.
-- Proposed, waiting for the owner: the end-of-life tables (PHP, Node.js, MongoDB) and the pinned
-  PECL list moved from the code into data files the same workflow updates.
+- Agreed by the owner (2026-12-06): the end-of-life tables (PHP, Node.js, MongoDB) and the pinned
+  PECL list move from the code into data files the same workflow updates (end-of-life dates read
+  from php.net, the Node.js release schedule and MongoDB's support page), so no list is updated
+  by hand any more.
 
 **b. A notice when PenDevo is very old**, for example more than 6 months after its release date:
 one line asking to update. Nothing is downloaded by itself.
