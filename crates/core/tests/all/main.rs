@@ -27,6 +27,7 @@ mod real_meilisearch;
 mod real_mongodb;
 mod real_old_node;
 mod real_pecl;
+mod real_php_archive;
 mod real_postgres;
 mod real_services;
 mod real_share;

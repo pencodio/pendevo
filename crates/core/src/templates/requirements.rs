@@ -264,9 +264,14 @@ mod tests {
         assert!(vite.allows("25.1.0"));
         assert_eq!(node_minimum(Template::Laravel), Some(vite));
         let nuxt = node_minimum(Template::Nuxt).unwrap();
-        assert_eq!(nuxt.text, "22+");
+        assert_eq!(nuxt.text, "22.22.3+ or 24.15+ or 26+");
         assert!(!nuxt.allows("20.19.5"));
-        assert!(nuxt.allows("22.0.0"));
+        assert!(!nuxt.allows("22.0.0"));
+        assert!(nuxt.allows("22.22.3"));
+        assert!(!nuxt.allows("23.11.1"));
+        assert!(!nuxt.allows("24.14.0"));
+        assert!(nuxt.allows("24.15.0"));
+        assert!(nuxt.allows("26.0.0"));
         assert!(nuxt.allows(""));
         assert_eq!(node_minimum(Template::Blank), None);
         assert_eq!(node_minimum(Template::Existing), None);

@@ -129,6 +129,15 @@
       "host": "php_net"
     },
     {
+      "extension": "apcu",
+      "version": "5.1.28",
+      "series": "8.6",
+      "file_name": "php_apcu-5.1.28-8.6-nts-vs18-x64.zip",
+      "sha256": "59e59ea29776a776e3e9138c08e966b19a61937cee3ad2ff97be2e4eb56848ff",
+      "size_bytes": 245470,
+      "host": "php_net"
+    },
+    {
       "extension": "imagick",
       "version": "3.8.1",
       "series": "7.4",
@@ -189,6 +198,15 @@
       "file_name": "php_imagick-3.8.1-8.5-nts-vs17-x64.zip",
       "sha256": "67ab8675e59cbbbefd3462c91be662670592f5d02d862f5ee480d9e4707b1fc0",
       "size_bytes": 30756391,
+      "host": "php_net"
+    },
+    {
+      "extension": "imagick",
+      "version": "3.8.1",
+      "series": "8.6",
+      "file_name": "php_imagick-3.8.1-8.6-nts-vs18-x64.zip",
+      "sha256": "e662ef44c13fe46d83250d92a68cb699c88e22d60028deb949102621306f7734",
+      "size_bytes": 31407358,
       "host": "php_net"
     },
     {

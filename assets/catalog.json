@@ -21,7 +21,6 @@
       "version": "7.3.33",
       "build": "NTS x64 VC15",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-7.3.33-nts-Win32-VC15-x64.zip",
         "https://windows.php.net/downloads/releases/archives/php-7.3.33-nts-Win32-VC15-x64.zip"
       ],
       "sha256": "5eaf3cad80e678623f222a42c99bcefcc60eea359d407fb51e805afdb3b13e5e",
@@ -36,7 +35,6 @@
       "version": "7.2.34",
       "build": "NTS x64 VC15",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-7.2.34-nts-Win32-VC15-x64.zip",
         "https://windows.php.net/downloads/releases/archives/php-7.2.34-nts-Win32-VC15-x64.zip"
       ],
       "sha256": "3c673eab656e26fd6bc3ad27fe71169ad888b04e21d63d3c6b3151d5ed216563",
@@ -51,7 +49,6 @@
       "version": "7.1.33",
       "build": "NTS x64 VC14",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-7.1.33-nts-Win32-VC14-x64.zip",
         "https://windows.php.net/downloads/releases/archives/php-7.1.33-nts-Win32-VC14-x64.zip"
       ],
       "sha256": "071438be5bbaee8b34894ddba7852b6040991a3c853ab8141efcb1b6655bbbef",
@@ -160,6 +157,34 @@
       "support_until": "2030-12-31"
     },
     {
+      "kind": "php",
+      "version": "5.6.40",
+      "build": "NTS x64 VC11",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-5.6.40-nts-Win32-VC11-x64.zip"
+      ],
+      "sha256": "3d7668280fa4b16f70705539ba1e4ea17eef344c81e82881cbeca26fb7f181f1",
+      "size": 23032238,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2018-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "7.0.33",
+      "build": "NTS x64 VC14",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-7.0.33-nts-Win32-VC14-x64.zip"
+      ],
+      "sha256": "bba39bde5b0bd50efadc11e2716c7528669945f9d1397d707486e401e67e89fb",
+      "size": 24425705,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2019-01-10"
+    },
+    {
       "kind": "apache",
       "version": "2.4.71",
       "build": "Win64 VS18 (Apache Lounge 261112)",
@@ -235,8 +260,7 @@
       "version": "8.0.46",
       "build": "winx64",
       "urls": [
-        "https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-winx64.zip",
-        "https://cdn.mysql.com/archives/mysql-8.0/mysql-8.0.46-winx64.zip"
+        "https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-winx64.zip"
       ],
       "sha256": "28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4d",
       "size": 248009349,
@@ -350,10 +374,10 @@
       "version": "19.0",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-19.0-2-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-19.0-3-windows-x64-binaries.zip"
       ],
-      "sha256": "a8f9cf38f72c403f31bf3ef9db0c441924fae0cada0d61850afa590d5eca55a1",
-      "size": 68546952,
+      "sha256": "07acccb9605c7a2debb32b3e4067334a8b5d34247f1e0028da29c20cb3c0fa42",
+      "size": 68530453,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -369,10 +393,10 @@
       "version": "18.7",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-18.7-2-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip"
       ],
-      "sha256": "74f3740a2e7844118857f297c2067d226f8f2b0652de96022ce54bb27cd60a79",
-      "size": 389514869,
+      "sha256": "94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523",
+      "size": 389502595,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -388,10 +412,10 @@
       "version": "17.12",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64-binaries.zip"
       ],
-      "sha256": "520c8c6f19abb3b31fa83ec5e486e2f769eedd7593d94e60a7cda8a5bfb4df91",
-      "size": 386262342,
+      "sha256": "6ae2465747d38647b156ad2465b16a3e463e88e4b22bd8e154333144c7b04ef4",
+      "size": 386250119,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -407,10 +431,10 @@
       "version": "16.16",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-16.16-2-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-16.16-3-windows-x64-binaries.zip"
       ],
-      "sha256": "add1de261b150e6923266abee293f05050795e73f5356158aee4221a2170c073",
-      "size": 378075555,
+      "sha256": "aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1",
+      "size": 378063326,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -426,10 +450,10 @@
       "version": "15.20",
       "build": "x64 (EDB)",
       "urls": [
-        "https://get.enterprisedb.com/postgresql/postgresql-15.20-2-windows-x64-binaries.zip"
+        "https://get.enterprisedb.com/postgresql/postgresql-15.20-3-windows-x64-binaries.zip"
       ],
-      "sha256": "6a0b38e12a7e55eebc013eb4a17749409f4f8bb9bbeed867bed926f55e8ef038",
-      "size": 376093001,
+      "sha256": "04c3757b432f655ca6d05c0c14bedaeb323b6fccfedc41c0f4ae7ad4e61e5c05",
+      "size": 376079557,
       "archive": "zip",
       "root": "pgsql",
       "skip": [
@@ -683,13 +707,13 @@
     },
     {
       "kind": "redis",
-      "version": "8.10.2",
+      "version": "8.12.1",
       "build": "x64 msys2 (redis-windows)",
       "urls": [
-        "https://github.com/redis-windows/redis-windows/releases/download/8.10.2/Redis-8.10.2-Windows-x64-msys2.zip"
+        "https://github.com/redis-windows/redis-windows/releases/download/8.12.1/Redis-8.12.1-Windows-x64-msys2.zip"
       ],
-      "sha256": "7c8cebd50347eaa1d9e784da842ed47a4f33394637835531d6614777b950ee85",
-      "size": 13938657,
+      "sha256": "4483fe095a9c72f1f2cded83e219a35e24d54edd2b5e36b25474823b5ba92723",
+      "size": 16071001,
       "archive": "zip",
       "lts": false,
       "end_of_life": false
@@ -1192,13 +1216,13 @@
     },
     {
       "kind": "adminer",
-      "version": "6.2.0",
+      "version": "6.3.2",
       "build": "All drivers, all languages",
       "urls": [
-        "https://github.com/vrana/adminer/releases/download/v6.2.0/adminer-6.2.0.php"
+        "https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2.php"
       ],
-      "sha256": "9047c00dfc8258c6046c6720d7d201eaa0ca016fa0fc554bf0c4c137306e1c16",
-      "size": 580795,
+      "sha256": "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3",
+      "size": 588974,
       "archive": "file",
       "file_name": "adminer.php",
       "lts": false,
