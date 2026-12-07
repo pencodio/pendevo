@@ -1726,7 +1726,9 @@ Each step with a UI change gets a design for the owner first.
   Done in 8af78ea (flag `master_key_update_done` in instances.json; the search key is read from
   `GET /keys` when the menu opens, never stored). New texts: Add instance "The master key is on:
   projects and the dashboard need it; copy it from the instance page."; Config starts with "On by
-  default.". The design HTML of 2.2s and 2.8s still has the old texts; this note wins.
+  default.". The design HTML of 2.2s and 2.8s still has the old texts; this note wins. While the
+  Copy key menu is open the button keeps the app's blue open-menu border, not the grey fill drawn
+  in 2.1cu (owner, 2026-12-07).
 - **34.8 PostgreSQL "All databases" without SUPERUSER (M11).** Such users get `CREATEDB`,
   `pg_read_all_data` and `pg_write_all_data` instead; existing ones change at the next start. A
   migration that alters a table owned by another user fails with a message naming the owner.
