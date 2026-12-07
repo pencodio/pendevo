@@ -28,6 +28,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1r | Projects · a shared project, the Copy link popup with the QR code | [`screens/1.1r-projects-share-qr.html`](screens/1.1r-projects-share-qr.html) | 1100×840 | `crates/app/src/ui/widgets/share_qr.rs`, `pages/projects/row.rs` |
 | 1.1s | Projects · a quick link that does not reach the project yet (amber Not reachable yet) | [`screens/1.1s-projects-share-not-reachable.html`](screens/1.1s-projects-share-not-reachable.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.1t | Projects · a project that needs a look: the amber mark after its name, its tooltip shown; clicking the mark opens the page with the dialog 1.3p (design updates BA) | [`screens/1.1t-projects-needs-a-look.html`](screens/1.1t-projects-needs-a-look.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
+| 1.1u | Projects · a project found in a parked folder (invoice-app) with the blue New tag, its tooltip shown (design updates BC) | [`screens/1.1u-projects-parked-new.html`](screens/1.1u-projects-parked-new.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -59,7 +60,10 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.4f | New project · Laravel: Node.js required, built once at creation | [`screens/1.4f-new-project-laravel.html`](screens/1.4f-new-project-laravel.html) | 1100×900 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4g | New project · Blank with PHP: an empty folder, a terminal after creating | [`screens/1.4g-new-project-blank-php.html`](screens/1.4g-new-project-blank-php.html) | 1100×980 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.5 | On start commands | [`screens/1.5-on-start-commands.html`](screens/1.5-on-start-commands.html) | 1100×640 | `crates/app/src/ui/dialogs/on_start.rs` |
-| 1.6 | Delete project | [`screens/1.6-delete-project.html`](screens/1.6-delete-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 1.6 | Delete project (replaced by 1.6b to 1.6d once milestone 39 is approved, design updates BC) | [`screens/1.6-delete-project.html`](screens/1.6-delete-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 1.6b | Delete project · a project in a parked folder: the code folder goes to the Recycle Bin, the linked database named as kept, no typed name (design updates BC) | [`screens/1.6b-delete-project-parked.html`](screens/1.6b-delete-project-parked.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 1.6c | Delete project · the Recycle Bin refused the code folder: the reason, Delete permanently with the typed name (design updates BC) | [`screens/1.6c-delete-project-permanent.html`](screens/1.6c-delete-project-permanent.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
+| 1.6d | Delete project · a project outside parked folders: Remove from PenDevo, code folder and databases kept, no typed name (design updates BC) | [`screens/1.6d-remove-project.html`](screens/1.6d-remove-project.html) | 1100×640 | `crates/app/src/ui/dialogs/delete_project.rs` |
 | 1.7 | Duplicate with another version | [`screens/1.7-duplicate-project.html`](screens/1.7-duplicate-project.html) | 1100×640 | `crates/app/src/ui/dialogs/duplicate_project.rs` |
 | 1.8 | Share project · on your own domain, Laravel with Vite running | [`screens/1.8-share-project.html`](screens/1.8-share-project.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
 | 1.8b | Share project · quick link, WordPress with a fixed address | [`screens/1.8b-share-project-quick.html`](screens/1.8b-share-project-quick.html) | 1100×640 | `crates/app/src/ui/dialogs/share_project.rs` |
@@ -109,6 +113,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.1i | Settings · General, Check for updates failed (offline) | [`screens/4.1i-settings-update-check-failed.html`](screens/4.1i-settings-update-check-failed.html) | 1100×780 | `crates/app/src/ui/pages/settings.rs` |
 | 4.1j | Settings · Web and domains, Local HTTPS on with the CA's last day and Renew | [`screens/4.1j-settings-https-valid-until.html`](screens/4.1j-settings-https-valid-until.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
 | 4.1k | Settings · Web and domains, the CA ends in under 90 days (warning) | [`screens/4.1k-settings-https-ends-soon.html`](screens/4.1k-settings-https-ends-soon.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
+| 4.1l | Settings · General with the Parked folders group: the projects folder parked, one more folder, skipped subfolders with their notes (design updates BC) | [`screens/4.1l-settings-parked-folders.html`](screens/4.1l-settings-parked-folders.html) | 1100×1080 | `crates/app/src/ui/pages/settings/general.rs` |
 | 4.2 | Update to PenDevo 0.3.0 · what is stopped and started again | [`screens/4.2-update-confirm.html`](screens/4.2-update-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2b | Updating to PenDevo 0.3.0 · downloading | [`screens/4.2b-update-downloading.html`](screens/4.2b-update-downloading.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2c | PenDevo 0.3.0 was not installed · the download does not match the manifest | [`screens/4.2c-update-hash-mismatch.html`](screens/4.2c-update-hash-mismatch.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
@@ -134,6 +139,8 @@ The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are no
 The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 
 The milestone 37 screens 1.1t, 1.3o, 1.3p and 1.3pb (the project check) are not in the spec: read `docs/design-updates.md` section BA for them. The owner approved them on 2026-12-07.
+
+The milestone 39 screens 1.1u, 1.6b, 1.6c, 1.6d and 4.1l (parked folders) are not in the spec: read `docs/design-updates.md` section BC for them. They wait for the owner's approval.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 

@@ -1137,3 +1137,81 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    `files-only`, or `htaccess` on Apache) and `reason`; null for Node.js and Bun.
    `pendevo config --url-rewriting auto|front-controller|files-only` sets it (`index-php`
    works too), as Save does; `pendevo config` prints it.
+
+## BC. Parked folders: Settings, the New tag and Delete (1.1u, 1.6b, 1.6c, 1.6d, 4.1l; roadmap 39.3)
+
+1. **What it is.** Every direct subfolder of a parked folder is a project named after the
+   folder (roadmap 39, rules of 2026-12-07): a folder made by hand or by `git clone` shows up
+   in Projects by itself. It is only registered; nothing starts and no database is made. The
+   projects folder is parked by default.
+2. **Settings › General › Parked folders (4.1l).** A group of its own right under General (the
+   group with the Projects folder field), in the usual card. Under the title, a `muted` 12
+   line: "Every subfolder of a parked folder is a project named after the folder, so a folder
+   you make or clone there shows up in Projects by itself. Nothing starts and no database is
+   made. Subfolders whose name starts with `_` or `.` are skipped." (`_` and `.` in mono).
+   Then a list in a bordered box (radius 8, `line` border, rows parted by `divider`), one row
+   per parked folder, the projects folder first:
+   - **The projects folder row**: a checkbox (on: `park_projects_folder`; tooltip "Park the
+     projects folder"), a folder icon (16, `muted`), the path in mono 13 `ink`, the grey tag
+     "Projects folder" (the New tag's shape in `chip` and `ink2`), and on the right, 12
+     `muted`, how many projects the folder holds ("8 projects", "1 project", "No projects
+     yet"). It has no Remove: the checkbox turns it off. Turned off, the path and the tag show
+     in `disabled` and the count reads "Not parked". The path follows the Projects folder
+     field.
+   - **Every other folder** (`parked_folders`): the same row without the checkbox (its space
+     kept so the paths line up), the count, and a small **Remove** button (24 pt, 12).
+   - **Skipped subfolders** (the snapshot's `parked.skipped`) are listed under their folder,
+     indented to the path, in 12 regular `muted`: the subfolder's name in mono `ink2`, then
+     the core's reason as it is: "crm · The name crm is already used by another project, so
+     this folder was not added. Rename the folder to add it."; "tools · Nothing PenDevo can
+     run yet: no composer.json, PHP files, package.json or HTML files. It is added once it has
+     them."; "rust-cli · PenDevo does not run this kind of project: Rust (Cargo.toml)." A
+     note wraps; nothing is cut. It goes away when the next look no longer skips the folder.
+
+   Under the box: **+ Add folder** (a normal button; it opens the Windows folder picker) and a
+   `muted` 12 line "Removing a folder keeps the projects found in it." The checkbox, Add folder
+   and Remove are edits of the Settings form like any other field: the tab's dot, Reset and
+   Save apply; the count and notes of a folder show once it is saved and looked at. Add folder
+   refuses what `pendevo park` refuses (a drive root, PenDevo's own folder or data folder, a
+   folder inside a project's folder) and a folder already in the list, with a red line under
+   the list.
+3. **The New tag (1.1u).** A project found in a parked folder whose page was never opened
+   (`ProjectView::is_new()`) gets a small **New** tag right after its name on the Projects
+   row, before the domain, in the Shared tag's style (18 pt high, radius 4, `primary_tint`
+   background, `primary_dark` text, 11 Medium). Its tooltip is "Found in <parked folder> · New
+   until you open its page" (the folder in mono). Opening the project page clears it. When the
+   project also needs a look (design updates BA), the amber mark comes after the New tag.
+4. **Delete of a project in a parked folder (1.6b).** The project is its folder (roadmap
+   39.6), so the dialog is titled "Delete <name>?" and says: "The project **<name>** is its
+   folder in the parked folder `<parked folder>`, so deleting it moves the code folder to the
+   Recycle Bin. Restore the folder from there and PenDevo picks it up again as a project." The
+   Deleted box starts with "Code folder `www\<name>`, to the Recycle Bin", then the project
+   settings, the proxy route, the generated config and the logs, as in 1.6. The Kept box says
+   "All databases, also the linked **MySQL 8.4** (manage them in Databases)", naming every
+   instance the project starts with (Start with); without linked instances it stays "All
+   databases (manage them in Databases)". There is **no typed name**: the folder can be
+   restored. The red button is **Move to Recycle Bin**. A running project is stopped first:
+   "It is running, so it is stopped first." is added to the text and the button keeps its
+   label. A code folder another project uses too is kept: the dialog then has 1.6d's boxes
+   with 1.6b's title and the button "Delete".
+5. **When the Recycle Bin refuses (1.6c).** The dialog stays open while the folder moves (the
+   button shows a spinner, Cancel is greyed). When the core reports `code_removal`
+   Refused(reason), nothing was deleted and the dialog changes in place: an amber box
+   (`warn_box`, `warn_text`, 12, warning icon) "**The Recycle Bin refused the code folder.**
+   <the reason, first letter in capitals>. Nothing was deleted." with the core's reason text,
+   for example "the Recycle Bin cannot take it (it is too large for the Recycle Bin, or the
+   Recycle Bin of this drive deletes files at once)" or "D:\ is on a network drive, which has
+   no Recycle Bin"; then "Delete permanently removes the code folder `<full path>` for good.
+   It cannot be restored."; the Deleted box says "Code folder `www\<name>`, for good"; the
+   Kept box is unchanged; then "Type <name> to confirm" with the field (as in 1.6) and the red
+   **Delete permanently** button, which works once the name is typed. Opening Delete again on
+   a project whose last delete was refused opens this variant at once. A move that failed for
+   another reason (a file in use) closes the dialog and shows the core's error toast, as other
+   failed actions do.
+6. **Delete of a project outside parked folders (1.6d).** Titled "Remove <name> from
+   PenDevo?": "This removes **<name>** from PenDevo. Its code folder `<path>` is not in a
+   parked folder, so it stays where it is." The Deleted box lists the project settings, the
+   proxy route, the generated config and the logs; the Kept box the code folder and "All
+   databases (manage them in Databases)". There is **no typed name**: none of the user's work
+   goes. The red button is **Remove from PenDevo**. 1.6 (typed name, "Stop and delete") is
+   replaced by 1.6b to 1.6d.
