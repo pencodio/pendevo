@@ -10,7 +10,7 @@ use pendevo_core::project::{RunIn, Runtime};
 use pendevo_core::templates::detect::PackageManager;
 
 use super::builders::{id, log_file, process, release, simple_builds, timed_log};
-use super::projects::http_wait;
+use super::projects::{http_wait, live_share};
 
 /// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
 /// terminal window of the projects whose pages are shown.
@@ -83,6 +83,14 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
     }
     if screen == "1.3l" || screen == "1.3m" {
         http_wait(snapshot, screen, now);
+    }
+    if screen == "1.3n" {
+        // shop-api shared on the user's own domain, as in 1.1i.
+        for view in &mut snapshot.projects {
+            if view.name() == "shop-api" {
+                view.share = Some(live_share());
+            }
+        }
     }
     if screen == "1.3k" {
         // Changed by the pendevo command while the page was open (see set_up_project_page).

@@ -661,7 +661,7 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
         "1.3d" => ("shop-next", ProjectTab::Logs),
-        "1.3e" => ("shop-api", ProjectTab::Logs),
+        "1.3e" | "1.3n" => ("shop-api", ProjectTab::Logs),
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
         "1.3i" => ("legacy-site", ProjectTab::Runtime),
         "1.3j" | "1.3js" => ("joomla-demo", ProjectTab::Runtime),

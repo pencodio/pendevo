@@ -1,4 +1,4 @@
-// 1.3 to 1.3i: the header of the project page.
+// 1.3 to 1.3i, 1.3n: the header of the project page.
 
 //! The project page header: back button, name, status line and the main actions
 //! (spec: Project menu and Project settings → project page).
@@ -8,12 +8,10 @@ use eframe::egui::{
 };
 use pendevo_core::api::{Command, CoreHandle, OpenTarget, ProjectStatus, ProjectView, Snapshot};
 
-use egui_phosphor::regular as icon;
-
 use crate::app::{Dialog, Page, UiState};
 use crate::ui::format;
 use crate::ui::pages::projects::row;
-use crate::ui::pen::{self, ButtonKind, PenButton};
+use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::missing_build;
 use crate::ui::widgets::project_menu;
@@ -100,7 +98,9 @@ pub fn show(
     );
 }
 
-/// Draws Open and Stop, Restart or Start, depending on the status.
+/// Draws Open and Stop, Restart or Start, depending on the status. A running project also gets
+/// the terminal icon and Share ("Shared", blue and inert, while shared); one started in a
+/// terminal gets the terminal icon left of Stop… (1.3n).
 ///
 /// * `ui` - the right-to-left action row.
 /// * `state` - the UI state, for the Stop dialog.
@@ -125,23 +125,8 @@ fn actions(
     match view.status {
         ProjectStatus::Running | ProjectStatus::Starting | ProjectStatus::Stopping => {
             if view.status == ProjectStatus::Running {
-                let shared = view.share.is_some();
-                let (label, kind) = if shared {
-                    ("Stop sharing", ButtonKind::PrimaryOutline)
-                } else {
-                    ("Share", ButtonKind::Secondary)
-                };
-                let button = PenButton::new(label)
-                    .icon(icon::SHARE_NETWORK)
-                    .kind(kind)
-                    .enabled(enabled);
-                if ui.add(button).clicked() {
-                    if shared {
-                        core.send(Command::StopShare(id.clone()));
-                    } else {
-                        state.dialog = Some(Dialog::ShareProject(id.clone()));
-                    }
-                }
+                row::share_header_button(ui, state, view);
+                row::terminal_button(ui, state, view, core, ButtonSize::Normal);
             }
             let can_stop = enabled && view.status != ProjectStatus::Stopping;
             let stop = PenButton::new("Stop")
@@ -183,6 +168,7 @@ fn actions(
             }
         }
         ProjectStatus::InTerminal => {
+            row::terminal_button(ui, state, view, core, ButtonSize::Normal);
             if ui
                 .add(PenButton::new("Stop…").kind(ButtonKind::DangerOutline))
                 .clicked()

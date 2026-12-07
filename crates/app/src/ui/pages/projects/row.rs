@@ -437,8 +437,8 @@ fn row_actions(
     }
     match project.status {
         ProjectStatus::Running => {
-            share_button(ui, state, project, core);
-            terminal_button(ui, state, project, core);
+            share_button(ui, state, project);
+            terminal_button(ui, state, project, core, ButtonSize::Row);
             if ui
                 .add(row("Stop").kind(ButtonKind::DangerOutline))
                 .clicked()
@@ -483,7 +483,7 @@ fn row_actions(
             }
         }
         ProjectStatus::InTerminal => {
-            terminal_button(ui, state, project, core);
+            terminal_button(ui, state, project, core, ButtonSize::Row);
             if ui
                 .add(row("Stop…").kind(ButtonKind::DangerOutline))
                 .clicked()
@@ -499,53 +499,80 @@ fn row_actions(
     }
 }
 
-/// Draws the icon button next to Stop that shares a running project: it opens Share project,
-/// or, while the project is shared, is blue and stops the sharing.
+/// The tooltip of the share button while the project is shared.
+pub const SHARED_TIP: &str = "Shared · stop it with Stop sharing in the blue bar";
+
+/// Draws the icon button next to Stop that shares a running project (design updates O.10).
+/// It opens Share project; while the project is shared it stays blue but does nothing, as the
+/// share is stopped in the blue bar or the ··· menu.
 ///
 /// * `ui` - the right-to-left action cell.
 /// * `state` - the UI state, for the dialog.
 /// * `project` - the project.
-/// * `core` - for Stop sharing.
-fn share_button(ui: &mut Ui, state: &mut UiState, project: &ProjectView, core: &CoreHandle) {
-    let id = project.project.name.clone();
-    let shared = project.share.is_some();
-    let kind = if shared {
-        ButtonKind::PrimaryOutline
-    } else {
-        ButtonKind::Secondary
-    };
-    let tip = if shared {
-        "Stop sharing"
-    } else {
-        "Share on the internet"
-    };
+fn share_button(ui: &mut Ui, state: &mut UiState, project: &ProjectView) {
     let button = PenButton::new("")
         .icon(icon::SHARE_NETWORK)
-        .size(ButtonSize::Row)
-        .kind(kind)
-        .enabled(!project.busy);
-    let response = ui.add(button).on_hover_text(tip);
-    if response.clicked() {
-        if shared {
-            core.send(Command::StopShare(id));
-        } else {
-            state.dialog = Some(Dialog::ShareProject(id));
-        }
+        .size(ButtonSize::Row);
+    share_button_with(ui, state, project, button);
+}
+
+/// Draws the share button of the project page header: "Share", or "Shared" while the project
+/// is shared, when it stays blue but does nothing (design updates O.10).
+///
+/// * `ui` - the right-to-left action row of the header.
+/// * `state` - the UI state, for the dialog.
+/// * `project` - the project.
+pub fn share_header_button(ui: &mut Ui, state: &mut UiState, project: &ProjectView) {
+    let label = if project.share.is_some() {
+        "Shared"
+    } else {
+        "Share"
+    };
+    let button = PenButton::new(label).icon(icon::SHARE_NETWORK);
+    share_button_with(ui, state, project, button);
+}
+
+/// Gives a share button its look and tooltip from the share state, draws it and opens Share
+/// project on a click while the project is not shared.
+///
+/// * `ui` - where to draw.
+/// * `state` - the UI state, for the dialog.
+/// * `project` - the project.
+/// * `button` - the button with its label, icon and size.
+fn share_button_with(ui: &mut Ui, state: &mut UiState, project: &ProjectView, button: PenButton) {
+    let shared = project.share.is_some();
+    let (kind, tip) = if shared {
+        (ButtonKind::PrimaryOutline, SHARED_TIP)
+    } else {
+        (ButtonKind::Secondary, "Share on the internet")
+    };
+    let button = button.kind(kind).enabled(!project.busy).inert(shared);
+    let response = ui
+        .add(button)
+        .accessible_name(format!("Share {}", project.name()))
+        .on_hover_text(tip);
+    if response.clicked() && !shared {
+        state.dialog = Some(Dialog::ShareProject(project.project.name.clone()));
     }
 }
 
 /// Draws the icon button left of Share that opens a terminal with the project's runtime on
-/// PATH, like Open terminal here (1.1n).
+/// PATH, like Open terminal here (1.1n). The project page header has it too (1.3n).
 ///
 /// * `ui` - the right-to-left action cell.
 /// * `state` - the UI state; a preview may show the tooltip.
 /// * `project` - the project.
 /// * `core` - for Open terminal.
-fn terminal_button(ui: &mut Ui, state: &UiState, project: &ProjectView, core: &CoreHandle) {
+/// * `size` - the button size: `Row` in a row, `Normal` in the project page header.
+pub fn terminal_button(
+    ui: &mut Ui,
+    state: &UiState,
+    project: &ProjectView,
+    core: &CoreHandle,
+    size: ButtonSize,
+) {
     let tip = terminal_tip(&project.project.runtime);
-    let button = PenButton::new("")
-        .icon(icon::TERMINAL)
-        .size(ButtonSize::Row);
+    let button = PenButton::new("").icon(icon::TERMINAL).size(size);
     let response = ui
         .add(button)
         .accessible_name(format!("Open terminal for {}", project.name()));
@@ -810,14 +837,15 @@ fn show_details(
 /// sharing; Copy link copies the address and opens the popup with its QR code (1.1r). While
 /// the tunnel starts or its address is checked: what runs, and Stop sharing. When the address
 /// did not reach the project (1.1s): why, a hint for the user's own browser, Copy link, Check
-/// again, New link (quick links only) and Stop sharing.
+/// again, New link (quick links only) and Stop sharing. The project page draws the same bar
+/// under its header (1.3n).
 ///
 /// * `ui` - the detail area.
 /// * `state` - the UI state, for the Copy link popup.
 /// * `project` - the project.
 /// * `share` - how it is shared.
 /// * `core` - for Open, Check again, New link and Stop sharing.
-fn share_bar(
+pub fn share_bar(
     ui: &mut Ui,
     state: &mut UiState,
     project: &ProjectView,

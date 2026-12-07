@@ -674,6 +674,18 @@ pub(super) fn dialogs(snapshot: &mut Snapshot) {
     }
 }
 
+/// Returns shop-api's live share on the user's own domain (1.1i, 1.1r, 1.3n).
+pub(super) fn live_share() -> pendevo_core::api::ShareView {
+    pendevo_core::api::ShareView {
+        request: pendevo_core::api::ShareRequest::Named {
+            hostname: "shop-api.example.com".to_owned(),
+        },
+        state: pendevo_core::api::ShareState::Live,
+        url: Some("https://shop-api.example.com".to_owned()),
+        log: PathBuf::from(r"D:\PenDevo\data\logs\share\named-tunnel.log"),
+    }
+}
+
 /// Sets up the share screens: 1.8 (own domain, Laravel with Vite running), 1.8b (quick link,
 /// WordPress with a fixed address), 1.1i (shop-api shared), 1.1r (its Copy link popup) and 1.1s (a quick link
 /// that did not reach shop-api).
@@ -698,16 +710,7 @@ pub(super) fn share_screens(snapshot: &mut Snapshot, screen: &str) {
                 view.folder_info.wordpress =
                     Some(pendevo_core::wordpress::SiteAddress::Fixed { read_only: false });
             }
-            ("1.1i" | "1.1r", "shop-api") => {
-                view.share = Some(pendevo_core::api::ShareView {
-                    request: pendevo_core::api::ShareRequest::Named {
-                        hostname: "shop-api.example.com".to_owned(),
-                    },
-                    state: pendevo_core::api::ShareState::Live,
-                    url: Some("https://shop-api.example.com".to_owned()),
-                    log: PathBuf::from(r"D:\PenDevo\data\logs\share\named-tunnel.log"),
-                });
-            }
+            ("1.1i" | "1.1r", "shop-api") => view.share = Some(live_share()),
             ("1.1s", "shop-api") => {
                 view.share = Some(pendevo_core::api::ShareView {
                     request: pendevo_core::api::ShareRequest::Quick,

@@ -915,6 +915,77 @@ fn screen_1_3e_project_logs_all() {
 }
 
 #[test]
+fn screen_1_3n_project_shared() {
+    check("1.3n");
+}
+
+/// The header of a project started from a terminal has the terminal icon left of Stop…, and
+/// the icon opens the terminal (roadmap 36.18).
+#[test]
+fn the_header_of_a_project_in_a_terminal_has_the_terminal_icon() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, ProjectStatus, TerminalProcess};
+    use pendevo_core::ports::Port;
+
+    let mut snapshot = fixtures::snapshot("1.3d");
+    for project in &mut snapshot.projects {
+        if project.name() == "shop-next" {
+            project.status = ProjectStatus::InTerminal;
+            project.terminal_process = Some(TerminalProcess {
+                image: "node.exe".to_owned(),
+                pid: 18240,
+                port: Port(3001),
+            });
+        }
+    }
+    let (mut harness, receiver) = harness_with_commands("1.3d", snapshot);
+    harness.run_steps(4);
+    harness.snapshot("1.3-in-terminal");
+    harness.get_by_label("Open terminal for shop-next").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, Command::OpenTerminal(id) if id.as_str() == "shop-next")
+        ),
+        "{commands:?}"
+    );
+}
+
+/// While a project is shared, its share button in the project page header and in its row
+/// does nothing: no Stop sharing and no Share project dialog (roadmap 36.18).
+#[test]
+fn the_share_button_of_a_shared_project_does_nothing() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    for screen in ["1.3n", "1.1i"] {
+        let (mut harness, receiver) = harness_with_commands(screen, fixtures::snapshot(screen));
+        harness.run_steps(2);
+        harness.get_by_label("Share shop-api").click();
+        harness.run_steps(2);
+        let commands: Vec<Command> = receiver.try_iter().collect();
+        assert!(
+            !commands
+                .iter()
+                .any(|command| matches!(command, Command::StopShare(_))),
+            "{screen}: {commands:?}"
+        );
+        assert_eq!(harness.state().state.dialog, None, "{screen}");
+        // Stop sharing in the blue bar still stops it.
+        harness.get_by_label("Stop sharing").click();
+        harness.run_steps(2);
+        let commands: Vec<Command> = receiver.try_iter().collect();
+        assert!(
+            commands.iter().any(
+                |command| matches!(command, Command::StopShare(id) if id.as_str() == "shop-api")
+            ),
+            "{screen}: {commands:?}"
+        );
+    }
+}
+
+#[test]
 fn screen_1_3f_project_behaviour() {
     check("1.3f");
 }

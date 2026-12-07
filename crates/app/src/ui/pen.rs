@@ -104,6 +104,7 @@ pub struct PenButton {
     selected: bool,
     badge: usize,
     trailing_icon: Option<&'static str>,
+    inert: bool,
 }
 
 impl PenButton {
@@ -121,6 +122,7 @@ impl PenButton {
             selected: false,
             badge: 0,
             trailing_icon: None,
+            inert: false,
         }
     }
 
@@ -187,6 +189,16 @@ impl PenButton {
         self
     }
 
+    /// Keeps the button's enabled look but makes it do nothing: no click, no hover or pressed
+    /// state and no hand cursor; a tooltip still shows. For a state the button only reports,
+    /// such as a share that is stopped elsewhere.
+    ///
+    /// * `inert` - whether the button does nothing.
+    pub fn inert(mut self, inert: bool) -> PenButton {
+        self.inert = inert;
+        self
+    }
+
     /// Draws the button highlighted, as when its popup is open.
     ///
     /// * `selected` - whether it is highlighted.
@@ -230,18 +242,19 @@ impl Widget for PenButton {
         };
         let width = (galley.size().x + badge_width + self.size.padding() * 2.0).max(self.min_width);
         let size = Vec2::new(width.round(), self.size.height());
-        let sense = if self.enabled {
+        let clickable = self.enabled && !self.inert;
+        let sense = if clickable {
             Sense::click()
         } else {
             Sense::hover()
         };
         let (rect, response) = ui.allocate_exact_size(size, sense);
-        let enabled = self.enabled;
+        let enabled = clickable;
         let label = self.text.clone();
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &label));
         if ui.is_rect_visible(rect) {
-            let hovered = self.enabled && response.hovered();
-            let pressed = self.enabled && response.is_pointer_button_down_on();
+            let hovered = clickable && response.hovered();
+            let pressed = clickable && response.is_pointer_button_down_on();
             let (fill, stroke_color, text_color) = match self.kind {
                 ButtonKind::Primary => {
                     let fill = if hovered || pressed {
@@ -330,7 +343,7 @@ impl Widget for PenButton {
                 );
             }
         }
-        if self.enabled {
+        if clickable {
             response.on_hover_cursor(egui::CursorIcon::PointingHand)
         } else {
             response

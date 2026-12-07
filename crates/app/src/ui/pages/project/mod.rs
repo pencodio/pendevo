@@ -1,4 +1,4 @@
-// 1.3 to 1.3m: the project page.
+// 1.3 to 1.3n: the project page.
 
 //! The project page (spec: Project menu and Project settings): header, the tab list on the
 //! left, the open tab, and the Save footer shared by the settings tabs. Settings tabs edit a
@@ -24,6 +24,7 @@ use pendevo_core::project::{Project, ProjectId, RunIn, Runtime};
 
 use crate::app::{Page, ProjectTab, UiState};
 use crate::ui::format;
+use crate::ui::pages::projects::row;
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::log_view::LogViewState;
@@ -457,6 +458,19 @@ pub fn show(
         .show(&mut page, |ui| {
             header::show(ui, state, view, snapshot, core);
         });
+    if let Some(share) = &view.share {
+        // The same blue bar as the project's open row (1.3n).
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 32,
+                right: 32,
+                top: 0,
+                bottom: 12,
+            })
+            .show(&mut page, |ui| {
+                row::share_bar(ui, state, view, share, core);
+            });
+    }
     if let Some(warning) = view.http.warning() {
         // No HTTP answer within the start timeout: the project runs on (1.3m).
         let mut view_log = false;

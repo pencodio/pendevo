@@ -42,6 +42,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.3k | Project page · settings changed elsewhere while the PHP tab has unsaved edits (the band) | [`screens/1.3k-project-changed-elsewhere.html`](screens/1.3k-project-changed-elsewhere.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs`, `widgets/outside_changes.rs` |
 | 1.3l | Project page · Logs tab, Starting until the URL answers HTTP | [`screens/1.3l-project-http-wait.html`](screens/1.3l-project-http-wait.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `header.rs` |
 | 1.3m | Project page · Logs tab, a started project that gave no HTTP answer within the start timeout runs on with a warning | [`screens/1.3m-project-no-http-answer.html`](screens/1.3m-project-no-http-answer.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `header.rs` |
+| 1.3n | Project page · a shared project: the blue share bar under the header, the terminal icon and the blue Shared button that does nothing | [`screens/1.3n-project-shared.html`](screens/1.3n-project-shared.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs`, `header.rs`, `pages/projects/row.rs` |
 | 1.4 | New project · Joomla at the minimum size: the form scrolls, the footer stays | [`screens/1.4-new-project.html`](screens/1.4-new-project.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4b | New project · Blank with Node.js | [`screens/1.4b-new-project-blank.html`](screens/1.4b-new-project-blank.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4c | New project · Start with, Joomla suggests the first MySQL instance | [`screens/1.4c-new-project-start-with.html`](screens/1.4c-new-project-start-with.html) | 1100×940 | `crates/app/src/ui/dialogs/new_project.rs`, `widgets/multi_select.rs` |
@@ -121,7 +122,7 @@ The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the sp
 
 The milestone 27 screens 1.1p, 4.1 (the Updates group), 4.1f to 4.1i and 4.2 to 4.2e are not in the spec: read `docs/design-updates.md` section AW for them. They wait for the owner's approval.
 
-The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them. Screen 1.1r (the QR code of a share link, roadmap 36.14) is in section O, item 8, and screen 1.1s (a share whose link does not reach the project yet, roadmap 36.15) in item 9.
+The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them. Screen 1.1r (the QR code of a share link, roadmap 36.14) is in section O, item 8, and screen 1.1s (a share whose link does not reach the project yet, roadmap 36.15) in item 9, and screen 1.3n (the project page of a shared project, roadmap 36.18) in item 10.
 
 The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 
