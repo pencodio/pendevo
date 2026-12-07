@@ -1574,6 +1574,47 @@ fn screen_2_1t_databases_slow_start() {
     check("2.1t");
 }
 
+/// The connection strip under the header of a MySQL instance, the 127.0.0.1 hint open
+/// (design updates BD).
+#[test]
+fn screen_2_1c_databases_connection_strip() {
+    check("2.1c");
+}
+
+/// Twelve databases scrolled down: the strip stays in view, with Adminer downloading on its
+/// second line and Install HeidiSQL (design updates BD).
+#[test]
+fn screen_2_1cb_databases_connection_strip_scrolled() {
+    check("2.1cb");
+}
+
+/// The strip of MongoDB without Compass: Get Compass with its tooltip (design updates BD).
+#[test]
+fn screen_2_1cm_databases_connection_strip_mongodb() {
+    check("2.1cm");
+}
+
+/// The strip of Redis with a password: Copy password moved from the Keys card (design
+/// updates BD).
+#[test]
+fn screen_2_1cr_databases_connection_strip_redis() {
+    check("2.1cr");
+}
+
+/// The strip of Meilisearch with the master key on: Copy key and the Copy .env tooltip
+/// (design updates BD).
+#[test]
+fn screen_2_1cs_databases_connection_strip_meilisearch() {
+    check("2.1cs");
+}
+
+/// The strip of Meilisearch with the master key off: the Master key off chip and its tooltip
+/// (design updates BD).
+#[test]
+fn screen_2_1ct_databases_connection_strip_meilisearch_nokey() {
+    check("2.1ct");
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

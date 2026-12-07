@@ -1,11 +1,10 @@
-// 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf: the Databases, Users and Backups cards and the
-// connection box.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1c, 2.1cb, 2.1cm, 2.1cr: the Databases, Users and
+// Keys cards.
 
-//! The cards under an instance's header (spec: 2.1): its databases with Copy URL, Copy .env,
-//! Backup and Drop; its users with their access; its backups with Restore, Show in folder and
-//! Delete (design updates AJ); and the connection string with Copy,
-//! Adminer and HeidiSQL, or on MongoDB Open in Compass (design updates AI). MongoDB with
-//! authentication off has one line instead of the users table.
+//! The cards in an instance's scrolling frame (spec: 2.1): its databases with Copy URL, Copy
+//! .env, Backup and Drop; its users with their access; and Redis's Keys card. The backups are
+//! in `backups.rs` and the connection strip above the frame in `connection.rs` (design
+//! updates BD). MongoDB with authentication off has one line instead of the users table.
 
 use eframe::egui::{
     self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, UiBuilder, Vec2,
@@ -774,38 +773,23 @@ fn user_row(ui: &mut Ui, user: &str, access: &str) -> Rect {
     rect
 }
 
-/// Draws the card of a Redis instance, which has no databases or users to manage, with its
-/// password row when it has one.
+/// Draws the Keys card of a Redis instance, which has no databases or users to manage; its
+/// address and Copy password are in the connection strip above (design updates BD).
 ///
 /// * `ui` - the detail area.
 /// * `view` - the instance.
 pub fn redis_card(ui: &mut Ui, view: &InstanceView) {
     let theme = theme();
-    let password = view.instance.config.password.as_ref();
-    let text = if password.is_some() {
-        "Redis keeps keys, not databases and users. Projects connect with the address below and this password."
+    let text = if view.instance.config.password.is_some() {
+        "Redis keeps keys, not databases and users. Projects connect with the address and password above."
     } else {
-        "Redis keeps keys, not databases and users. Projects connect with the address below; there is no password. Set one in Config."
+        "Redis keeps keys, not databases and users. Projects connect with the address above; there is no password. Set one in Config."
     };
     pen::card(Margin::symmetric(16, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         pen::text(ui, "Keys", theme.bold(13.0), theme.ink);
         ui.add_space(4.0);
         pen::wrapped(ui, text, theme.body(12.0), theme.ink2);
-        if let Some(secret) = password {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                pen::text(ui, "Password", theme.bold(12.0), theme.ink);
-                pen::text(ui, "••••••", theme.mono(12.0), theme.ink2);
-                if ui
-                    .add(PenButton::new("Copy").size(ButtonSize::Row))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(secret.reveal().unwrap_or_default());
-                }
-            });
-        }
     });
 }
 

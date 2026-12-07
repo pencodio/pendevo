@@ -18,6 +18,7 @@ use crate::ui::dialogs::{
     instance_config, new_project, reset_password,
 };
 use crate::ui::pages::databases::BackupsCardState;
+use crate::ui::pages::databases::connection::StripTip;
 use crate::ui::pages::databases::search::RestoreAsk;
 use crate::ui::pages::settings::{self, SettingsTab};
 
@@ -363,8 +364,40 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.1g" | "2.1gf" | "2.8b" | "2.1p" | "2.8c" => other_instance(screen, state),
         "2.1m" | "2.1mb" | "2.2m" | "2.8m" => mongodb_screen(screen, state),
         "2.1s" | "2.1sb" | "2.2s" | "2.8s" => meilisearch_screen(screen, state),
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" => {
+            connection_strip_screen(screen, state);
+            None
+        }
         _ => None,
     };
+}
+
+/// Sets the connection strip screens (design updates BD): the selected instance and the
+/// strip tooltip each shows, and the cards scrolled down in 2.1cb.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+fn connection_strip_screen(screen: &str, state: &mut UiState) {
+    let search = "meilisearch-1.59";
+    let (selected, tip) = match screen {
+        "2.1cb" => (MYSQL, None),
+        "2.1cm" => ("mongodb-8.0", Some(StripTip::Compass)),
+        "2.1cr" => ("redis", Some(StripTip::Address)),
+        "2.1cs" => (search, None),
+        "2.1ct" => (search, Some(StripTip::KeyOff)),
+        _ => (MYSQL, Some(StripTip::Address)),
+    };
+    state.databases.selected = Some(selected.to_owned());
+    state.databases.preview_strip_tip = tip;
+    if selected == search {
+        state.databases.indexes_asked = Some(search.to_owned());
+    }
+    if screen == "2.1cs" {
+        state.databases.preview_env_tip = Some(search.to_owned());
+    }
+    if screen == "2.1cb" {
+        state.databases.preview_scroll = Some(300.0);
+    }
 }
 
 /// Opens the dialogs of the MySQL 8.4 instance: Add instance, Create database, Create user,

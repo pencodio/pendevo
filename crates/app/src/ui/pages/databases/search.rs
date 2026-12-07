@@ -1,15 +1,14 @@
-// 2.1s, 2.1sb: a Meilisearch instance's Indexes card, connection box and Backups card.
+// 2.1s, 2.1sb, 2.1cs, 2.1ct: a Meilisearch instance's connection strip, Indexes card and
+// Backups card.
 
-//! The cards of a Meilisearch instance (design updates AO.3 to AO.7): its indexes, read only;
-//! the connection box with the URL, Copy .env for Laravel Scout, Open dashboard and the master
-//! key; and the Backups card, whose dumps hold the whole instance, with Restore asking in a
-//! red box before it replaces all data.
+//! The parts of a Meilisearch instance's page (design updates AO.3 to AO.7, BD): the
+//! connection strip with Copy URL, Copy .env for Laravel Scout, Copy key, Open dashboard and
+//! the Master key off chip; its indexes, read only; and the Backups card, whose dumps hold the
+//! whole instance, with Restore asking in a red box before it replaces all data.
 
 use std::path::PathBuf;
 
-use eframe::egui::{
-    self, Align, Align2, CornerRadius, Layout, Margin, Pos2, Sense, Ui, UiBuilder, Vec2,
-};
+use eframe::egui::{self, Align, Align2, Layout, Margin, Pos2, Sense, Ui, UiBuilder, Vec2};
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     BackupInfo, Command, CoreHandle, InstanceStatus, InstanceView, OpenTarget, ProcessState,
@@ -18,7 +17,7 @@ use pendevo_core::api::{
 use pendevo_core::databases::backup::MEILISEARCH_DUMP_SUBJECT;
 use pendevo_core::runtime::meilisearch::is_meilisearch_dump;
 
-use crate::app::{Dialog, UiState};
+use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
 use crate::ui::format;
 use crate::ui::pages::databases::backups;
@@ -36,15 +35,9 @@ const REASON_COLUMN: f32 = 174.0;
 /// Left edge of the Backups card's Size column, from the card's left edge.
 const SIZE_COLUMN: f32 = 312.0;
 
-/// Width of the labels of the connection box (URL, Master key).
-const LABEL_WIDTH: f32 = 78.0;
-
 /// What the tooltip of Copy .env says first: the lines are for Laravel Scout.
 const SCOUT_ENV_INTRO: &str =
     "Copies the lines for Laravel Scout with meilisearch/meilisearch-php:";
-
-/// What the master key looks like on screen until it is copied.
-const KEY_MASK: &str = "••••••••••••••••••••••••";
 
 /// A Restore waiting for its confirmation in the red box (design updates AO.7). Only one
 /// asks at a time.
@@ -197,16 +190,15 @@ pub fn thousands(number: u64) -> String {
     text
 }
 
-/// Draws the connection box of a Meilisearch instance (design updates AO.5): the URL with
-/// Copy, Copy .env and Open dashboard, the masked master key with Copy while it is on, the
-/// line about the key, and the 127.0.0.1 hint.
+/// Draws the connection strip of a Meilisearch instance (design updates BD): the address
+/// with the info mark, the Master key off chip while the key is off, Copy URL, Copy .env for
+/// Laravel Scout, Copy key while the key is on, and Open dashboard.
 ///
-/// * `ui` - the detail area.
-/// * `state` - the UI state: the Config link opens Instance config; the design preview pins
-///   the Copy .env tooltip.
+/// * `ui` - the detail area, under the header.
+/// * `state` - the UI state: the design preview pins the Copy .env tooltip or another one.
 /// * `core` - for Open dashboard.
 /// * `view` - the Meilisearch instance.
-pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &InstanceView) {
+pub fn strip(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &InstanceView) {
     let theme = theme();
     let instance = &view.instance;
     let running = view.state == ProcessState::Running && view.busy.is_none();
@@ -216,16 +208,18 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
         None,
     );
     let key = instance.default_password().cloned();
-    let pinned_tip = state.databases.preview_env_tip.as_deref() == Some(instance.name.as_str());
-    let mut open_config = false;
-    connection::connection_card(ui, |ui| {
+    let pinned_env = state.databases.preview_env_tip.as_deref() == Some(instance.name.as_str());
+    let pinned = state.databases.preview_strip_tip;
+    connection::strip_frame(ui, |ui| {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
-            Vec2::new(width, 32.0),
+            Vec2::new(width, 28.0),
             Layout::right_to_left(Align::Center),
             |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let mut dashboard = ui.add(
                     PenButton::new("Open dashboard")
+                        .size(ButtonSize::Row)
                         .trailing_icon(icon::ARROW_UP_RIGHT)
                         .enabled(running),
                 );
@@ -237,9 +231,17 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
                 if dashboard.clicked() {
                     core.send(Command::Open(OpenTarget::Url(address.clone())));
                 }
+                if let Some(secret) = &key {
+                    let copy = ui
+                        .add(PenButton::new("Copy key").size(ButtonSize::Row))
+                        .on_hover_ui(key_tip);
+                    if copy.clicked() {
+                        ui.ctx().copy_text(secret.reveal().unwrap_or_default());
+                    }
+                }
                 let shown = connection::meilisearch_env_lines(instance, false);
-                let mut copy_env = ui.add(PenButton::new("Copy .env"));
-                if pinned_tip {
+                let mut copy_env = ui.add(PenButton::new("Copy .env").size(ButtonSize::Row));
+                if pinned_env {
                     copy_env.show_tooltip_ui(|ui| connection::env_tip(ui, SCOUT_ENV_INTRO, &shown));
                 }
                 copy_env =
@@ -248,111 +250,63 @@ pub fn connection_box(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view:
                     ui.ctx()
                         .copy_text(connection::meilisearch_env_lines(instance, true));
                 }
-                let copy = ui.add(PenButton::new("Copy")).accessible_name("Copy URL");
-                if copy.clicked() {
+                if ui
+                    .add(PenButton::new("Copy URL").size(ButtonSize::Row))
+                    .clicked()
+                {
                     ui.ctx().copy_text(address.clone());
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    row_label(ui, "URL");
-                    code_box(ui, &address);
+                    let pinned_address = pinned == Some(connection::StripTip::Address);
+                    connection::address(ui, instance.port.0, None, &address, pinned_address);
+                    if key.is_none() {
+                        ui.add_space(2.0);
+                        let chip =
+                            connection::chip(ui, "Master key off", theme.warn_box, theme.warn_text);
+                        if pinned == Some(connection::StripTip::KeyOff) {
+                            chip.show_tooltip_ui(key_off_tip);
+                        }
+                        chip.on_hover_ui(key_off_tip);
+                    }
                 });
             },
         );
-        if let Some(secret) = &key {
-            ui.add_space(8.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(width, 32.0),
-                Layout::right_to_left(Align::Center),
-                |ui| {
-                    let copy = ui
-                        .add(PenButton::new("Copy"))
-                        .accessible_name("Copy the master key");
-                    if copy.clicked() {
-                        ui.ctx().copy_text(secret.reveal().unwrap_or_default());
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        row_label(ui, "Master key");
-                        code_box(ui, KEY_MASK);
-                    });
-                },
-            );
-        }
-        ui.add_space(8.0);
-        if key.is_some() {
-            dialogs::paragraph(
-                ui,
-                &[
-                    ("Projects send this key (", Part::Plain),
-                    ("MEILISEARCH_KEY", Part::Code),
-                    (
-                        " in Copy .env); the dashboard asks for it once.",
-                        Part::Plain,
-                    ),
-                ],
-                12.0,
-                theme.muted,
-                theme.ink2,
-            );
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                pen::wrapped(
-                    ui,
-                    "Master key off: anyone on this computer can read and change every index without a key; nothing else can (it listens on 127.0.0.1 only). Turn it on in ",
-                    theme.body(12.0),
-                    theme.muted,
-                );
-                if pen::link(ui, "Config", 12.0).clicked() {
-                    open_config = true;
-                }
-                pen::text(ui, ".", theme.body(12.0), theme.muted);
-            });
-        }
     });
-    if open_config {
-        state.dialog = Some(Dialog::InstanceConfig(instance.name.clone()));
-    }
 }
 
-/// Draws the bold label at the left of a connection box row.
+/// Draws the tooltip of Copy key: projects send the key, and the dashboard asks for it.
 ///
-/// * `ui` - the row, left to right.
-/// * `text` - the label.
-fn row_label(ui: &mut Ui, text: &str) {
+/// * `ui` - the tooltip.
+fn key_tip(ui: &mut Ui) {
     let theme = theme();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(LABEL_WIDTH, 30.0), Sense::hover());
-    ui.painter().text(
-        Pos2::new(rect.left(), rect.center().y),
-        Align2::LEFT_CENTER,
-        text,
-        theme.bold(13.0),
+    ui.set_max_width(320.0);
+    dialogs::paragraph(
+        ui,
+        &[
+            ("Projects send this key (", Part::Plain),
+            ("MEILISEARCH_KEY", Part::Code),
+            (
+                " in Copy .env); the dashboard asks for it once.",
+                Part::Plain,
+            ),
+        ],
+        12.0,
+        theme.ink2,
         theme.ink,
     );
 }
 
-/// Draws a grey box with a value in the mono font, filling the room left in the row.
+/// Draws the tooltip of the Master key off chip: who can reach the instance, and where the
+/// key is turned on.
 ///
-/// * `ui` - the row, left to right.
-/// * `text` - the value.
-fn code_box(ui: &mut Ui, text: &str) {
+/// * `ui` - the tooltip.
+fn key_off_tip(ui: &mut Ui) {
     let theme = theme();
-    let room = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(room.max(40.0), 30.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(6), theme.subtle);
-    let mut job = egui::text::LayoutJob::simple(
-        text.to_owned(),
-        theme.mono(12.0),
-        theme.ink2,
-        rect.width() - 16.0,
-    );
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(
-        Pos2::new(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
-        galley,
+    ui.set_width(320.0);
+    pen::wrapped(
+        ui,
+        "Master key off: anyone on this computer can read and change every index without a key; nothing else can (it listens on 127.0.0.1 only). Turn it on in Config.",
+        theme.body(12.0),
         theme.ink2,
     );
 }

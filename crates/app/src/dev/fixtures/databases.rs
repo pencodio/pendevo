@@ -68,6 +68,7 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
         }
     }
     adminer_screens(snapshot, screen);
+    connection_strip_screens(snapshot, screen, now);
     add_pending_rows(snapshot, screen, now);
     if screen == "2.1t" {
         slow_start(snapshot, now);
@@ -243,19 +244,19 @@ fn redis(view: &mut InstanceView, screen: &str) {
 }
 
 /// The Adminer screens with no design file: the Adminer button before Adminer is installed
-/// (2.1y), and the connection box while the first Adminer click downloads it (2.1x).
+/// (2.1y), and the strip while the first Adminer click downloads it (2.1x, 2.1cb).
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number; other screens get nothing.
 fn adminer_screens(snapshot: &mut Snapshot, screen: &str) {
-    if screen != "2.1y" && screen != "2.1x" {
+    if !matches!(screen, "2.1y" | "2.1x" | "2.1cb") {
         return;
     }
     snapshot
         .components
         .installed
         .retain(|build| build.kind != ComponentKind::Adminer);
-    if screen == "2.1x" {
+    if screen == "2.1x" || screen == "2.1cb" {
         snapshot.tasks.push(Task {
             id: 8,
             kind: TaskKind::Install {
@@ -586,9 +587,6 @@ pub(super) fn add_many_instances(snapshot: &mut Snapshot, now: u64) {
 /// * `screen` - the screen number.
 /// * `now` - the fixtures' clock.
 pub(super) fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
-    let minute = 60_000;
-    let hour = 60 * minute;
-    let day = 24 * hour;
     snapshot
         .instances
         .retain(|view| view.instance.name != "mysql-8.0");
@@ -614,8 +612,21 @@ pub(super) fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
     snapshot
         .instances
         .push(instance_view(mongodb, ProcessState::Stopped, None));
+    snapshot
+        .instances
+        .push(meilisearch_view(screen == "2.1sb", now));
+}
+
+/// Returns Meilisearch 1.59 running with three indexes and three dumps.
+///
+/// * `master_key` - whether its master key is on.
+/// * `now` - the fixtures' clock.
+fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
+    let minute = 60_000;
+    let hour = 60 * minute;
+    let day = 24 * hour;
     let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
-    if screen == "2.1sb" {
+    if master_key {
         search.config.master_key = true;
         search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
     }
@@ -661,7 +672,114 @@ pub(super) fn add_meilisearch(snapshot: &mut Snapshot, screen: &str, now: u64) {
         })
         .collect();
     view.connection = pendevo_core::api::ConnectionDetails::for_instance(&view.instance, &[]);
-    snapshot.instances.push(view);
+    view
+}
+
+/// The connection strip screens (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs, 2.1ct; design updates BD):
+/// MongoDB 8.0 and Meilisearch 1.59 join the base instances, stopped unless their screen
+/// selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
+/// MongoDB without Compass; 2.1cr runs Redis with a password; 2.1cs and 2.1ct run
+/// Meilisearch with the master key on and off.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number; other screens get nothing.
+/// * `now` - the fixtures' clock.
+fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    if !matches!(
+        screen,
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct"
+    ) {
+        return;
+    }
+    let day = 86_400_000;
+    let started = Some(now - 3_600_000);
+    let mut installed = simple_builds(&[
+        (ComponentKind::Mongodb, "8.0.38"),
+        (ComponentKind::Meilisearch, "1.59.0"),
+    ]);
+    snapshot.components.installed.append(&mut installed);
+    let mongodb = instance("mongodb-8.0", Engine::Mongodb, "8.0.38", 27018);
+    let mongodb = if screen == "2.1cm" {
+        let mut view = instance_view(mongodb, ProcessState::Running, started);
+        view.disk_bytes = Some(164_000_000);
+        view.databases = vec![
+            database("shop", 18, Some(now - day)),
+            database("analytics", 140, None),
+        ];
+        view.backups = vec![BackupInfo {
+            database: "shop".to_owned(),
+            path: view
+                .backups_folder
+                .join("shop-2026-11-29-1012-manual.archive.gz"),
+            size_bytes: 4_200_000,
+            made_ms: now - day - 108 * 60_000,
+            reason: Some(BackupReason::Manual),
+        }];
+        view
+    } else {
+        instance_view(mongodb, ProcessState::Stopped, None)
+    };
+    let search = if matches!(screen, "2.1cs" | "2.1ct") {
+        meilisearch_view(screen == "2.1cs", now)
+    } else {
+        instance_view(
+            instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701),
+            ProcessState::Stopped,
+            None,
+        )
+    };
+    snapshot.instances.extend([mongodb, search]);
+    match screen {
+        "2.1cb" => {
+            snapshot.heidisql = None;
+            if let Some(view) = snapshot
+                .instances
+                .iter_mut()
+                .find(|view| view.instance.name == "mysql-8.4")
+            {
+                view.disk_bytes = Some(1_200_000_000);
+                view.databases = twelve_databases(now);
+            }
+        }
+        "2.1cr" => {
+            if let Some(view) = snapshot
+                .instances
+                .iter_mut()
+                .find(|view| view.instance.name == "redis")
+            {
+                view.state = ProcessState::Running;
+                view.status = InstanceStatus::from_parts(None, &view.state);
+                view.started_ms = started;
+                view.disk_bytes = Some(2_000_000);
+                view.instance.config.password = Secret::protect("kq8-Vt2r-Xw9p-4mZ").ok();
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Returns the twelve databases of MySQL 8.4 in 2.1cb, by name.
+///
+/// * `now` - the fixtures' clock.
+fn twelve_databases(now: u64) -> Vec<pendevo_core::api::DatabaseInfo> {
+    let day = 86_400_000;
+    let rows: [(&str, u64, Option<u64>); 12] = [
+        ("blog", 12, Some(now - day / 2)),
+        ("crm", 48, None),
+        ("joomla_demo", 24, None),
+        ("laravel_app", 9, Some(now - day / 2)),
+        ("legacy_cms", 130, Some(now - 18 * day)),
+        ("magento", 410, None),
+        ("old_test", 3, Some(now - 2 * day)),
+        ("shop", 61, Some(now - day)),
+        ("shop_staging", 58, Some(now - day)),
+        ("symfony_demo", 6, None),
+        ("wordpress", 33, Some(now - 3 * day)),
+        ("wp_multisite", 71, None),
+    ];
+    rows.into_iter()
+        .map(|(name, megabytes, backup)| database(name, megabytes, backup))
+        .collect()
 }
 
 /// The instances of the milestone 30 screens (design updates AE): Redis 8.10 as

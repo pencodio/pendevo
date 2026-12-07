@@ -189,14 +189,14 @@ const SCREEN_SIZES: &[(&[&str], [f32; 2])] = &[
     (&["1.1f"], [1600.0, 900.0]),
     // The PHP tab down to the Extensions card.
     (&["1.3h", "1.3h-switch"], [1100.0, 1250.0]),
-    // Down to the connection box with its Adminer download line.
+    // The connection strip with its Adminer download line, and the cards down to Backups.
     (&["2.1x"], [1100.0, 760.0]),
     // Terminal PATH down to its last row, Git.
     (&["5.1g"], [1100.0, 900.0]),
     (&["2.1mb"], [1100.0, 700.0]),
     (&["2.1s"], [1100.0, 820.0]),
     (&["2.1sb"], [1100.0, 1000.0]),
-    // The whole instance page down to the connection box, with the Backups card.
+    // The whole instance page down to the Backups card.
     (&["2.1bk"], [1100.0, 1340.0]),
     // New project in a taller window: the whole form fits.
     (&["1.4c", "1.4e"], [1100.0, 940.0]),

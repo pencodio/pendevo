@@ -1,10 +1,11 @@
-// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf, 2.1t: Databases.
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf, 2.1t, 2.1c, 2.1cb, 2.1cm,
+// 2.1cr, 2.1cs, 2.1ct: Databases.
 
 //! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, one
 //! line each, with an engine filter from six instances up (design updates AP), and the
-//! selected instance on the right with its databases, users, backups (design updates AJ) and
-//! connection details; a Meilisearch instance shows its indexes, connection box and dumps
-//! instead (design updates AO).
+//! selected instance on the right: its header, the connection strip under it (design updates
+//! BD), then its databases, users and backups (design updates AJ) in a scrolling frame; a
+//! Meilisearch instance shows its indexes and dumps instead (design updates AO).
 
 pub mod backups;
 pub mod connection;
@@ -69,6 +70,10 @@ pub struct DatabasesState {
     pub preview_hover: Option<String>,
     /// The instance line whose tooltip shows without a pointer (design preview only).
     pub preview_row_tip: Option<String>,
+    /// The tooltip of the connection strip shown without a pointer (design preview only).
+    pub preview_strip_tip: Option<connection::StripTip>,
+    /// How far the cards are scrolled down, held in place (design preview only).
+    pub preview_scroll: Option<f32>,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
@@ -785,47 +790,26 @@ fn instance_detail(
     );
     ui.add_space(4.0);
 
-    // Server version, address, disk size and data folder.
-    let data_folder = view.instance.data_folder(&snapshot.folders.data);
-    let shown_folder = data_folder
-        .strip_prefix(&snapshot.folders.root)
-        .map(|relative| relative.to_path_buf())
-        .unwrap_or(data_folder.clone());
-    let shown_folder = shown_folder
-        .strip_prefix("data")
-        .map(|relative| std::path::Path::new("data").join(relative))
-        .unwrap_or(shown_folder.clone());
-    let mut line = format!(
-        "Server {} · 127.0.0.1:{}",
-        snapshot
-            .components
-            .version_of(view.instance.engine.component(), &view.instance.version),
-        view.instance.port.0
-    );
-    if let Some(bytes) = view.disk_bytes {
-        line.push_str(&format!(" · {}", format::megabytes(bytes)));
-    }
-    if let Some(count) = count_line(view) {
-        // A no-break space keeps "3 databases" together when the line wraps.
-        line.push_str(&format!(" · {}", count.replace(' ', "\u{a0}")));
-    }
-    line.push_str(" · ");
-    let folder_text = shown_folder.display().to_string();
-    let info_width = (rect.width() - 360.0).max(240.0);
+    // Server version, disk size and data folder, with Start when PenDevo opens at the right
+    // end of the line (design updates BD).
     ui.allocate_ui_with_layout(
-        Vec2::new(info_width, 0.0),
-        Layout::top_down(Align::Min),
+        Vec2::new(rect.width(), 22.0),
+        Layout::right_to_left(Align::Center),
         |ui| {
-            crate::ui::dialogs::paragraph(
-                ui,
-                &[
-                    (line.as_str(), crate::ui::dialogs::Part::Plain),
-                    (folder_text.as_str(), crate::ui::dialogs::Part::Code),
-                ],
-                12.0,
-                theme.muted,
-                theme.ink2,
-            );
+            let mut start_on_open = view.instance.start_on_open;
+            let label = egui::RichText::new("Start when PenDevo opens")
+                .size(12.0)
+                .color(theme.ink2);
+            if pen::checkbox(ui, &mut start_on_open, label, true).changed() {
+                core.send(Command::SetInstanceStartOnOpen {
+                    instance: name.clone(),
+                    on: start_on_open,
+                });
+            }
+            ui.add_space(16.0);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                info_line(ui, snapshot, view);
+            });
         },
     );
     if let Some(line) = &view.start_line {
@@ -833,15 +817,9 @@ fn instance_detail(
         ui.add_space(6.0);
         start_line(ui, line, rect.width());
     }
-    ui.add_space(8.0);
-    let mut start_on_open = view.instance.start_on_open;
-    if pen::checkbox(ui, &mut start_on_open, "Start when PenDevo opens", true).changed() {
-        core.send(Command::SetInstanceStartOnOpen {
-            instance: name.clone(),
-            on: start_on_open,
-        });
-    }
-    ui.add_space(14.0);
+    ui.add_space(12.0);
+    connection::strip(ui, state, snapshot, core, view);
+    ui.add_space(12.0);
 
     // The cards scroll inside a framed box like the Components table (design updates AK).
     let frame_rect = Rect::from_min_max(
@@ -858,43 +836,94 @@ fn instance_detail(
             .layout(Layout::top_down(Align::Min)),
     );
     scroller.set_clip_rect(inside.intersect(ui.clip_rect()));
-    ScrollArea::vertical()
+    let mut area = ScrollArea::vertical()
         .id_salt(("instance-detail", name.as_str()))
-        .auto_shrink([false, false])
-        .show(&mut scroller, |ui| {
-            egui::Frame::NONE
-                .inner_margin(Margin::same(FRAME_PADDING))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if is_search {
-                        search::indexes_card(ui, view);
-                        ui.add_space(12.0);
-                        search::connection_box(ui, state, core, view);
-                        ui.add_space(12.0);
-                        search::backups_card(ui, state, snapshot, core, view);
-                        return;
-                    }
-                    if has_databases {
-                        tables::databases_card(ui, state, snapshot, core, view);
-                        ui.add_space(12.0);
-                        if auth_off {
-                            tables::users_off_card(ui, state, view);
-                        } else {
-                            tables::users_card(ui, state, view);
-                        }
-                        ui.add_space(12.0);
-                        backups::backups_card(ui, state, snapshot, core, view);
-                        ui.add_space(12.0);
+        .auto_shrink([false, false]);
+    if let Some(offset) = state.databases.preview_scroll {
+        area = area.vertical_scroll_offset(offset);
+    }
+    area.show(&mut scroller, |ui| {
+        egui::Frame::NONE
+            .inner_margin(Margin::same(FRAME_PADDING))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                if is_search {
+                    search::indexes_card(ui, view);
+                    ui.add_space(12.0);
+                    search::backups_card(ui, state, snapshot, core, view);
+                } else if has_databases {
+                    tables::databases_card(ui, state, snapshot, core, view);
+                    ui.add_space(12.0);
+                    if auth_off {
+                        tables::users_off_card(ui, state, view);
                     } else {
-                        tables::redis_card(ui, view);
-                        ui.add_space(12.0);
+                        tables::users_card(ui, state, view);
                     }
-                    connection::connection_box(ui, core, view, snapshot, &mut state.cancelling);
-                });
-        });
+                    ui.add_space(12.0);
+                    backups::backups_card(ui, state, snapshot, core, view);
+                } else {
+                    tables::redis_card(ui, view);
+                }
+            });
+    });
     ui.painter()
         .rect_stroke(frame_rect, radius, theme.line_stroke(), StrokeKind::Inside);
+}
+
+/// Draws the line under the title: "Server 8.4.11 · 88 MB · 3 databases · data\mysql-8.4", in
+/// one line cut with "…" (the whole line shows on hover). The address is in the strip.
+///
+/// * `ui` - the room left of Start when PenDevo opens, left to right.
+/// * `snapshot` - the folders and the installed builds.
+/// * `view` - the instance.
+fn info_line(ui: &mut Ui, snapshot: &Snapshot, view: &InstanceView) {
+    let theme = theme();
+    let data_folder = view.instance.data_folder(&snapshot.folders.data);
+    let shown_folder = data_folder
+        .strip_prefix(&snapshot.folders.root)
+        .map(|relative| relative.to_path_buf())
+        .unwrap_or(data_folder.clone());
+    let shown_folder = shown_folder
+        .strip_prefix("data")
+        .map(|relative| std::path::Path::new("data").join(relative))
+        .unwrap_or(shown_folder.clone());
+    let mut line = format!(
+        "Server {}",
+        snapshot
+            .components
+            .version_of(view.instance.engine.component(), &view.instance.version)
+    );
+    if let Some(bytes) = view.disk_bytes {
+        line.push_str(&format!(" · {}", format::megabytes(bytes)));
+    }
+    if let Some(count) = count_line(view) {
+        line.push_str(&format!(" · {count}"));
+    }
+    line.push_str(" · ");
+    let folder_text = shown_folder.display().to_string();
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        &line,
+        0.0,
+        egui::TextFormat::simple(theme.body(12.0), theme.muted),
+    );
+    job.append(
+        &folder_text,
+        0.0,
+        egui::TextFormat::simple(theme.mono(12.0), theme.ink2),
+    );
+    job.wrap.max_width = ui.available_width().max(10.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    let elided = galley.elided;
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    ui.painter().galley(rect.min, galley, theme.muted);
+    if elided {
+        response.on_hover_text(format!("{line}{folder_text}"));
+    }
 }
 
 /// Draws the last line of the server log during a long start, in one line cut with "…"; the
