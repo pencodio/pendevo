@@ -1362,3 +1362,38 @@ page open in the browser could read and delete the indexes.
    or "Meilisearch has no default search key; make one in the dashboard."
 5. While the key is off (the owner turned it off), the strip keeps the "Master key off" chip
    (section BD) and has no Copy key button, as before.
+
+## BH. A CA limited to the project names, and reserved suffixes only (4.1m, 4.1n, 4.3; roadmap 34.9)
+
+Security review M6, L1, L3, L4. The PenDevo CA could sign the name of any website; a stolen key
+could then fake a bank or a mail site on this PC.
+
+1. **Name limits.** A new CA carries critical name constraints: it signs only names under the
+   domain suffix and under `.localhost` (the twins of section I). It is valid **3 years** (was
+   10); the warning of section AX still starts 90 days before the end.
+2. **Renew once (4.1m).** A CA made before this change has no limits. While local HTTPS is on,
+   the Valid until line of section AX gives way to an amber line: "This CA can sign the name of
+   any website. Renew it once so it signs only .test and .localhost names. Windows asks twice;
+   HTTPS keeps working until then." with the blue **Renew**. Renew is the flow of section AX
+   (dialog 4.3, two Windows prompts). The same text comes once as a toast at the first start
+   after the update, with an **Open Settings** button that opens Web and domains. Nothing is
+   renewed without the user.
+3. **Dialog 4.3** says "three years" where it said ten (the success toast gives the new date).
+4. **Changing the suffix makes a new CA.** While local HTTPS is on, the "Change the domain
+   suffix" dialog gets one more line above its buttons: "Local HTTPS: PenDevo makes a new CA for
+   .test. Windows asks twice: to add it and to remove the old one." Change suffix then runs the
+   Renew flow after the move; a No keeps HTTPS on the old CA, which does not cover the new
+   suffix (the HTTPS state line says so, in amber, with Renew).
+5. **Reserved suffixes only (4.1n).** The Domain suffix field accepts `.test`, `.localhost`,
+   `.example`, `.invalid`, `.internal`, `.local` and `.home.arpa`. Anything else gets a red
+   border and a red 12 pt line in place of the grey hint: "<suffix> is a real top-level domain:
+   browsers would go to the internet for it. Use .test, .localhost, .example, .invalid,
+   .internal, .local or .home.arpa." (for a name that is not a top-level domain at all: "<suffix>
+   is not kept for local use. Use …"). Save stays greyed. The `pendevo` command refuses it with
+   the same words.
+6. **A suffix saved before** that is not in the list keeps working, with the same line in amber
+   instead of red, and no red border; it can be kept, and the new CA includes it.
+7. **`ca.pem` must match the key.** At start and before Set up HTTPS or Renew, PenDevo checks
+   that `ca.pem` holds the public key of the protected key in `ca.json`. When they differ, HTTPS
+   is not served and the state line reads, in red: "The CA files do not match. Remove local
+   HTTPS and set it up again." Nothing is added to Windows.
