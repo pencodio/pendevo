@@ -939,6 +939,21 @@ fn screen_1_3pb_project_needs_a_look_dialog_note() {
     check("1.3pb");
 }
 
+#[test]
+fn screen_1_3q_project_proxy_url_rewriting() {
+    check("1.3q");
+}
+
+#[test]
+fn screen_1_3qb_project_proxy_url_rewriting_changed() {
+    check("1.3qb");
+}
+
+#[test]
+fn screen_1_3qc_project_proxy_apache() {
+    check("1.3qc");
+}
+
 /// A project with only notes gets the grey "Good to know" band (design updates BA.6).
 #[test]
 fn screen_1_3_good_to_know() {

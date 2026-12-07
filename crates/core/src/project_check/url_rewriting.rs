@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use super::{FolderView, looks_like};
-use crate::project::{Project, UrlRewriting};
+use crate::project::{Project, Template, UrlRewriting};
 
 /// The largest `.htaccess` the reading looks at; a bigger file is read up to this size.
 const HTACCESS_LIMIT: u64 = 256 * 1024;
@@ -48,9 +48,12 @@ pub struct UrlRewritingInEffect {
     pub setting: UrlRewriting,
     /// What Nginx does now.
     pub mode: RewriteMode,
-    /// Why, in a few words: "Laravel detected", ".htaccess sends to index.php", "no front
-    /// controller found", or "set for this project" for a fixed setting.
+    /// Why, in a few words: "Laravel detected", ".htaccess sends to index.php", "Laravel
+    /// template", "no front controller found", or "set for this project" for a fixed setting.
     pub reason: String,
+    /// What Auto picks for the folder now, whatever the setting; the project page uses it
+    /// to explain the Auto choice before it is saved.
+    pub auto_mode: RewriteMode,
 }
 
 /// Returns the URL rewriting in effect for a project: the fixed setting, or for Auto what
@@ -58,50 +61,55 @@ pub struct UrlRewritingInEffect {
 ///
 /// * `project` - the project.
 pub fn url_rewriting_in_effect(project: &Project) -> UrlRewritingInEffect {
-    let fixed = |mode: RewriteMode| UrlRewritingInEffect {
+    let (auto_mode, auto_reason) =
+        read_url_rewriting(&project.folder, &project.web_root, project.template);
+    let (mode, reason) = match project.url_rewriting {
+        UrlRewriting::Auto => (auto_mode, auto_reason),
+        UrlRewriting::FrontController => (
+            RewriteMode::FrontController,
+            "set for this project".to_owned(),
+        ),
+        UrlRewriting::FilesOnly => (RewriteMode::FilesOnly, "set for this project".to_owned()),
+    };
+    UrlRewritingInEffect {
         setting: project.url_rewriting,
         mode,
-        reason: "set for this project".to_owned(),
-    };
-    match project.url_rewriting {
-        UrlRewriting::FrontController => fixed(RewriteMode::FrontController),
-        UrlRewriting::FilesOnly => fixed(RewriteMode::FilesOnly),
-        UrlRewriting::Auto => {
-            let (mode, reason) = read_url_rewriting(&project.folder, &project.web_root);
-            UrlRewritingInEffect {
-                setting: UrlRewriting::Auto,
-                mode,
-                reason,
-            }
-        }
+        reason,
+        auto_mode,
     }
 }
 
 /// Reads what the Auto setting picks for a folder. Send to index.php when the folder looks
 /// like Laravel, WordPress, Joomla, Drupal, Symfony or CodeIgniter, or when the web root's
-/// `.htaccess` has a `RewriteRule` to `index.php`; Files only otherwise.
+/// `.htaccess` has a `RewriteRule` to `index.php`; when the folder shows neither, a project
+/// made from the Laravel, WordPress or Joomla template still sends to index.php (as before
+/// 37.7); Files only otherwise.
 ///
 /// * `folder` - the project folder.
 /// * `web_root` - the web root, relative to the folder ("" for the folder itself).
+/// * `template` - the template the project was made from.
 ///
-/// Returns the mode and why: "Laravel detected", ".htaccess sends to index.php" or "no front
-/// controller found".
-pub fn read_url_rewriting(folder: &Path, web_root: &str) -> (RewriteMode, String) {
-    if !folder.is_dir() {
-        return (
-            RewriteMode::FilesOnly,
-            "no front controller found".to_owned(),
-        );
+/// Returns the mode and why: "Laravel detected", ".htaccess sends to index.php", "Laravel
+/// template" or "no front controller found".
+pub fn read_url_rewriting(
+    folder: &Path,
+    web_root: &str,
+    template: Template,
+) -> (RewriteMode, String) {
+    if folder.is_dir() {
+        let view = FolderView::read(folder, web_root);
+        if let Some(kind) = framework(&view) {
+            return (RewriteMode::FrontController, format!("{kind} detected"));
+        }
+        if htaccess_sends_to_index(&view.web_root.join(".htaccess")) {
+            return (
+                RewriteMode::FrontController,
+                ".htaccess sends to index.php".to_owned(),
+            );
+        }
     }
-    let view = FolderView::read(folder, web_root);
-    if let Some(kind) = framework(&view) {
-        return (RewriteMode::FrontController, format!("{kind} detected"));
-    }
-    if htaccess_sends_to_index(&view.web_root.join(".htaccess")) {
-        return (
-            RewriteMode::FrontController,
-            ".htaccess sends to index.php".to_owned(),
-        );
+    if let Some(name) = front_controller_template(template) {
+        return (RewriteMode::FrontController, format!("{name} template"));
     }
     (
         RewriteMode::FilesOnly,
@@ -109,21 +117,26 @@ pub fn read_url_rewriting(folder: &Path, web_root: &str) -> (RewriteMode, String
     )
 }
 
+/// Returns the name of a template whose projects send to `index.php`: Laravel, WordPress or
+/// Joomla; `None` for the others.
+///
+/// * `template` - the template the project was made from.
+fn front_controller_template(template: Template) -> Option<&'static str> {
+    match template {
+        Template::Laravel => Some("Laravel"),
+        Template::WordPress => Some("WordPress"),
+        Template::Joomla => Some("Joomla"),
+        _ => None,
+    }
+}
+
 /// Returns the PHP framework or CMS a folder looks like, by its marker files: the 37.1
 /// reading for Laravel, WordPress and Joomla, and Drupal, Symfony and CodeIgniter here.
 ///
 /// * `view` - the folder.
 fn framework(view: &FolderView) -> Option<&'static str> {
-    if let Some(look) = looks_like(view) {
-        let name = match look.kind {
-            crate::project::Template::Laravel => Some("Laravel"),
-            crate::project::Template::WordPress => Some("WordPress"),
-            crate::project::Template::Joomla => Some("Joomla"),
-            _ => None,
-        };
-        if name.is_some() {
-            return name;
-        }
+    if let Some(name) = looks_like(view).and_then(|look| front_controller_template(look.kind)) {
+        return Some(name);
     }
     let folder = view.folder;
     // Drupal and CodeIgniter 3 keep their code in the served folder, which may be a
@@ -210,7 +223,7 @@ mod tests {
     }
 
     fn read(folder: &Path, web_root: &str) -> (RewriteMode, String) {
-        read_url_rewriting(folder, web_root)
+        read_url_rewriting(folder, web_root, Template::Blank)
     }
 
     #[test]
@@ -328,6 +341,42 @@ mod tests {
         );
     }
 
+    /// A Laravel, WordPress or Joomla template project sends to index.php even when its
+    /// marker files are not there, as before 37.7; the folder reading comes first.
+    #[test]
+    fn a_framework_template_sends_to_index_when_the_folder_shows_nothing() {
+        let place = folder("template");
+        write(&place, &[("index.php", "<?php")]);
+        for (template, name) in [
+            (Template::Laravel, "Laravel"),
+            (Template::WordPress, "WordPress"),
+            (Template::Joomla, "Joomla"),
+        ] {
+            assert_eq!(
+                read_url_rewriting(&place, "", template),
+                (RewriteMode::FrontController, format!("{name} template"))
+            );
+        }
+        for template in [Template::Blank, Template::Existing] {
+            assert_eq!(
+                read_url_rewriting(&place, "", template).0,
+                RewriteMode::FilesOnly
+            );
+        }
+        // What the folder shows wins over the template.
+        write(&place, &[(".htaccess", "RewriteRule ^ index.php [L]\n")]);
+        assert_eq!(
+            read_url_rewriting(&place, "", Template::WordPress).1,
+            ".htaccess sends to index.php"
+        );
+        // A missing folder of a template project still sends to index.php.
+        let _ = std::fs::remove_dir_all(&place);
+        assert_eq!(
+            read_url_rewriting(&place, "public", Template::Laravel),
+            (RewriteMode::FrontController, "Laravel template".to_owned())
+        );
+    }
+
     #[test]
     fn a_fixed_setting_wins_over_the_folder() {
         let place = folder("fixed");
@@ -343,6 +392,7 @@ mod tests {
         let fixed = url_rewriting_in_effect(&project);
         assert_eq!(fixed.mode, RewriteMode::FilesOnly);
         assert_eq!(fixed.reason, "set for this project");
+        assert_eq!(fixed.auto_mode, RewriteMode::FrontController);
         let _ = std::fs::remove_dir_all(&place);
     }
 

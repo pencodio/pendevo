@@ -1093,8 +1093,11 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    **Auto** (the default), **Send to index.php** or **Files only**. Auto picks Send to
    index.php when the folder looks like Laravel, WordPress, Joomla, Drupal, Symfony or
    CodeIgniter (by their marker files), or when the web root's `.htaccess` has a `RewriteRule`
-   to `index.php`; otherwise Files only. Project files from before 37.7 load as Auto; before
-   37.7 only the Laravel, WordPress and Joomla templates sent to `index.php`.
+   to `index.php`; when the folder shows neither, a project made from the Laravel, WordPress
+   or Joomla template still picks Send to index.php (reason "Laravel template", "WordPress
+   template" or "Joomla template"); otherwise Files only. Project files from before 37.7 load
+   as Auto; before 37.7 only the Laravel, WordPress and Joomla templates sent to
+   `index.php`, so the template fallback keeps every project's behaviour.
 2. **Auto follows the folder.** The folder watch also watches the web root, so a change to
    `.htaccess`, `composer.json`, `artisan` or the other watched files reads the folder again,
    as do the window getting focus and opening the project page. When Auto's pick changes
@@ -1108,8 +1111,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    in" (30 pt high, `accent` fill on the chosen part): **Auto · Send to index.php · Files
    only**. Under it, 12 regular `ink2`: "Now: **Send to index.php** · Laravel detected" (the
    mode in SemiBold), the mode in effect and why: "Laravel detected", ".htaccess sends to
-   index.php", "Auto found no front controller", or "set for this project" for a fixed
-   choice. Under that a `muted` line explains the chosen part. Auto: "A URL that is not a file
+   index.php", "Laravel template", "Auto found no front controller", or "set for this
+   project" for a fixed choice. Under that a `muted` line explains the chosen part. Auto: "A URL that is not a file
    or folder goes to `index.php`, as frameworks and CMSs need for pretty URLs. Auto follows
    the folder and changes by itself when it does." (with "gives 404" in place of "goes to
    `index.php` …" while Auto's pick is Files only); Send to index.php: the same first

@@ -1171,8 +1171,8 @@ pub struct UrlRewritingUse {
     /// `index.php`) or `files-only` (it gives 404) on Nginx; `htaccess` on Apache, which
     /// follows the project's `.htaccess` and ignores the setting.
     pub mode: String,
-    /// Why: "Laravel detected", ".htaccess sends to index.php", "no front controller found",
-    /// "set for this project" or "Apache reads .htaccess".
+    /// Why: "Laravel detected", ".htaccess sends to index.php", "Laravel template", "no front
+    /// controller found", "set for this project" or "Apache reads .htaccess".
     pub reason: String,
 }
 

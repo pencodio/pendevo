@@ -55,10 +55,10 @@ reports these and never changes the folder.
 url_rewriting (null for Node.js and Bun) says what a URL that is not a file does
 on a PHP project: mode front-controller (sent to index.php) or files-only (404)
 on Nginx, htaccess on Apache (it reads .htaccess); reason says why (\"Laravel
-detected\", \".htaccess sends to index.php\", \"no front controller found\", \"set
-for this project\"). setting is auto, front-controller or files-only; change it
-with pendevo config --url-rewriting. Pretty URLs that give 404 on Nginx: set
-front-controller.
+detected\", \".htaccess sends to index.php\", \"Laravel template\", \"no front
+controller found\", \"set for this project\"). setting is auto, front-controller
+or files-only; change it with pendevo config --url-rewriting. Pretty URLs that
+give 404 on Nginx: set front-controller.
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
 crashed; fix what problems lists; the databases' user and password go into the

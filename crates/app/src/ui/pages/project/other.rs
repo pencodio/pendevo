@@ -1,4 +1,5 @@
-// General, Node, Environment and Proxy tabs of the project page (no design screens).
+// 1.3q, 1.3qb, 1.3qc: the Proxy tab with URL rewriting. General, Node and Environment tabs
+// have no design screens.
 
 //! The smaller settings tabs (spec: Project settings): General, Node, Environment and Proxy.
 //! They use the same card and rows as the Runtime tab.
@@ -7,12 +8,14 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Ui};
 use pendevo_core::api::ProjectView;
-use pendevo_core::project::Runtime;
+use pendevo_core::project::{Runtime, UrlRewriting};
+use pendevo_core::project_check::url_rewriting::{RewriteMode, UrlRewritingInEffect};
+use pendevo_core::settings::WebServerKind;
 
 use crate::app::UiState;
 use crate::ui::pages::project::form::{self, RUNTIME_ROW, RowStatus};
 use crate::ui::pages::project::{changes, is_changed};
-use crate::ui::pen;
+use crate::ui::pen::{self, Segment};
 use crate::ui::theme::theme;
 
 /// Returns "changed · Undo" for a field with an unsaved change.
@@ -377,20 +380,32 @@ fn parse_environment(text: &str) -> BTreeMap<String, String> {
     environment
 }
 
-/// Draws the Proxy tab: `proxy_read_timeout` for this project.
+/// Draws the Proxy tab: `proxy_read_timeout` for this project and, for a PHP project, its URL
+/// rewriting (design updates BB).
 ///
 /// * `ui` - the tab's scroll area.
 /// * `state` - the UI state with the draft.
-pub fn proxy(ui: &mut Ui, state: &mut UiState) {
+/// * `view` - the project, with the URL rewriting in effect.
+pub fn proxy(ui: &mut Ui, state: &mut UiState, view: &ProjectView) {
     let theme = theme();
-    form::title(ui, "Proxy", "How the Web proxy talks to this project.");
+    form::title(
+        ui,
+        "Proxy",
+        "How the Web proxy and the project's web server answer requests.",
+    );
     let page = &mut state.project;
     let (Some(saved), Some(draft)) = (page.saved.clone(), page.draft.as_mut()) else {
         return;
     };
     let fields = &mut page.fields;
     let changed = saved.proxy_read_timeout_secs != draft.proxy_read_timeout_secs;
+    let rewriting_changed = saved.url_rewriting != draft.url_rewriting;
+    let web_server = match &draft.runtime {
+        Runtime::Php(php) => Some(php.web_server.kind),
+        Runtime::Js(_) => None,
+    };
     let mut undo = false;
+    let mut undo_rewriting = false;
     form::card(ui, |ui| {
         if form::row(
             ui,
@@ -421,11 +436,105 @@ pub fn proxy(ui: &mut Ui, state: &mut UiState) {
         ) {
             undo = true;
         }
+        let Some(web_server) = web_server else {
+            return;
+        };
+        let status = if web_server == WebServerKind::Nginx {
+            status(rewriting_changed)
+        } else {
+            RowStatus::None
+        };
+        if form::row(ui, RUNTIME_ROW, false, "URL rewriting", status, |ui| {
+            if web_server == WebServerKind::Nginx {
+                url_rewriting_control(ui, &mut draft.url_rewriting, view.url_rewriting.as_ref());
+            } else {
+                pen::text(ui, "Apache reads .htaccess", theme.body(13.0), theme.muted);
+                pen::wrapped(
+                    ui,
+                    "The choice of Auto, Send to index.php or Files only is for Nginx.",
+                    theme.body(12.0),
+                    theme.disabled,
+                );
+            }
+        }) {
+            undo_rewriting = true;
+        }
     });
     if undo {
         draft.proxy_read_timeout_secs = saved.proxy_read_timeout_secs;
         fields.remove("proxy_read_timeout");
     }
+    if undo_rewriting {
+        draft.url_rewriting = saved.url_rewriting;
+    }
+}
+
+/// Draws the URL rewriting choice of a PHP project on Nginx: the segmented control, the
+/// "Now: … · reason" line and a note on the chosen part (design updates BB.3).
+///
+/// * `ui` - the row's middle column.
+/// * `setting` - the draft's setting, changed by a click.
+/// * `in_effect` - what the saved setting does now, as the core read it.
+fn url_rewriting_control(
+    ui: &mut Ui,
+    setting: &mut UrlRewriting,
+    in_effect: Option<&UrlRewritingInEffect>,
+) {
+    let theme = theme();
+    let choices = [
+        UrlRewriting::Auto,
+        UrlRewriting::FrontController,
+        UrlRewriting::FilesOnly,
+    ];
+    let mut index = choices
+        .iter()
+        .position(|choice| choice == setting)
+        .unwrap_or(0);
+    let segments = choices.map(|choice| Segment::new(choice.label()));
+    if pen::segmented(ui, &mut index, &segments, 30.0, 13.0) {
+        *setting = choices[index];
+    }
+    if let Some(found) = in_effect {
+        let reason =
+            if found.setting == UrlRewriting::Auto && found.reason == "no front controller found" {
+                "Auto found no front controller"
+            } else {
+                found.reason.as_str()
+            };
+        let separator = format!(" · {reason}");
+        pen::spans(
+            ui,
+            &[
+                ("Now: ", theme.body(12.0), theme.ink2),
+                (found.mode.label(), theme.bold(12.0), theme.ink2),
+                (separator.as_str(), theme.body(12.0), theme.ink2),
+            ],
+        );
+    }
+    let sends_to_index = match setting {
+        UrlRewriting::Auto => {
+            in_effect.is_none_or(|found| found.auto_mode == RewriteMode::FrontController)
+        }
+        UrlRewriting::FrontController => true,
+        UrlRewriting::FilesOnly => false,
+    };
+    let first: &[(&str, bool)] = if sends_to_index {
+        &[
+            ("A URL that is not a file or folder goes to ", false),
+            ("index.php", true),
+            (", as frameworks and CMSs need for pretty URLs. ", false),
+        ]
+    } else {
+        &[("A URL that is not a file or folder gives 404. ", false)]
+    };
+    let last = if *setting == UrlRewriting::Auto {
+        "Auto follows the folder and changes by itself when it does."
+    } else {
+        "Kept when the folder changes."
+    };
+    let mut parts = first.to_vec();
+    parts.push((last, false));
+    form::note_with_code(ui, &parts);
 }
 
 #[cfg(test)]

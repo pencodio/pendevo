@@ -302,6 +302,11 @@ pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
         ProjectTab::Proxy,
         "proxy_read_timeout",
     );
+    add(
+        saved.url_rewriting != draft.url_rewriting,
+        ProjectTab::Proxy,
+        "url_rewriting",
+    );
     let (old_behaviour, new_behaviour) = (&saved.behaviour, &draft.behaviour);
     add(
         old_behaviour.run_in != new_behaviour.run_in,
@@ -402,6 +407,13 @@ pub fn save_note(
             Runtime::Js(_) => "the web server",
         };
         format!("saving restarts php-cgi and {server} for this project only (about 1 second)")
+    } else if is_changed(changes, "url_rewriting")
+        && changes
+            .iter()
+            .all(|change| matches!(change.tab, ProjectTab::General | ProjectTab::Proxy))
+    {
+        // Only the project's nginx.conf changes; php-cgi keeps its config.
+        "saving restarts Nginx for this project only; php-cgi keeps running".to_owned()
     } else if changes
         .iter()
         .all(|change| matches!(change.tab, ProjectTab::General | ProjectTab::Proxy))
@@ -584,7 +596,7 @@ pub fn show(
                 ProjectTab::Php => php::show(ui, state, view, snapshot, core),
                 ProjectTab::Node => other::node(ui, state, view),
                 ProjectTab::Environment => other::environment(ui, state),
-                ProjectTab::Proxy => other::proxy(ui, state),
+                ProjectTab::Proxy => other::proxy(ui, state, view),
                 ProjectTab::Behaviour => behaviour::show(ui, state, view, snapshot),
             }
         });

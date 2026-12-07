@@ -196,7 +196,8 @@ pub enum Template {
 #[serde(rename_all = "snake_case")]
 pub enum UrlRewriting {
     /// Follows the folder: Send to index.php when it looks like a PHP framework or CMS, or
-    /// when the web root's `.htaccess` sends to `index.php`; Files only otherwise.
+    /// when the web root's `.htaccess` sends to `index.php`, or when it was made from the
+    /// Laravel, WordPress or Joomla template; Files only otherwise.
     #[default]
     Auto,
     /// Sends every URL that is not a file or folder to `index.php` (the front controller).

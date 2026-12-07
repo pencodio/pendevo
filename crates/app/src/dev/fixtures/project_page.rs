@@ -1,15 +1,20 @@
 //! Fixtures of the project page (1.3 to 1.3m): installed versions for the Runtime tab, PHP
 //! extensions, missing builds and the logs of the projects whose pages are shown.
 
+use pendevo_core::api::ProjectStatus;
 use pendevo_core::api::{
     Hint, InstalledComponent, PeclOffer, PhpExtension, ProcessKind, ProcessState, ProjectView,
     Snapshot, Task, TaskKind, TaskState, TerminalWindow,
 };
 use pendevo_core::catalog::ComponentKind;
-use pendevo_core::project::{RunIn, Runtime};
+use pendevo_core::project::{RunIn, Runtime, Template, UrlRewriting};
+use pendevo_core::project_check::url_rewriting::{RewriteMode, UrlRewritingInEffect};
+use pendevo_core::settings::WebServerKind;
 use pendevo_core::templates::detect::PackageManager;
 
-use super::builders::{id, log_file, process, release, simple_builds, timed_log};
+use super::builders::{
+    id, log_file, php, process, project, release, simple_builds, timed_log, view,
+};
 use super::projects::{http_wait, live_share};
 
 /// 1.3 to 1.3g: installed versions for the Runtime dropdowns, and logs, hints and the
@@ -103,6 +108,9 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             }
         }
     }
+    if matches!(screen, "1.3q" | "1.3qb" | "1.3qc") {
+        url_rewriting(snapshot, screen);
+    }
     if screen == "1.3i" {
         // The PHP 7.4.33 build was deleted, and no other 7.4.33 build is installed.
         snapshot
@@ -110,6 +118,54 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             .installed
             .retain(|build| !(build.kind == ComponentKind::Php && build.version == "7.4.33"));
         missing_builds(snapshot, screen);
+    }
+}
+
+/// 1.3q, 1.3qb and 1.3qc: the URL rewriting of the Proxy tab (design updates BB). crm-laravel
+/// runs on Nginx and Auto found Laravel (1.3q); tasks-api, a repo cloned from GitHub, runs on
+/// Nginx and Auto found no front controller (1.3qb); blog-wp runs on Apache (1.3qc).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+fn url_rewriting(snapshot: &mut Snapshot, screen: &str) {
+    let in_effect = |mode: RewriteMode, reason: &str| UrlRewritingInEffect {
+        setting: UrlRewriting::Auto,
+        mode,
+        reason: reason.to_owned(),
+        auto_mode: mode,
+    };
+    if screen == "1.3qb" {
+        let mut tasks = project(
+            "tasks-api",
+            Template::Existing,
+            php("8.3.28", WebServerKind::Nginx, "1.30.8", 8086, 9121),
+        );
+        tasks.folder = std::path::PathBuf::from(r"D:\Code\tasks-api");
+        tasks.proxy_read_timeout_secs = 300;
+        let mut tasks = view(tasks, ProjectStatus::Running);
+        tasks.url_rewriting = Some(in_effect(
+            RewriteMode::FilesOnly,
+            "no front controller found",
+        ));
+        snapshot.projects.push(tasks);
+        return;
+    }
+    let (name, found) = match screen {
+        "1.3q" => (
+            "crm-laravel",
+            in_effect(RewriteMode::FrontController, "Laravel detected"),
+        ),
+        _ => (
+            "blog-wp",
+            in_effect(RewriteMode::FrontController, "WordPress detected"),
+        ),
+    };
+    for view in &mut snapshot.projects {
+        if view.name() == name {
+            view.status = ProjectStatus::Running;
+            view.url_rewriting = Some(found.clone());
+            view.project.proxy_read_timeout_secs = 300;
+        }
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use pendevo_core::builds::Arch;
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::instance::Engine;
-use pendevo_core::project::{ProjectId, RunIn, Runtime, Template, WebServer};
+use pendevo_core::project::{ProjectId, RunIn, Runtime, Template, UrlRewriting, WebServer};
 use pendevo_core::settings::{ProjectSort, RuntimeFilter, StatusTab, WebServerKind};
 
 use super::builders::{build_id, id};
@@ -669,6 +669,9 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3j" | "1.3js" => ("joomla-demo", ProjectTab::Runtime),
         "1.3o" | "1.3p" => ("crm-laravel", ProjectTab::Php),
         "1.3pb" => ("shop-next", ProjectTab::Runtime),
+        "1.3q" => ("crm-laravel", ProjectTab::Proxy),
+        "1.3qb" => ("tasks-api", ProjectTab::Proxy),
+        "1.3qc" => ("blog-wp", ProjectTab::Proxy),
         "1.3-good-to-know" | "1.3-good-to-know-dialog" => ("landing-nuxt", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
@@ -713,6 +716,7 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
             }
         }
         "1.3f" => draft.behaviour.run_in = RunIn::TerminalWindow,
+        "1.3qb" => draft.url_rewriting = UrlRewriting::FrontController,
         // Not a design screen: the PHP tab after PHP 7.4 was picked in Runtime, unsaved.
         "1.3h-switch" => {
             draft.php.extensions.insert("redis".to_owned(), true);
