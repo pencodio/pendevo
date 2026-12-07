@@ -1633,7 +1633,32 @@ do, how to report a problem).
 Estimate: 34.1 to 34.3 about 1.5 to 2 hours.
 
 **Status (2026-12-07):** 34.1 to 34.3 done; the report is `docs/security-review.md` (2 high,
-10 medium, 21 low). Waiting for the owner to mark each finding fix, later or accept before 34.4.
+10 medium, 21 low). The owner lowered H1 to low (L21, no code change, a note in `SECURITY.md`).
+Other findings are still to be marked fix, later or accept.
+
+**34.4 Import safety (H2 and M9), agreed 2026-12-07 (option A + D).** A dump from someone else must
+only reach the target database.
+- Every import (and its trial load) runs as a temporary login made for it:
+  `pendevo_import_<random>`, random password, no superuser, rights on the target database only;
+  dropped when the import ends, fails or is cancelled; leftovers (`pendevo_import_*`) are dropped
+  at the next start of the instance.
+- PostgreSQL: `psql` connects as the temporary role, never as `postgres`. When the database has
+  its own user, the temporary role is made a member of that user and the input starts with
+  `SET ROLE "<owner>"` (tables stay owned by that user, as today; `RESET ROLE` only goes back to the
+  temporary role). When the owner is `postgres`, the temporary role gets CREATE on the database
+  and its schemas, and after the import `REASSIGN OWNED BY <temp> TO postgres` before the drop.
+  The input starts with `\restrict <random key>`; the dump's own `\restrict` / `\unrestrict`
+  lines are skipped (pg_dump 17.6 / 14.19 and later write them). A psql without `\restrict`
+  (older than 13.22, 14.19, 15.14, 16.10, 17.6) refuses the import with a clear message. The `psql`
+  process runs in a Job Object that allows no child process (option D, a second layer).
+- MySQL/MariaDB: `mysql` connects as the temporary user with ALL on the target database only
+  (no FILE, no GRANT OPTION, no other database); `--local-infile=0` next to `--binary-mode`;
+  `my.ini` sets `secure_file_priv` to a PenDevo folder (MariaDB's default is no limit).
+- Tests: a PostgreSQL dump with `\! ...`, `\o |...` and `RESET ROLE;` + `COPY ... TO PROGRAM`
+  writes no marker file and fails with a clear message; a MySQL/MariaDB dump with
+  `CREATE USER`, a write into another database and `SELECT ... INTO OUTFILE` fails; normal
+  imports, PenDevo's own backups (with `\restrict` lines) and table ownership still work; no
+  temporary login is left after success, failure and cancel.
 
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
