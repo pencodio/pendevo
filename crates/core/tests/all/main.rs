@@ -23,6 +23,7 @@ mod real_https;
 mod real_instance_config;
 mod real_laravel;
 mod real_links;
+mod real_local_guards;
 mod real_meilisearch;
 mod real_mongodb;
 mod real_node_frameworks;

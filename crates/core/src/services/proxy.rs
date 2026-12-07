@@ -103,7 +103,111 @@ impl ProxyFolders {
     pub fn share_file(&self, project: &str) -> PathBuf {
         self.sites().join(format!("{project}.share.conf"))
     }
+
+    /// The file with the key the proxy sends to PHP projects' web servers, see
+    /// [`backend_key`].
+    pub fn backend_key_file(&self) -> PathBuf {
+        self.config.join("backend.key")
+    }
 }
+
+/// The header that carries [`backend_key`] from the proxy to a PHP project's web server.
+pub const BACKEND_KEY_HEADER: &str = "X-PenDevo-Proxy";
+
+/// Returns the key that tells a PHP project's Nginx or Apache a request came through the Web
+/// proxy, creating it the first time.
+///
+/// A project's web server answers a request straight to its port only for the project's own
+/// names, `127.0.0.1` and `localhost`, so a web page that points its own name at 127.0.0.1
+/// (DNS rebinding) cannot read the project (security review M5). Requests through the proxy
+/// may carry any name the proxy routes (aliases added later, a share's public name): the
+/// proxy proves itself with this key in [`BACKEND_KEY_HEADER`], which the web server drops
+/// before PHP. The key stays the same across starts, so projects that keep running while
+/// PenDevo restarts still accept the proxy.
+///
+/// * `folders` - the proxy folders; the key lives in [`ProxyFolders::backend_key_file`].
+///
+/// Returns the key.
+pub fn backend_key(folders: &ProxyFolders) -> Result<String, ConfigError> {
+    let file = folders.backend_key_file();
+    // Two threads (the proxy and a project start) may ask at once: the first one to create
+    // the file wins, the other reads its key.
+    for _ in 0..50 {
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            let key = text.trim();
+            if is_valid_backend_key(key) {
+                return Ok(key.to_owned());
+            }
+            if !text.is_empty() {
+                // A broken file: write a new key.
+                let _ = std::fs::remove_file(&file);
+            }
+        }
+        if let Some(folder) = file.parent()
+            && let Err(source) = std::fs::create_dir_all(folder)
+        {
+            return Err(ConfigError::Write {
+                path: folder.to_path_buf(),
+                source,
+            });
+        }
+        let key = crate::databases::secret::generate_password().map_err(|error| {
+            ConfigError::InvalidOption(format!("Cannot make the proxy key: {error}"))
+        })?;
+        let created = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        match created {
+            Ok(mut opened) => {
+                use std::io::Write;
+                if let Err(source) = opened.write_all(key.as_bytes()) {
+                    return Err(ConfigError::Write { path: file, source });
+                }
+                return Ok(key);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                // Another thread is writing it: read it on the next round.
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(source) => return Err(ConfigError::Write { path: file, source }),
+        }
+    }
+    Err(ConfigError::InvalidOption(format!(
+        "Cannot read the proxy key in {}.",
+        file.display()
+    )))
+}
+
+/// Returns whether a text is a usable [`backend_key`]: letters and digits, long enough.
+///
+/// * `key` - the text.
+fn is_valid_backend_key(key: &str) -> bool {
+    key.len() >= 16
+        && key
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric())
+}
+
+/// Returns the line of a route that sends [`backend_key`] to the project's web server: PHP
+/// projects only, as Node.js dev servers do not check it.
+///
+/// * `project` - the project.
+/// * `key` - the key.
+fn backend_key_line(project: &Project, key: &str) -> String {
+    match project.runtime {
+        Runtime::Php(_) => {
+            format!("        proxy_set_header {BACKEND_KEY_HEADER} \"{key}\";\n")
+        }
+        Runtime::Js(_) => String::new(),
+    }
+}
+
+/// The lines of a share route that answer 404 for every path with a segment that starts
+/// with a dot (`/.env`, `/.git/config`, `/sub/.env`), except `.well-known` (security review
+/// M1). Nginx matches the decoded, normalised path, so `/%2eenv` is caught too. Local routes
+/// serve these files as before.
+const SHARE_GUARD: &str = "    # A share never shows dot files and folders such as .env and .git; .well-known stays.\n    location ~ \"(^|/)\\.(?!well-known(/|$))\" {\n        return 404;\n    }\n\n";
 
 /// Generates the proxy's main `nginx.conf`.
 ///
@@ -144,12 +248,14 @@ pub fn proxy_conf(
 /// * `folders` - the proxy folders.
 /// * `project` - the project.
 /// * `listen` - the ports.
+/// * `backend_key` - from [`backend_key`], sent to PHP projects' web servers.
 ///
 /// Returns the file content.
 pub fn site_conf(
     folders: &ProxyFolders,
     project: &Project,
     listen: &Listen,
+    backend_key: &str,
 ) -> Result<String, ConfigError> {
     let port = listen.http;
     let ipv6 = listen.ipv6;
@@ -198,6 +304,8 @@ pub fn site_conf(
     values.insert("forwarded_host", "$http_host".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
     values.insert("share_header", String::new());
+    values.insert("share_guard", String::new());
+    values.insert("backend_key", backend_key_line(project, backend_key));
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -378,6 +486,8 @@ pub fn extra_route_conf(
     values.insert("forwarded_host", "$http_host".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
     values.insert("share_header", String::new());
+    values.insert("share_guard", String::new());
+    values.insert("backend_key", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -424,12 +534,14 @@ pub fn is_valid_public_host(host: &str) -> bool {
 /// differs from it (redirects built from that name become paths). PHP projects keep the
 /// public name in `Host` and `X-Forwarded-Host`. Every answer carries `X-PenDevo-Share:
 /// <project>`, so the share check (`runtime::share_check`) can tell the project's answers
-/// from Cloudflare's error pages.
+/// from Cloudflare's error pages. Paths with a dot segment such as `/.env` get 404
+/// ([`SHARE_GUARD`]).
 ///
 /// * `folders` - the proxy folders.
 /// * `project` - the shared project.
 /// * `hosts` - its public hostnames, checked with [`is_valid_public_host`].
 /// * `listen` - the ports; only the HTTP port is used.
+/// * `backend_key` - from [`backend_key`], sent to PHP projects' web servers.
 ///
 /// Returns the file content.
 pub fn share_route_conf(
@@ -437,6 +549,7 @@ pub fn share_route_conf(
     project: &Project,
     hosts: &[String],
     listen: &Listen,
+    backend_key: &str,
 ) -> Result<String, ConfigError> {
     for host in hosts {
         if !is_valid_public_host(host) {
@@ -466,6 +579,8 @@ pub fn share_route_conf(
             project.name
         ),
     );
+    values.insert("share_guard", SHARE_GUARD.to_owned());
+    values.insert("backend_key", backend_key_line(project, backend_key));
     match project.runtime {
         Runtime::Js(_) => {
             let local = crate::domains::localhost_twin(&project.domain)
@@ -597,10 +712,11 @@ pub fn write_proxy_files(
         &folders.main_conf(),
         &proxy_conf(folders, nginx_dir, listen)?,
     )?;
+    let key = backend_key(folders)?;
     let mut wanted = Vec::new();
     for project in projects {
         let file = folders.site_file(project.name.as_str());
-        write_file(&file, &site_conf(folders, project, listen)?)?;
+        write_file(&file, &site_conf(folders, project, listen, &key)?)?;
         wanted.push(file);
     }
     for route in extra {
@@ -624,7 +740,7 @@ pub fn write_proxy_files(
         let file = folders.share_file(&share.project);
         write_file(
             &file,
-            &share_route_conf(folders, project, &share.hosts, listen)?,
+            &share_route_conf(folders, project, &share.hosts, listen, &key)?,
         )?;
         wanted.push(file);
     }
@@ -719,7 +835,7 @@ mod tests {
         php.aliases.push("www.joomla-demo.localhost".to_owned());
         insta::assert_snapshot!(
             "proxy_site_php",
-            site_conf(&folders, &php, &Listen::http(Port(80), true)).unwrap()
+            site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap()
         );
 
         let mut node = php_project("shop-next", 1, 2);
@@ -731,7 +847,13 @@ mod tests {
         node.proxy_read_timeout_secs = 600;
         insta::assert_snapshot!(
             "proxy_site_node",
-            site_conf(&folders, &node, &Listen::http(Port(8000), false)).unwrap()
+            site_conf(
+                &folders,
+                &node,
+                &Listen::http(Port(8000), false),
+                "test-key"
+            )
+            .unwrap()
         );
         assert_eq!(
             folders.site_file("shop-next"),
@@ -751,7 +873,14 @@ mod tests {
         let hosts = vec!["calm-river-1234.trycloudflare.com".to_owned()];
         insta::assert_snapshot!(
             "proxy_share_php",
-            share_route_conf(&folders, &php, &hosts, &Listen::http(Port(80), true)).unwrap()
+            share_route_conf(
+                &folders,
+                &php,
+                &hosts,
+                &Listen::http(Port(80), true),
+                "test-key"
+            )
+            .unwrap()
         );
 
         let mut node = php_project("shop-next", 1, 2);
@@ -767,7 +896,14 @@ mod tests {
         ];
         insta::assert_snapshot!(
             "proxy_share_node",
-            share_route_conf(&folders, &node, &hosts, &Listen::http(Port(80), false)).unwrap()
+            share_route_conf(
+                &folders,
+                &node,
+                &hosts,
+                &Listen::http(Port(80), false),
+                "test-key"
+            )
+            .unwrap()
         );
         assert_eq!(
             folders.share_file("shop-next"),
@@ -800,7 +936,16 @@ mod tests {
         let folders = ProxyFolders::of(&paths);
         let php = php_project("shop", 8080, 9100);
         let bad = vec!["evil.com; include x".to_owned()];
-        assert!(share_route_conf(&folders, &php, &bad, &Listen::http(Port(80), false)).is_err());
+        assert!(
+            share_route_conf(
+                &folders,
+                &php,
+                &bad,
+                &Listen::http(Port(80), false),
+                "test-key"
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -815,7 +960,7 @@ mod tests {
             version: "24.22.3".to_owned(),
             app_port: Port(3000),
         });
-        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false), "test-key").unwrap();
         let page_route = &conf[conf.find("location / {").unwrap()..];
         assert!(page_route.contains(
             "        set $pendevo_host $http_host;\n        if ($host = \"shop-nuxt.test\") {\n            set $pendevo_host \"shop-nuxt.localhost\";\n        }\n        proxy_pass http://127.0.0.1:3000;"
@@ -825,12 +970,12 @@ mod tests {
 
         // On .localhost, and for other templates, the page route keeps the browser's Host.
         nuxt.domain = "shop-nuxt.localhost".to_owned();
-        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false), "test-key").unwrap();
         assert!(conf.contains("    location / {\n        proxy_pass"));
         assert!(conf.contains("proxy_set_header Host $http_host;"));
         nuxt.domain = "shop-nuxt.test".to_owned();
         nuxt.template = Template::Vite;
-        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false)).unwrap();
+        let conf = site_conf(&folders, &nuxt, &Listen::http(Port(80), false), "test-key").unwrap();
         let page_route = &conf[conf.find("location / {").unwrap()..];
         assert!(page_route.contains("proxy_set_header Host $http_host;"));
     }
@@ -847,7 +992,7 @@ mod tests {
             version: "24.22.3".to_owned(),
             app_port: Port(3000),
         });
-        let conf = site_conf(&folders, &node, &Listen::http(Port(80), false)).unwrap();
+        let conf = site_conf(&folders, &node, &Listen::http(Port(80), false), "test-key").unwrap();
         assert!(conf.contains("location ~ ^/(_next|__nextjs|__nuxt_dev__) {"));
         assert!(conf.contains(
             "if ($host = \"shop-next.test\") {\n            set $pendevo_host \"shop-next.localhost\";"
@@ -862,11 +1007,13 @@ mod tests {
         // A PHP project and a Node project on .localhost get no such route.
         let mut php = php_project("blog", 8081, 9104);
         php.domain = "blog.test".to_owned();
-        let php_conf = site_conf(&folders, &php, &Listen::http(Port(80), false)).unwrap();
+        let php_conf =
+            site_conf(&folders, &php, &Listen::http(Port(80), false), "test-key").unwrap();
         assert!(!php_conf.contains("_next"));
         node.domain = "shop-next.localhost".to_owned();
         node.aliases.clear();
-        let local_conf = site_conf(&folders, &node, &Listen::http(Port(80), false)).unwrap();
+        let local_conf =
+            site_conf(&folders, &node, &Listen::http(Port(80), false), "test-key").unwrap();
         assert!(!local_conf.contains("_next"));
     }
 
@@ -959,7 +1106,7 @@ mod tests {
         let shop = php_project("shop", 8080, 9100);
 
         // No certificate yet: HTTP only, with a comment, so nginx -t still passes.
-        let conf = site_conf(&folders, &shop, &listen).unwrap();
+        let conf = site_conf(&folders, &shop, &listen, "test-key").unwrap();
         assert!(!conf.contains("ssl"), "{conf}");
         assert!(
             conf.contains("# HTTPS: no certificate for shop yet"),
@@ -970,7 +1117,7 @@ mod tests {
         std::fs::create_dir_all(folders.certs()).unwrap();
         std::fs::write(&files.cert, "cert").unwrap();
         std::fs::write(&files.key, "key").unwrap();
-        let conf = site_conf(&folders, &shop, &listen).unwrap();
+        let conf = site_conf(&folders, &shop, &listen, "test-key").unwrap();
         assert!(conf.contains("    listen 127.0.0.1:80;\n"), "{conf}");
         assert!(conf.contains("    listen 127.0.0.1:443 ssl;\n"), "{conf}");
         assert!(conf.contains("    listen [::1]:443 ssl;\n"), "{conf}");
@@ -1000,7 +1147,7 @@ mod tests {
         );
 
         // HTTPS off: nothing about it.
-        let plain = site_conf(&folders, &shop, &Listen::http(Port(80), true)).unwrap();
+        let plain = site_conf(&folders, &shop, &Listen::http(Port(80), true), "test-key").unwrap();
         assert!(
             !plain.contains("443") && !plain.contains("HTTPS"),
             "{plain}"

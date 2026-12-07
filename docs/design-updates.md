@@ -1308,3 +1308,31 @@ the target database, so Import and Restore no longer run as `root`, `postgres` o
 6. **Extensions** (PostgreSQL). An import cannot create an extension that is not trusted (for
    example PostGIS); the error says to create it first as `postgres` (Adminer, psql), then import
    again. Trusted ones (`pgcrypto`, `uuid-ossp`, `hstore`, `citext`) still work.
+
+## BF. Shares and local services (no screen change; roadmap 34.6, owner 2026-12-07)
+
+A share is meant to be seen, so only light guards were added; nothing changes in how a site or a
+developer's tools behave locally.
+
+1. **Dot files on a share.** A share route answers 404 for every path with a segment that starts
+   with a dot (`/.env`, `/.git/config`, `/sub/.env`, also written as `/%2eenv`), except
+   `.well-known`. Local routes, `vendor/`, manifests, dumps and Apache folder listings are
+   unchanged.
+2. **Next.js listens on 127.0.0.1.** New Next.js projects start with
+   `npm run dev -- -p {port} -H 127.0.0.1` (Bun: `bun run dev -p {port} -H 127.0.0.1`). A saved
+   command that is still exactly the old default is changed when PenDevo opens; an edited command
+   is left alone. To try a project on a phone over the LAN, share it.
+3. **Adminer opens only from PenDevo.** It answers only `adminer.<suffix>`, `adminer.localhost`
+   and `127.0.0.1:<port>` / `localhost:<port>` (its own port, used while the proxy is off). The
+   address PenDevo opens carries a one-time token that sets an HttpOnly, SameSite=Strict cookie
+   and sends the browser on to the same address without it. Without the cookie Adminer shows only
+   "Open Adminer from PenDevo (Databases › Adminer)." The cookie's value changes every time
+   Adminer starts and is never logged. Adminer signs in only to PenDevo's own instances
+   (`127.0.0.1:<instance port>`), where an empty password is accepted as before; other servers
+   are refused before Adminer connects.
+4. **A project's web server checks the name.** A PHP project's Nginx or Apache answers a request
+   straight to its port only for the project's names and aliases (with their `.localhost`
+   twins), `127.0.0.1` and `localhost`; other names get 403. Requests through the Web proxy keep
+   working for every name it routes (shares included): the proxy sends a key (`X-PenDevo-Proxy`,
+   kept in `<data>\proxy\backend.key`) that the web server checks and never passes on to PHP.
+   Node.js dev servers and Mailpit are unchanged.

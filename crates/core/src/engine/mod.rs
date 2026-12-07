@@ -869,9 +869,18 @@ impl Core {
         times.add(Stage::Settings, mark.elapsed());
         let mark = Instant::now();
         reporter.stage(Stage::Projects);
-        let (loaded, broken) = project::load_all(paths.data());
+        let (mut loaded, broken) = project::load_all(paths.data());
         for file in broken {
             problems.push(format!("{}: {}", file.path.display(), file.message));
+        }
+        // Next.js projects made before `-H 127.0.0.1` stop listening on the network
+        // (security review M3).
+        for loaded_project in &mut loaded {
+            if crate::templates::upgrade_next_dev_command(loaded_project)
+                && let Err(error) = project::save(paths.data(), loaded_project)
+            {
+                problems.push(error.to_string());
+            }
         }
         times.projects = loaded.len();
         reporter.projects(loaded.len());

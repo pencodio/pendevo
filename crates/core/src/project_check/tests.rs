@@ -636,7 +636,7 @@ fn a_start_command_whose_script_is_gone_is_told() {
     );
     assert_eq!(
         problems[0].found,
-        "npm run dev -- -p {port}; scripts: build, start"
+        "npm run dev -- -p {port} -H 127.0.0.1; scripts: build, start"
     );
 }
 

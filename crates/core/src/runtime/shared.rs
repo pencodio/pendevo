@@ -7,7 +7,7 @@ use crate::catalog::ComponentKind;
 use crate::catalog::install::component_dir;
 use crate::databases::config::Persistence;
 use crate::databases::instance::Instance;
-use crate::databases::tools::{adminer_index, adminer_ini};
+use crate::databases::tools::{adminer_access_file, adminer_index, adminer_ini};
 use crate::paths::Paths;
 use crate::ports::Port;
 use crate::process::supervisor::{GracefulStop, ServiceSpec};
@@ -299,7 +299,8 @@ pub fn mailpit_spec(
 }
 
 /// Writes Adminer's `php.ini` and `index.php` and returns the service that runs PHP's
-/// built-in server for it on 127.0.0.1.
+/// built-in server for it on 127.0.0.1. Adminer lets nobody in until
+/// [`crate::databases::tools::write_adminer_access`] says who.
 ///
 /// * `paths` - the app folders.
 /// * `php_version` - the installed PHP that runs it (the newest).
@@ -332,7 +333,15 @@ pub fn adminer_spec(
         &ini,
         &adminer_ini(&php_dir, &sessions, &logs.join("php-error.log")),
     )?;
-    write_file(&index, &adminer_index(&adminer_file))?;
+    // A new secret on every start: cookies from an earlier run stop working, and a token
+    // left from that run goes with the old access file.
+    let secret =
+        crate::databases::secret::generate_password().map_err(|error| RunError::Database {
+            message: format!("Adminer did not start: no random source ({error})."),
+        })?;
+    let access_file = adminer_access_file(paths);
+    let _ = std::fs::remove_file(&access_file);
+    write_file(&index, &adminer_index(&adminer_file, &access_file, &secret))?;
     let mut environment = Environment::from_system();
     environment.prepend_path(std::slice::from_ref(&php_dir));
     Ok(ServiceSpec {

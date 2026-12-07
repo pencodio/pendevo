@@ -48,6 +48,25 @@ pub enum ConfigError {
     },
 }
 
+/// Returns the `Host` names a PHP project's web server answers on its own port without the
+/// Web proxy's key: the domain and aliases with their `.localhost` twins, `127.0.0.1` and
+/// `localhost` (security review M5). Names are lowercase and without a port.
+///
+/// * `project` - the project.
+pub fn backend_host_names(project: &Project) -> Vec<String> {
+    let mut names = vec![project.domain.to_ascii_lowercase()];
+    for alias in &project.aliases {
+        names.push(alias.to_ascii_lowercase());
+    }
+    let mut all = crate::domains::names_with_twins(&names);
+    for local in ["127.0.0.1", "localhost"] {
+        if !all.iter().any(|name| name == local) {
+            all.push(local.to_owned());
+        }
+    }
+    all
+}
+
 /// Fills `{{name}}` placeholders in a template. Every placeholder must have a value, so a
 /// typo in a template fails the snapshot tests instead of reaching a server.
 ///
@@ -374,6 +393,7 @@ pub fn generate_php_project(
             project: project.name.clone(),
         });
     };
+    let backend_key = proxy::backend_key(&proxy::ProxyFolders::of(paths))?;
     let folders = ProjectFolders::of(paths, &project.name);
     let effective = EffectivePhp::resolve(&settings.php, project)?;
     let php_ini = php_cgi::php_ini(&php_cgi::PhpIniInput {
@@ -393,6 +413,7 @@ pub fn generate_php_project(
             effective: &effective,
             installed,
             max_log_size_mb: settings.max_log_size_mb,
+            backend_key: &backend_key,
         })?,
         WebServerKind::Nginx => generate_nginx_conf(paths, project, settings, installed)?,
     };
@@ -423,6 +444,7 @@ pub fn generate_nginx_conf(
             project: project.name.clone(),
         });
     };
+    let backend_key = proxy::backend_key(&proxy::ProxyFolders::of(paths))?;
     let folders = ProjectFolders::of(paths, &project.name);
     let effective = EffectivePhp::resolve(&settings.php, project)?;
     nginx::nginx_conf(&nginx::NginxInput {
@@ -432,6 +454,7 @@ pub fn generate_nginx_conf(
         effective: &effective,
         installed,
         rewrite: crate::project_check::url_rewriting::url_rewriting_in_effect(project).mode,
+        backend_key: &backend_key,
     })
 }
 

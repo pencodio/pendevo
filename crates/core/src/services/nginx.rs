@@ -28,6 +28,8 @@ pub struct NginxInput<'a> {
     /// What Nginx does with a URL that is not a file or folder: the project's URL rewriting
     /// in effect (roadmap 37.7).
     pub rewrite: RewriteMode,
+    /// The Web proxy's key, from [`crate::services::proxy::backend_key`].
+    pub backend_key: &'a str,
 }
 
 /// Generates `nginx.conf` for one PHP project.
@@ -58,6 +60,12 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     values.insert("port", input.runtime.backend_port.to_string());
     values.insert("document_root", slashed(&input.project.web_root_path()));
     values.insert("try_files", try_files(input.rewrite).to_owned());
+    values.insert("backend_key", input.backend_key.to_owned());
+    let mut known_hosts = String::new();
+    for name in crate::services::backend_host_names(input.project) {
+        known_hosts.push_str(&format!("        \"{name}\" 1;\n"));
+    }
+    values.insert("known_hosts", known_hosts);
     let ports = worker_ports(input.runtime, &installed.php_version);
     let (fastcgi_pass, fastcgi_upstream) = fastcgi_target(&ports, &installed.php_version);
     values.insert("fastcgi_pass", fastcgi_pass);
@@ -141,6 +149,7 @@ mod tests {
             effective: &effective,
             installed: &installed,
             rewrite: url_rewriting_in_effect(project).mode,
+            backend_key: "test-key",
         })
         .unwrap()
     }

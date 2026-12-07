@@ -41,6 +41,8 @@ pub struct ApacheInput<'a> {
     pub installed: &'a Installed,
     /// Settings → max size of one log file, for `rotatelogs.exe`.
     pub max_log_size_mb: u32,
+    /// The Web proxy's key, from [`crate::services::proxy::backend_key`].
+    pub backend_key: &'a str,
 }
 
 /// Generates `httpd.conf` for one project.
@@ -87,7 +89,31 @@ pub fn httpd_conf(input: &ApacheInput) -> Result<String, ConfigError> {
         php_handler(&ports, &installed.php_version, &installed.apache_modules);
     values.insert("php_handler", handler);
     values.insert("php_balancer", balancer);
+    values.insert("host_check", host_check(input.project, input.backend_key));
     render("httpd.conf", TEMPLATE, &values)
+}
+
+/// Returns the lines that refuse a request straight to the project's port with a `Host` that
+/// is not one of its names, `127.0.0.1` or `localhost`, unless it carries the Web proxy's key
+/// (security review M5), and that keep the key away from PHP.
+///
+/// * `project` - the project.
+/// * `backend_key` - the Web proxy's key.
+///
+/// Returns the lines, each ending in a new line.
+fn host_check(project: &Project, backend_key: &str) -> String {
+    let mut names: Vec<String> = Vec::new();
+    for name in crate::services::backend_host_names(project) {
+        names.push(name.replace('.', "\\."));
+    }
+    let header = crate::services::proxy::BACKEND_KEY_HEADER;
+    // The header stays on the request, as Apache checks again after a folder's index or a
+    // rewrite sends the request on (to index.php, say); only PHP's copy is removed.
+    let php_variable = format!("HTTP_{}", header.to_ascii_uppercase().replace('-', "_"));
+    format!(
+        "<If \"%{{HTTP:{header}}} != '{backend_key}' && %{{HTTP_HOST}} !~ m#^({})(:[0-9]+)?$#i\">\n    Require all denied\n</If>\nProxyFCGISetEnvIf \"true\" !{php_variable}\n",
+        names.join("|")
+    )
 }
 
 /// Modules a project with one php-cgi per worker loads too, when their file exists: the
@@ -191,6 +217,7 @@ mod tests {
             effective: &effective,
             installed,
             max_log_size_mb: 20,
+            backend_key: "test-key",
         })
         .unwrap()
     }

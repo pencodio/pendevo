@@ -54,7 +54,6 @@ use pendevo_core::settings::WebServerKind;
 use crate::common::wait_for_snapshot;
 use crate::common::{Setup, clock, http_get, release, root, setup, start, wait_for_page};
 use crate::common::{blank_project, php_runtime, web_server};
-use crate::common::{cookies_of, http_raw};
 
 /// The tests share one data folder and the proxy folder in it, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -1802,71 +1801,50 @@ fn adminer_runs_on_php_and_through_the_proxy() {
     let status = service.start().unwrap();
     assert_eq!(status.state.kind(), StateKind::Running, "{status:?}");
 
-    let page = http_get(port, "127.0.0.1", "/?server=127.0.0.1:13399&username=root").unwrap();
-    // Adminer answers its login page with 403.
-    assert_eq!(page.status, 403, "{}", page.text);
-    assert!(
-        page.text.contains("name=\"auth[username]\""),
-        "{}",
-        page.text
+    // Adminer lets in only the browser that opens PenDevo's link (roadmap 34.6).
+    let link_token =
+        crate::real_local_guards::allow_adminer(&setup.paths, port, "localhost", &[Port(13399)]);
+    let link = pendevo_core::databases::tools::adminer_link(
+        &pendevo_core::databases::tools::adminer_direct_url(
+            port,
+            "?server=127.0.0.1:13399&username=root",
+        ),
+        &link_token,
     );
+    let (host, cookie) = crate::real_local_guards::open_adminer_link(port, &link);
+    let (status, page) = crate::real_local_guards::get(
+        port,
+        &host,
+        "/?server=127.0.0.1:13399&username=root",
+        &format!("Cookie: {cookie}\r\n"),
+    );
+    // Adminer answers its login page with 403.
+    assert_eq!(status, 403, "{page}");
+    assert!(page.contains("name=\"auth[username]\""), "{page}");
     assert!(
-        !page.text.contains("None of the supported PHP extensions"),
-        "mysqli is not loaded:\n{}",
-        page.text
+        !page.contains("None of the supported PHP extensions"),
+        "mysqli is not loaded:\n{page}"
     );
 
     // An empty password reaches MySQL (nothing listens there, so the connection fails)
     // instead of Adminer's own "without a password" refusal.
-    let first = http_raw(
+    let answer = crate::real_local_guards::adminer_sign_in(
         port,
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+        &host,
+        &cookie,
+        "server",
+        "127.0.0.1:13399",
+        "root",
+        "",
     );
-    let cookies = cookies_of(&first);
-    let token_start = first.find("name='token' value='").unwrap() + "name='token' value='".len();
-    let token_length = first[token_start..].find('\'').unwrap();
-    let token = first[token_start..token_start + token_length].replace(':', "%3A");
-    let form = format!(
-        "token={token}&auth%5Bdriver%5D=server&auth%5Bserver%5D=127.0.0.1%3A13399\
-         &auth%5Busername%5D=root&auth%5Bpassword%5D=&auth%5Bdb%5D="
-    );
-    let answer = http_raw(
-        port,
-        &format!(
-            "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
-            form.len()
-        ),
-    );
-    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
-    let answer = {
-        let location = answer
-            .lines()
-            .find_map(|line| line.strip_prefix("Location: "))
-            .unwrap_or("")
-            .replace("&amp;", "&");
-        let location = format!("/{location}");
-        // The session id changes at login, and PHP reads the first cookie of a name.
-        let cookies = format!("{}; {cookies}", cookies_of(&answer));
-        http_raw(
-            port,
-            &format!(
-                "GET {location} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\r\n"
-            ),
-        )
-    };
-    let error = answer
-        .lines()
-        .find(|line| line.contains("class='error'"))
-        .unwrap_or("")
-        .to_owned();
+    let error = crate::real_local_guards::adminer_error(&answer);
     println!("Adminer login with an empty password: {error}");
     assert!(
         !error.is_empty() && !error.contains("without a password"),
         "Adminer did not try MySQL:\n{answer}"
     );
 
-    // The proxy route adminer.localhost.
+    // The proxy route adminer.localhost; a browser without the cookie is sent to PenDevo.
     let proxy_port = Port(18000);
     let nginx_dir = component_dir(
         &setup.paths.bin(),
@@ -1883,10 +1861,10 @@ fn adminer_runs_on_php_and_through_the_proxy() {
     let page = wait_for_page(
         proxy_port,
         "adminer.localhost",
-        "Adminer",
+        pendevo_core::databases::tools::ADMINER_OPEN_FROM_PENDEVO,
         Duration::from_secs(10),
     );
-    assert!(page.text.contains("Adminer"), "{}", page.text);
+    assert_eq!(page.status, 403, "{}", page.text);
 
     proxy.stop();
     service.stop().unwrap();

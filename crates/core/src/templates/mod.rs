@@ -36,6 +36,42 @@ pub use requirements::{NodeMinimum, node_minimum};
 /// How long a scaffolder (`composer create-project`, `create-next-app`, ...) may run.
 pub const SCAFFOLD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
 
+/// The dev command of a new Next.js project on npm. `next dev` ignores `HOST`, so `-H` keeps
+/// it on 127.0.0.1 instead of every network interface.
+pub const NEXT_DEV_NPM: &str = "npm run dev -- -p {port} -H 127.0.0.1";
+
+/// The dev command of a new Next.js project on Bun.
+pub const NEXT_DEV_BUN: &str = "bun run dev -p {port} -H 127.0.0.1";
+
+/// The Next.js dev commands PenDevo wrote before `-H 127.0.0.1`, each with its replacement.
+const OLD_NEXT_DEV_COMMANDS: [(&str, &str); 2] = [
+    ("npm run dev -- -p {port}", NEXT_DEV_NPM),
+    ("bun run dev -p {port}", NEXT_DEV_BUN),
+];
+
+/// Moves a Next.js project's dev command to the one that listens on 127.0.0.1 only, when it
+/// is still exactly the default an older PenDevo wrote. A command the user changed is left
+/// alone.
+///
+/// * `project` - a loaded project; other templates are left alone.
+///
+/// Returns whether a command changed, so the caller saves the project.
+pub fn upgrade_next_dev_command(project: &mut Project) -> bool {
+    if project.template != Template::NextJs {
+        return false;
+    }
+    let mut changed = false;
+    for process in &mut project.commands.processes {
+        for (old, new) in OLD_NEXT_DEV_COMMANDS {
+            if process.command == old {
+                process.command = new.to_owned();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// The log a scaffolder writes, in the project's log folder.
 pub const CREATE_LOG: &str = "create.log";
 
@@ -243,11 +279,7 @@ pub fn default_commands(
         }
         Template::NextJs => {
             commands.install = vec![js_install];
-            let command = if bun {
-                "bun run dev -p {port}"
-            } else {
-                "npm run dev -- -p {port}"
-            };
+            let command = if bun { NEXT_DEV_BUN } else { NEXT_DEV_NPM };
             commands.processes = vec![process("next", command)];
         }
         Template::Nuxt => {
@@ -992,7 +1024,20 @@ mod tests {
         assert_eq!(next.commands.install, vec![InstallStep::Node]);
         assert_eq!(
             next.commands.processes[0].command,
-            "npm run dev -- -p {port}"
+            "npm run dev -- -p {port} -H 127.0.0.1"
+        );
+        let bun_next = build(&new_project(
+            "web-bun",
+            Template::NextJs,
+            RuntimeChoice::Js {
+                engine: JsEngine::Bun,
+                version: "1.3.0".to_owned(),
+            },
+        ))
+        .unwrap();
+        assert_eq!(
+            bun_next.commands.processes[0].command,
+            "bun run dev -p {port} -H 127.0.0.1"
         );
 
         let vite = build(&new_project("app", Template::Vite, node_choice())).unwrap();
@@ -1007,6 +1052,39 @@ mod tests {
 
         let blank_node = build(&new_project("landing", Template::Blank, node_choice())).unwrap();
         assert!(blank_node.commands.processes.is_empty());
+    }
+
+    /// Security review M3: a saved Next.js command that is still the old default gets
+    /// `-H 127.0.0.1`; an edited command and other templates are left alone.
+    #[test]
+    fn old_next_dev_commands_move_to_127_0_0_1_only_when_unchanged() {
+        let mut next = build(&new_project("web", Template::NextJs, node_choice())).unwrap();
+        next.commands.processes[0].command = "npm run dev -- -p {port}".to_owned();
+        assert!(upgrade_next_dev_command(&mut next));
+        assert_eq!(
+            next.commands.processes[0].command,
+            "npm run dev -- -p {port} -H 127.0.0.1"
+        );
+        // Already moved: nothing to save.
+        assert!(!upgrade_next_dev_command(&mut next));
+
+        next.commands.processes[0].command = "bun run dev -p {port}".to_owned();
+        assert!(upgrade_next_dev_command(&mut next));
+        assert_eq!(
+            next.commands.processes[0].command,
+            "bun run dev -p {port} -H 127.0.0.1"
+        );
+
+        next.commands.processes[0].command = "npm run dev -- -p {port} --turbo".to_owned();
+        assert!(!upgrade_next_dev_command(&mut next));
+        assert_eq!(
+            next.commands.processes[0].command,
+            "npm run dev -- -p {port} --turbo"
+        );
+
+        let mut vite = build(&new_project("app", Template::Vite, node_choice())).unwrap();
+        vite.commands.processes[0].command = "npm run dev -- -p {port}".to_owned();
+        assert!(!upgrade_next_dev_command(&mut vite));
     }
 
     #[test]

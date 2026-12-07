@@ -12,9 +12,10 @@ use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
 use crate::databases::instance::Engine;
 use crate::databases::tools::{
-    COMPASS_DOWNLOAD, adminer_direct_url, adminer_domain, adminer_has_postgresql,
-    adminer_proxy_url, adminer_query, compass_arguments, compass_connection_string, find_compass,
-    find_heidisql, heidisql_arguments, login_of,
+    AdminerAccess, COMPASS_DOWNLOAD, adminer_direct_url, adminer_domain, adminer_has_postgresql,
+    adminer_link, adminer_names, adminer_proxy_url, adminer_query, compass_arguments,
+    compass_connection_string, find_compass, find_heidisql, heidisql_arguments, login_of,
+    write_adminer_access,
 };
 use crate::platform::windows::shell_open;
 use crate::ports::{Port, allocate, is_free};
@@ -410,7 +411,11 @@ impl Core {
         let entry = &self.instances[index].instance;
         let (user, database) = login_of(entry);
         let query = adminer_query(entry.engine, entry.port, &user, database.as_deref());
-        let direct = adminer_direct_url(adminer_port, &query);
+        // Adminer lets in only the browser that opens this one-time link (security review M5).
+        let Some(token) = self.write_adminer_access(adminer_port) else {
+            return;
+        };
+        let direct = adminer_link(&adminer_direct_url(adminer_port, &query), &token);
         let routes = self.extra_routes();
         let Some((server, proxy_port)) = self.proxy.running_server() else {
             self.open(OpenTarget::Url(direct));
@@ -423,8 +428,10 @@ impl Core {
             projects.push(entry.project.clone());
         }
         let ticket = server.update(projects);
-        let through_proxy =
-            adminer_proxy_url(proxy_port, &self.settings.proxy.domain_suffix, &query);
+        let through_proxy = adminer_link(
+            &adminer_proxy_url(proxy_port, &self.settings.proxy.domain_suffix, &query),
+            &token,
+        );
         let events = self.events.clone();
         std::thread::spawn(move || {
             let url = match ticket.wait(ROUTE_TIMEOUT) {
@@ -433,6 +440,44 @@ impl Core {
             };
             let _ = events.send(Event::OpenUrl { url });
         });
+    }
+
+    /// Writes what Adminer lets in now: its names on the current suffix, its port, every SQL
+    /// instance and a new one-time token. The token is never logged.
+    ///
+    /// * `adminer_port` - Adminer's port.
+    ///
+    /// Returns the token, or `None` (after a notice) when it could not be written.
+    fn write_adminer_access(&mut self, adminer_port: Port) -> Option<String> {
+        let mut servers = Vec::new();
+        for entry in &self.instances {
+            if entry.instance.engine.is_sql() {
+                servers.push(format!("127.0.0.1:{}", entry.instance.port));
+            }
+        }
+        let written = crate::databases::secret::generate_password()
+            .map_err(|error| error.to_string())
+            .and_then(|token| {
+                let access = AdminerAccess {
+                    port: adminer_port,
+                    names: adminer_names(&self.settings.proxy.domain_suffix),
+                    servers,
+                    token: token.clone(),
+                };
+                write_adminer_access(&self.paths, &access)
+                    .map(|()| token)
+                    .map_err(|error| error.to_string())
+            });
+        match written {
+            Ok(token) => Some(token),
+            Err(error) => {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Adminer cannot be opened. {error}"),
+                );
+                None
+            }
+        }
     }
 
     /// Starts HeidiSQL with the instance's host, port and user (no password).

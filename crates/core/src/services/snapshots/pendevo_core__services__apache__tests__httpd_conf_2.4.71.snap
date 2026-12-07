@@ -66,6 +66,14 @@ DirectoryIndex index.php index.html index.htm
     Require all denied
 </Files>
 
+# Requests straight to this port answer only the project's own names, 127.0.0.1 and
+# localhost, so a web page that points its own name here (DNS rebinding) gets 403. The Web
+# proxy may send any name it routes and proves itself with its key, which PHP never sees.
+<If "%{HTTP:X-PenDevo-Proxy} != 'test-key' && %{HTTP_HOST} !~ m#^(joomla-demo\.localhost|127\.0\.0\.1|localhost)(:[0-9]+)?$#i">
+    Require all denied
+</If>
+ProxyFCGISetEnvIf "true" !HTTP_X_PENDEVO_PROXY
+
 # The Web proxy says whether the browser used HTTPS; PHP sees it as $_SERVER['HTTPS'].
 SetEnvIf X-Forwarded-Proto "^https$" HTTPS=on
 

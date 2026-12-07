@@ -28,7 +28,9 @@ use pendevo_core::databases::config::InstanceConfig;
 use pendevo_core::databases::import_user::ImportUser;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::databases::postgres;
-use pendevo_core::databases::tools::{adminer_has_postgresql, adminer_query};
+use pendevo_core::databases::tools::{
+    adminer_direct_url, adminer_has_postgresql, adminer_link, adminer_query,
+};
 use pendevo_core::paths::Paths;
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
@@ -44,7 +46,6 @@ use pendevo_core::services::postgres::{postgres_log, postgres_override_path};
 use crate::common::fresh_instance;
 use crate::common::wait_for_snapshot;
 use crate::common::{clock, ensure_installed, release, root, setup};
-use crate::common::{cookies_of, http_raw};
 
 /// The tests share one data folder, so they run one at a time.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -574,7 +575,8 @@ fn the_engine_runs_every_database_step_on_postgresql() {
     pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
 }
 
-/// Adminer's full build signs in to PostgreSQL as `postgres` without a password, through PHP's
+/// Adminer's full build, opened with PenDevo's link, signs in to PostgreSQL as `postgres`
+/// without a password and as a user with its password, through PHP's
 /// `pgsql` extension.
 #[test]
 #[ignore = "downloads PostgreSQL 18 and Adminer unless they are cached"]
@@ -619,52 +621,67 @@ fn adminer_signs_in_to_postgresql() {
     let service = Service::new(spec, clock());
     assert_eq!(service.start().unwrap().state.kind(), StateKind::Running);
 
+    let mut statements = vec![postgres::create_database("guard_pg").unwrap()];
+    statements.extend(
+        postgres::create_user(
+            "guard_pg_user",
+            "Pass-123",
+            &Access::Databases(vec!["guard_pg".to_owned()]),
+        )
+        .unwrap(),
+    );
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+
+    // Opened with the link PenDevo builds (roadmap 34.6).
     let query = adminer_query(Engine::Postgresql, instance.port, "postgres", None);
-    let first = http_raw(
+    let token = crate::real_local_guards::allow_adminer(paths, port, "test", &[instance.port]);
+    let link = adminer_link(&adminer_direct_url(port, &query), &token);
+    let (host, cookie) = crate::real_local_guards::open_adminer_link(port, &link);
+    let (_, first) = crate::real_local_guards::get(
         port,
-        &format!("GET /{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        &host,
+        &format!("/{query}"),
+        &format!("Cookie: {cookie}\r\n"),
     );
     assert!(
         !first.contains("None of the supported PHP extensions"),
         "pgsql is not loaded:\n{first}"
     );
-    let cookies = cookies_of(&first);
-    let token_start = first.find("name='token' value='").unwrap() + "name='token' value='".len();
-    let token_length = first[token_start..].find('\'').unwrap();
-    let token = first[token_start..token_start + token_length].replace(':', "%3A");
-    let form = format!(
-        "token={token}&auth%5Bdriver%5D=pgsql&auth%5Bserver%5D=127.0.0.1%3A{}\
-         &auth%5Busername%5D=postgres&auth%5Bpassword%5D=&auth%5Bdb%5D=",
-        instance.port
-    );
-    let answer = http_raw(
+    let server_address = format!("127.0.0.1:{}", instance.port);
+    let page = crate::real_local_guards::adminer_sign_in(
         port,
-        &format!(
-            "POST /{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\
-             Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\r\n{form}",
-            form.len()
-        ),
+        &host,
+        &cookie,
+        "pgsql",
+        &server_address,
+        "postgres",
+        "",
     );
-    assert!(answer.starts_with("HTTP/1.1 303"), "{answer}");
-    let location = answer
-        .lines()
-        .find_map(|line| line.strip_prefix("Location: "))
-        .unwrap_or("")
-        .replace("&amp;", "&");
-    let cookies = format!("{}; {cookies}", cookies_of(&answer));
-    let page = http_raw(
-        port,
-        &format!(
-            "GET /{location} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nCookie: {cookies}\r\n\r\n"
-        ),
-    );
-    let error = page
-        .lines()
-        .find(|line| line.contains("class='error'"))
-        .unwrap_or("")
-        .to_owned();
+    let error = crate::real_local_guards::adminer_error(&page);
     assert!(error.is_empty(), "Adminer could not sign in: {error}");
     assert!(page.contains("PostgreSQL"), "{page}");
+    assert!(page.contains("guard_pg"), "{page}");
+
+    let page = crate::real_local_guards::adminer_sign_in(
+        port,
+        &host,
+        &cookie,
+        "pgsql",
+        &server_address,
+        "guard_pg_user",
+        "Pass-123",
+    );
+    let error = crate::real_local_guards::adminer_error(&page);
+    assert!(error.is_empty(), "guard_pg_user could not sign in: {error}");
+    assert!(page.contains("guard_pg"), "{page}");
+
+    // Without PenDevo's cookie the same sign-in is refused.
+    let (status, page) = crate::real_local_guards::get(port, &host, &format!("/{query}"), "");
+    assert_eq!(status, 403, "{page}");
+    assert!(
+        page.contains(pendevo_core::databases::tools::ADMINER_OPEN_FROM_PENDEVO),
+        "{page}"
+    );
 
     service.stop().unwrap();
     server.stop().unwrap();
