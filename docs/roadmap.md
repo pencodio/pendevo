@@ -1487,6 +1487,38 @@ cli 46 + 16; 0 failed. The notes-only dialog title ("<project> · Good to know")
 37.6. Next are 34
 (security review), then 23 (user guide), then 38.
 
+## Milestone 39: Parked folders
+Asked by the owner on 2026-12-07; comes after 37.7 (it uses 37.7's Auto URL rewriting) and before
+34 (security review). Like Valet or Herd "park": every direct subfolder of a parked folder is a
+project, so a folder made by hand or by `git clone` shows up without Existing folder.
+
+Rules agreed with the owner (2026-12-07):
+- Settings keeps a list of **Parked folders**. The projects folder (`<root>\www`) is parked by
+  default; the owner can remove it.
+- A new direct subfolder becomes a project named after the folder (domain `<name>.<suffix>`,
+  the name made safe the way New project makes it). It is only registered: nothing starts, no
+  database is made. It takes the defaults of Settings and what the folder reading finds (PHP,
+  Node.js or Bun, framework, web root, URL rewriting Auto). Its row has a small **New** tag
+  until its page is opened once.
+- An empty new folder (a `git clone` just begun) is not registered until it has files.
+- Skipped: folders whose name starts with `.` or `_`, folders already used by a project (matched
+  by path, so projects made in the projects folder are never doubled), and names already taken
+  by another project (a note says so; nothing is overwritten).
+- Found through the folder watch of each parked folder (no subfolders) and again on window focus
+  and when PenDevo opens; no constant scanning.
+- A renamed folder is a new project; the old one has its folder gone.
+- A deleted folder: a parked project the owner never changed (still the defaults, no linked
+  database, no edited start command or settings) goes away with it; one that was changed stays,
+  with the 37 "folder is gone" problem, for the owner to remove.
+
+| Step | What | Status |
+|---|---|---|
+| 39.1 | Core: the parked folders setting (default the projects folder), the watch and scan of their direct subfolders, registering a new project from the folder reading with the defaults, the wait while a folder is empty, the skip rules, a project's `parked` origin and whether the owner changed it since, and the removal rule for a deleted folder. Tests: engine tests with fake folders (new, empty then filled, dot/underscore, name taken, a folder of an existing project, renamed, deleted unchanged and changed), the setting saved and read | Planned |
+| 39.2 | CLI: `pendevo park <folder>`, `pendevo unpark <folder>`, `pendevo parked` (with `--json`); `describe` says a project is parked; help, `help --json` and the AI rules. Tests: CLI output and JSON | Planned |
+| 39.3 | Design: Settings › Parked folders (list with Add folder and Remove, a line per folder with how many projects it gives, notes for skipped names), the **New** tag on a row, and the note for a name already taken; design-updates entry; owner approves | Planned |
+| 39.4 | UI as approved in 39.3; previews and snapshots | Planned |
+| 39.5 | A real run (clone a public repo into the projects folder, see it appear, start it, delete it) with the owner, the full suite and the milestone summary | Planned |
+
 ## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
