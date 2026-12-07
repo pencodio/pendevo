@@ -304,7 +304,7 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 
 ## Not checked
 
-- Live runs of H2, M3, M5 and the M2 race (no Process Monitor run either); PostgreSQL and MariaDB
+- Live runs of M3, M5 and the M2 race (no Process Monitor run either); PostgreSQL and MariaDB
   were not running.
 - Browser enforcement of name constraints, and whether Firefox uses a current-user root.
 - The repo's real GitHub settings; release-note rendering in the UI; `tray_icon.rs` and
