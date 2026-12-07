@@ -669,11 +669,11 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3j" | "1.3js" => ("joomla-demo", ProjectTab::Runtime),
         "1.3o" | "1.3p" => ("crm-laravel", ProjectTab::Php),
         "1.3pb" => ("shop-next", ProjectTab::Runtime),
-        "1.3-good-to-know" => ("landing-nuxt", ProjectTab::Runtime),
+        "1.3-good-to-know" | "1.3-good-to-know-dialog" => ("landing-nuxt", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));
-    if screen == "1.3p" || screen == "1.3pb" {
+    if matches!(screen, "1.3p" | "1.3pb" | "1.3-good-to-know-dialog") {
         // Details was clicked.
         state.dialog = Some(Dialog::ProjectProblems(id(name)));
     }

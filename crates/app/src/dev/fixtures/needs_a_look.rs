@@ -6,7 +6,7 @@ use pendevo_core::project_check::{Problem, ProblemCode, Severity};
 
 /// Gives a project what the project check found on a screen: crm-laravel four problems (1.1t,
 /// 1.3o, 1.3p), shop-next one problem and one note (1.3pb), and landing-nuxt only a note
-/// ("1.3-good-to-know", not a design screen).
+/// ("1.3-good-to-know" and its dialog "1.3-good-to-know-dialog", not design screens).
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -54,7 +54,9 @@ pub(super) fn needs_a_look(snapshot: &mut Snapshot, screen: &str) {
                 node_modules_note(),
             ],
         ),
-        "1.3-good-to-know" => ("landing-nuxt", vec![node_modules_note()]),
+        "1.3-good-to-know" | "1.3-good-to-know-dialog" => {
+            ("landing-nuxt", vec![node_modules_note()])
+        }
         _ => return,
     };
     if let Some(view) = snapshot

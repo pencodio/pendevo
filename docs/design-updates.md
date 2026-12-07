@@ -1037,7 +1037,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    buttons) opens the dialog (item 4). The band has no close button: it goes away when the
    next check no longer finds a problem.
 4. **The dialog (1.3p).** Details opens the modal "<project> needs a look" ("crm-laravel needs
-   a look") in the shared dialog frame (520 pt wide, the title bar with its ✕, the body, the
+   a look"; "<project> · Good to know" when there are only notes, item 6) in the shared dialog
+   frame (520 pt wide, the title bar with its ✕, the body, the
    footer; the page behind is dimmed). The body lists every problem, 12 pt apart, in the order
    the check returns them. Each problem has an amber triangle (`warn`, 14 pt, the row mark's
    icon) and beside it:
@@ -1065,8 +1066,10 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 6. **Only notes.** A project with notes and no problems shows the same one-line band in grey:
    `subtle` background, `ink2` text, an info icon in place of the triangle, "Good to know"
    (12 SemiBold), " · ", the first note's line and " (+N more)" for the other notes, and the
-   same Details button, which opens the dialog with only the notes (no line above them). It
-   gets no row mark (item 7). (Preview in roadmap 37.4; no design file.)
+   same Details button, which opens the dialog with only the notes (no line above them). That
+   dialog is titled "<project> · Good to know" ("landing-nuxt · Good to know"; owner decision
+   2026-12-07, roadmap 37.6); its footer is unchanged. It gets no row mark (item 7). (Previews
+   in roadmap 37.4 and 37.6: `1.3-good-to-know` and `1.3-good-to-know-dialog`; no design file.)
 7. **The row mark (1.1t).** A project with at least one problem gets a small amber mark right
    after its name on the Projects row, before the domain: an amber triangle (`warn`, 14 pt)
    with a white "!", on an 18 pt `warn_box` square (radius 4). It shows in every status. Its

@@ -945,6 +945,13 @@ fn screen_1_3_good_to_know() {
     check("1.3-good-to-know");
 }
 
+/// The dialog of a project with only notes is titled "<project> · Good to know" (design
+/// updates BA.4 and BA.6).
+#[test]
+fn screen_1_3_good_to_know_dialog() {
+    check("1.3-good-to-know-dialog");
+}
+
 /// Builds a harness for a screen without a snapshot comparison, for clicking.
 ///
 /// * `screen` - the screen number.

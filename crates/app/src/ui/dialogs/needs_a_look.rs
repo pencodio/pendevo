@@ -1,7 +1,8 @@
 // 1.3p, 1.3pb: the "<project> needs a look" dialog.
 
-//! The dialog of the project check (design updates BA.4 and BA.5): every problem the last
+//! The dialog of the project check (design updates BA.4 to BA.6): every problem the last
 //! check found, with what was found and the hint, then the notes in grey under a thin line.
+//! A project with only notes gets the title "<project> · Good to know".
 //! The list scrolls past 260 points while the title bar and the footer stay. There are no fix
 //! buttons; the dialog follows the checks and closes by itself when nothing is left.
 
@@ -56,7 +57,11 @@ pub fn show(
     }
     let problems = needs_a_look::problems(view);
     let notes = needs_a_look::notes(view);
-    let title = format!("{} needs a look", view.name());
+    let title = if problems.is_empty() {
+        format!("{} · Good to know", view.name())
+    } else {
+        format!("{} needs a look", view.name())
+    };
     let mut close_clicked = false;
     let closed = dialogs::limited_frame(
         ctx,
