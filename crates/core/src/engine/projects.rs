@@ -627,6 +627,9 @@ impl Core {
         self.projects[index].code_removal = None;
         // The project check runs before the start sequence and never stops it (roadmap 37.2).
         self.projects[index].start_port = None;
+        // The folder is read again first, with the web root's `.htaccess`, which no watch
+        // follows (roadmap 39.7).
+        self.reread_folder(index);
         self.check_project_at(index);
         // A project with Xdebug on whose PHP build lost or never had the DLL gets it now; it
         // restarts with Xdebug once the download is done.

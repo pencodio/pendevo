@@ -3,11 +3,17 @@
 //! again, so the suggestion bar and the On start commands dialog follow without a restart.
 //! The window getting focus reads every folder too, for folders the watch cannot see. The
 //! files the project check reads (`.env`, `wp-config.php`, …) and the folder going away make
-//! the project be checked again (roadmap 37.2). The web root is watched too, for its
-//! `.htaccess`, and a change of the URL rewriting in effect reloads a running project's Nginx
-//! (roadmap 37.7). The parked folders and their subfolders that wait for files are watched
-//! too: an entry made, deleted or renamed in them makes the engine look at them again
-//! (roadmap 39).
+//! the project be checked again (roadmap 37.2). A change of the URL rewriting in effect
+//! reloads a running project's Nginx (roadmap 37.7). The parked folders and their subfolders
+//! that wait for files are watched too: an entry made, deleted or renamed in them makes the
+//! engine look at them again (roadmap 39).
+//!
+//! Only the project folder itself is watched, never a folder inside it: Windows refuses to
+//! rename or move a folder while a folder inside it is open, so a watched web root
+//! (`public/`) kept a Laravel project from being renamed or moved to the Recycle Bin (roadmap
+//! 39.7). The web root's `.htaccess` is read again on window focus, when the project page
+//! opens, on Start and when a watched file of the project folder changes. The code folder of
+//! a project being deleted is not watched while it is moved or deleted.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -149,40 +155,52 @@ fn same_folder(first: &Path, second: &Path) -> bool {
 }
 
 impl Core {
-    /// Watches the folders of the current projects.
+    /// Watches the folders of the current projects and the parked folders.
     pub(super) fn sync_folder_watch(&mut self) {
-        let mut folders = Vec::new();
-        for entry in &self.projects {
-            // The web root too, for its `.htaccess` (roadmap 37.7).
-            for folder in [entry.project.folder.clone(), entry.project.web_root_path()] {
-                if !folders.contains(&folder) {
-                    folders.push(folder);
-                }
-            }
-        }
-        // The parked folders, for subfolders made, deleted or renamed, and the subfolders
-        // that wait for files (roadmap 39).
-        for folder in self
-            .parked_folders()
-            .into_iter()
-            .chain(self.parked.waiting())
-        {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
+        let folders = self.folders_to_watch();
         self.folder_watch.sync(&folders);
     }
 
-    /// Reads a changed project folder again.
+    /// Returns the folders the watch holds: each project folder (never its web root or
+    /// another folder inside it), the parked folders and their subfolders that wait for
+    /// files. The code folder of a project being deleted is left out while it is moved or
+    /// deleted, so nothing PenDevo holds can stop the move (roadmap 39.7).
+    pub(super) fn folders_to_watch(&self) -> Vec<PathBuf> {
+        let removing: Vec<&Path> = self
+            .projects
+            .iter()
+            .filter(|entry| entry.is_removing_code())
+            .map(|entry| entry.project.folder.as_path())
+            .collect();
+        let project_folders = self
+            .projects
+            .iter()
+            .map(|entry| entry.project.folder.clone());
+        // The parked folders, for subfolders made, deleted or renamed, and the subfolders
+        // that wait for files (roadmap 39).
+        let parked_folders = self
+            .parked_folders()
+            .into_iter()
+            .chain(self.parked.waiting());
+        let mut folders: Vec<PathBuf> = Vec::new();
+        for folder in project_folders.chain(parked_folders) {
+            let removed = removing.iter().any(|removed| same_folder(removed, &folder));
+            if removed || folders.contains(&folder) {
+                continue;
+            }
+            folders.push(folder);
+        }
+        folders
+    }
+
+    /// Reads a changed project folder again, with its web root's `.htaccess`.
     ///
-    /// * `folder` - the folder where a watched file changed: a project folder or a web root.
+    /// * `folder` - the project folder where a watched file changed, or that went away.
     pub(super) fn on_folder_changed(&mut self, folder: &Path) {
         let mut gone = false;
         for index in 0..self.projects.len() {
             let project = &self.projects[index].project;
-            if same_folder(&project.folder, folder) || same_folder(&project.web_root_path(), folder)
-            {
+            if same_folder(&project.folder, folder) {
                 self.reread_folder(index);
                 self.check_project_at(index);
                 gone |= !folder.is_dir();

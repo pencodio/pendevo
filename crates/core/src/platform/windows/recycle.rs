@@ -48,8 +48,8 @@ pub enum RecycleOutcome {
     /// The Recycle Bin would not take it, so Windows would have deleted it for good; nothing
     /// was deleted. The text says why.
     Refused(String),
-    /// The move failed (a file in use, no access); the text says why. The folder is still
-    /// there.
+    /// The move failed (the folder or a file in it open, no access); the text says why. The
+    /// folder is still there.
     Failed(String),
 }
 
@@ -365,13 +365,11 @@ fn run_file_operation(folder: &Path) -> RecycleOutcome {
                     .to_owned(),
             )
         } else if performed < 0 || aborted {
-            failed(
-                "move it to the Recycle Bin; a file in it may be in use",
-                performed,
-            )
+            RecycleOutcome::Failed(move_failure(performed))
         } else if folder.exists() {
             RecycleOutcome::Failed(
-                "it is still there after the move; a file in it may be in use.".to_owned(),
+                "it is still there after the move; the folder or a file in it may be open."
+                    .to_owned(),
             )
         } else {
             RecycleOutcome::Moved
@@ -379,6 +377,27 @@ fn run_file_operation(folder: &Path) -> RecycleOutcome {
     };
     operation.unadvise(cookie);
     outcome
+}
+
+/// Returns why the Shell did not move a folder, from its error code: a file or folder in it
+/// open (a sharing violation or a refused access), or the code alone. It does not say who has
+/// it open: Windows does not tell.
+///
+/// * `code` - the code the file operation gave; `S_OK` when it only reported an abort.
+fn move_failure(code: HRESULT) -> String {
+    /// `COPYENGINE_E_SHARING_VIOLATION_SRC`: the item is open elsewhere.
+    const SHARING_VIOLATION_SRC: HRESULT = 0x8027_0021_u32.cast_signed();
+    /// `HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION)`.
+    const SHARING_VIOLATION: HRESULT = 0x8007_0020_u32.cast_signed();
+    /// `E_ACCESSDENIED`: also what renaming a folder gives while a folder inside it is open.
+    const ACCESS_DENIED: HRESULT = 0x8007_0005_u32.cast_signed();
+    match code {
+        SHARING_VIOLATION_SRC | SHARING_VIOLATION | ACCESS_DENIED => format!(
+            "Windows could not move it to the Recycle Bin: the folder or a file in it is open \
+             (0x{code:08X})."
+        ),
+        _ => format!("Windows could not move it to the Recycle Bin (0x{code:08X})."),
+    }
 }
 
 /// The progress sink: a COM object that answers `PreDeleteItem` with `E_ABORT` when the item

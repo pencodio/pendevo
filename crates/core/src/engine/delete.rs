@@ -142,6 +142,9 @@ impl Core {
         let bin = std::sync::Arc::clone(&self.recycle_bin);
         let events = self.events.clone();
         let id = name.clone();
+        // The watch lets go of the folder before it moves: Windows refuses to move a folder
+        // PenDevo holds open inside (roadmap 39.7). It comes back if the move is refused.
+        self.sync_folder_watch();
         self.dirty = true;
         std::thread::spawn(move || {
             let removal = remove_code_folder(bin.as_ref(), &folder, code);
@@ -185,18 +188,21 @@ impl Core {
                     matches!(entry.code_removal, Some(CodeRemoval::DeletingPermanently));
                 entry.code_removal = None;
                 let folder = entry.project.folder.clone();
+                // Neither message says who has the folder open: Windows does not tell, and
+                // PenDevo's own watch was already let go.
                 let message = if permanent {
                     format!(
                         "{name} was not deleted: its code folder {} could not be deleted: \
-                         {reason}. Part of it may be gone. Close the programs that use it and \
-                         delete it again.",
+                         {reason}. Part of it may be gone. Close what still has the folder or \
+                         a file in it open (a terminal or an editor in the folder) and delete \
+                         it again.",
                         folder.display()
                     )
                 } else {
                     format!(
                         "{name} was not deleted: its code folder {} could not be moved to the \
-                         Recycle Bin: {reason} Close the programs that use it (a terminal or \
-                         an editor in the folder) and delete it again.",
+                         Recycle Bin: {reason} Close what still has the folder or a file in it \
+                         open (a terminal or an editor in the folder) and delete it again.",
                         folder.display()
                     )
                 };
@@ -204,6 +210,8 @@ impl Core {
                 self.send_outcome(index, pending, DeleteResult::Failed(reason), message);
             }
         }
+        // A refused or failed move keeps the project: its folder is watched again.
+        self.sync_folder_watch();
         self.dirty = true;
     }
 
@@ -496,6 +504,12 @@ mod tests {
         let view = core.project_view(index);
         assert!(view.busy);
         assert_eq!(view.code_removal, Some(CodeRemoval::MovingToRecycleBin));
+        // The watch let go of the folder before the move (roadmap 39.7).
+        let watched = core.folders_to_watch();
+        assert!(
+            !watched.iter().any(|folder| folder.ends_with("shop")),
+            "{watched:?}"
+        );
         core.start_project(&shop);
         assert!(!core.projects[index].is_up());
 
@@ -559,6 +573,8 @@ mod tests {
         let view = core.project_view(index);
         assert!(!view.busy);
         assert!(matches!(view.code_removal, Some(CodeRemoval::Refused(_))));
+        // The kept folder is watched again (roadmap 39.7).
+        assert!(core.folders_to_watch().contains(&www.join("big")));
 
         let (done, outcome) = channel();
         core.delete_project(&big, true, Some(done));

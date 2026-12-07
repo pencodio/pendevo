@@ -1099,9 +1099,11 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    template" or "Joomla template"); otherwise Files only. Project files from before 37.7 load
    as Auto; before 37.7 only the Laravel, WordPress and Joomla templates sent to
    `index.php`, so the template fallback keeps every project's behaviour.
-2. **Auto follows the folder.** The folder watch also watches the web root, so a change to
-   `.htaccess`, `composer.json`, `artisan` or the other watched files reads the folder again,
-   as do the window getting focus and opening the project page. When Auto's pick changes
+2. **Auto follows the folder.** A change to `.htaccess`, `composer.json`, `artisan` or the
+   other watched files of the project folder reads the folder again, as do the window getting
+   focus, opening the project page and Start. The web root itself (`public/`) is not watched
+   (roadmap 39.7: a watch inside the project folder kept Windows from renaming it or moving it
+   to the Recycle Bin), so its `.htaccess` is read at those moments. When Auto's pick changes
    while the project runs, PenDevo writes the project's `nginx.conf` again and reloads its
    Nginx (`nginx -s reload`): php-cgi keeps running and there is no toast; a reload that fails
    shows a warning toast ("<project>: Nginx did not take the new URL rewriting. …"). A stopped

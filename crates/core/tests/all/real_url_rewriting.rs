@@ -3,7 +3,9 @@
 //! `/about`, Send to index.php gives the front controller, and Save restarts only Nginx
 //! (php-cgi keeps its process). Then Auto with nothing in the folder gives 404 again, and a
 //! Laravel-like `.htaccess` added while Nginx runs makes the folder watch reload Nginx:
-//! `/about` answers without restarting php-cgi.
+//! `/about` answers without restarting php-cgi. The project's web root is its folder, so the
+//! `.htaccess` is a watched file of the project folder; a web root in a subfolder is not
+//! watched (roadmap 39.7) and is read again when the page opens, on focus and on Start.
 //!
 //! Run with `cargo test -p pendevo-core --test all real_url_rewriting:: -- --ignored --nocapture`.
 

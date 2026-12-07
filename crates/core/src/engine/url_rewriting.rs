@@ -1,8 +1,10 @@
 //! URL rewriting follows the folder (roadmap 37.7): when a project folder is read again (a
-//! watched file changed, or the window got focus) and the Auto setting of a running Nginx
-//! project now picks another mode, the project's `nginx.conf` is written again and its Nginx
-//! reloads, on a worker thread. php-cgi keeps running. A stopped project gets the new mode at
-//! its next start, which writes the config anyway.
+//! watched file of the project folder changed, the window got focus or the project page
+//! opened) and the Auto setting of a running Nginx project now picks another mode, the
+//! project's `nginx.conf` is written again and its Nginx reloads, on a worker thread. php-cgi
+//! keeps running. A stopped project gets the new mode at its next start, which writes the
+//! config anyway. The web root (`public/`) itself is not watched, so its `.htaccess` is read
+//! at those moments only (roadmap 39.7).
 
 use super::{Core, Event};
 use crate::api::NoticeLevel;
@@ -173,6 +175,49 @@ mod tests {
             .filter(|event| matches!(event, Event::ProjectNginxReloaded { .. }))
             .count();
         assert_eq!(reloads, 0, "no reload was started");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The watch holds the project folder but never its web root: a watched `public/` kept
+    /// Windows from renaming the project folder or moving it to the Recycle Bin (roadmap
+    /// 39.7). The web root's `.htaccess` is read when the project page opens, and the code
+    /// folder of a project being deleted is not watched while it moves.
+    #[test]
+    fn the_watch_leaves_the_web_root_alone_and_the_page_open_reads_its_htaccess() {
+        let (root, mut core) = test_core("web-root");
+        let folder = core.projects[0].project.folder.clone();
+        let public = folder.join("public");
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::write(public.join("index.php"), "<?php").unwrap();
+        core.projects[0].project.web_root = "public".to_owned();
+        let name = core.projects[0].project.name.clone();
+
+        let watched = core.folders_to_watch();
+        assert!(watched.contains(&folder), "{watched:?}");
+        assert!(
+            !watched.iter().any(|watched| watched.starts_with(&public)),
+            "the web root is not watched: {watched:?}"
+        );
+
+        core.handle(crate::api::Command::CheckProject(name.clone()));
+        assert_eq!(mode(&core).0, RewriteMode::FilesOnly);
+        std::fs::write(public.join(".htaccess"), "RewriteRule ^ index.php [L]\n").unwrap();
+        core.handle(crate::api::Command::CheckProject(name));
+        assert_eq!(
+            mode(&core),
+            (
+                RewriteMode::FrontController,
+                ".htaccess sends to index.php".to_owned()
+            )
+        );
+
+        core.projects[0].code_removal = Some(crate::api::CodeRemoval::MovingToRecycleBin);
+        assert!(
+            !core.folders_to_watch().contains(&folder),
+            "a folder being moved is not watched"
+        );
+        core.projects[0].code_removal = None;
+        assert!(core.folders_to_watch().contains(&folder));
         let _ = std::fs::remove_dir_all(&root);
     }
 
