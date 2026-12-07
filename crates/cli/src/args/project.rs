@@ -34,6 +34,7 @@ pub(super) fn parse_project_command(
     let mut values: Vec<(&'static str, String)> = Vec::new();
     let mut words: Vec<&str> = Vec::new();
     let mut yes = false;
+    let mut permanent = false;
     let mut dry_run = false;
     let mut write_env = false;
     let mut list = false;
@@ -69,6 +70,7 @@ pub(super) fn parse_project_command(
         match argument {
             "--json" => {}
             "--yes" | "-y" => yes = true,
+            "--permanent" => permanent = true,
             "--dry-run" => dry_run = true,
             "--write-env" => write_env = true,
             "--list" => list = true,
@@ -113,6 +115,7 @@ pub(super) fn parse_project_command(
     }
     let flag_owner = [
         ("--yes", yes, "delete"),
+        ("--permanent", permanent, "delete"),
         ("--dry-run", dry_run, "create"),
         ("--write-env", write_env, "create"),
         ("--list", list, "create"),
@@ -295,13 +298,16 @@ pub(super) fn parse_project_command(
                 } else {
                     format!(" {shown}")
                 };
+                let permanent_word = if permanent { " --permanent" } else { "" };
                 return Err(usage(format!(
                     "`pendevo delete{named}` removes the project from PenDevo: its settings, \
-                     generated config, logs and proxy route (its code folder and databases are \
-                     kept). Add --yes to do it: `pendevo delete{named} --yes`."
+                     generated config, logs and proxy route. In a parked folder its code \
+                     folder goes to the Recycle Bin (with --permanent: deleted for good); \
+                     elsewhere it is kept. Databases are kept. Add --yes to do it: \
+                     `pendevo delete{named}{permanent_word} --yes`."
                 )));
             }
-            Command::Delete { project }
+            Command::Delete { project, permanent }
         }
     };
     let default_timeout = if word == "delete" {
@@ -422,13 +428,33 @@ mod tests {
         assert_eq!(
             read("delete shop --yes").unwrap().command,
             Command::Delete {
-                project: Some("shop".to_owned())
+                project: Some("shop".to_owned()),
+                permanent: false
             }
         );
         assert_eq!(
             read("delete -y").unwrap().command,
-            Command::Delete { project: None }
+            Command::Delete {
+                project: None,
+                permanent: false
+            }
         );
+        assert_eq!(
+            read("delete shop --permanent --yes").unwrap().command,
+            Command::Delete {
+                project: Some("shop".to_owned()),
+                permanent: true
+            }
+        );
+        let error = read("delete shop --permanent").unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("`pendevo delete shop --permanent --yes`"),
+            "{}",
+            error.message
+        );
+        assert!(read("config shop --permanent").is_err());
     }
 
     #[test]

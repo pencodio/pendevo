@@ -506,10 +506,17 @@ pub(super) fn answer_with_progress(
         )
         .map(|config| Answer::Config(Box::new(config))),
         Request::DeleteProject {
+            permanent,
             project,
             timeout_secs,
-        } => delete_project(core, &snapshot, &project, Duration::from_secs(timeout_secs))
-            .map(|(project, message)| Answer::ProjectDeleted { project, message }),
+        } => delete_project(
+            core,
+            &snapshot,
+            &project,
+            permanent,
+            Duration::from_secs(timeout_secs),
+        )
+        .map(Answer::ProjectDeleted),
         Request::Parked => Ok(Answer::Parked(parked_list(&snapshot, false, String::new()))),
         Request::Park {
             folder,

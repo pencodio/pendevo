@@ -3,7 +3,10 @@
 //! Delete project (spec: 1.6): what is deleted, what is kept, and the name typed to confirm.
 
 use eframe::egui::{self, Margin, Rect, Ui, Vec2};
-use pendevo_core::api::{Command, CoreHandle, ProjectStatus, ProjectView, Snapshot};
+use pendevo_core::api::{
+    CodeRemoval, Command, CoreHandle, ProjectStatus, ProjectView, Snapshot,
+    delete_removes_code_folder,
+};
 use pendevo_core::project::ProjectId;
 
 use crate::app::{Page, UiState};
@@ -41,6 +44,7 @@ pub fn show(
     };
     let name = view.name().to_owned();
     let running = is_running(view);
+    let code = code_folder(view, snapshot);
     let mut typed = std::mem::take(&mut state.dialogs.delete_typed);
     let mut delete = false;
     let mut cancel = false;
@@ -51,7 +55,7 @@ pub fn show(
         "Delete project",
         WIDTH,
         &mut typed,
-        |ui, typed| body(ui, view, snapshot, running, typed),
+        |ui, typed| body(ui, view, snapshot, running, code, typed),
         |ui, typed| {
             let label = if running {
                 "Stop and delete"
@@ -72,13 +76,48 @@ pub fn show(
     );
     state.dialogs.delete_typed = typed;
     if delete {
-        core.send(Command::DeleteProject(id.clone()));
+        core.send(Command::DeleteProject {
+            name: id.clone(),
+            permanent: code == Code::Permanent,
+            done: None,
+        });
         if matches!(&state.page, Page::Project(open, _) if open == id) {
             state.navigate(Page::Projects);
         }
     }
     if delete || cancel || closed {
         dialogs::close(state);
+    }
+}
+
+/// What Delete does with the code folder (roadmap 39.6). The dialog that shows it as designed
+/// comes in 39.4; until then the boxes only say where the folder goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Code {
+    /// Kept: the project is not in a parked folder.
+    Kept,
+    /// Moved to the Recycle Bin: the project is in a parked folder.
+    RecycleBin,
+    /// Deleted for good: the Recycle Bin refused it at the last Delete.
+    Permanent,
+}
+
+/// Returns what Delete does with a project's code folder.
+///
+/// * `view` - the project.
+/// * `snapshot` - for the parked folders and the other projects.
+fn code_folder(view: &ProjectView, snapshot: &Snapshot) -> Code {
+    let others = snapshot
+        .projects
+        .iter()
+        .filter(|other| other.project.name != view.project.name)
+        .map(|other| other.project.folder.as_path());
+    if !delete_removes_code_folder(&snapshot.parked, &view.project.folder, others) {
+        return Code::Kept;
+    }
+    match view.code_removal {
+        Some(CodeRemoval::Refused(_)) => Code::Permanent,
+        _ => Code::RecycleBin,
     }
 }
 
@@ -98,8 +137,16 @@ fn is_running(view: &ProjectView) -> bool {
 /// * `view` - the project.
 /// * `snapshot` - for the folders.
 /// * `running` - whether the project is stopped first.
+/// * `code` - what happens to the code folder.
 /// * `typed` - the confirmation field's text.
-fn body(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, running: bool, typed: &mut String) {
+fn body(
+    ui: &mut Ui,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    running: bool,
+    code: Code,
+    typed: &mut String,
+) {
     let theme = theme();
     let name = view.name();
     let mut intro = vec![
@@ -117,6 +164,34 @@ fn body(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, running: bool, typ
     let etc = format!("Generated config in etc\\{name}");
     let logs = format!("Logs in logs\\{name}");
     let folder = shown_folder(view, snapshot);
+    let code_line = vec![("Code folder ", Part::Plain), (folder.as_str(), Part::Code)];
+    let mut deleted_lines = vec![
+        vec![("Project settings and on start commands", Part::Plain)],
+        vec![
+            ("Proxy route ", Part::Plain),
+            (view.project.domain.as_str(), Part::Code),
+        ],
+        vec![(etc.as_str(), Part::Plain)],
+        vec![(logs.as_str(), Part::Plain)],
+    ];
+    let mut kept_lines = Vec::new();
+    match code {
+        Code::Kept => kept_lines.push(code_line),
+        Code::RecycleBin => {
+            let mut line = code_line;
+            line.push((" (to the Recycle Bin)", Part::Plain));
+            deleted_lines.push(line);
+        }
+        Code::Permanent => {
+            let mut line = code_line;
+            line.push((" for good (the Recycle Bin cannot take it)", Part::Plain));
+            deleted_lines.push(line);
+        }
+    }
+    kept_lines.push(vec![(
+        "All databases (manage them in Databases)",
+        Part::Plain,
+    )]);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(12.0, 0.0);
         let boxes_top = ui.cursor().top();
@@ -126,15 +201,7 @@ fn body(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, running: bool, typ
             "Deleted",
             theme.error_box,
             theme.error_text,
-            &[
-                vec![("Project settings and on start commands", Part::Plain)],
-                vec![
-                    ("Proxy route ", Part::Plain),
-                    (view.project.domain.as_str(), Part::Code),
-                ],
-                vec![(etc.as_str(), Part::Plain)],
-                vec![(logs.as_str(), Part::Plain)],
-            ],
+            &deleted_lines,
             None,
         );
         let height = deleted - boxes_top;
@@ -144,10 +211,7 @@ fn body(ui: &mut Ui, view: &ProjectView, snapshot: &Snapshot, running: bool, typ
             "Kept",
             theme.ok_tint,
             theme.ok,
-            &[
-                vec![("Code folder ", Part::Plain), (folder.as_str(), Part::Code)],
-                vec![("All databases (manage them in Databases)", Part::Plain)],
-            ],
+            &kept_lines,
             Some(height),
         );
     });

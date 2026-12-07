@@ -267,16 +267,20 @@ pub(crate) fn run_config(
     })
 }
 
-/// Carries out `pendevo delete`: removes a project from PenDevo (its folder and databases
-/// stay).
+/// Carries out `pendevo delete`: removes a project from PenDevo. In a parked folder its code
+/// folder goes to the Recycle Bin, or with `--permanent` is deleted for good; elsewhere it is
+/// kept. Databases stay (roadmap 39.6).
 ///
 /// * `invocation` - the command line.
 /// * `project` - the project named, or `None` for the project of the current folder.
+/// * `permanent` - `--permanent`: delete the code folder for good after the Recycle Bin
+///   refused it.
 /// * `setup` - the pipe, the current folder and where the app is.
 /// * `err` - stderr, for progress lines.
 pub(crate) fn run_delete(
     invocation: &Invocation,
     project: Option<&str>,
+    permanent: bool,
     setup: &Setup,
     err: &mut dyn Write,
 ) -> Result<Done, Failed> {
@@ -284,14 +288,15 @@ pub(crate) fn run_delete(
     let project = project_or_folder(setup, project)?;
     let request = Request::DeleteProject {
         project,
+        permanent,
         timeout_secs: invocation.timeout_secs,
     };
-    let Answer::ProjectDeleted { project, message } = ask(setup, &request)? else {
+    let Answer::ProjectDeleted(deleted) = ask(setup, &request)? else {
         return Err(unexpected());
     };
     Ok(Done {
-        text: format!("{message}\n"),
-        result: json!({ "project": project, "message": message }),
+        text: format!("{}\n", deleted.message),
+        result: to_json(&deleted),
     })
 }
 

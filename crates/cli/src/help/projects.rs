@@ -304,18 +304,31 @@ Examples:
         "delete" => "\
 pendevo delete: delete a project as Delete in PenDevo does: a running project is
 stopped first, then its settings, generated config, logs and proxy route are
-removed. Its code folder and its databases are kept.
+removed. Databases are never dropped. Outside parked folders its code folder is
+kept. In a parked folder (pendevo parked) the project is its folder, so the code
+folder is moved to the Recycle Bin (restore it there and the project comes back).
 
-Usage: pendevo delete [project] --yes [--timeout SECS] [--json]
+Usage: pendevo delete [project] --yes [--permanent] [--timeout SECS] [--json]
   Without a project: the project of the current folder.
   --yes            needed: without it nothing is deleted and the exit code is 2
+  --permanent      delete the code folder for good instead; only for a project
+                   in a parked folder whose folder the Recycle Bin refused
   --timeout SECS   how long to wait for a running project to stop (default 120)
-  AI tools: delete only when the user asked for it.
+  AI tools: delete only when the user asked for it. Use --permanent only after
+  the Recycle Bin refused and the user agreed: it cannot be undone.
 
---json result: {\"project\", \"message\"}
+When the Recycle Bin will not take the folder (too large, a network or
+removable drive), nothing is deleted: exit code 1 with the error kind
+recycle_bin_refused, and the message names the --permanent command.
 
-Example:
+--json result: {\"project\", \"message\", \"code_folder\" (kept, recycle_bin or
+  deleted), \"folder\", \"linked_databases\"}
+linked_databases are the instances in the project's Start with; they and their
+databases are kept.
+
+Examples:
   pendevo delete shop --yes
+  pendevo delete shop --permanent --yes
 "
         .to_owned(),
         "parked" => format!(
@@ -479,7 +492,8 @@ git clone is added by itself, named after the folder, with the defaults and
 what the folder holds (as pendevo create would choose). Nothing is started or
 downloaded. Subfolders whose name starts with . or _ are left out, an empty one
 waits until it has files, and a name another project has is skipped. The
-projects folder is parked by default.
+projects folder is parked by default. pendevo delete of a project in a parked
+folder moves its code folder to the Recycle Bin, or it would come back.
 ";
 
 /// The --json result of parked, park and unpark.

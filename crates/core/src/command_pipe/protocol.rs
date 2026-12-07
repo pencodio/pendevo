@@ -166,7 +166,14 @@ pub enum Request {
     },
     /// Delete a project as Delete in the app does (stopped first when it runs) and wait until
     /// it is gone.
-    DeleteProject { project: String, timeout_secs: u64 },
+    DeleteProject {
+        project: String,
+        /// Delete the code folder of a project in a parked folder for good instead of moving
+        /// it to the Recycle Bin (roadmap 39.6), after the Recycle Bin refused.
+        #[serde(default)]
+        permanent: bool,
+        timeout_secs: u64,
+    },
     /// The parked folders, the projects each gives and the subfolders skipped
     /// (`pendevo parked`, roadmap 39.2).
     Parked,
@@ -442,11 +449,7 @@ pub enum Answer {
     /// A project's settings after `pendevo config`.
     Config(Box<ProjectConfig>),
     /// A project that was deleted.
-    ProjectDeleted {
-        project: String,
-        /// What was done and what was kept.
-        message: String,
-    },
+    ProjectDeleted(DeletedProject),
     /// The parked folders, after `pendevo parked`, `park` or `unpark`.
     Parked(ParkedList),
     /// The installed builds and the versions to download.
@@ -1183,6 +1186,24 @@ pub struct ProjectDetails {
     pub logs: Vec<LogPath>,
 }
 
+/// A deleted project, for `pendevo delete` (roadmap 39.6).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedProject {
+    pub project: String,
+    /// What was done and what was kept.
+    pub message: String,
+    /// What happened to the code folder: `kept` (not in a parked folder), `recycle_bin`
+    /// (moved there; it can be restored) or `deleted` (for good, with `--permanent`).
+    #[serde(default)]
+    pub code_folder: String,
+    /// The code folder.
+    #[serde(default)]
+    pub folder: PathBuf,
+    /// The database instances in the project's Start with. They and every database are kept.
+    #[serde(default)]
+    pub linked_databases: Vec<String>,
+}
+
 /// The parked folders (roadmap 39.2), for `pendevo parked`, `park` and `unpark`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParkedList {
@@ -1427,6 +1448,9 @@ pub enum FailureKind {
     SourceFailed,
     /// A version PenDevo does not list, and its official source could not be reached.
     Offline,
+    /// The Recycle Bin would not take the code folder of a project in a parked folder, so
+    /// nothing was deleted; `pendevo delete --permanent` deletes it for good (roadmap 39.6).
+    RecycleBinRefused,
 }
 
 impl Failure {

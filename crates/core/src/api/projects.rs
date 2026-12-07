@@ -105,6 +105,74 @@ pub struct ProjectView {
     /// What needs a look in the project (roadmap 37), problems before notes: what the last
     /// project check found and the timeout port of the last start. Never blocks an action.
     pub problems: Vec<crate::project_check::Problem>,
+    /// A Delete of a project in a parked folder that moves or deletes its code folder now, or
+    /// that the Recycle Bin refused (roadmap 39.6); `None` otherwise.
+    pub code_removal: Option<CodeRemoval>,
+}
+
+/// Returns whether Delete moves a project's code folder away (roadmap 39.6): the folder is in
+/// a parked folder and no other project uses it. Otherwise Delete keeps it.
+///
+/// * `parked` - the parked folders.
+/// * `folder` - the project's code folder.
+/// * `other_folders` - the code folders of the other projects.
+pub fn delete_removes_code_folder<'a>(
+    parked: &ParkedView,
+    folder: &Path,
+    mut other_folders: impl Iterator<Item = &'a Path>,
+) -> bool {
+    parked.holder_of(folder).is_some()
+        && !other_folders.any(|other| crate::single_instance::same_folder(other, folder))
+}
+
+/// Where a Delete of a project in a parked folder stands (roadmap 39.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeRemoval {
+    /// The code folder is being moved to the Recycle Bin.
+    MovingToRecycleBin,
+    /// The code folder is being deleted for good.
+    DeletingPermanently,
+    /// The Recycle Bin would not take the code folder, so nothing was deleted; a Delete with
+    /// `permanent` deletes it for good. The text says why. Cleared by the next Delete or
+    /// Start.
+    Refused(String),
+}
+
+/// What a Delete did with the code folder (roadmap 39.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeFolderFate {
+    /// Kept where it is: the project is not in a parked folder.
+    Kept,
+    /// Moved to the Recycle Bin.
+    Recycled,
+    /// Deleted for good, as asked after the Recycle Bin refused.
+    DeletedPermanently,
+}
+
+/// The outcome of a Delete (roadmap 39.6), sent to whoever asked through
+/// [`Command::DeleteProject`](super::Command::DeleteProject).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeleteOutcome {
+    pub project: String,
+    /// The code folder.
+    pub folder: PathBuf,
+    /// What happened.
+    pub result: DeleteResult,
+    /// The instances in the project's Start with; they and every database are kept.
+    pub linked: Vec<String>,
+    /// What was done and what was kept, as the notice says it.
+    pub message: String,
+}
+
+/// What a Delete came to (roadmap 39.6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteResult {
+    /// The project is gone from PenDevo; its code folder went as said.
+    Deleted(CodeFolderFate),
+    /// The Recycle Bin would not take the code folder; nothing was deleted.
+    RecycleBinRefused(String),
+    /// The project was not deleted: the text says why.
+    Failed(String),
 }
 
 /// Where the check for a started project's first HTTP answer stands (roadmap 22.13). After

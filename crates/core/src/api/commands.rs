@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use super::{LogHandle, NoticeAction, ShareRequest};
+use super::{DeleteOutcome, LogHandle, NoticeAction, ShareRequest};
 use crate::catalog::ComponentKind;
 use crate::databases::admin::Access;
 use crate::databases::config::InstanceConfig;
@@ -135,7 +135,16 @@ pub enum Command {
     /// Add the site address settings (`WP_HOME`, `WP_SITEURL`) to the `wp-config.php` of
     /// these WordPress projects, so they follow a renamed domain (design updates M).
     AddWordPressSiteAddress(Vec<ProjectId>),
-    DeleteProject(ProjectId),
+    /// Delete a project (stopped first when it runs). Outside parked folders its code folder
+    /// is kept; in a parked folder it goes to the Recycle Bin, or with `permanent` (asked
+    /// again after the Recycle Bin refused) it is deleted for good (roadmap 39.6). Databases
+    /// are never dropped.
+    DeleteProject {
+        name: ProjectId,
+        permanent: bool,
+        /// Gets the outcome once the delete is done, refused or failed (the command pipe).
+        done: Option<std::sync::mpsc::Sender<DeleteOutcome>>,
+    },
     ReassignPorts(ProjectId),
     ReinstallDependencies(ProjectId),
     /// Save the suggested start command (Use this).

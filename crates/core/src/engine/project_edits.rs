@@ -673,49 +673,6 @@ impl Core {
         self.reload_proxy(true);
     }
 
-    /// Deletes a project: stops it first when it runs, then removes its settings, generated
-    /// config, logs and proxy route. The code folder and databases stay.
-    ///
-    /// * `name` - the project.
-    pub(super) fn delete_project(&mut self, name: &ProjectId) {
-        let Some(index) = self.project_index(name) else {
-            return;
-        };
-        let entry = &mut self.projects[index];
-        if entry.is_up() || entry.is_busy() {
-            entry.delete_after_stop = true;
-            self.stop_project(name, false);
-            return;
-        }
-        self.finish_delete(name);
-    }
-
-    /// Removes a stopped project's files and its entry.
-    ///
-    /// * `name` - the project.
-    pub(super) fn finish_delete(&mut self, name: &ProjectId) {
-        let Some(index) = self.project_index(name) else {
-            return;
-        };
-        let entry = self.projects.remove(index);
-        entry.cancel_start();
-        let result = project::delete_files(&self.paths, name);
-        self.sync_folder_watch();
-        self.save_running();
-        self.rescan_installed();
-        match result {
-            Ok(()) => self.notify(
-                NoticeLevel::Success,
-                format!("{name} deleted. Its code folder and databases were kept."),
-            ),
-            Err(error) => self.notify(
-                NoticeLevel::Warning,
-                format!("{name} was removed, but some of its files could not be deleted: {error}"),
-            ),
-        }
-        self.reload_proxy(true);
-    }
-
     /// Gives a stopped project new ports for every port that another program holds now
     /// (spec: "Reassign port").
     ///
@@ -1285,7 +1242,10 @@ mod tests {
                 .contains(&(ComponentKind::Php, "8.4.15".to_owned()))
         );
 
-        core.delete_project(&name);
+        // Outside parked folders Delete keeps the code folder (roadmap 39.6); the Recycle Bin
+        // of a parked folder has tests of its own in `engine::delete`.
+        core.settings.park_projects_folder = false;
+        core.delete_project(&name, false, None);
         assert!(core.project_index(&name).is_none());
         assert!(!project::project_dir(core.paths.data(), &name).exists());
         assert!(folder.join("index.php").is_file(), "the code folder stays");

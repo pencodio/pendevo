@@ -286,7 +286,9 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
         Command::Config { project, changes } => {
             run_config(invocation, project.as_deref(), changes, setup, err)
         }
-        Command::Delete { project } => run_delete(invocation, project.as_deref(), setup, err),
+        Command::Delete { project, permanent } => {
+            run_delete(invocation, project.as_deref(), *permanent, setup, err)
+        }
         Command::Parked => run_parked(invocation, setup, err),
         Command::Park { folder } => run_park(invocation, true, folder.as_deref(), setup, err),
         Command::Unpark { folder } => run_park(invocation, false, folder.as_deref(), setup, err),

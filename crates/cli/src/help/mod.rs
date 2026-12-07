@@ -31,8 +31,8 @@ Commands:
                         template (--template); --dry-run shows the choices first
   config [project]      Print a project's settings, or change its PHP, Node.js,
                         Bun, web server, domain, port, Start with or command
-  delete [project]      Delete a project from PenDevo (--yes); its code folder and
-                        databases are kept
+  delete [project]      Delete a project from PenDevo (--yes); databases are kept,
+                        its code folder too (in a parked folder: to the Recycle Bin)
   parked                The parked folders: each of their subfolders is a project
   park [folder]         Park a folder (its subfolders become projects by themselves)
   unpark [folder]       Stop parking a folder; its projects stay

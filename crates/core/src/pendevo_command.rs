@@ -74,7 +74,9 @@ Node.js by other means.
   stops every project and database for a moment. `pendevo update --check` is fine.
 - Ask the user before `pendevo db restore`, `pendevo db drop`,
   `pendevo db import --drop-tables` and `pendevo delete`, and add --yes only
-  after the user agreed.
+  after the user agreed. In a parked folder delete moves the project's code
+  folder to the Recycle Bin; on recycle_bin_refused, ask again before
+  `pendevo delete --permanent --yes`: it deletes the folder for good.
 ";
 
 /// The folder inside `<data>\path` that holds the copy.

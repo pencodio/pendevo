@@ -70,8 +70,12 @@ pub(super) struct ProjectEntry {
     /// The URL rewriting in effect of a PHP project, as the last folder read found it
     /// (roadmap 37.7); `None` for Node.js and Bun projects.
     pub url_rewriting: Option<crate::project_check::url_rewriting::UrlRewritingInEffect>,
-    /// Delete was asked while the project ran; it is deleted once stopped.
-    pub delete_after_stop: bool,
+    /// Delete was asked while the project ran, or is being carried out: it is deleted once
+    /// stopped, with what to do with its code folder (roadmap 39.6).
+    pub delete_after_stop: Option<super::delete::PendingDelete>,
+    /// The code folder is being moved to the Recycle Bin or deleted, or the Recycle Bin
+    /// refused it (roadmap 39.6).
+    pub code_removal: Option<crate::api::CodeRemoval>,
     /// Shells opened with Open terminal here, by process ID.
     pub terminal_pids: Vec<u32>,
     /// A dev server started from a terminal that serves the app port.
@@ -120,7 +124,8 @@ impl ProjectEntry {
             suggestion: None,
             has_htaccess: false,
             url_rewriting: None,
-            delete_after_stop: false,
+            delete_after_stop: None,
+            code_removal: None,
             terminal_pids: Vec::new(),
             terminal_process: None,
             wrong_port: None,
@@ -289,6 +294,15 @@ impl ProjectEntry {
     /// Returns whether a start or stop is going on.
     pub fn is_busy(&self) -> bool {
         self.phase != Phase::Idle
+    }
+
+    /// Returns whether Delete moves or deletes the code folder now (roadmap 39.6).
+    pub fn is_removing_code(&self) -> bool {
+        matches!(
+            self.code_removal,
+            Some(crate::api::CodeRemoval::MovingToRecycleBin)
+                | Some(crate::api::CodeRemoval::DeletingPermanently)
+        )
     }
 
     /// Returns whether the start waits for the instances the project starts with.
@@ -601,6 +615,16 @@ impl Core {
         if self.projects[index].phase != Phase::Idle || self.projects[index].is_up() {
             return;
         }
+        // A Delete moves its code folder away now (roadmap 39.6).
+        if self.projects[index].is_removing_code() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} is being deleted, so it cannot start."),
+            );
+            return;
+        }
+        // A start ends the wait for a permanent delete after the Recycle Bin refused.
+        self.projects[index].code_removal = None;
         // The project check runs before the start sequence and never stops it (roadmap 37.2).
         self.projects[index].start_port = None;
         self.check_project_at(index);
@@ -718,7 +742,7 @@ impl Core {
         if entry.phase == Phase::WaitingForLinks {
             // Nothing of the project runs yet; the linked instances keep running or starting.
             entry.end_link_wait();
-            if entry.delete_after_stop {
+            if entry.delete_after_stop.is_some() {
                 self.finish_delete(name);
             } else if then_start {
                 self.start_project(name);
@@ -1124,11 +1148,11 @@ impl Core {
         if !then_start {
             self.stop_share_with_project(name);
         }
-        if !self.projects[index].delete_after_stop {
+        if self.projects[index].delete_after_stop.is_none() {
             // Before a restart's start, so the start already loads Xdebug.
             self.apply_pending_xdebug(name);
         }
-        if self.projects[index].delete_after_stop {
+        if self.projects[index].delete_after_stop.is_some() {
             self.finish_delete(name);
         } else if then_start {
             self.start_project(name);
@@ -1314,7 +1338,7 @@ impl Core {
                     .then_some(crate::api::ProjectWarning::StaleViteHot)),
             local_url,
             last_started_ms: entry.last_started_ms,
-            busy: entry.phase != Phase::Idle,
+            busy: entry.phase != Phase::Idle || entry.is_removing_code(),
             log_folder,
             framework: match &entry.project.runtime {
                 Runtime::Js(_) => entry.framework.clone(),
@@ -1339,6 +1363,7 @@ impl Core {
                 &entry.problems,
                 entry.start_port.as_ref(),
             ),
+            code_removal: entry.code_removal.clone(),
         }
     }
 

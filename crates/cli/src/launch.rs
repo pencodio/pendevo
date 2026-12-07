@@ -120,6 +120,7 @@ pub(crate) fn client_failure(error: ClientError) -> Failed {
                 FailureKind::Failed => (exit::FAILED, "failed"),
                 FailureKind::SourceFailed => (exit::FAILED, "source_failed"),
                 FailureKind::Offline => (exit::FAILED, "offline"),
+                FailureKind::RecycleBinRefused => (exit::FAILED, "recycle_bin_refused"),
                 FailureKind::NotLoaded => (exit::UNREACHABLE, "not_loaded"),
                 FailureKind::Closing => (exit::UNREACHABLE, "closing"),
                 FailureKind::ProtocolMismatch | FailureKind::BadRequest => {

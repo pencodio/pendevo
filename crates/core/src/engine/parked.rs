@@ -402,11 +402,12 @@ impl Core {
                 continue;
             };
             let entry = &mut self.projects[index];
-            if entry.delete_after_stop {
+            // A Delete runs already, or moves the folder away now (roadmap 39.6).
+            if entry.delete_after_stop.is_some() || entry.is_removing_code() {
                 continue;
             }
             if entry.is_up() || entry.is_busy() {
-                entry.delete_after_stop = true;
+                entry.delete_after_stop = Some(super::delete::PendingDelete::keep());
                 self.stop_project(&name, false);
                 continue;
             }

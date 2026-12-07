@@ -1220,6 +1220,7 @@ mod tests {
             failed_link: None,
             http: Default::default(),
             problems: Vec::new(),
+            code_removal: None,
             project,
             status: ProjectStatus::Stopped,
             processes: Vec::new(),

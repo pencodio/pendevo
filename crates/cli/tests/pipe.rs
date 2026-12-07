@@ -10,9 +10,10 @@
     reason = "a test stops at the first failure"
 )]
 
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use pendevo_cli::{Setup, exit, run};
@@ -21,6 +22,7 @@ use pendevo_core::command_pipe::{PipeServer, serve_named};
 use pendevo_core::engine;
 use pendevo_core::paths::Paths;
 use pendevo_core::project::Project;
+use pendevo_core::recycle_bin::{RecycleBin, Recycled};
 use serde_json::Value;
 
 /// An engine with the project `shop` and its command pipe.
@@ -29,6 +31,29 @@ struct Engine {
     _server: PipeServer,
     pipe: String,
     root: PathBuf,
+    /// The engine's Recycle Bin: a folder in the test's root, never the real one.
+    bin: Arc<TestBin>,
+}
+
+/// A Recycle Bin for the tests: moves a folder into `<root>\recycle-bin`, or refuses.
+struct TestBin {
+    folder: PathBuf,
+    refuse: AtomicBool,
+}
+
+impl RecycleBin for TestBin {
+    fn recycle(&self, folder: &Path) -> Recycled {
+        if self.refuse.load(Ordering::SeqCst) {
+            return Recycled::Refused("it is too large for the Recycle Bin".to_owned());
+        }
+        std::fs::create_dir_all(&self.folder).unwrap();
+        std::fs::rename(folder, self.folder.join(folder.file_name().unwrap())).unwrap();
+        Recycled::Moved
+    }
+
+    fn delete_permanently(&self, folder: &Path) -> Result<(), String> {
+        std::fs::remove_dir_all(folder).map_err(|error| error.to_string())
+    }
 }
 
 /// What one run of the command printed and returned.
@@ -137,7 +162,16 @@ fn start_with(name: &str, instances: Value, links: &[&str]) -> Engine {
         serde_json::json!({ "schema": 1, "download_proxy": "http://127.0.0.1:9" }).to_string(),
     )
     .unwrap();
-    let core = engine::start(paths, Arc::new(|| {})).unwrap();
+    let bin = Arc::new(TestBin {
+        folder: root.join("recycle-bin"),
+        refuse: AtomicBool::new(false),
+    });
+    let core = engine::start_with_recycle_bin(
+        paths,
+        Arc::new(|| {}),
+        Arc::clone(&bin) as Arc<dyn RecycleBin>,
+    )
+    .unwrap();
     let pipe = format!(
         "\\\\.\\pipe\\PenDevo-test-cli-{name}-{}-{number}",
         std::process::id()
@@ -148,6 +182,7 @@ fn start_with(name: &str, instances: Value, links: &[&str]) -> Engine {
         _server: server,
         pipe,
         root,
+        bin,
     }
 }
 
@@ -1033,16 +1068,79 @@ fn share_needs_yes_a_running_project_and_stop_is_harmless() {
 }
 
 #[test]
-fn delete_needs_yes_and_keeps_the_folder() {
+fn delete_needs_yes_and_moves_a_parked_folder_to_the_recycle_bin() {
     let engine = start("delete");
     let ran = engine.run_in("delete shop", engine.root.clone());
     assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
-    let ran = engine.run_in("delete shop --yes", engine.root.clone());
-    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
-    assert!(ran.out.contains("deleted"), "{}", ran.out);
+
+    // shop is in the projects folder, which is parked: the Recycle Bin refuses first, so
+    // nothing is deleted and the error names the permanent delete.
+    engine.bin.refuse.store(true, Ordering::SeqCst);
+    let ran = engine.run_in("delete shop --yes --json", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(
+        document["error"]["kind"], "recycle_bin_refused",
+        "{document}"
+    );
+    let message = document["error"]["message"].as_str().unwrap();
+    assert!(message.contains("Nothing was deleted"), "{message}");
+    assert!(
+        message.contains("pendevo delete shop --permanent --yes"),
+        "{message}"
+    );
     assert!(engine.shop().is_dir());
+
+    // Moved to the Recycle Bin.
+    engine.bin.refuse.store(false, Ordering::SeqCst);
+    let ran = engine.run_in("delete shop --yes --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let result = &ran.json()["result"];
+    assert_eq!(result["project"], "shop");
+    assert_eq!(result["code_folder"], "recycle_bin");
+    assert_eq!(result["folder"], engine.shop().to_string_lossy().as_ref());
+    assert_eq!(result["linked_databases"], serde_json::json!([]));
+    assert!(
+        result["message"]
+            .as_str()
+            .unwrap()
+            .contains("Its code folder is in the Recycle Bin"),
+        "{result}"
+    );
+    assert!(!engine.shop().exists());
+    assert!(engine.root.join("recycle-bin").join("shop").is_dir());
     let list = engine.run_in("list --json", engine.root.clone());
     assert_eq!(list.json()["result"]["projects"], serde_json::json!([]));
+}
+
+#[test]
+fn delete_keeps_a_folder_outside_parked_folders_and_permanent_needs_a_parked_one() {
+    let engine = start("delete-kept");
+    let ran = engine.run_in("unpark www", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let ran = engine.run_in("delete shop --permanent --yes --json", engine.root.clone());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["error"]["kind"], "refused");
+    assert!(engine.shop().is_dir());
+
+    let ran = engine.run_in("delete shop --yes", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(
+        ran.out,
+        "shop deleted. Its code folder and databases were kept.\n"
+    );
+    assert!(engine.shop().is_dir());
+    assert!(!engine.root.join("recycle-bin").exists());
+}
+
+#[test]
+fn a_permanent_delete_removes_a_parked_folder_for_good() {
+    let engine = start("delete-permanent");
+    let ran = engine.run_in("delete --permanent --yes --json", engine.shop());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["code_folder"], "deleted");
+    assert!(!engine.shop().exists());
+    assert!(!engine.root.join("recycle-bin").exists());
 }
 
 #[test]
@@ -1137,7 +1235,7 @@ fn parked_park_and_unpark_with_text_and_json() {
     );
 
     // Parked already: nothing changes. The text lists each folder.
-    let ran = engine.run_in("park", sites.clone());
+    let ran = engine.run_in("park", sites);
     assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
     assert!(ran.out.contains("is parked already"), "{}", ran.out);
     assert!(ran.out.contains("  Projects: blog (new)\n"), "{}", ran.out);

@@ -22,12 +22,15 @@ pub(super) use self::create::{create_project, install_release};
 pub(crate) use self::plan_create::plan_parked;
 pub(super) use self::versions::create_choices;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
-use crate::api::{Command, CoreHandle, NoticeLevel, ProjectStatus, Snapshot};
+use crate::api::{
+    CodeFolderFate, Command, CoreHandle, DeleteResult, NoticeLevel, ProjectStatus, Snapshot,
+};
 use crate::command_pipe::answers::find_project;
-use crate::command_pipe::protocol::{Failure, Progress};
+use crate::command_pipe::protocol::{DeletedProject, Failure, FailureKind, Progress};
 use crate::command_pipe::server::closing_failure;
 use crate::command_pipe::{failed, refused};
 use crate::project::{Commands, InstallStep, Project, ProjectId};
@@ -272,65 +275,85 @@ pub(super) fn save_project(
     Ok(message)
 }
 
-/// Deletes a project as Delete in the app does (a running one is stopped first) and waits
-/// until it is gone. Its code folder and databases are kept.
+/// Deletes a project as Delete in the app does and waits for the outcome: a running one is
+/// stopped first; in a parked folder its code folder goes to the Recycle Bin (or for good with
+/// `permanent`); elsewhere it is kept. Databases are never dropped (roadmap 39.6).
 ///
 /// * `core` - the handle to the engine.
 /// * `snapshot` - the snapshot the request was read against.
 /// * `project` - the project.
+/// * `permanent` - delete the code folder of a project in a parked folder for good.
 /// * `timeout` - how long the stop and delete may take.
 ///
-/// Returns the project's name and what was done, or why it was not deleted.
+/// Returns what was deleted and kept, or why the project was not deleted.
 pub(super) fn delete_project(
     core: &CoreHandle,
     snapshot: &Snapshot,
     project: &str,
+    permanent: bool,
     timeout: Duration,
-) -> Result<(String, String), Failure> {
+) -> Result<DeletedProject, Failure> {
     let view = find_project(snapshot, project)?;
     let name = view.name().to_owned();
-    let folder: PathBuf = view.project.folder.clone();
     let Ok(id) = ProjectId::new(&name) else {
         return Err(refused(format!("{name} is not a valid project name.")));
     };
-    let notice_mark = core
-        .snapshot()
-        .notices
-        .iter()
-        .map(|notice| notice.id)
-        .max()
-        .unwrap_or(0);
-    core.send(Command::DeleteProject(id));
-    let deadline = Instant::now() + timeout;
-    loop {
-        std::thread::sleep(POLL);
-        let snapshot = core.snapshot();
-        if snapshot.closing.is_some() {
-            return Err(closing_failure());
-        }
-        if find_project(&snapshot, &name).is_err() {
-            let warning = snapshot.notices.iter().find(|notice| {
-                notice.id > notice_mark
-                    && notice.level == NoticeLevel::Warning
-                    && notice.text.contains(&name)
-            });
-            let message = match warning {
-                Some(notice) => notice.text.clone(),
-                None => format!(
-                    "{name} deleted: its settings, generated config, logs and proxy route are \
-                     gone. Its code folder {} and its databases were kept.",
-                    folder.display()
-                ),
-            };
-            return Ok((name, message));
-        }
-        if Instant::now() >= deadline {
+    if permanent && snapshot.parked.holder_of(&view.project.folder).is_none() {
+        return Err(refused(format!(
+            "{name} is not in a parked folder, so pendevo delete keeps its code folder {} and \
+             --permanent does not apply. Leave out --permanent.",
+            view.project.folder.display()
+        )));
+    }
+    let (done, reply) = channel();
+    core.send(Command::DeleteProject {
+        name: id,
+        permanent,
+        done: Some(done),
+    });
+    let outcome = match reply.recv_timeout(timeout) {
+        Ok(outcome) => outcome,
+        Err(RecvTimeoutError::Timeout) => {
             return Err(failed(format!(
                 "{name} is still being stopped and deleted after {} s; PenDevo goes on with \
                  it. Run pendevo list in a moment.",
                 timeout.as_secs()
             )));
         }
+        Err(RecvTimeoutError::Disconnected) => {
+            if core.snapshot().closing.is_some() {
+                return Err(closing_failure());
+            }
+            return Err(failed(format!(
+                "PenDevo stopped deleting {name}. Run pendevo list to see whether it is still \
+                 there."
+            )));
+        }
+    };
+    match outcome.result {
+        DeleteResult::Deleted(fate) => Ok(DeletedProject {
+            project: outcome.project,
+            message: outcome.message,
+            code_folder: match fate {
+                CodeFolderFate::Kept => "kept",
+                CodeFolderFate::Recycled => "recycle_bin",
+                CodeFolderFate::DeletedPermanently => "deleted",
+            }
+            .to_owned(),
+            folder: outcome.folder,
+            linked_databases: outcome.linked,
+        }),
+        DeleteResult::RecycleBinRefused(_) => Err(Failure::new(
+            FailureKind::RecycleBinRefused,
+            format!(
+                "{} To delete the folder for good, run pendevo delete {name} --permanent --yes \
+                 (it cannot be undone; only when the user agreed).",
+                outcome
+                    .message
+                    .replace(" Delete it again to delete the folder for good.", "")
+            ),
+        )),
+        DeleteResult::Failed(_) => Err(failed(outcome.message)),
     }
 }
 

@@ -9,6 +9,7 @@ mod cloudflare;
 mod components;
 mod crashes;
 mod databases;
+mod delete;
 mod dns_rule;
 mod folder_watch;
 mod http_wait;
@@ -244,6 +245,12 @@ enum Event {
     },
     /// A project's Nginx was told to reload its config after its URL rewriting changed
     /// (roadmap 37.7).
+    /// The code folder of a project deleted in a parked folder was moved to the Recycle Bin
+    /// or deleted, or that failed (roadmap 39.6).
+    CodeFolderRemoved {
+        name: ProjectId,
+        removal: delete::Removal,
+    },
     ProjectNginxReloaded {
         name: ProjectId,
         result: Result<(), String>,
@@ -383,6 +390,27 @@ pub fn start_as(
     start_engine(paths, repaint, app, false)
 }
 
+/// Starts the engine as [`start`] does, with another Recycle Bin, so tests that delete
+/// projects in a parked folder never touch the real Recycle Bin (roadmap 39.6).
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+/// * `recycle_bin` - where Delete moves the code folder of a project in a parked folder.
+///
+/// Returns the handle, or the error when the thread could not be started.
+pub fn start_with_recycle_bin(
+    paths: Paths,
+    repaint: Repaint,
+    recycle_bin: Arc<dyn crate::recycle_bin::RecycleBin>,
+) -> std::io::Result<CoreHandle> {
+    let run = EngineRun {
+        app: std::env::current_exe().ok(),
+        update_checks: false,
+        recycle_bin: Some(recycle_bin),
+    };
+    spawn_engine(paths, repaint, run)
+}
+
 /// Starts the engine thread for [`start_as`] and [`start_with_update_checks`].
 ///
 /// * `paths` - the app folders.
@@ -397,6 +425,22 @@ fn start_engine(
     app: Option<PathBuf>,
     update_checks: bool,
 ) -> std::io::Result<CoreHandle> {
+    let run = EngineRun {
+        app,
+        update_checks,
+        recycle_bin: None,
+    };
+    spawn_engine(paths, repaint, run)
+}
+
+/// Starts the engine thread.
+///
+/// * `paths` - the app folders.
+/// * `repaint` - asks the UI to draw again when a new snapshot is out.
+/// * `run` - how the engine runs.
+///
+/// Returns the handle, or the error when the thread could not be started.
+fn spawn_engine(paths: Paths, repaint: Repaint, run: EngineRun) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
@@ -410,11 +454,41 @@ fn start_engine(
     std::thread::Builder::new()
         .name("pendevo-engine".to_owned())
         .spawn(move || {
-            let run = EngineRun { app, update_checks };
             load_and_run(paths, run, engine_slot, repaint, &engine_gate, &receiver);
             engine_gate.end();
         })?;
     Ok(CoreHandle::with_gate(sender, slot, gate))
+}
+
+/// Returns the Recycle Bin an engine starts with: Windows'. The core's own unit tests get one
+/// that refuses every folder, so none of them can move a folder to the real Recycle Bin by
+/// mistake; the tests of Delete set a fake one (roadmap 39.6).
+fn default_recycle_bin() -> Arc<dyn crate::recycle_bin::RecycleBin> {
+    #[cfg(test)]
+    {
+        Arc::new(RefusingRecycleBin)
+    }
+    #[cfg(not(test))]
+    {
+        Arc::new(crate::recycle_bin::WindowsRecycleBin)
+    }
+}
+
+/// The Recycle Bin of the core's unit tests: it refuses every folder and deletes nothing.
+#[cfg(test)]
+struct RefusingRecycleBin;
+
+#[cfg(test)]
+impl crate::recycle_bin::RecycleBin for RefusingRecycleBin {
+    fn recycle(&self, _folder: &Path) -> crate::recycle_bin::Recycled {
+        crate::recycle_bin::Recycled::Refused(
+            "unit tests never use the real Recycle Bin".to_owned(),
+        )
+    }
+
+    fn delete_permanently(&self, _folder: &Path) -> Result<(), String> {
+        Err("unit tests never delete a code folder for good".to_owned())
+    }
 }
 
 /// How the engine thread runs, as [`start_engine`] was asked.
@@ -423,6 +497,8 @@ struct EngineRun {
     app: Option<PathBuf>,
     /// Whether the daily automatic update check may run.
     update_checks: bool,
+    /// Another Recycle Bin than Windows' (tests, roadmap 39.6).
+    recycle_bin: Option<Arc<dyn crate::recycle_bin::RecycleBin>>,
 }
 
 /// The engine thread: loads, then runs until the window is gone. When the window closed
@@ -475,6 +551,9 @@ fn load_and_run(
     }
     core.path.app = run.app;
     core.update_auto = run.update_checks;
+    if let Some(bin) = run.recycle_bin {
+        core.recycle_bin = bin;
+    }
     if !gate.finish_load() {
         tracing::info!(
             "{}; the window closed during the start, so nothing was started",
@@ -657,6 +736,8 @@ struct Core {
     last_hot_scan: Instant,
     /// Watches project folders for package.json.
     folder_watch: folder_watch::FolderWatch,
+    /// Where Delete moves the code folder of a project in a parked folder (roadmap 39.6).
+    recycle_bin: Arc<dyn crate::recycle_bin::RecycleBin>,
     /// What the last look at the parked folders found (roadmap 39).
     parked: parked::ParkedState,
     /// The latest text for the clipboard, and the id the next one gets.
@@ -886,6 +967,7 @@ impl Core {
             last_terminal_scan: Instant::now(),
             last_hot_scan: Instant::now(),
             folder_watch,
+            recycle_bin: default_recycle_bin(),
             parked: parked::ParkedState::default(),
             clipboard: None,
             clipboard_id: 0,
@@ -1168,7 +1250,11 @@ impl Core {
             }
             Command::SaveProject(changed) => self.save_project(*changed),
             Command::AddWordPressSiteAddress(names) => self.add_wordpress_site_address(&names),
-            Command::DeleteProject(name) => self.delete_project(&name),
+            Command::DeleteProject {
+                name,
+                permanent,
+                done,
+            } => self.delete_project(&name, permanent, done),
             Command::ReassignPorts(name) => self.reassign_project_ports(&name),
             Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),
             Command::UseSuggestion(name) => self.use_suggestion(&name),
@@ -1337,6 +1423,9 @@ impl Core {
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
             Event::FolderEntriesChanged { folder } => self.on_folder_entries_changed(&folder),
             Event::ProjectNginxReloaded { name, result } => self.on_nginx_reloaded(&name, result),
+            Event::CodeFolderRemoved { name, removal } => {
+                self.on_code_folder_removed(&name, removal);
+            }
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::UpdateChecking { id } => self.on_update_checking(id),
             Event::UpdatePrepared { id, result } => self.on_update_prepared(id, result),
@@ -1743,6 +1832,7 @@ mod tests {
         let run = EngineRun {
             app: None,
             update_checks: false,
+            recycle_bin: None,
         };
         load_and_run(paths, run, Arc::clone(&slot), repaint, &gate, &receiver);
 

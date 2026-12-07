@@ -20,6 +20,7 @@ mod files;
 mod network;
 mod pipes;
 mod processes;
+mod recycle;
 mod registry;
 mod spawn;
 mod tray_icon;
@@ -44,6 +45,7 @@ pub use processes::{
     process_image_path, process_is_running, process_list, terminate_process,
     time_since_this_process_started,
 };
+pub use recycle::{RecycleOutcome, move_to_recycle_bin, move_without_drive_check};
 pub use registry::{
     ElevatedOutcome, PathScope, PathValue, SYSTEM_ENVIRONMENT_KEY, UninstalledProgram,
     broadcast_environment_change, expand_environment, read_machine_strings, read_path_value,

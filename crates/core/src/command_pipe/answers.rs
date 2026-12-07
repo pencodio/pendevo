@@ -805,6 +805,7 @@ mod tests {
             failed_link: None,
             http: Default::default(),
             problems: Vec::new(),
+            code_removal: None,
             project: php_project(name, 8080, 9100),
             status,
             processes: Vec::new(),

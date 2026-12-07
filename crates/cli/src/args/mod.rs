@@ -177,8 +177,12 @@ pub enum Command {
     Park { folder: Option<String> },
     /// Stop parking a folder; `None` is the current folder.
     Unpark { folder: Option<String> },
-    /// Delete a project from PenDevo (its code folder and databases stay).
-    Delete { project: Option<String> },
+    /// Delete a project from PenDevo; in a parked folder its code folder goes to the Recycle
+    /// Bin, or with `permanent` is deleted for good (roadmap 39.6). Databases stay.
+    Delete {
+        project: Option<String>,
+        permanent: bool,
+    },
     /// Share a running project on the internet (read only with `--yes`); `project: None` is
     /// the project of the current folder.
     Share {

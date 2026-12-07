@@ -50,6 +50,7 @@ pub mod power;
 pub mod process;
 pub mod project;
 pub mod project_check;
+pub mod recycle_bin;
 pub mod runtime;
 pub mod services;
 pub mod setting_changes;
