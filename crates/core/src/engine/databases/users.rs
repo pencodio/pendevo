@@ -2,7 +2,7 @@
 //! root password.
 
 use super::drop::StepwiseDelete;
-use super::{AdminJob, UserChange, mongodb_password};
+use super::{AdminJob, UserChange, all_databases_users, mongodb_password};
 use crate::api::NoticeLevel;
 use crate::databases::admin::{self, Access};
 use crate::databases::instance::{DbUser, Engine, Instance};
@@ -60,6 +60,16 @@ impl Core {
                 return;
             }
         }
+        // PostgreSQL's "All databases" users need their grants on the new database too.
+        if instance.engine == Engine::Postgresql {
+            match postgres::grant_new_database(database, &all_databases_users(&instance)) {
+                Ok(grants) => statements.extend(grants),
+                Err(error) => {
+                    self.notify(NoticeLevel::Error, error.0);
+                    return;
+                }
+            }
+        }
         if let Some((user, password)) = user {
             let access = Access::Databases(vec![database.to_owned()]);
             let Some(new_user) =
@@ -84,6 +94,19 @@ impl Core {
             user_job: None,
             new_password,
         });
+    }
+
+    /// Returns the names in the last read database list of an instance.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn database_names(&self, name: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Some(index) = self.instance_index(name) {
+            for database in &self.instances[index].databases {
+                names.push(database.name.clone());
+            }
+        }
+        names
     }
 
     /// Returns whether a Create database of this database runs or waits.
@@ -134,7 +157,10 @@ impl Core {
             return None;
         }
         let statements_for_user = match instance.engine {
-            Engine::Postgresql => postgres::create_user(user, password, access),
+            Engine::Postgresql => {
+                let databases = self.database_names(&instance.name);
+                postgres::create_user(user, password, access, &databases)
+            }
             Engine::Mongodb => admin::validate_password(password)
                 .and_then(|()| mongodb::create_user_script(user, access))
                 .map(|script| vec![script]),
@@ -239,7 +265,10 @@ impl Core {
             return;
         }
         let changed = match instance.engine {
-            Engine::Postgresql => postgres::change_access(user, &known.access, &access),
+            Engine::Postgresql => {
+                let databases = self.database_names(name);
+                postgres::change_access(user, &known.access, &access, &databases)
+            }
             Engine::Mongodb if known.access == access => Ok(Vec::new()),
             Engine::Mongodb => {
                 mongodb::change_access_script(user, &access).map(|script| vec![script])
@@ -335,12 +364,7 @@ impl Core {
         }
         let mut stepwise = None;
         let deleted = if instance.engine == Engine::Postgresql {
-            let mut databases = Vec::new();
-            if let Some(index) = self.instance_index(name) {
-                for database in &self.instances[index].databases {
-                    databases.push(database.name.clone());
-                }
-            }
+            let databases = self.database_names(name);
             // A user PenDevo did not create keeps no access list; what failed is still said.
             let access = instance
                 .users

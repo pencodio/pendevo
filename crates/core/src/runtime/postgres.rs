@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::catalog::install::component_dir;
+use crate::databases::admin::Access;
 use crate::databases::import_user::ImportUser;
 use crate::databases::instance::Instance;
 use crate::databases::postgres::{self, MAINTENANCE_DATABASE, SUPERUSER};
@@ -178,7 +179,7 @@ impl PostgresServer {
             .map_err(|error| self.explain(instance, error))?;
         instance.initialized = true;
         if !made_now {
-            drop_leftover_import_roles(&self.paths, instance);
+            tidy_roles_after_start(&self.paths, instance);
         }
         Ok(status)
     }
@@ -594,51 +595,105 @@ pub fn import_sql(
     feed_import(paths, instance, database, input, cancel)
 }
 
-/// Drops the temporary import roles that imports of earlier builds (roadmap 34.4) left on
-/// the instance when they never ended (PenDevo was closed or the computer stopped). Run
-/// after each start; a failure is only logged.
+/// Looks after the roles of an instance after each start; a failure is only logged.
+/// - Drops the temporary import roles that imports of earlier builds (roadmap 34.4) left
+///   when they never ended (PenDevo was closed or the computer stopped).
+/// - Gives each "All databases" user its rights on every database, also ones created outside
+///   PenDevo, and turns one that earlier builds made a superuser into a normal user
+///   (roadmap 34.8).
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running instance.
-pub fn drop_leftover_import_roles(paths: &Paths, instance: &Instance) {
-    match find_and_drop_leftover_roles(paths, instance) {
-        Ok(0) => {}
-        Ok(count) => tracing::info!(
-            "Dropped {count} temporary import role(s) left on {}",
-            instance.name
-        ),
-        Err(error) => tracing::warn!(
-            "Cannot drop the temporary import roles left on {}: {error}",
-            instance.name
-        ),
+pub fn tidy_roles_after_start(paths: &Paths, instance: &Instance) {
+    let roles = match run_sql(paths, instance, postgres::ROLE_NAMES_SQL) {
+        Ok(output) => output
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<String>>(),
+        Err(error) => {
+            tracing::warn!("Cannot list the roles of {}: {error}", instance.name);
+            return;
+        }
+    };
+    let leftovers: Vec<String> = roles
+        .iter()
+        .filter(|role| role.starts_with(postgres::IMPORT_ROLE_PREFIX))
+        .cloned()
+        .collect();
+    // Only users PenDevo created and that still exist on the server.
+    let all_users: Vec<&str> = instance
+        .users
+        .iter()
+        .filter(|user| user.access == Access::All && roles.contains(&user.name))
+        .map(|user| user.name.as_str())
+        .collect();
+    if leftovers.is_empty() && all_users.is_empty() {
+        return;
+    }
+    let databases: Vec<String> = match list_databases(paths, instance) {
+        Ok(list) => list.into_iter().map(|database| database.name).collect(),
+        Err(error) => {
+            tracing::warn!("Cannot list the databases of {}: {error}", instance.name);
+            return;
+        }
+    };
+    if !leftovers.is_empty() {
+        match drop_leftover_roles(paths, instance, &leftovers, &databases) {
+            Ok(()) => tracing::info!(
+                "Dropped {} temporary import role(s) left on {}",
+                leftovers.len(),
+                instance.name
+            ),
+            Err(error) => tracing::warn!(
+                "Cannot drop the temporary import roles left on {}: {error}",
+                instance.name
+            ),
+        }
+    }
+    for user in all_users {
+        if let Err(error) = give_all_databases_access(paths, instance, user, &databases) {
+            tracing::warn!(
+                "Cannot give {user} its access to all databases of {}: {error}",
+                instance.name
+            );
+        }
     }
 }
 
-/// Lists the temporary import roles left on the instance and drops them.
+/// Drops temporary import roles left on the instance.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running instance.
-///
-/// Returns how many were dropped.
-fn find_and_drop_leftover_roles(paths: &Paths, instance: &Instance) -> Result<usize, RunError> {
-    let output = run_sql(paths, instance, postgres::LEFTOVER_IMPORT_ROLES_SQL)?;
-    let roles: Vec<String> = output
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(str::to_owned)
-        .collect();
-    if roles.is_empty() {
-        return Ok(0);
-    }
-    let databases: Vec<String> = list_databases(paths, instance)?
-        .into_iter()
-        .map(|database| database.name)
-        .collect();
-    let statements = postgres::drop_leftover_import_roles(&roles, &databases)
+/// * `roles` - the leftover roles.
+/// * `databases` - every database of the instance except `postgres`.
+fn drop_leftover_roles(
+    paths: &Paths,
+    instance: &Instance,
+    roles: &[String],
+    databases: &[String],
+) -> Result<(), RunError> {
+    let statements = postgres::drop_leftover_import_roles(roles, databases)
         .map_err(|error| RunError::Database { message: error.0 })?;
-    run_sql(paths, instance, &statements.join("\n"))?;
-    Ok(roles.len())
+    run_sql(paths, instance, &statements.join("\n")).map(|_| ())
+}
+
+/// Gives an "All databases" user its rights on every database of the instance.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+/// * `user` - the user.
+/// * `databases` - every database of the instance except `postgres`.
+fn give_all_databases_access(
+    paths: &Paths,
+    instance: &Instance,
+    user: &str,
+    databases: &[String],
+) -> Result<(), RunError> {
+    let statements = postgres::all_databases_access(user, databases)
+        .map_err(|error| RunError::Database { message: error.0 })?;
+    run_sql(paths, instance, &statements.join("\n")).map(|_| ())
 }
 
 /// Runs `psql` as the import's user and streams the dump into it.

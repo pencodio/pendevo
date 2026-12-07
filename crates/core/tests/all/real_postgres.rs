@@ -26,8 +26,9 @@ use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::config::InstanceConfig;
 use pendevo_core::databases::import_user::ImportUser;
-use pendevo_core::databases::instance::{Engine, Instance};
+use pendevo_core::databases::instance::{DbUser, Engine, Instance};
 use pendevo_core::databases::postgres;
+use pendevo_core::databases::secret::Secret;
 use pendevo_core::databases::tools::{
     adminer_direct_url, adminer_has_postgresql, adminer_link, adminer_query,
 };
@@ -144,6 +145,7 @@ fn series_runs(prefix: &str, port: u16) {
             user,
             "s3cret-pass",
             &Access::Databases(vec!["shop".to_owned()]),
+            &[],
         )
         .unwrap(),
     );
@@ -209,6 +211,7 @@ fn series_runs(prefix: &str, port: u16) {
             user,
             &Access::Databases(vec!["shop".to_owned()]),
             &Access::Databases(vec!["shop".to_owned(), "shop_copy".to_owned()]),
+            &[],
         )
         .unwrap(),
     );
@@ -319,8 +322,13 @@ fn create_database_timings() {
             let user = format!("shop{round}_user");
             let mut statements = vec![postgres::create_database(&database).unwrap()];
             statements.extend(
-                postgres::create_user(&user, "s3cret-pass", &Access::Databases(vec![database]))
-                    .unwrap(),
+                postgres::create_user(
+                    &user,
+                    "s3cret-pass",
+                    &Access::Databases(vec![database]),
+                    &[],
+                )
+                .unwrap(),
             );
             let started = Instant::now();
             let output = run_sql(
@@ -351,6 +359,7 @@ fn create_database_timings() {
                     &user,
                     "s3cret-pass",
                     &Access::Databases(vec![database.clone()]),
+                    &[],
                 )
                 .unwrap(),
             );
@@ -627,6 +636,7 @@ fn adminer_signs_in_to_postgresql() {
             "guard_pg_user",
             "Pass-123",
             &Access::Databases(vec!["guard_pg".to_owned()]),
+            &[],
         )
         .unwrap(),
     );
@@ -874,6 +884,7 @@ fn imports_reach_only_their_database() {
                 &user.name,
                 &user.password,
                 &Access::Databases(vec![database.to_owned()]),
+                &[],
             )
             .unwrap(),
         );
@@ -1046,4 +1057,219 @@ fn imports_reach_only_their_database() {
 
     server.stop().unwrap();
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Runs SQL as a user that signs in with its password over TCP, like a project does.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+/// * `user` - the user.
+/// * `password` - its password.
+/// * `database` - the database to connect to.
+/// * `sql` - the statements; several run in one transaction.
+///
+/// Returns what `psql` printed, or its error output when the SQL failed.
+fn run_as(
+    paths: &Paths,
+    instance: &Instance,
+    user: &str,
+    password: &str,
+    database: &str,
+    sql: &str,
+) -> Result<String, String> {
+    let psql = component_dir(&paths.bin(), ComponentKind::Postgresql, &instance.version)
+        .join("bin")
+        .join("psql.exe");
+    let output = std::process::Command::new(psql)
+        .args([
+            "--host=127.0.0.1",
+            &format!("--port={}", instance.port),
+            &format!("--username={user}"),
+            &format!("--dbname={database}"),
+            "--no-password",
+            "--no-psqlrc",
+            "--tuples-only",
+            "--no-align",
+            "--quiet",
+            "--set=ON_ERROR_STOP=1",
+            &format!("--command={sql}"),
+        ])
+        .env("PGPASSWORD", password)
+        .env("PGCLIENTENCODING", "UTF8")
+        .output()
+        .unwrap();
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).into_owned())
+    }
+}
+
+/// Roadmap 34.8 on one series: an "All databases" user is no superuser, yet it creates
+/// databases, creates tables in databases made before it, after it and outside PenDevo, and
+/// reads and writes another user's table; it cannot run programs or read server files. A
+/// user that the old code made a superuser becomes such a user at the next start.
+///
+/// * `series` - the PostgreSQL series.
+/// * `port` - the instance port.
+fn all_databases_user_is_no_superuser(series: &str, port: u16) {
+    let setup = setup(&[(ComponentKind::Postgresql, series)]);
+    let catalog = Catalog::built_in().unwrap();
+    let version = release(&catalog, ComponentKind::Postgresql, series).version;
+    let paths = &setup.paths;
+    let mut instance = fresh_instance(
+        paths,
+        &format!("postgresql-all-access-{series}"),
+        Engine::Postgresql,
+        &version,
+        port,
+        InstanceConfig::default(),
+    );
+    let mut server = PostgresServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+
+    // A database with a table that another user owns.
+    let mut statements = vec![postgres::create_database("early").unwrap()];
+    statements.extend(
+        postgres::create_user(
+            "owner_user",
+            "Pass-owner",
+            &Access::Databases(vec!["early".to_owned()]),
+            &[],
+        )
+        .unwrap(),
+    );
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+    run_sql(
+        paths,
+        &instance,
+        "\\connect \"early\"\nSET ROLE \"owner_user\";\nCREATE TABLE items (id serial PRIMARY KEY, name text);\nINSERT INTO items (name) VALUES ('tea');\n",
+    )
+    .unwrap();
+
+    // An "All databases" user made now, and one the old code made a superuser.
+    let databases = vec!["early".to_owned()];
+    let statements = postgres::create_user("dev", "Pass-dev", &Access::All, &databases).unwrap();
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+    run_sql(
+        paths,
+        &instance,
+        "CREATE ROLE \"legacy\" LOGIN PASSWORD 'Pass-legacy';\nALTER ROLE \"legacy\" SUPERUSER;\n",
+    )
+    .unwrap();
+    for (name, password) in [("dev", "Pass-dev"), ("legacy", "Pass-legacy")] {
+        instance.users.push(DbUser {
+            name: name.to_owned(),
+            password: Secret::protect(password).unwrap(),
+            access: Access::All,
+        });
+    }
+    // A database made outside PenDevo, with no grants.
+    run_sql(paths, &instance, "CREATE DATABASE \"outside\";").unwrap();
+    let role_flags = |instance: &Instance, user: &str| {
+        value(
+            paths,
+            instance,
+            &format!(
+                "SELECT rolsuper::text || ',' || rolcreatedb::text FROM pg_roles WHERE rolname = '{user}';"
+            ),
+        )
+    };
+    assert_eq!(role_flags(&instance, "legacy"), "true,false");
+
+    // The next start changes the old superuser and covers the database made outside.
+    server.stop().unwrap();
+    server.start(&mut instance).unwrap();
+    for user in ["dev", "legacy"] {
+        assert_eq!(role_flags(&instance, user), "false,true", "{user}");
+    }
+    assert_eq!(role_flags(&instance, "postgres"), "true,true");
+    assert_eq!(role_flags(&instance, "owner_user"), "false,false");
+
+    // A database PenDevo creates later (Create database).
+    let mut statements = vec![postgres::create_database("later").unwrap()];
+    statements.extend(postgres::grant_new_database("later", &["dev", "legacy"]).unwrap());
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+
+    let folder = paths.run().join(format!("all-access-{series}"));
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let marker = folder.join("marker");
+    let cmd =
+        std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_owned());
+
+    for (user, password) in [("dev", "Pass-dev"), ("legacy", "Pass-legacy")] {
+        let as_user =
+            |database: &str, sql: &str| run_as(paths, &instance, user, password, database, sql);
+        assert_eq!(
+            as_user(
+                "early",
+                "SELECT rolsuper FROM pg_roles WHERE rolname = current_user;"
+            ),
+            Ok("f".to_owned()),
+            "{user}"
+        );
+        // CREATE DATABASE, as Prisma's shadow database and test runners need.
+        let own = format!("{user}_made");
+        as_user("postgres", &format!("CREATE DATABASE \"{own}\";")).unwrap();
+        as_user(&own, "CREATE TABLE t (id int);").unwrap();
+        // Tables in databases made earlier, later and outside PenDevo.
+        for database in ["early", "later", "outside"] {
+            let created = as_user(
+                database,
+                &format!(
+                    "CREATE TABLE t_{user} (id serial PRIMARY KEY, name text); INSERT INTO t_{user} (name) VALUES ('a');"
+                ),
+            );
+            assert!(created.is_ok(), "{user} in {database}: {created:?}");
+        }
+        // Read and write a table another user owns, its sequence included.
+        assert_eq!(
+            as_user(
+                "early",
+                &format!(
+                    "INSERT INTO items (name) VALUES ('{user}'); UPDATE items SET name = name || '!' WHERE name = '{user}'; DELETE FROM items WHERE name = '{user}!'; SELECT string_agg(name, ',' ORDER BY id) FROM items;"
+                ),
+            ),
+            Ok("tea".to_owned()),
+            "{user}"
+        );
+        // Changing another user's table needs its owner.
+        let altered = as_user("early", "ALTER TABLE items ADD COLUMN note text;");
+        let Err(error) = altered else {
+            panic!("{user} altered a table of owner_user");
+        };
+        assert!(error.contains("must be owner"), "{user}: {error}");
+        // No programs, no server files.
+        let program = as_user(
+            "early",
+            &format!(
+                "COPY (SELECT 1) TO PROGRAM '{cmd} /C mkdir \"{}\"';",
+                marker.display()
+            ),
+        );
+        assert!(program.is_err(), "{user} ran COPY TO PROGRAM");
+        assert!(!marker.exists(), "{user} ran a program");
+        let file = as_user("early", "SELECT pg_read_file('postgresql.conf');");
+        let Err(error) = file else {
+            panic!("{user} read a server file");
+        };
+        println!("{user}: {}", error.trim());
+    }
+
+    server.stop().unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+/// Roadmap 34.8 on the newest series and on 14, the oldest with `pg_read_all_data`.
+#[test]
+#[ignore = "downloads PostgreSQL 19 and 14 unless they are cached"]
+fn all_databases_users_are_not_superusers() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (series, port) in [("19", 15444), ("14", 15445)] {
+        all_databases_user_is_no_superuser(series, port);
+        println!("PostgreSQL {series} passed");
+    }
 }

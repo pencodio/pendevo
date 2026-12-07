@@ -4,8 +4,12 @@
 //! statements after one run in that database.
 //!
 //! Access works like on MySQL, mapped to PostgreSQL:
-//! - "All databases" makes the user a superuser, the only role that can create tables in
-//!   every database, including ones created later.
+//! - "All databases" (roadmap 34.8) is not a superuser: the user may create databases, is a
+//!   member of `pg_read_all_data` and `pg_write_all_data` (read and write every table, view
+//!   and sequence), and gets `ALL` on each database and its `public` schema, so it can create
+//!   tables there. Databases created later get these grants when PenDevo creates them and at
+//!   every start of the instance. Tables stay owned by the user that created them, so
+//!   altering or dropping another user's table fails with "must be owner of table".
 //! - "These databases" gives `ALL` on each database, on its `public` schema and on the
 //!   tables and sequences already in it. Tables a user creates belong to that user.
 
@@ -101,14 +105,23 @@ pub fn drop_database(name: &str) -> Result<String, InvalidInput> {
 ///
 /// * `name` - the database name.
 /// * `users` - the users whose access lists this database by name.
+/// * `all_users` - the users whose access is "All databases".
 ///
 /// Returns the statements in order.
-pub fn recreate_database(name: &str, users: &[&str]) -> Result<Vec<String>, InvalidInput> {
+pub fn recreate_database(
+    name: &str,
+    users: &[&str],
+    all_users: &[&str],
+) -> Result<Vec<String>, InvalidInput> {
     let mut statements = vec![drop_database(name)?, create_database(name)?];
     for user in users {
         statements.extend(grant_database(user, name)?);
     }
-    if !users.is_empty() {
+    for user in all_users {
+        validate_user_name(user)?;
+        statements.extend(grant_database_to_all_user(user, name)?);
+    }
+    if !users.is_empty() || !all_users.is_empty() {
         statements.push(connect(MAINTENANCE_DATABASE));
     }
     Ok(statements)
@@ -119,12 +132,14 @@ pub fn recreate_database(name: &str, users: &[&str]) -> Result<Vec<String>, Inva
 /// * `user` - the user name.
 /// * `password` - its password.
 /// * `access` - the databases it may use.
+/// * `databases` - every database of the instance; used when `access` is "All databases".
 ///
 /// Returns the statements in order.
 pub fn create_user(
     user: &str,
     password: &str,
     access: &Access,
+    databases: &[String],
 ) -> Result<Vec<String>, InvalidInput> {
     validate_user_name(user)?;
     validate_password(password)?;
@@ -136,7 +151,12 @@ pub fn create_user(
         identifier(user),
         string_literal(password)
     )];
-    statements.extend(change_access(user, &Access::Databases(Vec::new()), access)?);
+    statements.extend(change_access(
+        user,
+        &Access::Databases(Vec::new()),
+        access,
+        databases,
+    )?);
     Ok(statements)
 }
 
@@ -151,6 +171,71 @@ fn grant_database(user: &str, database: &str) -> Result<Vec<String>, InvalidInpu
         format!("GRANT ALL ON ALL TABLES IN SCHEMA public TO {role};"),
         format!("GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO {role};"),
     ])
+}
+
+/// The roles PostgreSQL (14 and later) has for reading and writing every table, view and
+/// sequence of every database. An "All databases" user is a member of both.
+const ALL_DATA_ROLES: &str = "pg_read_all_data, pg_write_all_data";
+
+/// The statements that give an "All databases" user what it needs in one database: connect,
+/// temporary tables and new schemas there, and new tables in its `public` schema. Reading and
+/// writing the tables of other users comes from [`ALL_DATA_ROLES`].
+///
+/// * `user` - the user name.
+/// * `database` - the database.
+///
+/// Returns the statements; they leave `psql` connected to `database`.
+fn grant_database_to_all_user(user: &str, database: &str) -> Result<Vec<String>, InvalidInput> {
+    validate_database_name(database)?;
+    let role = identifier(user);
+    Ok(vec![
+        format!("GRANT ALL ON DATABASE {} TO {role};", identifier(database)),
+        connect(database),
+        format!("GRANT ALL ON SCHEMA public TO {role};"),
+    ])
+}
+
+/// Builds the statements that give a user access to all databases without making it a
+/// superuser (roadmap 34.8). They also turn a user that earlier builds made a superuser into
+/// such a user, and can run again without harm, so they run at every start of the instance.
+///
+/// * `user` - the user name; never `postgres` or one of PenDevo's own roles.
+/// * `databases` - every database of the instance except `postgres`.
+///
+/// Returns the statements in order; they end connected to `postgres`.
+pub fn all_databases_access(user: &str, databases: &[String]) -> Result<Vec<String>, InvalidInput> {
+    validate_user_name(user)?;
+    let role = identifier(user);
+    let mut statements = vec![
+        format!("ALTER ROLE {role} NOSUPERUSER CREATEDB;"),
+        format!("GRANT {ALL_DATA_ROLES} TO {role};"),
+    ];
+    for database in databases {
+        statements.extend(grant_database_to_all_user(user, database)?);
+    }
+    if !databases.is_empty() {
+        statements.push(connect(MAINTENANCE_DATABASE));
+    }
+    Ok(statements)
+}
+
+/// Builds the statements that give the "All databases" users their rights on a database
+/// PenDevo has just created.
+///
+/// * `database` - the new database.
+/// * `users` - the users whose access is "All databases".
+///
+/// Returns the statements in order; empty when there is no such user.
+pub fn grant_new_database(database: &str, users: &[&str]) -> Result<Vec<String>, InvalidInput> {
+    let mut statements = Vec::new();
+    for user in users {
+        validate_user_name(user)?;
+        statements.extend(grant_database_to_all_user(user, database)?);
+    }
+    if !statements.is_empty() {
+        statements.push(connect(MAINTENANCE_DATABASE));
+    }
+    Ok(statements)
 }
 
 /// The statements that take back what [`grant_database`] gave.
@@ -175,16 +260,30 @@ fn revoke_database(user: &str, database: &str) -> Result<Vec<String>, InvalidInp
 /// * `user` - the user name.
 /// * `old` - the current access.
 /// * `new` - the wanted access.
+/// * `databases` - every database of the instance; used when `old` or `new` is "All
+///   databases".
 ///
 /// Returns the statements; empty when nothing changes.
-pub fn change_access(user: &str, old: &Access, new: &Access) -> Result<Vec<String>, InvalidInput> {
+pub fn change_access(
+    user: &str,
+    old: &Access,
+    new: &Access,
+    databases: &[String],
+) -> Result<Vec<String>, InvalidInput> {
     validate_user_name(user)?;
     let role = identifier(user);
     let mut statements = Vec::new();
     match (old, new) {
         (Access::All, Access::All) => {}
         (Access::All, Access::Databases(names)) => {
-            statements.push(format!("ALTER ROLE {role} NOSUPERUSER;"));
+            // NOSUPERUSER also covers a user that an earlier build made a superuser.
+            statements.push(format!("ALTER ROLE {role} NOSUPERUSER NOCREATEDB;"));
+            statements.push(format!("REVOKE {ALL_DATA_ROLES} FROM {role};"));
+            for database in databases {
+                if !names.contains(database) {
+                    statements.extend(revoke_database(user, database)?);
+                }
+            }
             for name in names {
                 statements.extend(grant_database(user, name)?);
             }
@@ -193,7 +292,7 @@ pub fn change_access(user: &str, old: &Access, new: &Access) -> Result<Vec<Strin
             for name in names {
                 statements.extend(revoke_database(user, name)?);
             }
-            statements.push(format!("ALTER ROLE {role} SUPERUSER;"));
+            statements.extend(all_databases_access(user, databases)?);
         }
         (Access::Databases(old_names), Access::Databases(new_names)) => {
             for name in old_names {
@@ -211,8 +310,9 @@ pub fn change_access(user: &str, old: &Access, new: &Access) -> Result<Vec<Strin
     let switches_database = statements
         .iter()
         .any(|statement| statement.starts_with('\\'));
-    if switches_database {
-        statements.push(connect(MAINTENANCE_DATABASE));
+    let back_home = connect(MAINTENANCE_DATABASE);
+    if switches_database && statements.last() != Some(&back_home) {
+        statements.push(back_home);
     }
     Ok(statements)
 }
@@ -312,9 +412,10 @@ pub fn psql_can_restrict(version: &str) -> bool {
     }
 }
 
-/// The query that lists the temporary import roles left on an instance.
-pub const LEFTOVER_IMPORT_ROLES_SQL: &str =
-    "SELECT rolname FROM pg_roles WHERE rolname LIKE 'pendevo\\_import\\_%' ORDER BY rolname;";
+/// The query that lists the roles a start of the instance looks at: every role except
+/// PostgreSQL's own `pg_…` roles.
+pub const ROLE_NAMES_SQL: &str =
+    "SELECT rolname FROM pg_roles WHERE rolname NOT LIKE 'pg\\_%' ORDER BY rolname;";
 
 /// Builds the statements that drop temporary import roles left by an import that never
 /// ended (PenDevo was closed or the computer stopped). What they own in each database goes
@@ -426,6 +527,7 @@ mod tests {
             "shop",
             "it's",
             &Access::Databases(vec!["shop_db".to_owned()]),
+            &["shop_db".to_owned(), "blog".to_owned()],
         )
         .unwrap();
         assert_eq!(
@@ -440,39 +542,117 @@ mod tests {
                 "\\connect \"postgres\"",
             ]
         );
-        assert!(create_user("shop", "", &Access::All).is_err());
-        assert!(create_user("shop", "back\\slash", &Access::All).is_err());
+        assert!(create_user("shop", "", &Access::All, &[]).is_err());
+        assert!(create_user("shop", "back\\slash", &Access::All, &[]).is_err());
     }
 
+    /// "All databases" (roadmap 34.8): no superuser, but CREATEDB, the read and write roles,
+    /// and every database with its `public` schema.
     #[test]
-    fn a_user_for_all_databases_is_a_superuser() {
+    fn a_user_for_all_databases_is_not_a_superuser() {
+        let databases = ["shop".to_owned(), "blog".to_owned()];
+        let statements = create_user("dev", "pw", &Access::All, &databases).unwrap();
         assert_eq!(
-            create_user("dev", "pw", &Access::All).unwrap(),
+            statements,
             vec![
                 "CREATE ROLE \"dev\" LOGIN PASSWORD 'pw';",
-                "ALTER ROLE \"dev\" SUPERUSER;",
+                "ALTER ROLE \"dev\" NOSUPERUSER CREATEDB;",
+                "GRANT pg_read_all_data, pg_write_all_data TO \"dev\";",
+                "GRANT ALL ON DATABASE \"shop\" TO \"dev\";",
+                "\\connect \"shop\"",
+                "GRANT ALL ON SCHEMA public TO \"dev\";",
+                "GRANT ALL ON DATABASE \"blog\" TO \"dev\";",
+                "\\connect \"blog\"",
+                "GRANT ALL ON SCHEMA public TO \"dev\";",
+                "\\connect \"postgres\"",
             ]
         );
-        let back = change_access(
-            "dev",
-            &Access::All,
-            &Access::Databases(vec!["a".to_owned()]),
-        )
-        .unwrap();
-        assert_eq!(back[0], "ALTER ROLE \"dev\" NOSUPERUSER;");
-        assert_eq!(back[1], "GRANT ALL ON DATABASE \"a\" TO \"dev\";");
+        // Without databases yet, only the role changes.
+        assert_eq!(
+            all_databases_access("dev", &[]).unwrap(),
+            vec![
+                "ALTER ROLE \"dev\" NOSUPERUSER CREATEDB;",
+                "GRANT pg_read_all_data, pg_write_all_data TO \"dev\";",
+            ]
+        );
+        // Never for postgres or PenDevo's own roles.
+        for reserved in ["postgres", "pendevo_import_x1", "pg_monitor"] {
+            assert!(
+                all_databases_access(reserved, &databases).is_err(),
+                "{reserved}"
+            );
+        }
         assert!(
-            change_access("dev", &Access::All, &Access::All)
+            change_access("dev", &Access::All, &Access::All, &databases)
                 .unwrap()
                 .is_empty()
         );
     }
 
     #[test]
+    fn switching_between_all_and_some_databases() {
+        let databases = ["a".to_owned(), "b".to_owned()];
+        let back = change_access(
+            "dev",
+            &Access::All,
+            &Access::Databases(vec!["a".to_owned()]),
+            &databases,
+        )
+        .unwrap();
+        assert_eq!(back[0], "ALTER ROLE \"dev\" NOSUPERUSER NOCREATEDB;");
+        assert_eq!(
+            back[1],
+            "REVOKE pg_read_all_data, pg_write_all_data FROM \"dev\";"
+        );
+        assert_eq!(back[2], "REVOKE ALL ON DATABASE \"b\" FROM \"dev\";");
+        assert!(back.contains(&"GRANT ALL ON DATABASE \"a\" TO \"dev\";".to_owned()));
+        assert!(!back.contains(&"REVOKE ALL ON DATABASE \"a\" FROM \"dev\";".to_owned()));
+        assert_eq!(back.last().unwrap(), "\\connect \"postgres\"");
+
+        let to_all = change_access(
+            "dev",
+            &Access::Databases(vec!["a".to_owned()]),
+            &Access::All,
+            &databases,
+        )
+        .unwrap();
+        assert_eq!(to_all[0], "REVOKE ALL ON DATABASE \"a\" FROM \"dev\";");
+        assert!(to_all.contains(&"ALTER ROLE \"dev\" NOSUPERUSER CREATEDB;".to_owned()));
+        assert!(to_all.contains(&"GRANT ALL ON DATABASE \"b\" TO \"dev\";".to_owned()));
+        // One way back to postgres at the end, not two.
+        let trailing_connects = to_all
+            .iter()
+            .rev()
+            .take_while(|statement| statement.starts_with('\\'))
+            .count();
+        assert_eq!(trailing_connects, 1, "{to_all:?}");
+        assert_eq!(to_all.last().unwrap(), "\\connect \"postgres\"");
+    }
+
+    #[test]
+    fn a_new_database_is_granted_to_the_all_databases_users() {
+        assert!(grant_new_database("shop", &[]).unwrap().is_empty());
+        assert_eq!(
+            grant_new_database("shop", &["dev", "ops"]).unwrap(),
+            vec![
+                "GRANT ALL ON DATABASE \"shop\" TO \"dev\";",
+                "\\connect \"shop\"",
+                "GRANT ALL ON SCHEMA public TO \"dev\";",
+                "GRANT ALL ON DATABASE \"shop\" TO \"ops\";",
+                "\\connect \"shop\"",
+                "GRANT ALL ON SCHEMA public TO \"ops\";",
+                "\\connect \"postgres\"",
+            ]
+        );
+        assert!(grant_new_database("shop", &["postgres"]).is_err());
+        assert!(grant_new_database("postgres", &["dev"]).is_err());
+    }
+
+    #[test]
     fn change_access_revokes_and_grants_only_the_difference() {
         let old = Access::Databases(vec!["a".to_owned(), "b".to_owned()]);
         let new = Access::Databases(vec!["b".to_owned(), "c".to_owned()]);
-        let statements = change_access("dev", &old, &new).unwrap();
+        let statements = change_access("dev", &old, &new, &[]).unwrap();
         assert_eq!(statements[0], "REVOKE ALL ON DATABASE \"a\" FROM \"dev\";");
         assert_eq!(statements[1], "\\connect \"a\"");
         assert_eq!(statements[5], "GRANT ALL ON DATABASE \"c\" TO \"dev\";");
@@ -482,12 +662,12 @@ mod tests {
                 .iter()
                 .all(|statement| !statement.contains("\"b\""))
         );
-        assert!(change_access("dev", &new, &new).unwrap().is_empty());
+        assert!(change_access("dev", &new, &new, &[]).unwrap().is_empty());
     }
 
     #[test]
     fn recreating_a_database_gives_its_users_their_access_back() {
-        let statements = recreate_database("shop", &["shop_user"]).unwrap();
+        let statements = recreate_database("shop", &["shop_user"], &["dev"]).unwrap();
         assert_eq!(
             statements[0],
             "DROP DATABASE IF EXISTS \"shop\" WITH (FORCE);"
@@ -497,8 +677,9 @@ mod tests {
             statements[2],
             "GRANT ALL ON DATABASE \"shop\" TO \"shop_user\";"
         );
+        assert!(statements.contains(&"GRANT ALL ON DATABASE \"shop\" TO \"dev\";".to_owned()));
         assert_eq!(statements.last().unwrap(), "\\connect \"postgres\"");
-        assert_eq!(recreate_database("shop", &[]).unwrap().len(), 2);
+        assert_eq!(recreate_database("shop", &[], &[]).unwrap().len(), 2);
     }
 
     #[test]

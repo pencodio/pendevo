@@ -520,6 +520,18 @@ fn mongodb_password(instance: &Instance, password: &str) -> Option<JobPassword> 
     (instance.engine == Engine::Mongodb).then(|| JobPassword(password.to_owned()))
 }
 
+/// Returns the users PenDevo created on an instance whose access is "All databases".
+///
+/// * `instance` - the instance.
+fn all_databases_users(instance: &Instance) -> Vec<&str> {
+    instance
+        .users
+        .iter()
+        .filter(|user| user.access == Access::All)
+        .map(|user| user.name.as_str())
+        .collect()
+}
+
 /// Lists the databases of a running instance with their sizes.
 ///
 /// * `paths` - the app folders.

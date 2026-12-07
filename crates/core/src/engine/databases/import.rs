@@ -11,7 +11,7 @@ use super::drop::{
     PROCESS_LIST, StepFailure, drop_statement, explain_drop_error, mysql_emptying_statements,
     refuse_if_in_use,
 };
-use super::{ToolsSource, list_databases, run_sql};
+use super::{ToolsSource, all_databases_users, list_databases, run_sql};
 use crate::api::{
     BackupReason, DROPPING_STEP, ImportSource, NoticeLevel, PUTTING_BACK_STEP, TaskKind, TaskState,
 };
@@ -897,7 +897,12 @@ impl ImportJob {
         if self.instance.engine == Engine::Postgresql {
             let users = self.users_of_database();
             let names: Vec<&str> = users.iter().map(String::as_str).collect();
-            postgres::recreate_database(&self.database, &names).map_err(|error| error.0)
+            postgres::recreate_database(
+                &self.database,
+                &names,
+                &all_databases_users(&self.instance),
+            )
+            .map_err(|error| error.0)
         } else {
             // Nothing is dropped while another connection uses the database; see
             // [`refuse_if_in_use`].
@@ -942,7 +947,8 @@ impl ImportJob {
             (&only_check, &none)
         };
         let statements = if self.instance.engine == Engine::Postgresql {
-            postgres::change_access(&user.name, old, new)
+            // Neither side is "All databases", so no database list is needed.
+            postgres::change_access(&user.name, old, new, &[])
         } else {
             admin::change_access(&user.name, old, new)
         }
