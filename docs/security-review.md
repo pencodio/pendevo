@@ -202,6 +202,9 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 - **L14** Sharing a Node project exposes Vite `/@fs/`, `/__open-in-editor` and Next's
   `/__nextjs_launch-editor`, `/__nextjs_original-stack-frame`, because the share route rewrites
   Host and Origin (`services/proxy.rs:466-497`). Fix: 404 for those paths on share routes.
+  **Owner, 2026-12-07: lowered to information only, no change.** A shared dev server shows the
+  project's source anyway; current Vite builds refuse `/@fs/` outside the allowed folders, and
+  blocking `/@fs/` would break monorepo pages; the editor paths only open a file locally.
 - **L15** Share visitors reach PHP apps as 127.0.0.1, so `Require local` and IP-gated debug pages
   become public. Fix: pass `Cf-Connecting-IP` and use `real_ip`/`mod_remoteip`.
 - **L16** Shares and local traffic use the same proxy listener; an unmatched share request gets the
