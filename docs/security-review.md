@@ -13,12 +13,22 @@ running as the same user can do most things as that user anyway, so that alone i
 
 The owner picks, for each finding: **fix**, **later** or **accept**.
 
+## Owner decisions (2026-12-07)
+
+- **Fix:** H2 and M9 (steps 34.4, 34.5), M1 to M8, M10, M11, and the cheap lows L1, L3, L4 (with
+  M6), L5, L6, L10, L19, L20. M4 also turns the key on for existing Meilisearch instances.
+- **Accept:** L21 (was H1, folder permissions) and L22 (was H3, `root` and `postgres` without a
+  password), with a note in `SECURITY.md`; L12 (proxy credentials) dropped.
+- **Information only:** L14 (dev-server paths on Node shares).
+- **Later:** the other lows.
+
 ## Summary
 
 | Id | Severity | Finding | Checked |
 |----|----------|---------|---------|
 | H2 | High | Importing a PostgreSQL dump runs commands hidden in it | live (psql 14.25) |
-| H3 | High | PostgreSQL superuser signs in without a password from any local account | code |
+| L22 | Low (was H3) | `root` and `postgres` sign in without a password from this PC; accepted | code |
+| M11 | Medium (from H3) | A PostgreSQL user with access to all databases is a superuser | code |
 | M1 | Medium | `.env`, `.git`, `vendor/` and other files are served, also through shares | code |
 | M2 | Medium | The elevated `.reg` import reads a file that can be swapped | code |
 | M3 | Medium | The Next.js template listens on every network interface | code |
@@ -52,6 +62,12 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
   meta-command can follow `;` on the same line).
 
 ### H3. PostgreSQL superuser signs in without a password from any local account
+
+**Owner, 2026-12-07: split.** The password part became L22 (accepted, like L21: only another
+account on the PC gains from it, and M5 closes the web page path through Adminer). The
+"All databases makes a SUPERUSER" part became M11 (fix): a shared project with an SQL injection
+and such a user lets a visitor run commands on the PC through `COPY ... TO PROGRAM`. The text
+below is the original finding.
 - **Where:** `crates/core/src/services/postgres.rs:171-180` writes `trust` for `postgres` from
   127.0.0.1 and ::1. "All databases" access also makes a user SUPERUSER
   (`crates/core/src/databases/postgres.rs:186-196`).
