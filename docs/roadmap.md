@@ -1507,6 +1507,13 @@ Rules agreed with the owner (2026-12-07):
   by another project (a note says so; nothing is overwritten).
 - Found through the folder watch of each parked folder (no subfolders) and again on window focus
   and when PenDevo opens; no constant scanning.
+- Same folder name in two parked folders (owner, 2026-12-07, replaces "skipped with a note" for
+  taken names): the later one is registered as `<folder name>-2` (then `-3`, …), domain to
+  match. A registered project never changes its name; on the first scan the projects folder
+  comes first, then the parked folders in list order. The New tag's tooltip and the Settings note
+  say why ("Named api-2: api is used by D:\PenDevo\www\api"). The domain can still be changed in
+  the General tab; the project name itself stays fixed (it is the id of its settings, logs and
+  generated config).
 - A renamed folder is a new project; the old one has its folder gone.
 - A deleted folder: a parked project the owner never changed (still the defaults, no linked
   database, no edited start command or settings) goes away with it; one that was changed stays,
