@@ -1694,6 +1694,47 @@ imports must not run as an admin either.
   dump with `DEFINER=root@localhost` views/triggers/procedures (imports, definer is the chosen
   user); a user with access to all databases is refused; CLI `--user` cases.
 
+**Remaining steps, agreed 2026-12-07** (owner decisions at the top of `docs/security-review.md`).
+Each step with a UI change gets a design for the owner first.
+- **34.6 Shares and local services (M1, M3, M5).** M1, lightest form (owner: a share is meant to
+  be seen, no production hardening): share routes only answer 404 for paths with a segment that
+  starts with a dot, except `.well-known`; nothing changes locally; `vendor/`, manifests, dumps
+  and Apache listings stay. M3: `-H 127.0.0.1` for Next.js (npm and Bun) and the saved command of
+  existing projects. M5: Adminer accepts only its own Host names and needs a per-run secret
+  cookie set by the link PenDevo opens; the `login()` override only for PenDevo's instances;
+  backends refuse a direct request on their port with an unknown Host (requests through the proxy
+  keep working, also for names the user added to hosts); Mailpit's UI only through its proxy
+  route. Note in the docs: phone testing over the LAN goes through a share.
+- **34.7 Meilisearch key on (M4).** New instances start with the master key on; existing ones turn
+  it on at the first start after the update, with a one-time notice ("Meilisearch 1.59 now needs a
+  key. Copy .env again for projects that use it."). **Copy search key** next to Copy key: the
+  default search API key Meilisearch makes, for front-end code. Design first.
+- **34.8 PostgreSQL "All databases" without SUPERUSER (M11).** Such users get `CREATEDB`,
+  `pg_read_all_data` and `pg_write_all_data` instead; existing ones change at the next start. A
+  migration that alters a table owned by another user fails with a message naming the owner.
+- **34.9 Local CA (M6, L1, L4, L3).** Critical name constraints (`localhost`, the suffix; both
+  twins), validity 3 years with a renew warning ahead, `ca.pem` checked against the key, one-time
+  re-creation of the existing CA (two Windows prompts), suffix change makes a new CA. Suffixes
+  limited to reserved ones (`test`, `localhost`, `example`, `invalid`, `internal`, `local`,
+  `home.arpa`); a saved suffix outside the list keeps working with a warning. Checked by hand in
+  Chrome, Edge and Firefox. Design first for the warnings.
+- **34.10 Windows hardening (M2, M10, L5, L6).** Elevated changes through `reg.exe add` calls with
+  full System32 paths, no `.reg` file; full System32 paths for `cmd.exe`, `explorer.exe`;
+  `/DEPENDENTLOADFLAG:0x800` and `SetDefaultDllDirectories` for both exes; project tool commands
+  with full paths or `NoDefaultCurrentDirectoryInExePath=1`; the CLI checks the pipe server's user
+  and the app warns when it cannot create the pipe. Design first for the warning.
+- **34.11 CLI secrets, downloads, dependencies, CI (L10, L19, L20, M8 rest).** `describe` and
+  `db create` mask passwords unless `--show-secrets`; Xdebug file names checked, download and
+  unpack size limits; `cargo update` (serde_json, sha2, pin-project-lite), `deny.toml` and
+  `cargo audit` in CI; release build in a read-only job, publish in a separate job, no cache
+  shared with `catalog.yml`.
+- **34.12 Signed update manifest (M7).** Owner first, no code: immutable releases, a `v*` tag
+  ruleset, the release environment needs the owner's approval, a narrow token. Then CI signs
+  `pendevo-manifest.json` with an Ed25519 key held only in that environment and PenDevo checks it
+  with a public key in the exe.
+- **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
+  report), the full suite, the milestone summary.
+
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
 agreed in chat on 2026-12-06; the steps are planned before work starts.
