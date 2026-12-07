@@ -1084,3 +1084,52 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 8. **The `pendevo` command** (roadmap 37.5) gets the same list: `problems` in
    `pendevo describe --json` (code, severity, text, found, hint) and a "Needs a look" part in
    its text, and `pendevo start` prints them when the project does not come up.
+
+## BB. URL rewriting on Nginx: the Proxy tab row (1.3q, 1.3qb, 1.3qc; roadmap 37.7)
+
+1. **What it is.** A PHP project on Nginx answers a URL that is not a file or folder in one of
+   two ways: it sends it to `index.php` (the front controller every PHP framework and CMS uses
+   for pretty URLs) or it gives 404. The project setting **URL rewriting** picks the way:
+   **Auto** (the default), **Send to index.php** or **Files only**. Auto picks Send to
+   index.php when the folder looks like Laravel, WordPress, Joomla, Drupal, Symfony or
+   CodeIgniter (by their marker files), or when the web root's `.htaccess` has a `RewriteRule`
+   to `index.php`; otherwise Files only. Project files from before 37.7 load as Auto; before
+   37.7 only the Laravel, WordPress and Joomla templates sent to `index.php`.
+2. **Auto follows the folder.** The folder watch also watches the web root, so a change to
+   `.htaccess`, `composer.json`, `artisan` or the other watched files reads the folder again,
+   as do the window getting focus and opening the project page. When Auto's pick changes
+   while the project runs, PenDevo writes the project's `nginx.conf` again and reloads its
+   Nginx (`nginx -s reload`): php-cgi keeps running and there is no toast; a reload that fails
+   shows a warning toast ("<project>: Nginx did not take the new URL rewriting. …"). A stopped
+   project gets the new pick at its next start.
+3. **The row (1.3q).** On the project page's **Proxy** tab, under Read timeout, in the same
+   card and row layout (label column 150 pt, the `changed` chip and Undo on the right): the
+   label "URL rewriting", then the segmented control used by Behaviour's "Run app processes
+   in" (30 pt high, `accent` fill on the chosen part): **Auto · Send to index.php · Files
+   only**. Under it, 12 regular `ink2`: "Now: **Send to index.php** · Laravel detected" (the
+   mode in SemiBold), the mode in effect and why: "Laravel detected", ".htaccess sends to
+   index.php", "Auto found no front controller", or "set for this project" for a fixed
+   choice. Under that a `muted` line explains the chosen part. Auto: "A URL that is not a file
+   or folder goes to `index.php`, as frameworks and CMSs need for pretty URLs. Auto follows
+   the folder and changes by itself when it does." (with "gives 404" in place of "goes to
+   `index.php` …" while Auto's pick is Files only); Send to index.php: the same first
+   sentence, then "Kept when the folder changes."; Files only: "A URL that is not a file or
+   folder gives 404. Kept when the folder changes." The tab's subtitle becomes "How the Web
+   proxy and the project's web server answer requests." The row is shown for PHP projects
+   only; the Proxy tab of a Node.js or Bun project keeps Read timeout alone.
+4. **Changing it (1.3qb).** 1.3qb shows a repo cloned from GitHub where Auto found no front
+   controller, with Send to index.php picked and not saved yet: the row has the `changed` chip
+   and Undo, the tab "1 changed", and the footer "1 unsaved change · saving restarts Nginx for
+   this project only; php-cgi keeps running". Saving restarts only the project's Nginx (its
+   config changed); a stopped project only saves.
+5. **Apache (1.3qc).** Apache reads the project's `.htaccess` itself (mod_rewrite is loaded and
+   `AllowOverride All` is set), so on an Apache project the row has no control: "Apache reads
+   .htaccess" in 13 regular `muted`, and under it, 12 regular `disabled`: "The choice of Auto,
+   Send to index.php or Files only is for Nginx." The saved setting is kept and applies when
+   the project moves to Nginx.
+6. **The `pendevo` command.** `pendevo describe` has the line "URL rewriting  Send to
+   index.php (Auto: Laravel detected)" (or "Files only (set for this project)", "Apache reads
+   .htaccess"), and `--json` gives `url_rewriting` with `setting`, `mode` (`front-controller`,
+   `files-only`, or `htaccess` on Apache) and `reason`; null for Node.js and Bun.
+   `pendevo config --url-rewriting auto|front-controller|files-only` sets it (`index-php`
+   works too), as Save does; `pendevo config` prints it.
