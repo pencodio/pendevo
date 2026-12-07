@@ -1162,11 +1162,16 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
      kept so the paths line up), the count, and a small **Remove** button (24 pt, 12).
    - **Skipped subfolders** (the snapshot's `parked.skipped`) are listed under their folder,
      indented to the path, in 12 regular `muted`: the subfolder's name in mono `ink2`, then
-     the core's reason as it is: "crm · The name crm is already used by another project, so
-     this folder was not added. Rename the folder to add it."; "tools · Nothing PenDevo can
-     run yet: no composer.json, PHP files, package.json or HTML files. It is added once it has
-     them."; "rust-cli · PenDevo does not run this kind of project: Rust (Cargo.toml)." A
-     note wraps; nothing is cut. It goes away when the next look no longer skips the folder.
+     the core's reason as it is: "tools · Nothing PenDevo can run yet: no composer.json, PHP
+     files, package.json or HTML files. It is added once it has them."; "rust-cli · PenDevo
+     does not run this kind of project: Rust (Cargo.toml)." A note wraps; nothing is cut. It
+     goes away when the next look no longer skips the folder.
+   - **Numbered projects** (owner, 2026-12-07): a subfolder whose name or domain another
+     project has is not skipped; it is registered as `<name>-2` (then `-3`, …) so the name and
+     its domain stay matched, and keeps that name. Under its folder, in the same style as a
+     skipped note, the subfolder's name and the reason: "api · Named api-2: api is used by
+     `D:\PenDevo\www\api`" (a taken domain reads "Named api-2: api.localhost is used by shop
+     (alias)"). The note stays as long as the project is there.
 
    Under the box: **+ Add folder** (a normal button; it opens the Windows folder picker) and a
    `muted` 12 line "Removing a folder keeps the projects found in it." The checkbox, Add folder
@@ -1175,12 +1180,16 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    refuses what `pendevo park` refuses (a drive root, PenDevo's own folder or data folder, a
    folder inside a project's folder) and a folder already in the list, with a red line under
    the list.
-3. **The New tag (1.1u).** A project found in a parked folder whose page was never opened
-   (`ProjectView::is_new()`) gets a small **New** tag right after its name on the Projects
-   row, before the domain, in the Shared tag's style (18 pt high, radius 4, `primary_tint`
-   background, `primary_dark` text, 11 Medium). Its tooltip is "Found in <parked folder> · New
-   until you open its page" (the folder in mono). Opening the project page clears it. When the
-   project also needs a look (design updates BA), the amber mark comes after the New tag.
+3. **The New tag (1.1u).** A project the parked scan registered and the owner has not
+   touched yet (`ProjectView::is_new()`) gets a small **New** tag right after its name on the
+   Projects row, before the domain, in the Shared tag's style (18 pt high, radius 4,
+   `primary_tint` background, `primary_dark` text, 11 Medium). Its tooltip is "Found in
+   <parked folder> · New until you open or start it" (the folder in mono); a numbered project
+   adds a second line with the reason, "Named api-2: api is used by `D:\PenDevo\www\api`".
+   Opening its page, starting it (row, page, tray or CLI) or changing it (any save) clears it
+   (owner, 2026-12-07). A project made with New project or `pendevo create` is never New, even
+   inside a parked folder. When the project also needs a look (design updates BA), the amber
+   mark comes after the New tag.
 4. **Delete of a project in a parked folder (1.6b).** The project is its folder (roadmap
    39.6), so the dialog is titled "Delete <name>?" and says: "The project **<name>** is its
    folder in the parked folder `<parked folder>`, so deleting it moves the code folder to the
