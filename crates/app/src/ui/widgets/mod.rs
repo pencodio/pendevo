@@ -12,3 +12,4 @@ pub mod outside_changes;
 pub mod project_menu;
 pub mod release_notes;
 pub mod services_strip;
+pub mod share_qr;

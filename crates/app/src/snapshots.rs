@@ -663,6 +663,73 @@ fn screen_1_1i_projects_shared() {
 }
 
 #[test]
+fn screen_1_1r_projects_share_qr() {
+    check("1.1r");
+}
+
+/// Copy link in the blue bar of a shared project copies the address and opens the popup with
+/// its QR code; Esc closes it.
+#[test]
+fn copy_link_opens_the_qr_code_popup_and_esc_closes_it() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, _receiver) = harness_with_commands("1.1i", fixtures::snapshot("1.1i"));
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Link copied").is_none());
+    harness.get_by_label("Copy link").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Link copied").is_some());
+    assert_eq!(
+        harness
+            .state()
+            .state
+            .projects
+            .share_qr
+            .as_ref()
+            .map(|open| open.url.as_str()),
+        Some("https://shop-api.example.com")
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Link copied").is_none());
+    assert!(harness.state().state.projects.share_qr.is_none());
+}
+
+/// The QR code popup closes when the share ends, and does not come back when the project is
+/// shared again (a quick link then has another address).
+#[test]
+fn the_qr_code_popup_closes_when_the_share_ends() {
+    use egui_kittest::kittest::Queryable;
+
+    let snapshot = Arc::new(fixtures::snapshot("1.1r"));
+    let shared = Arc::new(RwLock::new(Arc::clone(&snapshot)));
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.1r", &mut app.state);
+    let size = fixtures::screen_size("1.1r");
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("Link copied").is_some());
+
+    let mut ended = (*snapshot).clone();
+    for project in &mut ended.projects {
+        project.share = None;
+    }
+    *shared.write().unwrap() = Arc::new(ended);
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Link copied").is_none());
+    assert!(harness.state().state.projects.share_qr.is_none());
+
+    *shared.write().unwrap() = snapshot;
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Link copied").is_none());
+}
+
+#[test]
 fn screen_1_1j_projects_loading() {
     check("1.1j");
 }

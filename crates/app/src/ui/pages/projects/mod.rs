@@ -39,6 +39,8 @@ pub struct ProjectsState {
     pub closed_at_open: HashMap<ProjectId, (ProjectStatus, bool)>,
     /// The Filter popup is open.
     pub filter_open: bool,
+    /// The popup of a shared project's Copy link, while it is open (1.1r).
+    pub share_qr: Option<crate::ui::widgets::share_qr::OpenShareQr>,
     /// The project whose ··· menu is open.
     pub menu: Option<ProjectId>,
     /// A row drawn as hovered without a pointer (design preview only).

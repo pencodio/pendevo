@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -31,6 +31,7 @@ use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::{Column, ListColumns};
 use crate::ui::widgets::missing_build;
 use crate::ui::widgets::project_menu;
+use crate::ui::widgets::share_qr;
 
 /// Draws one row and, when it is open, its details.
 ///
@@ -747,7 +748,7 @@ fn show_details(
         );
     }
     if let Some(share) = &project.share {
-        share_bar(&mut details, project, share, core);
+        share_bar(&mut details, state, project, share, core);
     }
     if let Some(suggestion) = &project.suggestion {
         suggestion_bar(&mut details, state, project, suggestion, core);
@@ -799,12 +800,20 @@ fn show_details(
 }
 
 /// The blue bar of a shared project: its public address, Copy link, Open and Stop sharing.
+/// Copy link copies the address and opens the popup with its QR code (1.1r).
 ///
 /// * `ui` - the detail area.
+/// * `state` - the UI state, for the Copy link popup.
 /// * `project` - the project.
 /// * `share` - how it is shared.
 /// * `core` - for Open and Stop sharing.
-fn share_bar(ui: &mut Ui, project: &ProjectView, share: &ShareView, core: &CoreHandle) {
+fn share_bar(
+    ui: &mut Ui,
+    state: &mut UiState,
+    project: &ProjectView,
+    share: &ShareView,
+    core: &CoreHandle,
+) {
     let theme = theme();
     egui::Frame::new()
         .fill(theme.primary_tint)
@@ -817,7 +826,7 @@ fn share_bar(ui: &mut Ui, project: &ProjectView, share: &ShareView, core: &CoreH
         })
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let mut copy = false;
+            let mut copy_button = None;
             let mut open = false;
             let mut stop = false;
             pen::text_and_buttons(
@@ -831,9 +840,8 @@ fn share_bar(ui: &mut Ui, project: &ProjectView, share: &ShareView, core: &CoreH
                         open = ui
                             .add(PenButton::new("Open").size(ButtonSize::Small))
                             .clicked();
-                        copy = ui
-                            .add(PenButton::new("Copy link").size(ButtonSize::Small))
-                            .clicked();
+                        copy_button =
+                            Some(ui.add(PenButton::new("Copy link").size(ButtonSize::Small)));
                     }
                 },
                 |ui| match &share.url {
@@ -862,8 +870,16 @@ fn share_bar(ui: &mut Ui, project: &ProjectView, share: &ShareView, core: &CoreH
                 },
             );
             if let Some(url) = &share.url {
-                if copy {
-                    ui.ctx().copy_text(url.clone());
+                if let Some(button) = &copy_button {
+                    let copied_now = button.clicked();
+                    if copied_now {
+                        ui.ctx().copy_text(url.clone());
+                        state.projects.share_qr = Some(share_qr::OpenShareQr {
+                            project: project.project.name.clone(),
+                            url: url.clone(),
+                        });
+                    }
+                    share_qr::show(button, state, &project.project.name, copied_now);
                 }
                 if open {
                     core.send(Command::Open(OpenTarget::Url(url.clone())));

@@ -151,7 +151,7 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
         "3.1" | "3.1b" | "3.4" => services(snapshot, now),
         "3.2" | "3.2a" | "3.2c" | "3.2d" | "3.2g" | "3.3" | "3.3b" | "3.3c" | "3.3c-cancelling"
         | "3.3d" => components_screens(snapshot, screen, now),
-        "1.8" | "1.8b" | "1.1i" => share_screens(snapshot, screen),
+        "1.8" | "1.8b" | "1.1i" | "1.1r" => share_screens(snapshot, screen),
         // "5.1g" is not a design screen: 5.1 in a taller window, down to the Git row. "5.1n"
         // is not one either: the PenDevo command row without pendevo-cli.exe.
         "5.1" | "5.1g" | "5.1h" | "5.1n" => terminal_path_page(snapshot, screen),
@@ -193,6 +193,8 @@ const SCREEN_SIZES: &[(&[&str], [f32; 2])] = &[
     // Its Start with chips take two lines, so the Meilisearch block needs more room.
     (&["1.3js"], [1100.0, 1140.0]),
     (&["1.1m"], [1100.0, 720.0]),
+    // 1.1i in a taller window, so the Copy link popup fits under its button.
+    (&["1.1r"], [1100.0, 840.0]),
     // Settings › General down to the Updates group with the release notes.
     (&["4.1f"], [1100.0, 1000.0]),
     // Settings › General down to the Updates group.

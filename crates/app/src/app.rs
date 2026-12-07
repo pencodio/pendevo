@@ -303,7 +303,10 @@ fn read_shortcuts(context: &egui::Context, state: &mut UiState, snapshot: &Snaps
     if !context.input(|input| input.key_pressed(Key::Escape)) {
         return;
     }
-    if state.projects.filter_open || state.projects.menu.is_some() {
+    if state.projects.filter_open
+        || state.projects.menu.is_some()
+        || state.projects.share_qr.is_some()
+    {
         close_popups(state);
     } else if matches!(state.page, Page::Project(_, _)) {
         state.navigate(Page::Projects);
@@ -316,6 +319,7 @@ fn read_shortcuts(context: &egui::Context, state: &mut UiState, snapshot: &Snaps
 fn close_popups(state: &mut UiState) {
     state.projects.filter_open = false;
     state.projects.menu = None;
+    state.projects.share_qr = None;
 }
 
 /// The eframe app.
@@ -479,6 +483,7 @@ impl PenDevoApp {
     pub fn draw(&mut self, ui: &mut egui::Ui, snapshot: &Arc<Snapshot>) {
         self.state.cancelling.forget_ended(snapshot);
         self.state.projects.note_snapshot(snapshot);
+        crate::ui::widgets::share_qr::forget_ended(&mut self.state, snapshot);
         if self.state.closing {
             let limit_reached = self
                 .state

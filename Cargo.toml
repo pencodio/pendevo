@@ -107,6 +107,11 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 # maintained successor of yaml-rust2; the encoding feature (encoding_rs) is not needed for UTF-8.
 saphyr = { version = "0.4.1", default-features = false }
 
+# The QR code of a share link (roadmap 36.14): the encoder only, without its image, SVG and text
+# output, so it brings no other crate. Tests read the code back with rqrr (dev-dependency only).
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+rqrr = { version = "0.11.0", default-features = false }
+
 # Release hardening (milestone 9): version info in pendevo.exe.
 winresource = "0.1.34"
 

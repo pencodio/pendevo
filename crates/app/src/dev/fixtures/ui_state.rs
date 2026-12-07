@@ -116,10 +116,17 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
             state.projects.preview_terminal_tip = Some(id("joomla-demo"));
             state.projects.view.status = StatusTab::Running;
         }
-        "1.1i" => {
+        "1.1i" | "1.1r" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
             state.projects.view.status = StatusTab::Running;
+            if screen == "1.1r" {
+                // Copy link was clicked: its popup with the QR code is open.
+                state.projects.share_qr = Some(crate::ui::widgets::share_qr::OpenShareQr {
+                    project: id("shop-api"),
+                    url: "https://shop-api.example.com".to_owned(),
+                });
+            }
         }
         _ => {}
     }

@@ -25,6 +25,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1o | Projects · Starting until the URL answers HTTP (shop-next), and a started project that gave no HTTP answer in time and runs on with a warning (landing-nuxt) | [`screens/1.1o-projects-http-wait.html`](screens/1.1o-projects-http-wait.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
 | 1.1p | Projects · Update available at the bottom of the sidebar | [`screens/1.1p-projects-update-available.html`](screens/1.1p-projects-update-available.html) | 1100×640 | `crates/app/src/ui/sidebar.rs` |
 | 1.1q | Projects · PenDevo over 6 months old, the notice at the top | [`screens/1.1q-projects-old-build.html`](screens/1.1q-projects-old-build.html) | 1100×640 | `crates/app/src/ui/widgets/old_build_notice.rs`, `pages/projects/list.rs` |
+| 1.1r | Projects · a shared project, the Copy link popup with the QR code | [`screens/1.1r-projects-share-qr.html`](screens/1.1r-projects-share-qr.html) | 1100×840 | `crates/app/src/ui/widgets/share_qr.rs`, `pages/projects/row.rs` |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -119,7 +120,7 @@ The milestone 22 screens 1.1o, 1.3k, 1.3l, 1.3m, 2.8d and 4.1e are not in the sp
 
 The milestone 27 screens 1.1p, 4.1 (the Updates group), 4.1f to 4.1i and 4.2 to 4.2e are not in the spec: read `docs/design-updates.md` section AW for them. They wait for the owner's approval.
 
-The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them.
+The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are not in the spec: read `docs/design-updates.md` section AX for them. Screen 1.1r (the QR code of a share link, roadmap 36.14) is in section O, item 8.
 
 The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 

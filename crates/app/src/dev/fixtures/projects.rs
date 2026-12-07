@@ -675,7 +675,7 @@ pub(super) fn dialogs(snapshot: &mut Snapshot) {
 }
 
 /// Sets up the share screens: 1.8 (own domain, Laravel with Vite running), 1.8b (quick link,
-/// WordPress with a fixed address) and 1.1i (shop-api shared).
+/// WordPress with a fixed address), 1.1i (shop-api shared) and 1.1r (its Copy link popup).
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -697,7 +697,7 @@ pub(super) fn share_screens(snapshot: &mut Snapshot, screen: &str) {
                 view.folder_info.wordpress =
                     Some(pendevo_core::wordpress::SiteAddress::Fixed { read_only: false });
             }
-            ("1.1i", "shop-api") => {
+            ("1.1i" | "1.1r", "shop-api") => {
                 view.share = Some(pendevo_core::api::ShareView {
                     request: pendevo_core::api::ShareRequest::Named {
                         hostname: "shop-api.example.com".to_owned(),
