@@ -1003,3 +1003,63 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    a big index wait up to 20 minutes while alive, with the same tag, chip, last log line
    (`redis.log`, `meilisearch.log`), Stop and "took longer than 20 minutes" message. Their rows
    look as in 2.1t; no new screen. A Meilisearch restore (`--import-dump`) keeps its own limit.
+
+## BA. The project check: "This project needs a look" and the row mark (1.1t, 1.3o, 1.3ob; roadmap 37.3)
+
+1. **What it is.** PenDevo reads a project's folder and tells what needs a look and where (the
+   checks of roadmap 37.1: the folder gone or empty, a folder that now looks like another kind
+   of project, the web root or index file, PHP or Node.js not fitting `composer.json`,
+   `engines.node` or `.nvmrc`, a config file pointing at a port, database or user PenDevo does
+   not have, `vendor/` or `node_modules/` missing, `package.json`, the framework or the start
+   script gone, another package manager's lockfile, and the port a timed-out app listens on).
+   PenDevo only **reports**: there are no fix buttons and nothing is changed in the folder or
+   the project. A hint may name a command the user can run ("Run pendevo composer install").
+   A problem never blocks Start, Stop or any other action.
+2. **When it is checked.** When PenDevo opens, on Start, when a watched file changes or the
+   folder goes away (`package.json`, `composer.json`, the lockfiles, `.htaccess`, `.env`,
+   `wp-config.php`, `configuration.php`, `.nvmrc`, `artisan`; folders such as `vendor/` are
+   not watched and are seen on the next of the other checks), when
+   the project page opens, when the PenDevo window gets focus back (so a fix made in a terminal
+   or an editor shows on return), after the project's settings change and after a database
+   instance's list is read. There is no constant scanning. The box and the mark follow the
+   last check: when it finds nothing, they go away by themselves.
+3. **The box (1.3o).** On the project page, "This project needs a look" is a band under the
+   header and under the other header bands (the share bar, the "No HTTP answer" band, the
+   "Changed elsewhere" band), above the tabs, at the page's 32 pt margins and 12 pt above the
+   tabs. It shows on every tab. It is the warning box (`warn_box` background, `warn_text`
+   text, radius 8, padding 10 × 14): a warning triangle icon (16 pt), the title "This project
+   needs a look" (13 SemiBold) and on the right the count ("3 problems", "1 problem · 1 note",
+   12 regular). Under the title, indented to the title's text (24 pt), one block per problem,
+   8 pt apart:
+   - the problem's line (13 regular): "PHP 8.4.15 does not fit composer.json";
+   - what was found, in mono 12: `config.platform.php 8.2.27`;
+   - the hint when there is one (12 regular) after an arrow: "→ Pick a PHP that fits in
+     Project settings". A hint that starts with "Run " shows the command after it in mono:
+     "→ Run `pendevo composer install`". Other hints are plain text.
+   Lines wrap inside the box; nothing is cut. Problems come before notes, in the order the
+   check returns them. The box has no close button and no buttons of its own: it stays until
+   the next check no longer finds the problem. The box grows with its content and the tabs
+   move down; at the minimum window size the tab content below it scrolls as before.
+4. **Notes (1.3ob).** A note is something worth knowing that PenDevo or the project deals with
+   (`node_modules/` missing: the packages are installed on the next start; WordPress not set up
+   yet). Notes come under the problems, after a thin line (1 pt, a darker shade of the box,
+   `#EBD9AC`), in `muted` grey: the line in 12 regular and what was found in mono 12, the hint
+   as for problems. The count names them apart ("1 problem · 1 note").
+5. **Only notes.** A project with notes and no problems shows the same band with the title
+   "Good to know" and the count ("1 note"), on the `subtle` background with `ink2` text and an
+   info icon instead of the triangle; it gets no row mark (item 6). (Preview in roadmap 37.4;
+   no design file.)
+6. **The row mark (1.1t).** A project with at least one problem gets a small amber mark right
+   after its name on the Projects row, before the domain: an amber triangle (`warn`, 14 pt)
+   with a white "!", on an 18 pt `warn_box` square (radius 4). It shows in every status. Its
+   tooltip is "Needs a look: <the first problem's line> (+N more)", where N counts the other
+   problems (notes are not counted) and "(+N more)" is left out when there is one problem:
+   "Needs a look: PHP 8.4.15 does not fit composer.json (+2 more)". Clicking the mark opens the
+   project page, as clicking the name does, where the box shows the whole list. A project with
+   problems does not open its row by itself, and the row's own warnings (crashed, waiting,
+   stale `public/hot`, no HTTP answer) stay as they are. The port line of a start that timed
+   out (`start_port`) shows in the box only: the row already has its "No HTTP answer" warning,
+   so that problem alone gives no mark.
+7. **The `pendevo` command** (roadmap 37.5) gets the same list: `problems` in
+   `pendevo describe --json` (code, severity, text, found, hint) and a "Needs a look" part in
+   its text, and `pendevo start` prints them when the project does not come up.
