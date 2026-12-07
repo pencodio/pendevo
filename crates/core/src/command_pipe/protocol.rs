@@ -1236,6 +1236,10 @@ pub struct ParkedProject {
     pub name: String,
     /// PenDevo added it from the folder and its page was not opened yet (the row's New tag).
     pub new: bool,
+    /// Why it is not named after its folder (roadmap 39): `Named api-2: api is used by
+    /// D:\PenDevo\www\api`; `None` when it is.
+    #[serde(default)]
+    pub naming: Option<String>,
 }
 
 /// A subfolder of a parked folder that did not become a project.
@@ -1258,6 +1262,10 @@ pub struct ParkedUse {
     /// The owner changed it since PenDevo added it (a setting, the start command, a linked
     /// database), so it stays when its folder is deleted.
     pub changed: bool,
+    /// Why it is not named after its folder (roadmap 39): `Named api-2: api is used by
+    /// D:\PenDevo\www\api`; `None` when it is.
+    #[serde(default)]
+    pub naming: Option<String>,
 }
 
 /// The URL rewriting of a PHP project, as `pendevo describe` gives it (roadmap 37.7).

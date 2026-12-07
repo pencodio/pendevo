@@ -30,6 +30,11 @@ pub fn parked_list(snapshot: &Snapshot, changed: bool, message: String) -> Parke
                 projects.push(ParkedProject {
                     name: view.name().to_owned(),
                     new: view.is_new(),
+                    naming: view
+                        .project
+                        .parked
+                        .as_ref()
+                        .and_then(|origin| origin.naming_note(view.name())),
                 });
             }
         }

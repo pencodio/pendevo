@@ -398,6 +398,7 @@ pub fn parked_use(snapshot: &Snapshot, view: &ProjectView) -> Option<ParkedUse> 
         found: origin.is_some(),
         new: view.project.is_new(),
         changed: origin.is_some_and(|origin| origin.changed),
+        naming: origin.and_then(|origin| origin.naming_note(view.name())),
     })
 }
 

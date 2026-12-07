@@ -1203,7 +1203,7 @@ fn parked_park_and_unpark_with_text_and_json() {
     assert_eq!(folders[0]["projects_folder"], true);
     assert_eq!(
         folders[0]["projects"],
-        serde_json::json!([{ "name": "shop", "new": false }])
+        serde_json::json!([{ "name": "shop", "new": false, "naming": null }])
     );
     let ran = engine.run_in("describe shop --json", engine.root.clone());
     let parked = &ran.json()["result"]["parked"];
@@ -1214,6 +1214,9 @@ fn parked_park_and_unpark_with_text_and_json() {
     let sites = engine.root.join("sites");
     std::fs::create_dir_all(sites.join("blog")).unwrap();
     std::fs::write(sites.join("blog").join("index.html"), "<h1>blog</h1>").unwrap();
+    // A second "shop": the name is taken, so it gets a number.
+    std::fs::create_dir_all(sites.join("shop")).unwrap();
+    std::fs::write(sites.join("shop").join("index.html"), "<h1>shop</h1>").unwrap();
     let ran = engine.run_in("park sites --json", engine.root.clone());
     assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
     let document = ran.json();
@@ -1224,7 +1227,14 @@ fn parked_park_and_unpark_with_text_and_json() {
     assert_eq!(folders[1]["folder"], sites.to_string_lossy().as_ref());
     assert_eq!(
         folders[1]["projects"],
-        serde_json::json!([{ "name": "blog", "new": true }])
+        serde_json::json!([
+            { "name": "blog", "new": true, "naming": null },
+            {
+                "name": "shop-2",
+                "new": true,
+                "naming": format!("Named shop-2: shop is used by {}", engine.shop().display())
+            }
+        ])
     );
     let ran = engine.run_in("describe blog", engine.root.clone());
     assert!(
@@ -1233,12 +1243,25 @@ fn parked_park_and_unpark_with_text_and_json() {
         "{}",
         ran.out
     );
+    let ran = engine.run_in("describe shop-2 --json", engine.root.clone());
+    let parked = &ran.json()["result"]["parked"];
+    assert_eq!(
+        parked["naming"],
+        format!("Named shop-2: shop is used by {}", engine.shop().display()).as_str()
+    );
 
     // Parked already: nothing changes. The text lists each folder.
     let ran = engine.run_in("park", sites);
     assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
     assert!(ran.out.contains("is parked already"), "{}", ran.out);
-    assert!(ran.out.contains("  Projects: blog (new)\n"), "{}", ran.out);
+    assert!(
+        ran.out.contains(&format!(
+            "  Projects: blog (new), shop-2 (new)\n  Named shop-2: shop is used by {}\n",
+            engine.shop().display()
+        )),
+        "{}",
+        ran.out
+    );
     assert!(ran.out.contains("(projects folder)"), "{}", ran.out);
 
     // Unparked: the folder goes, its project stays.

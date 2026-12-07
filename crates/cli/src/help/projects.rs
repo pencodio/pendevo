@@ -62,8 +62,10 @@ or files-only; change it with pendevo config --url-rewriting. Pretty URLs that
 give 404 on Nginx: set front-controller.
 parked (null when the folder is in no parked folder) names the parked folder
 the project folder is in; found is true when PenDevo added the project from the
-folder by itself, new until its page is opened, and changed once the owner
-changed it (one never changed goes away when its folder is deleted).
+folder by itself, new until it is opened, started or changed, and changed once
+the owner changed it (one never changed goes away when its folder is deleted);
+naming (null when it has its folder's name) says why it got a number (\"Named
+api-2: api is used by D:\\PenDevo\\www\\api\").
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
 crashed; fix what problems lists; the databases' user and password go into the
@@ -491,7 +493,8 @@ In a parked folder every subfolder is a project: one made by hand or by
 git clone is added by itself, named after the folder, with the defaults and
 what the folder holds (as pendevo create would choose). Nothing is started or
 downloaded. Subfolders whose name starts with . or _ are left out, an empty one
-waits until it has files, and a name another project has is skipped. The
+waits until it has files. When another project has the folder's name or its
+domain, the project gets the next free number (api-2, api-3) and keeps it. The
 projects folder is parked by default. pendevo delete of a project in a parked
 folder moves its code folder to the Recycle Bin, or it would come back.
 ";
@@ -499,10 +502,11 @@ folder moves its code folder to the Recycle Bin, or it would come back.
 /// The --json result of parked, park and unpark.
 const PARKED_RESULT: &str = "\
 --json result: {\"folders\": [{\"folder\", \"projects_folder\", \"reachable\",
-  \"projects\": [{\"name\", \"new\"}], \"skipped\": [{\"folder\", \"reason\"}]}],
-  \"changed\", \"message\"}
-new is true until the project's page is opened in PenDevo; changed is false
-when the folder was parked (or not) already.
+  \"projects\": [{\"name\", \"new\", \"naming\"}], \"skipped\": [{\"folder\",
+  \"reason\"}]}], \"changed\", \"message\"}
+new is true until the project is opened, started or changed in PenDevo; naming
+says why a project got a number (null when it has its folder's name); changed
+is false when the folder was parked (or not) already.
 ";
 
 /// Returns the template words `--template` takes, for the create help.

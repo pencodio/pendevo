@@ -15,9 +15,12 @@ use std::time::{Duration, Instant, SystemTime};
 use super::Core;
 use super::projects::ProjectEntry;
 use crate::api::{NoticeLevel, ParkedView, SkippedFolder, Snapshot};
-use crate::project::{self, ParkedOrigin, ProjectId};
+use crate::project::{self, NameTaken, ParkedOrigin, ProjectId};
 use crate::single_instance::same_folder;
 use crate::templates::choices::{FolderKind, examine_folder, full_domain, name_from};
+
+/// The highest number a taken name gets (`api-99`) before the folder is skipped.
+const MAX_NAME_NUMBER: u32 = 99;
 
 /// How long the entries of a parked folder stay still before it is looked at again, so a
 /// copy or a clone is read once it has settled.
@@ -222,9 +225,10 @@ impl Core {
                 ));
             }
         };
-        if let Some(reason) = self.name_or_domain_taken(&id) {
-            return Found::Skipped(reason);
-        }
+        let (id, named) = match self.free_name(&id) {
+            Ok(free) => free,
+            Err(reason) => return Found::Skipped(reason),
+        };
         match self.contents_of(folder) {
             Contents::Waiting { note } => {
                 return Found::Waiting {
@@ -235,45 +239,90 @@ impl Core {
             Contents::Unusable(reason) => return Found::Skipped(reason),
             Contents::Ready => {}
         }
-        match self.register_parked(parked, folder, &id, snapshot) {
+        match self.register_parked(parked, folder, &id, named, snapshot) {
             Ok(()) => Found::Registered,
             Err(reason) => Found::Skipped(reason),
         }
     }
 
-    /// Returns why a new project cannot have this name: another project has it, or the
-    /// domain it would get. Names are compared in any case.
+    /// Returns the name a new project from a parked folder gets: the folder's name when it
+    /// and its domain are free, else the first free `<name>-2`, `<name>-3`, … (roadmap 39).
+    /// Names are compared in any case; a domain is taken when another project has it as its
+    /// domain or as an alias.
+    ///
+    /// * `id` - the name made from the folder's name.
+    ///
+    /// Returns the name and, when it got a number, what was taken; or why no name fits.
+    fn free_name(&self, id: &ProjectId) -> Result<(ProjectId, Option<NameTaken>), String> {
+        let mut named = None;
+        for number in 1..=MAX_NAME_NUMBER {
+            let candidate = if number == 1 {
+                id.clone()
+            } else {
+                ProjectId::new(&format!("{id}-{number}")).map_err(|message| {
+                    format!(
+                        "The name {id} is used by another project and {id}-{number} cannot be \
+                         a project name: {message} Rename the folder to add it."
+                    )
+                })?
+            };
+            match self.taken_by(&candidate)? {
+                None => return Ok((candidate, named)),
+                Some(taken) => {
+                    if named.is_none() {
+                        named = Some(taken);
+                    }
+                }
+            }
+        }
+        Err(format!(
+            "The names {id} to {id}-{MAX_NAME_NUMBER} are all used by other projects. Rename \
+             the folder to add it."
+        ))
+    }
+
+    /// Returns what another project takes of this name: the name itself or the domain it
+    /// would get.
     ///
     /// * `id` - the name.
     ///
-    /// Returns the note, or `None` when the name and its domain are free.
-    fn name_or_domain_taken(&self, id: &ProjectId) -> Option<String> {
+    /// Returns what is taken and by whom, `None` when the name and its
+    /// domain are free, or an error when the name makes no domain.
+    fn taken_by(&self, id: &ProjectId) -> Result<Option<NameTaken>, String> {
         let projects = || {
             self.projects
                 .iter()
                 .map(|entry| &entry.project)
                 .chain(self.creating.iter())
         };
-        if projects().any(|project| project.name.as_str().eq_ignore_ascii_case(id.as_str())) {
-            return Some(format!(
-                "The name {id} is already used by another project, so this folder was not \
-                 added. Rename the folder to add it."
-            ));
-        }
-        let domain = match full_domain(id.as_str(), &self.settings.proxy.domain_suffix) {
-            Ok(domain) => domain,
-            Err(message) => return Some(message),
-        };
         if let Some(other) =
-            projects().find(|project| project.domain == domain || project.aliases.contains(&domain))
+            projects().find(|project| project.name.as_str().eq_ignore_ascii_case(id.as_str()))
         {
-            return Some(format!(
-                "The domain {domain} is used by the project {}, so this folder was not added. \
-                 Rename the folder to add it.",
-                other.name
-            ));
+            return Ok(Some(NameTaken {
+                taken: id.to_string(),
+                by: other.folder.display().to_string(),
+            }));
         }
-        None
+        let domain = full_domain(id.as_str(), &self.settings.proxy.domain_suffix)?;
+        for project in projects() {
+            if project.domain.eq_ignore_ascii_case(&domain) {
+                return Ok(Some(NameTaken {
+                    taken: domain,
+                    by: project.name.to_string(),
+                }));
+            }
+            let alias = project
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(&domain));
+            if alias {
+                return Ok(Some(NameTaken {
+                    taken: domain,
+                    by: format!("{} (alias)", project.name),
+                }));
+            }
+        }
+        Ok(None)
     }
 
     /// Returns what a subfolder holds. A folder PenDevo cannot run is read again only once
@@ -317,6 +366,7 @@ impl Core {
     /// * `parked` - the parked folder.
     /// * `folder` - the subfolder.
     /// * `id` - the project name.
+    /// * `named` - what was taken when the name got a number.
     /// * `snapshot` - the state the plan reads; built here at the first registration and
     ///   kept up to date with each project registered.
     ///
@@ -326,6 +376,7 @@ impl Core {
         parked: &Path,
         folder: &Path,
         id: &ProjectId,
+        named: Option<NameTaken>,
         snapshot: &mut Option<Snapshot>,
     ) -> Result<(), String> {
         if snapshot.is_none() {
@@ -340,6 +391,7 @@ impl Core {
             folder: parked.to_path_buf(),
             changed: false,
             opened: false,
+            named,
         });
         project::save(self.paths.data(), &project).map_err(|error| error.to_string())?;
         tracing::info!(
@@ -714,7 +766,18 @@ mod tests {
                 "{skipped} must not be a project"
             );
         }
-        assert!(note(&core, "taken").unwrap().contains("already used"));
+        // The folder's name is taken by a project elsewhere: it gets a number.
+        let taken = find(&core, "taken-2").expect("a taken name gets a number");
+        assert!(same_folder(&taken.folder, &www.join("taken")));
+        assert_eq!(taken.domain, "taken-2.localhost");
+        assert_eq!(
+            taken.parked.as_ref().unwrap().naming_note("taken-2"),
+            Some(format!(
+                "Named taken-2: taken is used by {}",
+                root.join("elsewhere").join("taken").display()
+            ))
+        );
+        assert_eq!(note(&core, "taken"), None);
         assert!(note(&core, "py").unwrap().contains("Python"));
         assert!(
             note(&core, "docs")
@@ -725,7 +788,7 @@ mod tests {
         assert_eq!(note(&core, "_old"), None);
         assert_eq!(note(&core, "empty"), None);
         assert_eq!(note(&core, "store"), None);
-        assert_eq!(core.parked_view().skipped.len(), 3);
+        assert_eq!(core.parked_view().skipped.len(), 2);
         let waiting = core.parked.waiting();
         assert!(waiting.iter().any(|folder| folder.ends_with("empty")));
         assert!(waiting.iter().any(|folder| folder.ends_with("cloning")));
@@ -783,6 +846,7 @@ mod tests {
         core.save_project(edited);
         let saved = find(&core, "beta").unwrap();
         assert!(saved.parked.as_ref().unwrap().changed);
+        assert!(!saved.is_new(), "a change clears New");
         assert_eq!(saved.proxy_read_timeout_secs, 600);
         let delta = ProjectId::new("delta").unwrap();
         core.set_project_start_on_open(&delta, true);
@@ -858,6 +922,62 @@ mod tests {
         assert_eq!(landing.template, Template::Blank);
         assert!(matches!(landing.runtime, Runtime::Php(_)));
         assert!(landing.web_root.is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_taken_name_gets_the_next_free_number() {
+        let root = test_root("numbers");
+        let www = root.join("www");
+        let first = root.join("first");
+        let second = root.join("second");
+        // Made by the owner, outside the parked folders, with the alias web.localhost.
+        owner_project(&root, "shop", &root.join("elsewhere").join("shop"), 18_000);
+        let mut shop = project::load_all(&root.join("data")).0.remove(0);
+        shop.aliases = vec!["web.localhost".to_owned()];
+        project::save(&root.join("data"), &shop).unwrap();
+        write(&www.join("api"), "index.php", "<?php");
+        write(&first.join("api"), "index.php", "<?php");
+        write(&second.join("API"), "index.php", "<?php");
+        write(&first.join("web"), "index.php", "<?php");
+        let settings = Settings {
+            parked_folders: vec![first.clone(), second.clone()],
+            ..Settings::default()
+        };
+        settings.save(&root.join("data")).unwrap();
+
+        let mut core = test_core(&root);
+
+        // The projects folder comes first, then the parked folders in list order.
+        let api = find(&core, "api").unwrap();
+        assert!(same_folder(&api.folder, &www.join("api")));
+        assert!(api.parked.as_ref().unwrap().named.is_none());
+        let api_2 = find(&core, "api-2").unwrap();
+        assert!(same_folder(&api_2.folder, &first.join("api")));
+        assert_eq!(api_2.domain, "api-2.localhost");
+        let note_2 = api_2.parked.as_ref().unwrap().naming_note("api-2").unwrap();
+        assert!(note_2.starts_with("Named api-2: api is used by "));
+        assert!(note_2.ends_with(&format!("www{}api", std::path::MAIN_SEPARATOR)));
+        // A name in other capitals is the same name.
+        let api_3 = find(&core, "api-3").unwrap();
+        assert!(same_folder(&api_3.folder, &second.join("API")));
+        let named = api_3.parked.as_ref().unwrap().named.as_ref().unwrap();
+        assert_eq!(named.taken, "api");
+        // A domain taken as an alias counts too.
+        let web = find(&core, "web-2").expect("web.localhost is an alias of shop");
+        assert_eq!(
+            web.parked.as_ref().unwrap().naming_note("web-2").as_deref(),
+            Some("Named web-2: web.localhost is used by shop (alias)")
+        );
+        assert!(find(&core, "web").is_none());
+        assert!(core.parked_view().skipped.is_empty());
+
+        // A registered project never changes its name: api's folder goes, api-2 stays.
+        std::fs::remove_dir_all(www.join("api")).unwrap();
+        core.scan_parked();
+        assert!(find(&core, "api").is_none());
+        assert!(find(&core, "api-2").is_some());
+        assert!(find(&core, "api-3").is_some());
         let _ = std::fs::remove_dir_all(&root);
     }
 

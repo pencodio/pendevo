@@ -1145,7 +1145,11 @@ impl Core {
             Command::ConnectCloudflare => self.connect_cloudflare(),
             Command::DisconnectCloudflare => self.disconnect_cloudflare(),
             Command::SetCloudflareDomain(domain) => self.set_cloudflare_domain(&domain),
-            Command::StartProject(name) => self.start_project(&name),
+            Command::StartProject(name) => {
+                // Started by the owner (row, page, tray or CLI): no longer New (roadmap 39).
+                self.mark_opened(&name);
+                self.start_project(&name);
+            }
             Command::StopProject(name) => self.stop_project(&name, false),
             Command::RestartProject(name) => self.restart_project(&name),
             Command::HttpAnswered(name) => self.on_http_answered_elsewhere(&name),

@@ -478,9 +478,40 @@ pub struct ParkedOrigin {
     /// was never changed goes away with it.
     #[serde(default)]
     pub changed: bool,
-    /// The project page was opened once; until then the project's row shows New.
+    /// The owner opened the project page, started the project or changed it; until then the
+    /// project's row shows New.
     #[serde(default)]
     pub opened: bool,
+    /// Set when the folder's own name or its domain was taken, so the project got a number
+    /// (`api-2`): what was taken and by whom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<NameTaken>,
+}
+
+/// Why a project found in a parked folder is not named after its folder as it is: the name
+/// or its domain was taken by another project (roadmap 39).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NameTaken {
+    /// The name (`api`) or domain (`api.localhost`) that was taken.
+    pub taken: String,
+    /// Who has it: the code folder of the project with that name (`D:\PenDevo\www\api`),
+    /// or the name of the project with that domain, `shop (alias)` for an alias.
+    pub by: String,
+}
+
+impl ParkedOrigin {
+    /// Returns why the project is not named after its folder, as a sentence for the owner:
+    /// "Named api-2: api is used by D:\PenDevo\www\api" or "Named api-2: api.localhost is
+    /// used by shop (alias)".
+    ///
+    /// * `name` - the project's name.
+    ///
+    /// Returns the sentence, or `None` when the project has its folder's name.
+    pub fn naming_note(&self, name: &str) -> Option<String> {
+        self.named
+            .as_ref()
+            .map(|named| format!("Named {name}: {} is used by {}", named.taken, named.by))
+    }
 }
 
 /// Returns the schema version of a project file that does not name one: 1.
@@ -501,10 +532,12 @@ impl Project {
     }
 
     /// Notes that the owner changed a project found in a parked folder, so it stays when its
-    /// folder is deleted (roadmap 39). Other projects are left as they are.
+    /// folder is deleted and its row no longer shows New (roadmap 39). Other projects are
+    /// left as they are.
     pub fn mark_changed_by_owner(&mut self) {
         if let Some(origin) = self.parked.as_mut() {
             origin.changed = true;
+            origin.opened = true;
         }
     }
 

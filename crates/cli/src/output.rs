@@ -178,6 +178,9 @@ fn parked_text(parked: &ParkedUse) -> String {
         if !parked.changed {
             text.push_str("; never changed, so it goes away when its folder is deleted");
         }
+        if let Some(naming) = &parked.naming {
+            text.push_str(&format!("; {naming}"));
+        }
     }
     text
 }
@@ -212,6 +215,11 @@ pub fn parked(list: &ParkedList) -> String {
                 })
                 .collect();
             text.push_str(&format!("  Projects: {}\n", names.join(", ")));
+            for project in &folder.projects {
+                if let Some(naming) = &project.naming {
+                    text.push_str(&format!("  {naming}\n"));
+                }
+            }
         }
         for skipped in &folder.skipped {
             let name = skipped
@@ -1708,6 +1716,7 @@ mod tests {
                 found: true,
                 new: true,
                 changed: false,
+                naming: Some(r"Named api-2: api is used by D:\PenDevo\www\api".to_owned()),
             }),
             ..clean
         };
@@ -1715,7 +1724,8 @@ mod tests {
         assert!(
             text.contains(
                 "Parked         in D:\\www, added by PenDevo from the folder (new); never \
-                 changed, so it goes away when its folder is deleted\n"
+                 changed, so it goes away when its folder is deleted; Named api-2: api is used by \
+                 D:\\PenDevo\\www\\api\n"
             ),
             "{text}"
         );
@@ -1725,7 +1735,8 @@ mod tests {
                 "folder": "D:\\www",
                 "found": true,
                 "new": true,
-                "changed": false
+                "changed": false,
+                "naming": r"Named api-2: api is used by D:\PenDevo\www\api"
             })
         );
     }
@@ -1742,10 +1753,17 @@ mod tests {
                         ParkedProject {
                             name: "blog".to_owned(),
                             new: true,
+                            naming: None,
+                        },
+                        ParkedProject {
+                            name: "api-2".to_owned(),
+                            new: false,
+                            naming: Some(r"Named api-2: api is used by E:\clients\api".to_owned()),
                         },
                         ParkedProject {
                             name: "shop".to_owned(),
                             new: false,
+                            naming: None,
                         },
                     ],
                     skipped: vec![SkippedSubfolder {
@@ -1771,7 +1789,8 @@ mod tests {
             "2 folders are parked: each of their subfolders is a project.\n\
              \n\
              D:\\PenDevo\\www  (projects folder)\n\
-             \x20 Projects: blog (new), shop\n\
+             \x20 Projects: blog (new), api-2, shop\n\
+             \x20 Named api-2: api is used by E:\\clients\\api\n\
              \x20 Skipped py: PenDevo does not run this kind of project: Python \
              (requirements.txt).\n\
              \n\
