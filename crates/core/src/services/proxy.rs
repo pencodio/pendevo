@@ -195,6 +195,7 @@ pub fn site_conf(
     values.insert("host_rewrite", host_rewrite);
     values.insert("origin", String::new());
     values.insert("forwarded_proto", "$scheme".to_owned());
+    values.insert("forwarded_host", "$http_host".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
     values.insert("share_header", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
@@ -374,6 +375,7 @@ pub fn extra_route_conf(
     values.insert("host_rewrite", String::new());
     values.insert("origin", String::new());
     values.insert("forwarded_proto", "$scheme".to_owned());
+    values.insert("forwarded_host", "$http_host".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
     values.insert("share_header", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
@@ -417,8 +419,10 @@ pub fn is_valid_public_host(host: &str) -> bool {
 /// Visitors come over HTTPS to Cloudflare, so the route sends `X-Forwarded-Proto: https` and
 /// port 443; PHP then sees `HTTPS=on` and builds links on the public address. Node projects
 /// get the `.localhost` name of the project as `Host` (and as `Origin` for requests from the
-/// public page), because Vite, Next.js and Nuxt dev servers answer only names they know;
-/// `X-Forwarded-Host` keeps the public name. Every answer carries `X-PenDevo-Share:
+/// public page), because Vite, Next.js and Nuxt dev servers answer only names they know, and
+/// the same name as `X-Forwarded-Host`, because Next.js refuses a Server Action whose `Origin`
+/// differs from it (redirects built from that name become paths). PHP projects keep the
+/// public name in `Host` and `X-Forwarded-Host`. Every answer carries `X-PenDevo-Share:
 /// <project>`, so the share check (`runtime::share_check`) can tell the project's answers
 /// from Cloudflare's error pages.
 ///
@@ -475,6 +479,8 @@ pub fn share_route_conf(
                 redirect_lines(project.backend_port(), std::slice::from_ref(&local)),
             );
             values.insert("host", local.clone());
+            // Next.js compares a Server Action's Origin with X-Forwarded-Host: send the twin.
+            values.insert("forwarded_host", local.clone());
             values.insert(
                 "host_rewrite",
                 format!(
@@ -490,6 +496,7 @@ pub fn share_route_conf(
         Runtime::Php(_) => {
             values.insert("redirects", redirect_lines(project.backend_port(), &[]));
             values.insert("host", "$http_host".to_owned());
+            values.insert("forwarded_host", "$http_host".to_owned());
             values.insert("host_rewrite", String::new());
             values.insert("origin", String::new());
         }

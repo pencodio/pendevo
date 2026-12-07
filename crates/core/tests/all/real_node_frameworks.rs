@@ -47,22 +47,10 @@ const HTTP_PORT: Port = Port(18021);
 const HTTPS_PORT: Port = Port(18464);
 
 /// The cases that fail today: framework, case and visitor, each with its cause and the
-/// follow-up step that plans the fix.
-///
-/// Next.js Server Actions through a share (found by 36.16; follow-up: the step after 36.16
-/// that fixes the share route's Node headers). The share route sends the project's
-/// `.localhost` twin as `Host` and rewrites the public `Origin` to `http://<twin>`, but keeps
-/// the public name in `X-Forwarded-Host`. Next.js 16.5 compares the `Origin` host with
-/// `X-Forwarded-Host` first, so the action is refused: 500, no cookie, and in the app log
-/// "`x-forwarded-host` header with value `nf-next.example.com` does not match `origin` header
-/// with value `nf-next.localhost` from a forwarded Server Actions request. Aborting the
-/// action." Locally (no Origin or Host rewrite) the same POST passes.
-const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[
-    ("Next.js", "Server Action POST", "quick"),
-    ("Next.js", "Server Action POST", "own"),
-    ("Next.js", "Server Action cookie", "quick"),
-    ("Next.js", "Server Action cookie", "own"),
-];
+/// follow-up step that plans the fix. Empty now: 36.17 fixed the Next.js Server Actions
+/// through a share that 36.16 found (the share route sent the public name as
+/// `X-Forwarded-Host` but the `.localhost` twin as `Origin`, and Next.js refused the action).
+const EXPECTED_FAILURES: &[(&str, &str, &str)] = &[];
 
 /// Who asks: the local name over HTTP or HTTPS, or a share's public name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +101,8 @@ enum Body<'a> {
     Empty,
     Form(&'a str),
     Json(&'a str),
+    /// Plain text, as a browser sends the arguments of a Server Action called from code.
+    Text(&'a str),
     Multipart(&'a [(&'a str, &'a str)]),
 }
 
@@ -212,6 +202,12 @@ fn send(
         Body::Json(text) => {
             args.push("-H".into());
             args.push("Content-Type: application/json".into());
+            args.push("--data-binary".into());
+            args.push((*text).to_owned());
+        }
+        Body::Text(text) => {
+            args.push("-H".into());
+            args.push("Content-Type: text/plain;charset=UTF-8".into());
             args.push("--data-binary".into());
             args.push((*text).to_owned());
         }
@@ -1203,6 +1199,11 @@ fn payload_checks(name: &str, results: &mut Results) {
             ))
         };
         results.add("/admin with the cookie", visitor, outcome);
+        results.add(
+            "admin server function",
+            visitor,
+            payload_server_function(&admin.body, visitor, name, &token),
+        );
         let me = get(
             visitor,
             name,
@@ -1350,6 +1351,63 @@ fn astro_checks(name: &str, results: &mut Results) {
     // redirects only doubled slashes.
     results.redirects("doubled slash /about//", name, "/about//", "/about/");
     results.redirects("Astro.redirect", name, "/old/", "/target/");
+}
+
+/// Calls Payload's admin server function (a Next.js Server Action, as the admin UI does from
+/// code) with the login cookie: its `slugify` function needs a user and answers the slug.
+///
+/// * `admin` - the body of `/admin` asked with the cookie; it carries the action's id.
+/// * `visitor` - who asks.
+/// * `name` - the project name.
+/// * `token` - the `payload-token=...` cookie.
+fn payload_server_function(admin: &str, visitor: Visitor, name: &str, token: &str) -> Outcome {
+    let Some(id) = server_reference_id(admin) else {
+        return Err("no server function id in /admin".to_owned());
+    };
+    let origin = visitor.origin(name);
+    let reply = send(
+        visitor,
+        name,
+        "POST",
+        "/admin",
+        &[
+            ("Next-Action", &id),
+            ("Accept", "text/x-component"),
+            ("Origin", &origin),
+            ("Cookie", token),
+        ],
+        &Body::Text(
+            r#"[{"name":"slugify","args":{"collectionSlug":"users","path":"email","valueToSlugify":"Hello PenDevo"}}]"#,
+        ),
+    );
+    if reply.status == 200 && reply.body.contains("\"hello-pendevo\"") {
+        Ok(format!("{} slug answered", reply.status))
+    } else {
+        Err(format!(
+            "{} {}",
+            reply.status,
+            reply.body.chars().take(300).collect::<String>()
+        ))
+    }
+}
+
+/// The id of the first Server Action a Next.js page hands to its client code: React writes it
+/// as `{"id":"<hex>","bound":null}` in the page's payload, with escaped quotes in the HTML.
+fn server_reference_id(page: &str) -> Option<String> {
+    let unescaped = page.replace("\\\"", "\"");
+    let marker = "{\"id\":\"";
+    let mut rest = unescaped.as_str();
+    while let Some(start) = rest.find(marker) {
+        rest = &rest[start + marker.len()..];
+        let id: String = rest
+            .chars()
+            .take_while(|character| character.is_ascii_hexdigit())
+            .collect();
+        if id.len() >= 40 && rest[id.len()..].starts_with("\",\"bound\"") {
+            return Some(id);
+        }
+    }
+    None
 }
 
 /// Asks a page of Payload's admin as each visitor and checks where it sends them.
