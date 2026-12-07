@@ -116,6 +116,8 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
             state.projects.preview_terminal_tip = Some(id("joomla-demo"));
             state.projects.view.status = StatusTab::Running;
         }
+        // The pointer rests on crm-laravel's needs-a-look mark: its tooltip shows.
+        "1.1t" => state.projects.preview_problem_tip = Some(id("crm-laravel")),
         "1.1i" | "1.1r" | "1.1s" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
@@ -665,9 +667,16 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
         "1.3i" => ("legacy-site", ProjectTab::Runtime),
         "1.3j" | "1.3js" => ("joomla-demo", ProjectTab::Runtime),
+        "1.3o" | "1.3p" => ("crm-laravel", ProjectTab::Php),
+        "1.3pb" => ("shop-next", ProjectTab::Runtime),
+        "1.3-good-to-know" => ("landing-nuxt", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));
+    if screen == "1.3p" || screen == "1.3pb" {
+        // Details was clicked.
+        state.dialog = Some(Dialog::ProjectProblems(id(name)));
+    }
     let snapshot = snapshot(screen);
     let Some(view) = snapshot.projects.iter().find(|view| view.name() == name) else {
         return;

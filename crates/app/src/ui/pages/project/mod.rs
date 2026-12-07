@@ -1,4 +1,4 @@
-// 1.3 to 1.3n: the project page.
+// 1.3 to 1.3n, 1.3o: the project page.
 
 //! The project page (spec: Project menu and Project settings): header, the tab list on the
 //! left, the open tab, and the Save footer shared by the settings tabs. Settings tabs edit a
@@ -8,6 +8,7 @@ pub mod behaviour;
 pub mod form;
 pub mod header;
 pub mod logs;
+pub mod needs_a_look;
 pub mod other;
 pub mod php;
 pub mod runtime;
@@ -527,6 +528,23 @@ pub fn show(
             Some(Choice::KeepMyEdits) => state.project.keep_my_edits(&view.project),
             Some(Choice::LoadTheNewValues) => state.project.load_new_values(&view.project),
             None => {}
+        }
+    }
+    if !view.problems.is_empty() {
+        // What the project check found, under the other bands (1.3o).
+        let mut details = false;
+        egui::Frame::new()
+            .inner_margin(Margin {
+                left: 32,
+                right: 32,
+                top: 0,
+                bottom: 12,
+            })
+            .show(&mut page, |ui| {
+                details = needs_a_look::band(ui, view);
+            });
+        if details {
+            state.dialog = Some(crate::app::Dialog::ProjectProblems(id.clone()));
         }
     }
     let body = Rect::from_min_max(

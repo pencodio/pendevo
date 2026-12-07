@@ -105,6 +105,8 @@ pub enum Dialog {
     StopExternal(ProjectId),
     /// Share a project on the internet.
     ShareProject(ProjectId),
+    /// What the project check found in a project (1.3p, 1.3pb).
+    ProjectProblems(ProjectId),
     AddInstance,
     /// Create database on an instance.
     CreateDatabase(String),

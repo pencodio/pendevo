@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -31,6 +31,7 @@ use crate::ui::pen::{self, ButtonKind, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::{Column, ListColumns};
 use crate::ui::widgets::missing_build;
+use crate::ui::widgets::needs_a_look;
 use crate::ui::widgets::project_menu;
 use crate::ui::widgets::share_qr;
 
@@ -141,6 +142,35 @@ pub fn show(
     };
     painter.galley(name_rect.min, name_galley, name_color);
     let mut domain_left = name_rect.right() + 8.0;
+    let problems = needs_a_look::row_problems(project);
+    if !problems.is_empty() {
+        // The project check found something: the amber mark opens the page with the dialog
+        // (1.1t).
+        let mark_left = name_rect.right() + 4.0 + if name_hovered { 6.0 } else { 0.0 };
+        let mark = Rect::from_min_size(Pos2::new(mark_left, center_y - 9.0), Vec2::new(18.0, 18.0));
+        painter.rect_filled(mark, CornerRadius::same(4), theme.warn_box);
+        needs_a_look::paint_warn_triangle(&painter, mark.center(), 14.0, theme.warn);
+        let label = format!("{} needs a look", project.name());
+        let response = ui.interact(
+            mark,
+            egui::Id::unique(("project-needs-a-look", &id)),
+            Sense::click(),
+        );
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        let tip = needs_a_look::row_tooltip(&problems);
+        if state.projects.preview_problem_tip.as_ref() == Some(&id) {
+            response.show_tooltip_text(tip.as_str());
+        }
+        let response = response
+            .on_hover_text(tip)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if response.clicked() {
+            let tab = crate::ui::pages::project::first_tab(project.status);
+            state.navigate(Page::Project(id.clone(), tab));
+            state.dialog = Some(Dialog::ProjectProblems(id.clone()));
+        }
+        domain_left = mark.right() + 8.0 - if name_hovered { 6.0 } else { 0.0 };
+    }
     if let Some(share) = &project.share {
         // Amber while the public address does not reach the project (1.1s).
         let (word, fill, ink) = match share.state {

@@ -1,4 +1,4 @@
-// 1.4 to 1.8b, 2.2 to 2.9, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
+// 1.3p, 1.3pb, 1.4 to 1.8b, 2.2 to 2.9, 3.3, 3.4: the frame every dialog shares, and which dialog is open.
 
 //! The modal dialogs (spec: UI rules 8): New project, On start commands, Delete project and
 //! the Stop… question for a process started from a terminal. They share one frame: a title
@@ -20,6 +20,7 @@ pub mod install_component;
 pub mod install_proxy;
 pub mod instance_config;
 pub mod leftovers;
+pub mod needs_a_look;
 pub mod new_project;
 pub mod on_start;
 pub mod orphans;
@@ -165,6 +166,7 @@ pub fn show(
             duplicate_project::show(ctx, page, state, snapshot, core, &id)
         }
         Dialog::ShareProject(id) => share_project::show(ctx, page, state, snapshot, core, &id),
+        Dialog::ProjectProblems(id) => needs_a_look::show(ctx, page, state, snapshot, &id),
         Dialog::StopExternal(id) => stop_external::show(ctx, page, state, snapshot, core, &id),
         Dialog::AddInstance => add_instance::show(ctx, page, state, snapshot, core),
         Dialog::CreateDatabase(instance) => {
@@ -282,6 +284,7 @@ pub fn frame<T>(
         height: None,
         max_height: None,
         closable: true,
+        body_limit: None,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
 }
@@ -332,6 +335,7 @@ pub fn growing_frame<T>(
         height: None,
         max_height: Some(growing_height(page)),
         closable: true,
+        body_limit: None,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
 }
@@ -373,6 +377,7 @@ pub fn sized_frame<T>(
         height: Some(height),
         max_height: None,
         closable: true,
+        body_limit: None,
     };
     draw_frame(ctx, page, &parts, data, body, footer)
 }
@@ -418,8 +423,51 @@ pub fn fixed_frame<T>(
         height: None,
         max_height: None,
         closable: false,
+        body_limit: None,
     };
     draw_frame(ctx, page, &parts, data, body, footer);
+}
+
+/// Draws a dialog like [`frame`] whose body, with 16 points of padding above and below, is
+/// at most `body_limit` points tall; a longer body scrolls while the title bar and the
+/// footer stay (the "needs a look" dialog, design updates BA.4).
+///
+/// * `ctx` - the egui context.
+/// * `page` - the page area the dialog is centred on.
+/// * `id` - a name unique among the dialogs.
+/// * `title` - the title.
+/// * `width` - the dialog's width.
+/// * `body_limit` - the body's largest height, padding included.
+/// * `data` - what the body and the footer both read or change.
+/// * `body` - draws the body, inside 24 × 16 points of padding.
+/// * `footer` - draws the footer, laid out right to left: the primary button first.
+///
+/// Returns true when the close button or Escape asked to close the dialog.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "every dialog passes the same frame parts; a struct would only rename them"
+)]
+pub fn limited_frame<T>(
+    ctx: &egui::Context,
+    page: Rect,
+    id: &str,
+    title: &str,
+    width: f32,
+    body_limit: f32,
+    data: &mut T,
+    body: impl FnOnce(&mut Ui, &mut T),
+    footer: impl FnOnce(&mut Ui, &mut T),
+) -> bool {
+    let parts = FrameParts {
+        id,
+        title,
+        width,
+        height: None,
+        max_height: None,
+        closable: true,
+        body_limit: Some(body_limit),
+    };
+    draw_frame(ctx, page, &parts, data, body, footer)
 }
 
 /// What a dialog frame shows around its body and footer.
@@ -435,6 +483,10 @@ struct FrameParts<'a> {
     max_height: Option<f32>,
     /// Whether the ✕ button and Escape close it.
     closable: bool,
+    /// The tallest the body gets, with its 16-point top and bottom padding; a longer body
+    /// scrolls. `None` for the usual body with 18-point padding, limited only by the dialog's
+    /// height.
+    body_limit: Option<f32>,
 }
 
 /// Draws a dialog frame for [`frame`] and [`fixed_frame`].
@@ -462,6 +514,7 @@ fn draw_frame<T>(
         height,
         max_height,
         closable,
+        body_limit,
     } = *parts;
     // Escape closes an open dropdown or list first, not the dialog under it.
     let popup_was_open = egui::Popup::is_any_open(ctx);
@@ -473,7 +526,11 @@ fn draw_frame<T>(
         .or(max_height)
         .unwrap_or(theme.dialog_max_height)
         .min(page.height() - 40.0);
-    let body_height = (max_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0);
+    let mut body_height = (max_height - HEADER_HEIGHT - FOOTER_HEIGHT).max(80.0);
+    if let Some(limit) = body_limit {
+        body_height = body_height.min(limit);
+    }
+    let body_margin_y = if body_limit.is_some() { 16 } else { 18 };
     let response = egui::Modal::new(modal_id)
         .area(area)
         .backdrop_color(Color32::TRANSPARENT)
@@ -516,7 +573,7 @@ fn draw_frame<T>(
                 .auto_shrink([false, height.is_none()])
                 .show(ui, |ui| {
                     Frame::new()
-                        .inner_margin(Margin::symmetric(24, 18))
+                        .inner_margin(Margin::symmetric(24, body_margin_y))
                         .show(ui, |ui| {
                             ui.set_width(width - 48.0);
                             body(ui, data);

@@ -919,6 +919,94 @@ fn screen_1_3n_project_shared() {
     check("1.3n");
 }
 
+#[test]
+fn screen_1_1t_projects_needs_a_look() {
+    check("1.1t");
+}
+
+#[test]
+fn screen_1_3o_project_needs_a_look() {
+    check("1.3o");
+}
+
+#[test]
+fn screen_1_3p_project_needs_a_look_dialog() {
+    check("1.3p");
+}
+
+#[test]
+fn screen_1_3pb_project_needs_a_look_dialog_note() {
+    check("1.3pb");
+}
+
+/// A project with only notes gets the grey "Good to know" band (design updates BA.6).
+#[test]
+fn screen_1_3_good_to_know() {
+    check("1.3-good-to-know");
+}
+
+/// Builds a harness for a screen without a snapshot comparison, for clicking.
+///
+/// * `screen` - the screen number.
+fn clicking_harness(screen: &str) -> Harness<'static, PenDevoApp> {
+    let snapshot = Arc::new(fixtures::snapshot(screen));
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(snapshot)));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up(screen, &mut app.state);
+    app.state.projects.preview_problem_tip = None;
+    let size = fixtures::screen_size(screen);
+    Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app)
+}
+
+/// Clicking the needs-a-look mark of a row opens the project page with the dialog open
+/// (1.1t).
+#[test]
+fn the_needs_a_look_mark_opens_the_page_with_the_dialog() {
+    use crate::app::{Dialog, Page};
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::project::ProjectId;
+
+    let mut harness = clicking_harness("1.1t");
+    harness.run_steps(2);
+    harness.get_by_label("crm-laravel needs a look").click();
+    harness.run_steps(2);
+    let crm = ProjectId::new("crm-laravel").unwrap();
+    let state = &harness.state().state;
+    assert!(matches!(&state.page, Page::Project(id, _) if *id == crm));
+    assert_eq!(state.dialog, Some(Dialog::ProjectProblems(crm)));
+}
+
+/// Details on the band opens the dialog, and Close closes it (1.3o, 1.3p).
+#[test]
+fn details_opens_the_needs_a_look_dialog_and_close_closes_it() {
+    use crate::app::Dialog;
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::project::ProjectId;
+
+    let mut harness = clicking_harness("1.3o");
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.dialog, None);
+    harness.get_by_label("Details").click();
+    harness.run_steps(2);
+    let crm = ProjectId::new("crm-laravel").unwrap();
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(Dialog::ProjectProblems(crm))
+    );
+    // The ✕ in the title bar is named Close too; the footer's Close comes last.
+    harness
+        .query_all_by_label("Close")
+        .last()
+        .expect("the footer's Close")
+        .click();
+    harness.run_steps(2);
+    assert_eq!(harness.state().state.dialog, None);
+}
+
 /// The header of a project started from a terminal has the terminal icon left of Stop…, and
 /// the icon opens the terminal (roadmap 36.18).
 #[test]

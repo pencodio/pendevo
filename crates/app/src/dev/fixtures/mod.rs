@@ -9,6 +9,7 @@ mod app_wide;
 mod builders;
 mod components;
 mod databases;
+mod needs_a_look;
 mod project_page;
 mod projects;
 mod services;
@@ -26,6 +27,7 @@ use pendevo_core::settings::Settings;
 use app_wide::{closing_screens, leftovers, quit_long, strip_starting, toasts};
 use components::{components, components_screens};
 use databases::{databases, instances, linked_instances};
+use needs_a_look::needs_a_look;
 use project_page::{missing_builds, project_page};
 use projects::{
     blank_states, dialogs, first_run, http_wait, no_proxy_yet, node_starting, projects,
@@ -53,6 +55,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
     let now = now_ms();
     let mut snapshot = base_snapshot(now);
     fill_screen(&mut snapshot, screen, now);
+    needs_a_look(&mut snapshot, screen);
     update_check(&mut snapshot, screen, now);
     snapshot
 }
