@@ -1708,8 +1708,10 @@ Each step with a UI change gets a design for the owner first.
   existing projects. M5: Adminer accepts only its own Host names and needs a per-run secret
   cookie set by the link PenDevo opens; the `login()` override only for PenDevo's instances;
   backends refuse a direct request on their port with an unknown Host (requests through the proxy
-  keep working, also for names the user added to hosts); Mailpit's UI only through its proxy
-  route. Note in the docs: phone testing over the LAN goes through a share.
+  keep working, also for names the user added to hosts). Mailpit is left as it is (Claude,
+  2026-12-07, owner rule "no hardening that changes behaviour"): any guard (UI auth, a random
+  webroot) breaks tests that call its API on `127.0.0.1:8025`; the remaining risk is a hostile
+  page reading local dev mail. Note in the docs: phone testing over the LAN goes through a share.
 - **34.7 Meilisearch key on (M4).** New instances start with the master key on; existing ones turn
   it on at the first start after the update, with a one-time notice ("Meilisearch 1.59 now needs a
   key. Copy .env again for projects that use it."). **Copy search key** next to Copy key: the
