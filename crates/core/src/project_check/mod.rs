@@ -11,6 +11,7 @@ mod config;
 mod node;
 mod php;
 pub mod start_port;
+pub mod url_rewriting;
 
 #[cfg(test)]
 mod tests;

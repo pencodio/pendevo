@@ -1114,6 +1114,49 @@ pub fn nginx_arguments(
     list
 }
 
+/// Writes a running PHP project's `nginx.conf` again and tells its Nginx to reload it
+/// (`nginx -s reload`): Nginx starts new workers on the new config and lets the old ones
+/// finish their requests. php-cgi keeps running. Used when the project's URL rewriting
+/// changes while it runs (roadmap 37.7).
+///
+/// * `folders` - the project's folders.
+/// * `nginx_dir` - the folder of the project's Nginx build.
+/// * `text` - the new `nginx.conf`.
+///
+/// Returns why the file could not be written or Nginx did not reload.
+pub fn reload_project_nginx(
+    folders: &ProjectFolders,
+    nginx_dir: &Path,
+    text: &str,
+) -> Result<(), String> {
+    std::fs::create_dir_all(&folders.etc)
+        .map_err(|error| format!("Cannot make {}: {error}", folders.etc.display()))?;
+    let config = folders.etc.join("nginx.conf");
+    std::fs::write(&config, text)
+        .map_err(|error| format!("Cannot write {}: {error}", config.display()))?;
+    let log_file = folders.logs.join("nginx-console.log");
+    let command = OneShot {
+        program: nginx_dir.join("nginx.exe"),
+        command_line: arguments(&nginx_arguments(
+            &folders.run,
+            &config,
+            &folders.logs.join("error.log"),
+            &["-s", "reload"],
+        )),
+        working_dir: folders.run.clone(),
+        environment: Environment::from_system().to_list(),
+        log_file,
+        timeout: Duration::from_secs(30),
+    };
+    match oneshot::run(&command, None) {
+        Ok(0) => Ok(()),
+        Ok(code) => Err(format!(
+            "nginx -s reload ended with code {code}; see nginx-console.log."
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Turns strings into C-runtime quoted arguments.
 pub fn arguments<S: AsRef<str>>(list: &[S]) -> CommandLine {
     let mut arguments = Vec::new();

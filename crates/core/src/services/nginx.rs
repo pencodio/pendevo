@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 
 use crate::ports::Port;
-use crate::project::{PhpRuntime, Project, Template};
+use crate::project::{PhpRuntime, Project};
+use crate::project_check::url_rewriting::RewriteMode;
 use crate::services::php_cgi::worker_ports;
 use crate::services::{ConfigError, EffectivePhp, Installed, ProjectFolders, render, slashed};
 
@@ -24,6 +25,9 @@ pub struct NginxInput<'a> {
     pub folders: &'a ProjectFolders,
     pub effective: &'a EffectivePhp,
     pub installed: &'a Installed,
+    /// What Nginx does with a URL that is not a file or folder: the project's URL rewriting
+    /// in effect (roadmap 37.7).
+    pub rewrite: RewriteMode,
 }
 
 /// Generates `nginx.conf` for one PHP project.
@@ -53,7 +57,7 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     );
     values.insert("port", input.runtime.backend_port.to_string());
     values.insert("document_root", slashed(&input.project.web_root_path()));
-    values.insert("try_files", try_files(input.project.template).to_owned());
+    values.insert("try_files", try_files(input.rewrite).to_owned());
     let ports = worker_ports(input.runtime, &installed.php_version);
     let (fastcgi_pass, fastcgi_upstream) = fastcgi_target(&ports, &installed.php_version);
     values.insert("fastcgi_pass", fastcgi_pass);
@@ -92,18 +96,14 @@ fn fastcgi_target(ports: &[Port], php_version: &str) -> (String, String) {
     ("pendevo_php".to_owned(), block)
 }
 
-/// The standard front-controller rule for CMS and framework templates; plain files for the
-/// rest. Anything else goes in `nginx.override.conf`.
-fn try_files(template: Template) -> &'static str {
-    match template {
-        Template::Joomla | Template::WordPress | Template::Laravel => {
-            "try_files $uri $uri/ /index.php?$args;"
-        }
-        Template::Blank
-        | Template::Existing
-        | Template::NextJs
-        | Template::Nuxt
-        | Template::Vite => "try_files $uri $uri/ =404;",
+/// The standard front-controller rule, or plain files. Anything else goes in
+/// `nginx.override.conf`.
+///
+/// * `rewrite` - the project's URL rewriting in effect.
+fn try_files(rewrite: RewriteMode) -> &'static str {
+    match rewrite {
+        RewriteMode::FrontController => "try_files $uri $uri/ /index.php?$args;",
+        RewriteMode::FilesOnly => "try_files $uri $uri/ =404;",
     }
 }
 
@@ -111,8 +111,9 @@ fn try_files(template: Template) -> &'static str {
 mod tests {
     use super::*;
     use crate::catalog::{Catalog, ComponentKind};
-    use crate::project::Runtime;
     use crate::project::tests::php_project;
+    use crate::project::{Runtime, UrlRewriting};
+    use crate::project_check::url_rewriting::url_rewriting_in_effect;
     use crate::services::tests_support::{fixture_installed, fixture_paths};
     use crate::settings::{PhpSettings, WebServerKind};
 
@@ -139,6 +140,7 @@ mod tests {
             folders: &folders,
             effective: &effective,
             installed: &installed,
+            rewrite: url_rewriting_in_effect(project).mode,
         })
         .unwrap()
     }
@@ -148,6 +150,7 @@ mod tests {
         for release in Catalog::built_in().unwrap().releases(ComponentKind::Nginx) {
             let mut project = php_project("shop-api", 8082, 9108);
             project.template = crate::project::Template::Laravel;
+            project.url_rewriting = UrlRewriting::FrontController;
             project.web_root = "public".to_owned();
             if let Runtime::Php(php) = &mut project.runtime {
                 php.web_server.kind = WebServerKind::Nginx;
@@ -189,5 +192,30 @@ mod tests {
         assert!(text.contains("try_files $uri $uri/ =404;"));
         assert!(text.contains("client_max_body_size 134217728;"));
         assert!(text.contains("fastcgi_read_timeout 300s;"));
+    }
+
+    /// Roadmap 37.7: each URL rewriting mode gives its own `try_files`; Auto follows the
+    /// folder.
+    #[test]
+    fn nginx_conf_per_url_rewriting_mode() {
+        let mut project = php_project("rewrite", 8085, 9130);
+        project.url_rewriting = UrlRewriting::FrontController;
+        insta::assert_snapshot!("nginx_conf_front_controller", generate(&project));
+        project.url_rewriting = UrlRewriting::FilesOnly;
+        insta::assert_snapshot!("nginx_conf_files_only", generate(&project));
+
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-nginx-auto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(folder.join("public")).unwrap();
+        std::fs::write(folder.join("artisan"), "").unwrap();
+        std::fs::write(folder.join("public").join("index.php"), "").unwrap();
+        project.folder = folder.clone();
+        project.web_root = "public".to_owned();
+        project.url_rewriting = UrlRewriting::Auto;
+        assert!(generate(&project).contains("try_files $uri $uri/ /index.php?$args;"));
+        std::fs::remove_file(folder.join("artisan")).unwrap();
+        assert!(generate(&project).contains("try_files $uri $uri/ =404;"));
+        let _ = std::fs::remove_dir_all(&folder);
     }
 }

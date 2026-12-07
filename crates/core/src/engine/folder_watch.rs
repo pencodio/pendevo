@@ -3,7 +3,9 @@
 //! again, so the suggestion bar and the On start commands dialog follow without a restart.
 //! The window getting focus reads every folder too, for folders the watch cannot see. The
 //! files the project check reads (`.env`, `wp-config.php`, …) and the folder going away make
-//! the project be checked again (roadmap 37.2).
+//! the project be checked again (roadmap 37.2). The web root is watched too, for its
+//! `.htaccess`, and a change of the URL rewriting in effect reloads a running project's Nginx
+//! (roadmap 37.7).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -136,8 +138,11 @@ impl Core {
     pub(super) fn sync_folder_watch(&mut self) {
         let mut folders = Vec::new();
         for entry in &self.projects {
-            if !folders.contains(&entry.project.folder) {
-                folders.push(entry.project.folder.clone());
+            // The web root too, for its `.htaccess` (roadmap 37.7).
+            for folder in [entry.project.folder.clone(), entry.project.web_root_path()] {
+                if !folders.contains(&folder) {
+                    folders.push(folder);
+                }
             }
         }
         self.folder_watch.sync(&folders);
@@ -145,12 +150,14 @@ impl Core {
 
     /// Reads a changed project folder again.
     ///
-    /// * `folder` - the folder where a watched file changed.
+    /// * `folder` - the folder where a watched file changed: a project folder or a web root.
     pub(super) fn on_folder_changed(&mut self, folder: &Path) {
         let mut gone = false;
         for index in 0..self.projects.len() {
-            if same_folder(&self.projects[index].project.folder, folder) {
-                self.projects[index].read_folder();
+            let project = &self.projects[index].project;
+            if same_folder(&project.folder, folder) || same_folder(&project.web_root_path(), folder)
+            {
+                self.reread_folder(index);
                 self.check_project_at(index);
                 gone |= !folder.is_dir();
                 self.dirty = true;

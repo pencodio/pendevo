@@ -31,6 +31,7 @@ mod terminal_path;
 mod terminals;
 mod tools;
 mod updates;
+mod url_rewriting;
 mod vite_hot;
 mod xdebug;
 
@@ -234,6 +235,12 @@ enum Event {
     /// A watched file changed in a project folder.
     FolderChanged {
         folder: PathBuf,
+    },
+    /// A project's Nginx was told to reload its config after its URL rewriting changed
+    /// (roadmap 37.7).
+    ProjectNginxReloaded {
+        name: ProjectId,
+        result: Result<(), String>,
     },
     /// A project creation ended: the saved project, or how its task ended.
     ProjectCreated {
@@ -1213,8 +1220,8 @@ impl Core {
                 let _ = done.send(self.version + 1);
             }
             Command::WindowFocused => {
-                for entry in &mut self.projects {
-                    entry.read_folder();
+                for index in 0..self.projects.len() {
+                    self.reread_folder(index);
                 }
                 self.check_all_projects();
                 self.rescan_heidisql();
@@ -1311,6 +1318,7 @@ impl Core {
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
+            Event::ProjectNginxReloaded { name, result } => self.on_nginx_reloaded(&name, result),
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::UpdateChecking { id } => self.on_update_checking(id),
             Event::UpdatePrepared { id, result } => self.on_update_prepared(id, result),

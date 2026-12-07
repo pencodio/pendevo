@@ -67,6 +67,9 @@ pub(super) struct ProjectEntry {
     folder: FolderInfo,
     suggestion: Option<SuggestionView>,
     has_htaccess: bool,
+    /// The URL rewriting in effect of a PHP project, as the last folder read found it
+    /// (roadmap 37.7); `None` for Node.js and Bun projects.
+    pub url_rewriting: Option<crate::project_check::url_rewriting::UrlRewritingInEffect>,
     /// Delete was asked while the project ran; it is deleted once stopped.
     pub delete_after_stop: bool,
     /// Shells opened with Open terminal here, by process ID.
@@ -116,6 +119,7 @@ impl ProjectEntry {
             folder: FolderInfo::default(),
             suggestion: None,
             has_htaccess: false,
+            url_rewriting: None,
             delete_after_stop: false,
             terminal_pids: Vec::new(),
             terminal_process: None,
@@ -132,8 +136,8 @@ impl ProjectEntry {
         }
     }
 
-    /// Reads the project folder again: package.json, lockfile, .htaccess and the suggested
-    /// start command.
+    /// Reads the project folder again: package.json, lockfile, .htaccess, the URL rewriting
+    /// in effect and the suggested start command.
     pub fn read_folder(&mut self) {
         let folder = self.project.folder.clone();
         let detected = detect(&folder);
@@ -194,6 +198,12 @@ impl ProjectEntry {
             });
         }
         self.has_htaccess = self.project.web_root_path().join(".htaccess").is_file();
+        self.url_rewriting = match &self.project.runtime {
+            Runtime::Php(_) => {
+                Some(crate::project_check::url_rewriting::url_rewriting_in_effect(&self.project))
+            }
+            Runtime::Js(_) => None,
+        };
     }
 
     /// Returns the states of the project's services, in start order; empty before the
@@ -241,6 +251,21 @@ impl ProjectEntry {
                 status.state.kind(),
                 StateKind::Starting | StateKind::Running
             )
+        })
+    }
+
+    /// Returns whether the project's Nginx runs and nothing starts, stops or restarts, so it
+    /// can take a reload of its config.
+    pub(super) fn nginx_running(&self) -> bool {
+        if self.phase != Phase::Idle {
+            return false;
+        }
+        let Some(runner) = &self.runner else {
+            return false;
+        };
+        runner.services().iter().any(|part| {
+            part.name.starts_with("nginx ")
+                && part.service.status().state.kind() == StateKind::Running
         })
     }
 
@@ -1298,6 +1323,7 @@ impl Core {
             folder_info: entry.folder.clone(),
             newer_installed,
             has_htaccess: entry.has_htaccess,
+            url_rewriting: entry.url_rewriting.clone(),
             share: self.share_view(&entry.project.name),
             missing_builds: crate::api::missing_builds(
                 &self.installed,

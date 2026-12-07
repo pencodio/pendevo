@@ -394,18 +394,44 @@ pub fn generate_php_project(
             installed,
             max_log_size_mb: settings.max_log_size_mb,
         })?,
-        WebServerKind::Nginx => nginx::nginx_conf(&nginx::NginxInput {
-            project,
-            runtime: php,
-            folders: &folders,
-            effective: &effective,
-            installed,
-        })?,
+        WebServerKind::Nginx => generate_nginx_conf(paths, project, settings, installed)?,
     };
     Ok(GeneratedProject {
         php_ini,
         web_server_conf,
         web_server: php.web_server.kind,
+    })
+}
+
+/// Generates the `nginx.conf` of a PHP project, with its URL rewriting in effect read from
+/// the folder now (roadmap 37.7).
+///
+/// * `paths` - the app folders.
+/// * `project` - a PHP project.
+/// * `settings` - the app settings.
+/// * `installed` - what the component folders contain.
+///
+/// Returns the file content.
+pub fn generate_nginx_conf(
+    paths: &Paths,
+    project: &Project,
+    settings: &Settings,
+    installed: &Installed,
+) -> Result<String, ConfigError> {
+    let Runtime::Php(php) = &project.runtime else {
+        return Err(ConfigError::NotPhp {
+            project: project.name.clone(),
+        });
+    };
+    let folders = ProjectFolders::of(paths, &project.name);
+    let effective = EffectivePhp::resolve(&settings.php, project)?;
+    nginx::nginx_conf(&nginx::NginxInput {
+        project,
+        runtime: php,
+        folders: &folders,
+        effective: &effective,
+        installed,
+        rewrite: crate::project_check::url_rewriting::url_rewriting_in_effect(project).mode,
     })
 }
 

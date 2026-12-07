@@ -362,6 +362,7 @@ pub fn build_project(
         environment: Default::default(),
         commands,
         proxy_read_timeout_secs: 300,
+        url_rewriting: Default::default(),
         behaviour: Behaviour::default(),
         xdebug: false,
         needs_reinstall: false,

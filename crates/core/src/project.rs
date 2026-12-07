@@ -190,6 +190,58 @@ pub enum Template {
     Existing,
 }
 
+/// How the project's Nginx answers a URL that is not a file or folder (roadmap 37.7). Apache
+/// reads the project's `.htaccess` instead and ignores this setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlRewriting {
+    /// Follows the folder: Send to index.php when it looks like a PHP framework or CMS, or
+    /// when the web root's `.htaccess` sends to `index.php`; Files only otherwise.
+    #[default]
+    Auto,
+    /// Sends every URL that is not a file or folder to `index.php` (the front controller).
+    FrontController,
+    /// Serves files only; a URL that is not a file or folder gives 404.
+    FilesOnly,
+}
+
+impl UrlRewriting {
+    /// Returns the setting as the project page names it: "Auto", "Send to index.php" or
+    /// "Files only".
+    pub fn label(self) -> &'static str {
+        match self {
+            UrlRewriting::Auto => "Auto",
+            UrlRewriting::FrontController => "Send to index.php",
+            UrlRewriting::FilesOnly => "Files only",
+        }
+    }
+
+    /// Returns the setting as `pendevo config --url-rewriting` takes it and `--json` writes
+    /// it: `auto`, `front-controller` or `files-only`.
+    pub fn word(self) -> &'static str {
+        match self {
+            UrlRewriting::Auto => "auto",
+            UrlRewriting::FrontController => "front-controller",
+            UrlRewriting::FilesOnly => "files-only",
+        }
+    }
+
+    /// Reads a setting as typed on the command line: `auto`, `front-controller` (or
+    /// `index-php`) or `files-only`, in any case.
+    ///
+    /// * `typed` - the value.
+    ///
+    /// Returns the setting, or `None` for any other word.
+    pub fn parse(typed: &str) -> Option<UrlRewriting> {
+        match typed.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(UrlRewriting::Auto),
+            "front-controller" | "index-php" => Some(UrlRewriting::FrontController),
+            "files-only" => Some(UrlRewriting::FilesOnly),
+            _ => None,
+        }
+    }
+}
+
 /// A web server and its exact version.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebServer {
@@ -388,6 +440,10 @@ pub struct Project {
     /// `proxy_read_timeout` for this project's route.
     #[serde(default = "default_proxy_timeout")]
     pub proxy_read_timeout_secs: u32,
+    /// How the project's Nginx answers a URL that is not a file (roadmap 37.7). Project
+    /// files from before 37.7 load as Auto.
+    #[serde(default)]
+    pub url_rewriting: UrlRewriting,
     #[serde(default)]
     pub behaviour: Behaviour,
     /// The database instances started before this project, by instance name (design updates
@@ -1045,6 +1101,7 @@ pub(crate) mod tests {
             environment: BTreeMap::new(),
             commands: Commands::default(),
             proxy_read_timeout_secs: 300,
+            url_rewriting: Default::default(),
             behaviour: Behaviour::default(),
             xdebug: false,
             needs_reinstall: false,

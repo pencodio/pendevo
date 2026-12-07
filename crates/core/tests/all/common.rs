@@ -623,6 +623,7 @@ pub fn blank_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
         environment: BTreeMap::new(),
         commands: Commands::default(),
         proxy_read_timeout_secs: 300,
+        url_rewriting: Default::default(),
         behaviour: Behaviour::default(),
         xdebug: false,
         needs_reinstall: false,

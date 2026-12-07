@@ -1236,6 +1236,7 @@ mod tests {
             folder_info: Default::default(),
             newer_installed: Vec::new(),
             has_htaccess: false,
+            url_rewriting: None,
             share: None,
             missing_builds: Vec::new(),
             vite_hot: false,

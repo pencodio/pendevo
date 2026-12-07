@@ -83,6 +83,9 @@ pub struct ProjectView {
     pub newer_installed: Vec<(ComponentKind, String)>,
     /// The project has a `.htaccess` file (warning when switching to Nginx).
     pub has_htaccess: bool,
+    /// The URL rewriting of a PHP project: its setting, what Nginx does now and why (roadmap
+    /// 37.7). `None` for Node.js and Bun projects.
+    pub url_rewriting: Option<crate::project_check::url_rewriting::UrlRewritingInEffect>,
     /// The project is shared on the internet through a Cloudflare tunnel.
     pub share: Option<ShareView>,
     /// The builds the project pins that are not in `bin` (design updates D.4); it cannot

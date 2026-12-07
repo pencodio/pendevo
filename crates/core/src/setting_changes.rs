@@ -321,6 +321,11 @@ pub fn project_changes(
         format!("{} s", old.proxy_read_timeout_secs),
         format!("{} s", new.proxy_read_timeout_secs),
     );
+    list.add(
+        "Proxy › URL rewriting",
+        old.url_rewriting.label().to_owned(),
+        new.url_rewriting.label().to_owned(),
+    );
     let (before, after) = (&old.behaviour, &new.behaviour);
     list.add(
         "Behaviour › Run in",
@@ -811,6 +816,7 @@ mod tests {
         new.php.extensions.insert("intl".to_owned(), true);
         new.xdebug = !old.xdebug;
         new.needs_reinstall = !old.needs_reinstall;
+        new.url_rewriting = crate::project::UrlRewriting::FilesOnly;
         let changes = project_changes(&old, &new, &Components::default());
         let settings: Vec<&str> = changes
             .iter()
@@ -822,6 +828,7 @@ mod tests {
                 "General › Domain",
                 "PHP › memory_limit",
                 "PHP › extension intl",
+                "Proxy › URL rewriting",
                 "Behaviour › Start when PenDevo opens",
             ],
             "Xdebug and the reinstall mark are not settings of the page"
