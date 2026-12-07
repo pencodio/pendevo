@@ -1712,7 +1712,14 @@ Each step with a UI change gets a design for the owner first.
   2026-12-07, owner rule "no hardening that changes behaviour"): any guard (UI auth, a random
   webroot) breaks tests that call its API on `127.0.0.1:8025`; the remaining risk is a hostile
   page reading local dev mail. Note in the docs: phone testing over the LAN goes through a share.
-- **34.7 Meilisearch key on (M4).** New instances start with the master key on; existing ones turn
+  Done in edaf4bc. Differs from the text above: the proxy sends the share's public name as Host,
+  so backends trust a key header (`X-PenDevo-Proxy`, key in `<data>\proxy\backend.key`, hidden
+  from PHP) on PHP routes instead of a Host list alone; a direct request with neither the key nor
+  a known name gets 403. Adminer tested with real sign-ins (MySQL 8.4, PostgreSQL). Design
+  updates BF.
+- **34.7 Meilisearch key on (M4).** Design 2.1cu and design updates BG approved by the owner
+  (2026-12-07): Copy key becomes a menu (Master key, Search key) instead of a fifth button.
+  New instances start with the master key on; existing ones turn
   it on at the first start after the update, with a one-time notice ("Meilisearch 1.59 now needs a
   key. Copy .env again for projects that use it."). **Copy search key** next to Copy key: the
   default search API key Meilisearch makes, for front-end code. Design first.

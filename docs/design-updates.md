@@ -1336,3 +1336,29 @@ developer's tools behave locally.
    working for every name it routes (shares included): the proxy sends a key (`X-PenDevo-Proxy`,
    kept in `<data>\proxy\backend.key`) that the web server checks and never passes on to PHP.
    Node.js dev servers and Mailpit are unchanged.
+
+## BG. Meilisearch key on by default, the Copy key menu and the key-on notice (2.1cu, 2.2, 2.8s; roadmap 34.7)
+
+The master key is now on for every Meilisearch instance (security review M4): with it off, any web
+page open in the browser could read and delete the indexes.
+
+1. **New instances** start with the master key on; Add instance (2.2) and Config (2.8s) say so.
+   The switch in Config stays, so the owner can still turn it off.
+2. **Existing instances** with the key off turn it on at their first start after the update. A
+   toast says once per instance, with an amber dot: "Meilisearch 1.59 now needs a key. Copy .env
+   again for the projects that use it." with a **Copy .env** button (it copies the instance's
+   lines, as the strip's Copy .env does). An instance whose owner turns the key off again later
+   gets no new notice.
+3. **Copy key menu** (2.1cu). Copy key on the connection strip becomes a menu button
+   **Copy key ▾**, the same size, with two items, each a bold name and a grey 12 pt line:
+   **Master key** "For server code and the dashboard (MEILISEARCH_KEY in Copy .env). Keep it out
+   of front-end code." and **Search key** "Can only search. For front-end code (InstantSearch,
+   meilisearch-js); it may be public." Choosing one copies it and shows the usual copied toast
+   ("Master key copied." / "Search key copied."). The menu is 330 pt wide, opens under the
+   button, right edge 120 pt past it. Five separate buttons do not fit the strip at 1100 pt.
+4. **Search key** is Meilisearch's own "Default Search API Key", read from `GET /keys` with the
+   master key when the menu opens (no storage). When it cannot be read (the instance is stopped,
+   or the key was deleted in the dashboard), the item is greyed with "Start the instance first"
+   or "Meilisearch has no default search key; make one in the dashboard."
+5. While the key is off (the owner turned it off), the strip keeps the "Master key off" chip
+   (section BD) and has no Copy key button, as before.
