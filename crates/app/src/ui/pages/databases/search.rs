@@ -1,21 +1,22 @@
-// 2.1s, 2.1sb, 2.1cs, 2.1ct: a Meilisearch instance's connection strip, Indexes card and
-// Backups card.
+// 2.1s, 2.1sb, 2.1cs, 2.1ct, 2.1cu: a Meilisearch instance's connection strip, Indexes card
+// and Backups card.
 
-//! The parts of a Meilisearch instance's page (design updates AO.3 to AO.7, BD): the
-//! connection strip with Copy URL, Copy .env for Laravel Scout, Copy key, Open dashboard and
-//! the Master key off chip; its indexes, read only; and the Backups card, whose dumps hold the
-//! whole instance, with Restore asking in a red box before it replaces all data.
+//! The parts of a Meilisearch instance's page (design updates AO.3 to AO.7, BD, BG): the
+//! connection strip with Copy URL, Copy .env for Laravel Scout, the Copy key menu, Open
+//! dashboard and the Master key off chip; its indexes, read only; and the Backups card, whose
+//! dumps hold the whole instance, with Restore asking in a red box before it replaces all
+//! data.
 
 use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Align2, Layout, Margin, Pos2, Sense, Ui, UiBuilder, Vec2};
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
-    BackupInfo, Command, CoreHandle, InstanceStatus, InstanceView, OpenTarget, ProcessState,
-    Snapshot, TaskKind, TaskState,
+    BackupInfo, Command, CoreHandle, InstanceStatus, InstanceView, MeilisearchKey, OpenTarget,
+    ProcessState, SearchKeyState, Snapshot, TaskKind, TaskState,
 };
 use pendevo_core::databases::backup::MEILISEARCH_DUMP_SUBJECT;
-use pendevo_core::runtime::meilisearch::is_meilisearch_dump;
+use pendevo_core::runtime::meilisearch::{NO_SEARCH_KEY, is_meilisearch_dump};
 
 use crate::app::UiState;
 use crate::ui::dialogs::{self, Part};
@@ -34,6 +35,22 @@ const REASON_COLUMN: f32 = 174.0;
 
 /// Left edge of the Backups card's Size column, from the card's left edge.
 const SIZE_COLUMN: f32 = 312.0;
+
+/// Width of the Copy key menu's items, as the design's CSS sets it (design updates BG.3).
+const KEY_MENU_WIDTH: f32 = 330.0;
+
+/// How far the Copy key menu's right edge is right of the button's (design 2.1cu).
+const KEY_MENU_PAST_BUTTON: f32 = 120.0;
+
+/// Space around the text of a Copy key menu item.
+const KEY_ITEM_PADDING: Vec2 = Vec2::new(10.0, 7.0);
+
+/// The grey line of Copy key › Master key.
+const MASTER_KEY_LINE: &str = "For server code and the dashboard (MEILISEARCH_KEY in Copy .env). Keep it out of front-end code.";
+
+/// The grey line of Copy key › Search key.
+const SEARCH_KEY_LINE: &str =
+    "Can only search. For front-end code (InstantSearch, meilisearch-js); it may be public.";
 
 /// What the tooltip of Copy .env says first: the lines are for Laravel Scout.
 const SCOUT_ENV_INTRO: &str =
@@ -192,11 +209,12 @@ pub fn thousands(number: u64) -> String {
 
 /// Draws the connection strip of a Meilisearch instance (design updates BD): the address
 /// with the info mark, the Master key off chip while the key is off, Copy URL, Copy .env for
-/// Laravel Scout, Copy key while the key is on, and Open dashboard.
+/// Laravel Scout, the Copy key menu while the key is on (design updates BG), and Open
+/// dashboard.
 ///
 /// * `ui` - the detail area, under the header.
 /// * `state` - the UI state: the design preview pins the Copy .env tooltip or another one.
-/// * `core` - for Open dashboard.
+/// * `core` - for Open dashboard and the Copy key menu.
 /// * `view` - the Meilisearch instance.
 pub fn strip(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &InstanceView) {
     let theme = theme();
@@ -231,13 +249,9 @@ pub fn strip(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &Instanc
                 if dashboard.clicked() {
                     core.send(Command::Open(OpenTarget::Url(address.clone())));
                 }
-                if let Some(secret) = &key {
-                    let copy = ui
-                        .add(PenButton::new("Copy key").size(ButtonSize::Row))
-                        .on_hover_ui(key_tip);
-                    if copy.clicked() {
-                        ui.ctx().copy_text(secret.reveal().unwrap_or_default());
-                    }
+                if key.is_some() {
+                    let highlight = pinned == Some(connection::StripTip::KeyMenu);
+                    key_menu(ui, state, core, view, highlight);
                 }
                 let shown = connection::meilisearch_env_lines(instance, false);
                 let mut copy_env = ui.add(PenButton::new("Copy .env").size(ButtonSize::Row));
@@ -274,26 +288,158 @@ pub fn strip(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &Instanc
     });
 }
 
-/// Draws the tooltip of Copy key: projects send the key, and the dashboard asks for it.
+/// Draws Copy key ▾ and, while it is open, its menu under it (design updates BG.3, 2.1cu):
+/// Master key and Search key, each a bold name over a grey line. Opening the menu asks the
+/// engine whether the instance has its default search key; choosing an item asks the engine
+/// to copy that key, which shows the copied toast.
 ///
-/// * `ui` - the tooltip.
-fn key_tip(ui: &mut Ui) {
-    let theme = theme();
-    ui.set_max_width(320.0);
-    dialogs::paragraph(
-        ui,
-        &[
-            ("Projects send this key (", Part::Plain),
-            ("MEILISEARCH_KEY", Part::Code),
-            (
-                " in Copy .env); the dashboard asks for it once.",
-                Part::Plain,
-            ),
-        ],
-        12.0,
-        theme.ink2,
-        theme.ink,
+/// * `ui` - the strip's line, right to left.
+/// * `state` - the UI state: which instance's menu is open.
+/// * `core` - for reading and copying the keys.
+/// * `view` - the Meilisearch instance, with its master key on.
+/// * `highlight_first` - draw the Master key item as hovered (design preview only).
+fn key_menu(
+    ui: &mut Ui,
+    state: &mut UiState,
+    core: &CoreHandle,
+    view: &InstanceView,
+    highlight_first: bool,
+) {
+    let name = view.instance.name.as_str();
+    let was_open = state.databases.key_menu.as_deref() == Some(name);
+    let button = ui.add(
+        PenButton::new("Copy key")
+            .size(ButtonSize::Row)
+            .trailing_icon(icon::CARET_DOWN)
+            .selected(was_open),
     );
+    if button.clicked() {
+        if was_open {
+            state.databases.key_menu = None;
+        } else {
+            state.databases.key_menu = Some(name.to_owned());
+            core.send(Command::ReadSearchKey(name.to_owned()));
+        }
+    }
+    let mut open = state.databases.key_menu.as_deref() == Some(name);
+    if !open {
+        return;
+    }
+    // The menu's right edge is 120 points right of the button's (design 2.1cu).
+    let anchor = egui::Rect::from_min_max(
+        button.rect.min,
+        Pos2::new(
+            button.rect.right() + KEY_MENU_PAST_BUTTON,
+            button.rect.bottom(),
+        ),
+    );
+    let (search_line, search_enabled) = search_key_line(view);
+    let mut picked = None;
+    egui::Popup::from_response(&button)
+        .id(egui::Id::unique(("copy-key-menu", name)))
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .anchor(anchor)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        // The items, the 4-point padding and the border, as the design's CSS box.
+        .width(KEY_MENU_WIDTH + 10.0)
+        .frame(pen::popup_frame(Margin::same(4)))
+        .show(|ui| {
+            ui.set_width(KEY_MENU_WIDTH);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            if key_item(ui, "Master key", MASTER_KEY_LINE, true, highlight_first) {
+                picked = Some(MeilisearchKey::Master);
+            }
+            if key_item(ui, "Search key", search_line, search_enabled, false) {
+                picked = Some(MeilisearchKey::Search);
+            }
+        });
+    if let Some(key) = picked {
+        core.send(Command::CopyMeilisearchKey {
+            instance: name.to_owned(),
+            key,
+        });
+        open = false;
+    }
+    if !open {
+        state.databases.key_menu = None;
+    }
+}
+
+/// Returns the grey line of the Search key item and whether the item can be chosen: greyed
+/// while the instance is stopped or has no default search key it can read (design updates
+/// BG.4).
+///
+/// * `view` - the Meilisearch instance.
+fn search_key_line(view: &InstanceView) -> (&str, bool) {
+    if view.state != ProcessState::Running {
+        return ("Start the instance first", false);
+    }
+    match &view.search_key {
+        Some(SearchKeyState::NotRunning) => ("Start the instance first", false),
+        Some(SearchKeyState::Missing) => (NO_SEARCH_KEY, false),
+        Some(SearchKeyState::Failed(message)) => (message.as_str(), false),
+        Some(SearchKeyState::Reading | SearchKeyState::Found) | None => (SEARCH_KEY_LINE, true),
+    }
+}
+
+/// Draws one item of the Copy key menu: a bold 13-point name over a grey 12-point line,
+/// wrapped, with the hover fill; greyed when it cannot be chosen.
+///
+/// * `ui` - the menu.
+/// * `title` - the item's name.
+/// * `line` - the line under it.
+/// * `enabled` - whether it can be chosen.
+/// * `highlight` - draw it as hovered without a pointer (design preview only).
+///
+/// Returns whether it was chosen.
+fn key_item(ui: &mut Ui, title: &str, line: &str, enabled: bool, highlight: bool) -> bool {
+    let theme = theme();
+    let width = ui.available_width();
+    let (title_color, line_color) = if enabled {
+        (theme.ink, theme.muted)
+    } else {
+        (theme.disabled, theme.disabled)
+    };
+    let painter = ui.painter();
+    let title_galley = painter.layout_no_wrap(title.to_owned(), theme.bold(13.0), title_color);
+    let line_galley = painter.layout(
+        line.to_owned(),
+        theme.body(12.0),
+        line_color,
+        width - 2.0 * KEY_ITEM_PADDING.x,
+    );
+    let height = KEY_ITEM_PADDING.y * 2.0 + title_galley.size().y + 2.0 + line_galley.size().y;
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, height), sense);
+    let response = response.accessible_name(title);
+    let painter = ui.painter();
+    if enabled && (response.hovered() || highlight) {
+        painter.rect_filled(rect, egui::CornerRadius::same(6), theme.chip);
+    }
+    let title_top = rect.top() + KEY_ITEM_PADDING.y;
+    let line_top = title_top + title_galley.size().y + 2.0;
+    painter.galley(
+        Pos2::new(rect.left() + KEY_ITEM_PADDING.x, title_top),
+        title_galley,
+        title_color,
+    );
+    painter.galley(
+        Pos2::new(rect.left() + KEY_ITEM_PADDING.x, line_top),
+        line_galley,
+        line_color,
+    );
+    if !enabled {
+        return false;
+    }
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 /// Draws the tooltip of the Master key off chip: who can reach the instance, and where the

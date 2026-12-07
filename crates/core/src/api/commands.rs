@@ -297,6 +297,17 @@ pub enum Command {
     RefuseDump(PathBuf),
     /// Read a running Meilisearch instance's indexes again, for its page.
     ReadIndexes(String),
+    /// Check whether a Meilisearch instance has its default search key, for the Copy key
+    /// menu that just opened (design updates BG.4); the answer is
+    /// [`InstanceView::search_key`](crate::api::InstanceView::search_key).
+    ReadSearchKey(String),
+    /// Copy key › Master key or Search key on a Meilisearch instance (design updates BG.3):
+    /// the engine reads the key and hands it to the UI through `Snapshot::clipboard`, with a
+    /// "Master key copied." or "Search key copied." toast.
+    CopyMeilisearchKey {
+        instance: String,
+        key: crate::api::MeilisearchKey,
+    },
     /// Open MongoDB Compass connected to a MongoDB instance (design updates AI.6); Get
     /// Compass is `Open(OpenTarget::Url(COMPASS_DOWNLOAD))`.
     OpenCompass {

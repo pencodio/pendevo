@@ -304,6 +304,7 @@ mod tests {
         let mut search = mysql();
         search.engine = Engine::Meilisearch;
         search.port = Port(7701);
+        search.config.master_key = false;
         assert_eq!(
             meilisearch_env_lines(&search, true),
             "SCOUT_DRIVER=meilisearch\nMEILISEARCH_HOST=http://127.0.0.1:7701\nMEILISEARCH_KEY=\n"

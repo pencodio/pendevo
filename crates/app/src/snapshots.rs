@@ -1615,6 +1615,13 @@ fn screen_2_1ct_databases_connection_strip_meilisearch_nokey() {
     check("2.1ct");
 }
 
+/// The strip of Meilisearch with the master key on: the Copy key menu open with Master key
+/// and Search key, and the one-time key-on toast with Copy .env (design updates BG).
+#[test]
+fn screen_2_1cu_databases_meilisearch_search_key() {
+    check("2.1cu");
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

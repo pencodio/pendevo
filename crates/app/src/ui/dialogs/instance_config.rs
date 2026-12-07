@@ -256,7 +256,9 @@ impl Form {
             max_incoming_connections,
             slow_op_threshold_ms,
             master_key: self.master_key,
-            // The engine keeps the key it made; the dialog never sees it.
+            // The engine keeps the key it made and the one-time switch-on; the dialog never
+            // sees them.
+            master_key_update_done: true,
             master_key_secret: None,
             max_indexing_memory: self.max_indexing_memory.trim().to_owned(),
             max_indexing_threads: self.max_indexing_threads.trim().to_owned(),
@@ -839,7 +841,7 @@ fn meilisearch_fields(ui: &mut Ui, form: &mut Form) {
         defaults.master_key,
         SwitchText {
             title: "Master key",
-            text: "When on, every request needs the key, the dashboard's too. PenDevo makes a random key; copy it from the instance page.",
+            text: "On by default. When on, every request needs the key, the dashboard's too. PenDevo makes a random key; copy it from the instance page.",
             warning: (!form.saved_master_key)
                 .then_some("Projects without the key stop working; Copy .env again after saving."),
         },

@@ -8,7 +8,8 @@
 //! engine's commands (Add instance, Stop and Start, the master key switch in Config, Backup,
 //! Restore with Back up first and from a file, a bad dump, Remove instance); a newer build of
 //! the same line chosen in Config upgrades the data (`--upgrade-db`); and a Laravel project with
-//! Laravel Scout imports and searches through an instance with the master key on.
+//! Laravel Scout imports and searches through an instance with the master key on. Step 34.7:
+//! an instance made with the key off turns it on once at its first start after the update.
 //!
 //! Meilisearch (about 353 MB) is downloaded once into `target\tmp\real-config`. Run with
 //! `cargo test -p pendevo-core --test all real_meilisearch:: -- --ignored --nocapture`.
@@ -27,8 +28,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use pendevo_core::api::{
-    BackupInfo, BackupReason, Command, CoreHandle, InstanceStatus, InstanceView, PasswordChange,
-    ProcessState, Snapshot, TaskKind, TaskState,
+    BackupInfo, BackupReason, Command, CoreHandle, InstanceStatus, InstanceView, MeilisearchKey,
+    NoticeAction, NoticeLevel, PasswordChange, ProcessState, SearchKeyState, Snapshot, TaskKind,
+    TaskState,
 };
 use pendevo_core::builds::detect::{Detector, Health, SystemDetector};
 use pendevo_core::builds::list_builds;
@@ -39,7 +41,10 @@ use pendevo_core::databases::backup::{
     MEILISEARCH_BACKUP_SUFFIX, MEILISEARCH_DUMP_NAME, list_backups, new_backup_path,
 };
 use pendevo_core::databases::config::InstanceConfig;
-use pendevo_core::databases::instance::{Engine, Instance, save_instances};
+use pendevo_core::databases::connection::meilisearch_env_lines;
+use pendevo_core::databases::instance::{
+    Engine, Instance, load_instances, save_instances, version_line,
+};
 use pendevo_core::databases::secret::Secret;
 use pendevo_core::paths::Paths;
 use pendevo_core::platform::windows::{
@@ -49,7 +54,8 @@ use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
 use pendevo_core::project::{Template, WebServer};
 use pendevo_core::runtime::meilisearch::{
-    MeilisearchServer, is_meilisearch_dump, list_indexes, make_dump, not_a_dump_message,
+    MeilisearchServer, is_meilisearch_dump, list_indexes, make_dump, master_key,
+    not_a_dump_message, read_search_key,
 };
 use pendevo_core::runtime::project::ProjectRunner;
 use pendevo_core::services::meilisearch::{
@@ -144,7 +150,8 @@ fn meilisearch_setup() -> (Paths, String) {
     (paths, meilisearch.version)
 }
 
-/// Returns a new, never started Meilisearch instance whose folders are removed.
+/// Returns a new, never started Meilisearch instance with its master key off, whose folders
+/// are removed.
 ///
 /// * `paths` - the app folders.
 /// * `name` - the instance name.
@@ -157,7 +164,10 @@ fn fresh_meilisearch(paths: &Paths, name: &str, version: &str, port: u16) -> Ins
         Engine::Meilisearch,
         version,
         port,
-        InstanceConfig::default(),
+        InstanceConfig {
+            master_key: false,
+            ..InstanceConfig::default()
+        },
     );
     let data = instance.data_folder(paths.data());
     for folder in [
@@ -782,16 +792,12 @@ fn restore(core: &CoreHandle, dump: &Path, backup_first: bool) -> String {
 /// running instance has restarted with it.
 ///
 /// Returns the instance as the engine keeps it.
-fn set_master_key(core: &CoreHandle, on: bool) -> Instance {
+fn set_master_key(core: &CoreHandle, name: &str, on: bool) -> Instance {
     let snapshot = core.snapshot();
-    let mut config = view(&snapshot, ENGINE_INSTANCE)
-        .unwrap()
-        .instance
-        .config
-        .clone();
+    let mut config = view(&snapshot, name).unwrap().instance.config.clone();
     config.master_key = on;
     core.send(Command::SetInstanceConfig {
-        instance: ENGINE_INSTANCE.to_owned(),
+        instance: name.to_owned(),
         config,
         password: PasswordChange::Keep,
         build: None,
@@ -801,12 +807,11 @@ fn set_master_key(core: &CoreHandle, on: bool) -> Instance {
         "the restart with the master key switch",
         Duration::from_secs(60),
         &|snapshot| {
-            runs(snapshot, ENGINE_INSTANCE)
-                && view(snapshot, ENGINE_INSTANCE)
-                    .is_some_and(|view| view.instance.config.master_key == on)
+            runs(snapshot, name)
+                && view(snapshot, name).is_some_and(|view| view.instance.config.master_key == on)
         },
     );
-    let instance = view(&snapshot, ENGINE_INSTANCE).unwrap().instance.clone();
+    let instance = view(&snapshot, name).unwrap().instance.clone();
     // The answer without a key tells the restart has happened.
     let expected = if on { 401 } else { 200 };
     let started = Instant::now();
@@ -826,6 +831,12 @@ fn set_master_key(core: &CoreHandle, on: bool) -> Instance {
 /// Starts the engine on the test data folder with no instances and nothing started on open.
 fn start_engine(paths: &Paths) -> CoreHandle {
     save_instances(paths.data(), &[]).unwrap();
+    start_engine_as_saved(paths)
+}
+
+/// Starts the engine on the test data folder with the instances saved there and nothing
+/// started on open.
+fn start_engine_as_saved(paths: &Paths) -> CoreHandle {
     let mut settings = Settings::load(paths.data()).unwrap();
     settings.proxy.start_on_open = false;
     settings.mailpit_start_on_open = false;
@@ -882,9 +893,12 @@ fn the_engine_runs_meilisearch_through_commands() {
     let instance = view(&snapshot, ENGINE_INSTANCE).unwrap().instance.clone();
     assert!(instance.initialized);
     assert!(
-        !instance.config.master_key,
-        "the master key is off by default"
+        instance.config.master_key,
+        "the master key is on by default"
     );
+    let (status, _) = call(&instance, "GET", "/indexes", None, None);
+    assert_eq!(status, 401, "a request without the key is refused");
+    let instance = set_master_key(&core, ENGINE_INSTANCE, false);
     let task = add_documents(
         &instance,
         None,
@@ -914,7 +928,7 @@ fn the_engine_runs_meilisearch_through_commands() {
     wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
 
     // Master key on: PenDevo makes the key, and a request without it is refused.
-    let secured = set_master_key(&core, true);
+    let secured = set_master_key(&core, ENGINE_INSTANCE, true);
     let key = secured
         .config
         .master_key_secret
@@ -928,7 +942,7 @@ fn the_engine_runs_meilisearch_through_commands() {
     wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
 
     // Off: no key needed, and the key is kept.
-    let open = set_master_key(&core, false);
+    let open = set_master_key(&core, ENGINE_INSTANCE, false);
     assert!(
         open.config.master_key_secret.is_some(),
         "the key is kept while off"
@@ -936,7 +950,7 @@ fn the_engine_runs_meilisearch_through_commands() {
     wait_for_indexes(&core, ENGINE_INSTANCE, &["movies=2"]);
 
     // On again: the same key comes back, so projects' .env lines keep working.
-    let again = set_master_key(&core, true);
+    let again = set_master_key(&core, ENGINE_INSTANCE, true);
     assert_eq!(
         again
             .config
@@ -1202,14 +1216,16 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
         &|snapshot| runs(snapshot, UPGRADE_INSTANCE),
     );
     let instance = view(&snapshot, UPGRADE_INSTANCE).unwrap().instance.clone();
+    // The master key is on from Add instance (design updates BG.1).
+    let key = master_key(&instance).unwrap().expect("the key is on");
     let task = add_documents(
         &instance,
-        None,
+        Some(&key),
         "movies",
         r#"[{"id":1,"title":"Alpha"},{"id":2,"title":"Beta"}]"#,
     );
     assert_eq!(
-        wait_for_task(&instance, None, task, &["enqueued", "processing"]),
+        wait_for_task(&instance, Some(&key), task, &["enqueued", "processing"]),
         "succeeded"
     );
     let data = paths.data().join("databases").join(UPGRADE_INSTANCE);
@@ -1235,12 +1251,18 @@ fn a_newer_build_of_the_same_line_upgrades_the_data() {
         &|snapshot| runs(snapshot, UPGRADE_INSTANCE),
     );
     let upgraded = view(&snapshot, UPGRADE_INSTANCE).unwrap().instance.clone();
-    let (status, text) = call(&upgraded, "GET", "/version", None, None);
+    let (status, text) = call(&upgraded, "GET", "/version", Some(&key), None);
     assert_eq!(status, 200, "{text}");
     assert!(text.contains("\"pkgVersion\":\"1.56.2\""), "{text}");
     assert_eq!(data_version(), "1.56.2");
     wait_for_indexes(&core, UPGRADE_INSTANCE, &["movies=2"]);
-    let (status, text) = call(&upgraded, "GET", "/indexes/movies/documents/2", None, None);
+    let (status, text) = call(
+        &upgraded,
+        "GET",
+        "/indexes/movies/documents/2",
+        Some(&key),
+        None,
+    );
     assert_eq!(status, 200, "{text}");
     assert!(text.contains("Beta"), "{text}");
     core.send(Command::StopInstance(UPGRADE_INSTANCE.to_owned()));
@@ -1589,4 +1611,214 @@ fn a_laravel_scout_project_searches_with_the_master_key_on() {
     wait_for_search(port, "austen", "Persuasion");
     runner.stop();
     server.stop().unwrap();
+}
+
+/// The instance of the key-on test.
+const KEY_ON_INSTANCE: &str = "meilisearch-real-key-on";
+
+/// Returns the id of the engine's latest clipboard text, or 0.
+fn clipboard_id(core: &CoreHandle) -> u64 {
+    core.snapshot()
+        .clipboard
+        .as_ref()
+        .map_or(0, |clipboard| clipboard.id)
+}
+
+/// Waits until the engine has handed a new text to the UI for the clipboard, and returns it.
+///
+/// * `core` - the running engine.
+/// * `after` - the id of the clipboard text before the copy was asked.
+fn wait_for_clipboard(core: &CoreHandle, after: u64) -> String {
+    let snapshot = wait_for_snapshot(core, "the copy", Duration::from_secs(30), &|snapshot| {
+        snapshot
+            .clipboard
+            .as_ref()
+            .is_some_and(|clipboard| clipboard.id > after)
+    });
+    snapshot.clipboard.as_ref().unwrap().text.clone()
+}
+
+/// Writes `instances.json` as the PenDevo before step 34.7 wrote it: the instance with its
+/// master key off and no `master_key_update_done` field.
+///
+/// * `paths` - the app folders.
+/// * `instance` - the instance.
+fn save_as_before_the_update(paths: &Paths, instance: &Instance) {
+    save_instances(paths.data(), std::slice::from_ref(instance)).unwrap();
+    let file = paths.data().join("instances.json");
+    let mut saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let config = saved["instances"][0]["config"].as_object_mut().unwrap();
+    assert_eq!(config["master_key"], serde_json::json!(false));
+    assert!(config.remove("master_key_update_done").is_some());
+    std::fs::write(&file, saved.to_string()).unwrap();
+}
+
+/// Step 34.7 (security review M4, design updates BG): an instance made and filled with the
+/// master key off before the update turns the key on at its first start after it, once, with
+/// the Copy .env toast. Then a request without a key gets 401; the Copy key menu's search key
+/// is Meilisearch's default one and can search but not write; Copy .env carries the key; and
+/// after the owner turns the key off again, the next start leaves it off and says nothing.
+#[test]
+#[ignore = "downloads Meilisearch (about 353 MB) unless installed"]
+fn an_instance_without_a_key_gets_it_once_at_its_next_start() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let (paths, version) = meilisearch_setup();
+    clear_instance_folders(&paths, KEY_ON_INSTANCE);
+
+    // Before the update: the instance runs with the key off and gets documents.
+    let mut old = fresh_meilisearch(&paths, KEY_ON_INSTANCE, &version, 7959);
+    let mut server = MeilisearchServer::new(&paths, clock());
+    server.start(&mut old).unwrap();
+    let task = add_documents(
+        &old,
+        None,
+        "movies",
+        r#"[{"id":1,"title":"Alpha"},{"id":2,"title":"Beta"}]"#,
+    );
+    assert_eq!(
+        wait_for_task(&old, None, task, &["enqueued", "processing"]),
+        "succeeded"
+    );
+    let pid = server.status().unwrap().pid.unwrap();
+    server.stop().unwrap();
+    wait_for_exit(pid);
+    save_as_before_the_update(&paths, &old);
+    let core = start_engine_as_saved(&paths);
+
+    // The first start after the update turns the key on, with the one-time toast.
+    core.send(Command::StartInstance(KEY_ON_INSTANCE.to_owned()));
+    let snapshot = wait_for_snapshot(&core, "the start", Duration::from_secs(60), &|snapshot| {
+        runs(snapshot, KEY_ON_INSTANCE)
+    });
+    let instance = view(&snapshot, KEY_ON_INSTANCE).unwrap().instance.clone();
+    assert!(instance.config.master_key && instance.config.master_key_update_done);
+    let notice = snapshot
+        .notices
+        .iter()
+        .find(|notice| notice.text.contains("now needs a key"))
+        .expect("the key-on toast");
+    let line = version_line(Engine::Meilisearch, &version);
+    assert_eq!(
+        notice.text,
+        format!(
+            "Meilisearch {line} now needs a key. Copy .env again for the projects that use it."
+        )
+    );
+    assert_eq!(notice.level, NoticeLevel::Warning);
+    assert_eq!(
+        notice.action,
+        Some(NoticeAction::CopyMeilisearchEnv(KEY_ON_INSTANCE.to_owned()))
+    );
+    let saved = load_instances(paths.data()).unwrap();
+    assert!(saved[0].config.master_key && saved[0].config.master_key_update_done);
+
+    // Without the key: 401. With it: the documents made before the update are there.
+    let key = master_key(&instance).unwrap().expect("the key is on");
+    let (status, text) = call(&instance, "GET", "/indexes", None, None);
+    assert_eq!(status, 401, "{text}");
+    let (status, text) = call(
+        &instance,
+        "GET",
+        "/indexes/movies/documents/2",
+        Some(&key),
+        None,
+    );
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Beta"), "{text}");
+
+    // Copy .env carries the key, as the toast's Copy .env copies it.
+    let lines = meilisearch_env_lines(&instance, true);
+    println!("{}", meilisearch_env_lines(&instance, false));
+    assert!(
+        lines.contains(&format!("MEILISEARCH_KEY={key}\n")),
+        "the .env lines have no key"
+    );
+
+    // The search key: Meilisearch's default one, read with the master key.
+    let search_key = read_search_key(&instance)
+        .unwrap()
+        .expect("Meilisearch made its default search key");
+    assert_ne!(search_key, key);
+    core.send(Command::ReadSearchKey(KEY_ON_INSTANCE.to_owned()));
+    wait_for_snapshot(
+        &core,
+        "the search key check",
+        Duration::from_secs(30),
+        &|snapshot| {
+            view(snapshot, KEY_ON_INSTANCE)
+                .is_some_and(|view| view.search_key == Some(SearchKeyState::Found))
+        },
+    );
+    let before = clipboard_id(&core);
+    core.send(Command::CopyMeilisearchKey {
+        instance: KEY_ON_INSTANCE.to_owned(),
+        key: MeilisearchKey::Search,
+    });
+    assert!(
+        wait_for_clipboard(&core, before) == search_key,
+        "not the search key"
+    );
+    assert!(notice_texts(&core.snapshot()).contains(&"Search key copied.".to_owned()));
+    let before = clipboard_id(&core);
+    core.send(Command::CopyMeilisearchKey {
+        instance: KEY_ON_INSTANCE.to_owned(),
+        key: MeilisearchKey::Master,
+    });
+    assert!(
+        wait_for_clipboard(&core, before) == key,
+        "not the master key"
+    );
+    assert!(notice_texts(&core.snapshot()).contains(&"Master key copied.".to_owned()));
+
+    // The search key searches but cannot write.
+    let (status, text) = call(
+        &instance,
+        "POST",
+        "/indexes/movies/search",
+        Some(&search_key),
+        Some(r#"{"q":"Alpha"}"#),
+    );
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Alpha"), "{text}");
+    let (status, text) = call(
+        &instance,
+        "POST",
+        "/indexes/movies/documents",
+        Some(&search_key),
+        Some(r#"[{"id":3,"title":"Gamma"}]"#),
+    );
+    assert_eq!(status, 403, "{text}");
+
+    // The owner turns the key off again: the next start leaves it off and says nothing.
+    let open = set_master_key(&core, KEY_ON_INSTANCE, false);
+    assert!(!open.config.master_key);
+    core.send(Command::StopInstance(KEY_ON_INSTANCE.to_owned()));
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, KEY_ON_INSTANCE)
+    });
+    core.send(Command::StartInstance(KEY_ON_INSTANCE.to_owned()));
+    let snapshot = wait_for_snapshot(&core, "the start", Duration::from_secs(60), &|snapshot| {
+        runs(snapshot, KEY_ON_INSTANCE)
+    });
+    let instance = view(&snapshot, KEY_ON_INSTANCE).unwrap().instance.clone();
+    assert!(!instance.config.master_key, "the owner's choice is kept");
+    let (status, text) = call(&instance, "GET", "/indexes", None, None);
+    assert_eq!(status, 200, "{text}");
+    let toasts = notice_texts(&snapshot)
+        .into_iter()
+        .filter(|text| text.contains("now needs a key"))
+        .count();
+    assert_eq!(toasts, 1, "the toast came only once");
+    assert!(!load_instances(paths.data()).unwrap()[0].config.master_key);
+
+    core.send(Command::StopInstance(KEY_ON_INSTANCE.to_owned()));
+    wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {
+        stopped(snapshot, KEY_ON_INSTANCE)
+    });
+    drop(core);
+    std::thread::sleep(Duration::from_secs(1));
+    clear_instance_folders(&paths, KEY_ON_INSTANCE);
 }

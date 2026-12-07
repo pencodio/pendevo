@@ -48,7 +48,12 @@ fn notice_log(
                 .map(|log| log.path.clone())
         }
         Some(NoticeAction::Mailpit) => snapshot.mailpit.logs.first().map(|log| log.path.clone()),
-        Some(NoticeAction::StopLeftover(_) | NoticeAction::ShowInFolder(_)) | None => None,
+        Some(
+            NoticeAction::StopLeftover(_)
+            | NoticeAction::ShowInFolder(_)
+            | NoticeAction::CopyMeilisearchEnv(_),
+        )
+        | None => None,
     };
     if from_action.is_some() {
         return from_action;
@@ -73,7 +78,7 @@ impl Core {
     /// Hands a text to the UI to put on the clipboard.
     ///
     /// * `text` - the text.
-    fn put_on_clipboard(&mut self, text: String) {
+    pub(super) fn put_on_clipboard(&mut self, text: String) {
         self.clipboard_id += 1;
         self.clipboard = Some(ClipboardText {
             id: self.clipboard_id,

@@ -364,7 +364,7 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.1g" | "2.1gf" | "2.8b" | "2.1p" | "2.8c" => other_instance(screen, state),
         "2.1m" | "2.1mb" | "2.2m" | "2.8m" => mongodb_screen(screen, state),
         "2.1s" | "2.1sb" | "2.2s" | "2.8s" => meilisearch_screen(screen, state),
-        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" => {
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" => {
             connection_strip_screen(screen, state);
             None
         }
@@ -385,12 +385,16 @@ fn connection_strip_screen(screen: &str, state: &mut UiState) {
         "2.1cr" => ("redis", Some(StripTip::Address)),
         "2.1cs" => (search, None),
         "2.1ct" => (search, Some(StripTip::KeyOff)),
+        "2.1cu" => (search, Some(StripTip::KeyMenu)),
         _ => (MYSQL, Some(StripTip::Address)),
     };
     state.databases.selected = Some(selected.to_owned());
     state.databases.preview_strip_tip = tip;
     if selected == search {
         state.databases.indexes_asked = Some(search.to_owned());
+    }
+    if screen == "2.1cu" {
+        state.databases.key_menu = Some(search.to_owned());
     }
     if screen == "2.1cs" {
         state.databases.preview_env_tip = Some(search.to_owned());

@@ -371,7 +371,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
             ),
             (folder.as_str(), Part::Code),
             (
-                " (a second or two). The master key is off: anyone on this computer can use it without a key; turn it on later in the instance's Config. Listens on 127.0.0.1 only. Install more versions in Components.",
+                " (a second or two). The master key is on: projects and the dashboard need it; copy it from the instance page. Listens on 127.0.0.1 only. Install more versions in Components.",
                 Part::Plain,
             ),
         ],

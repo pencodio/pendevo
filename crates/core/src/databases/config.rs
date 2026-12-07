@@ -113,9 +113,15 @@ pub struct InstanceConfig {
     /// MongoDB's `operationProfiling.slowOpThresholdMs`: operations slower than this many
     /// milliseconds are logged.
     pub slow_op_threshold_ms: u32,
-    /// Meilisearch's master key switch; off by default, so any program on this computer uses
-    /// the instance without a key.
+    /// Meilisearch's master key switch; on by default (security review M4, design updates
+    /// BG.1), so every request needs the key. The owner may turn it off in Config.
     pub master_key: bool,
+    /// The one-time switch-on of the master key (design updates BG.2) has been done. An
+    /// instance saved before it has no such field and reads `false`, so its key turns on at
+    /// its next start; afterwards a key the owner turns off stays off. New instances start
+    /// with `true`.
+    #[serde(default)]
+    pub master_key_update_done: bool,
     /// The Meilisearch master key, made the first time the switch is turned on and kept while
     /// it is off, so turning it on again brings the same key back.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,7 +152,8 @@ impl Default for InstanceConfig {
             cache_size_gb: "1".to_owned(),
             max_incoming_connections: 65536,
             slow_op_threshold_ms: 100,
-            master_key: false,
+            master_key: true,
+            master_key_update_done: true,
             master_key_secret: None,
             max_indexing_memory: String::new(),
             max_indexing_threads: String::new(),
@@ -155,6 +162,23 @@ impl Default for InstanceConfig {
 }
 
 impl InstanceConfig {
+    /// Turns the Meilisearch master key on once for an instance saved before the key was on
+    /// by default (design updates BG.2). Later calls change nothing, so a key the owner turns
+    /// off again stays off.
+    ///
+    /// Returns `true` when this call turned the key on; the caller shows the one-time notice.
+    pub fn turn_master_key_on_once(&mut self) -> bool {
+        if self.master_key_update_done {
+            return false;
+        }
+        self.master_key_update_done = true;
+        if self.master_key {
+            return false;
+        }
+        self.master_key = true;
+        true
+    }
+
     /// Checks the fields an engine uses.
     ///
     /// * `engine` - the instance's engine.
@@ -750,7 +774,11 @@ mod tests {
     #[test]
     fn meilisearch_fields_are_checked() {
         let mut config = InstanceConfig::default();
-        assert!(!config.master_key, "the master key is off by default");
+        assert!(config.master_key, "the master key is on by default");
+        assert!(
+            config.master_key_update_done,
+            "a new instance needs no one-time switch-on"
+        );
         assert!(config.validate(Engine::Meilisearch).is_ok());
         assert_eq!(config.max_indexing_memory_bytes(), Ok(None));
         assert_eq!(config.max_indexing_threads_value(), Ok(None));
@@ -776,6 +804,40 @@ mod tests {
         assert!(loaded.config.master_key);
         assert!(loaded.config.master_key_secret.is_none());
         assert_eq!(loaded.config.max_indexing_threads, "");
+    }
+
+    #[test]
+    fn a_key_saved_off_before_the_update_turns_on_once() {
+        let old = r#"{"name":"s","engine":"meilisearch","version":"1.59.0","port":7701,
+            "config":{"master_key":false}}"#;
+        let mut loaded: Instance = serde_json::from_str(old).unwrap();
+        assert!(!loaded.config.master_key_update_done, "not done yet");
+        assert!(loaded.config.turn_master_key_on_once(), "turned on");
+        assert!(loaded.config.master_key);
+        assert!(loaded.config.master_key_update_done);
+
+        // The flag is saved, so the owner's later choice of off is kept.
+        let saved = serde_json::to_string(&loaded).unwrap();
+        let mut again: Instance = serde_json::from_str(&saved).unwrap();
+        assert!(again.config.master_key_update_done);
+        again.config.master_key = false;
+        assert!(!again.config.turn_master_key_on_once(), "only once");
+        assert!(!again.config.master_key, "left off");
+
+        // A key that was already on gets no notice.
+        let on = r#"{"name":"s","engine":"meilisearch","version":"1.59.0","port":7701,
+            "config":{"master_key":true}}"#;
+        let mut loaded: Instance = serde_json::from_str(on).unwrap();
+        assert!(!loaded.config.turn_master_key_on_once());
+        assert!(loaded.config.master_key && loaded.config.master_key_update_done);
+
+        // A new instance is already done: turning its key off keeps it off.
+        let mut new = InstanceConfig {
+            master_key: false,
+            ..InstanceConfig::default()
+        };
+        assert!(!new.turn_master_key_on_once());
+        assert!(!new.master_key);
     }
 
     #[test]

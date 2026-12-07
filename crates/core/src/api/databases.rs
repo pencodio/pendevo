@@ -46,6 +46,10 @@ pub struct InstanceView {
     /// Meilisearch: the indexes with their document counts, read from the running server
     /// (design updates AO.4); empty for the other engines and while the instance is stopped.
     pub indexes: Vec<IndexInfo>,
+    /// Meilisearch: what the Copy key menu knows about the instance's default search key,
+    /// read when the menu opens ([`Command::ReadSearchKey`]); `None` until it is asked. The
+    /// key itself is never kept (design updates BG.4).
+    pub search_key: Option<SearchKeyState>,
     /// While the instance has been coming up for [`START_LINE_AFTER_MS`] or more: the last
     /// line its server log got since the start, so a long start shows it is working (design
     /// updates AZ). `None` otherwise.
@@ -63,6 +67,31 @@ pub const START_LINE_AFTER_MS: u64 = 10_000;
 pub struct IndexInfo {
     pub name: String,
     pub documents: u64,
+}
+
+/// What a read of a Meilisearch instance's default search key found, for the Search key item
+/// of the Copy key menu (design updates BG.4). It never holds the key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SearchKeyState {
+    /// The read runs.
+    Reading,
+    /// Meilisearch has its "Default Search API Key": the item copies it.
+    Found,
+    /// The instance is not running.
+    NotRunning,
+    /// Meilisearch has no "Default Search API Key" (it was deleted in the dashboard).
+    Missing,
+    /// The read failed; the message says why.
+    Failed(String),
+}
+
+/// Which key the Copy key menu of a Meilisearch instance copies (design updates BG.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MeilisearchKey {
+    /// The master key PenDevo made, for server code and the dashboard.
+    Master,
+    /// Meilisearch's "Default Search API Key", which can only search.
+    Search,
 }
 
 /// How a project connects to a database instance (1.3j). PenDevo shows these to copy and never

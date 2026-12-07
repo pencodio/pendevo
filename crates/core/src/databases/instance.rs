@@ -531,6 +531,7 @@ mod tests {
             Port(7702)
         );
 
+        instance.config.master_key = false;
         instance.config.master_key_secret = Some(serde_json::from_str("\"00ff\"").unwrap());
         assert_eq!(instance.default_user(), None);
         assert_eq!(instance.default_password(), None, "the key is off");
@@ -541,10 +542,7 @@ mod tests {
             r#"{"name":"meilisearch-1.59","engine":"meilisearch","version":"1.59.0","port":7701}"#;
         let loaded: Instance = serde_json::from_str(saved).unwrap();
         assert_eq!(loaded.engine, Engine::Meilisearch);
-        assert!(
-            !loaded.config.master_key,
-            "the master key is off by default"
-        );
+        assert!(loaded.config.master_key, "the master key is on by default");
     }
 
     #[test]

@@ -150,6 +150,10 @@ pub enum NoticeAction {
     StopLeftover(u32),
     /// A file the toast shows with its Show in folder button only, such as a new backup.
     ShowInFolder(PathBuf),
+    /// A Meilisearch instance whose master key was turned on by the update (design updates
+    /// BG.2), by name: the toast has a Copy .env button only, which copies the instance's
+    /// lines as the strip's Copy .env does.
+    CopyMeilisearchEnv(String),
 }
 
 /// How a [`Notice`] is shown.

@@ -4,9 +4,9 @@
 //!   `services::meilisearch`). It listens on 127.0.0.1 only and always runs in the
 //!   development environment, so its mini dashboard works with the master key on and off. It
 //!   counts as ready once its port answers and `GET /health` says "available".
-//! - Master key: off by default. When on, the key PenDevo made (a [`Secret`]) reaches the
-//!   server in `MEILI_MASTER_KEY`, never in a file or on a command line, and PenDevo sends it
-//!   with each request. `MEILI_*` variables of the user's own environment are left out, so
+//! - Master key: on by default (design updates BG). When on, the key PenDevo made (a
+//!   [`Secret`]) reaches the server in `MEILI_MASTER_KEY`, never in a file or on a command
+//!   line, and PenDevo sends it with each request. `MEILI_*` variables of the user's own environment are left out, so
 //!   only PenDevo's settings apply.
 //! - Stop: the job is terminated, with no command first. Meilisearch has no shutdown command,
 //!   and its data lives in LMDB, which commits each change whole: a killed server loses
@@ -768,6 +768,41 @@ pub fn list_indexes(instance: &Instance) -> Result<Vec<IndexInfo>, RunError> {
     Ok(parse_indexes(&stats))
 }
 
+/// What the Copy key menu and its toast say when Meilisearch has no default search key
+/// (design updates BG.4).
+pub const NO_SEARCH_KEY: &str = "Meilisearch has no default search key; make one in the dashboard.";
+
+/// The name Meilisearch gives the search-only key it makes with a master key.
+const DEFAULT_SEARCH_KEY_NAME: &str = "Default Search API Key";
+
+/// Reads Meilisearch's "Default Search API Key" of a running instance with the master key
+/// (`GET /keys`), for Copy key › Search key (design updates BG.4). The key is not kept and
+/// never logged.
+///
+/// * `instance` - a running instance with its master key on.
+///
+/// Returns the key, or `None` when Meilisearch has no such key (it was deleted in the
+/// dashboard).
+pub fn read_search_key(instance: &Instance) -> Result<Option<String>, RunError> {
+    let keys = Api::for_instance(instance)?.json(false, "/keys?limit=1000")?;
+    Ok(default_search_key(&keys))
+}
+
+/// Finds the default search key in the answer to `GET /keys`.
+///
+/// * `keys` - the answer: `{"results": [{"name": …, "key": …}, …]}`.
+fn default_search_key(keys: &serde_json::Value) -> Option<String> {
+    keys.get("results")?
+        .as_array()?
+        .iter()
+        .find(|entry| {
+            entry.get("name").and_then(serde_json::Value::as_str) == Some(DEFAULT_SEARCH_KEY_NAME)
+        })?
+        .get("key")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
 /// Reads the indexes out of the answer to `GET /stats`.
 ///
 /// * `stats` - the answer.
@@ -1136,6 +1171,7 @@ pub(crate) mod tests {
             users: Vec::new(),
             config: Default::default(),
         };
+        instance.config.master_key = false;
         assert_eq!(master_key(&instance).unwrap(), None);
         instance.config.master_key = true;
         let error = master_key(&instance).unwrap_err().to_string();
@@ -1147,5 +1183,23 @@ pub(crate) mod tests {
         );
         instance.config.master_key = false;
         assert_eq!(master_key(&instance).unwrap(), None, "kept while off");
+    }
+
+    #[test]
+    fn the_default_search_key_is_found_by_its_name() {
+        let keys = serde_json::json!({
+            "results": [
+                {"name": "Default Admin API Key", "key": "admin-key", "actions": ["*"]},
+                {"name": "Default Search API Key", "key": "search-key", "actions": ["search"]},
+                {"name": null, "key": "other-key", "actions": ["search"]}
+            ],
+            "offset": 0, "limit": 1000, "total": 3
+        });
+        assert_eq!(default_search_key(&keys).as_deref(), Some("search-key"));
+        let deleted = serde_json::json!({
+            "results": [{"name": "Default Admin API Key", "key": "admin-key"}]
+        });
+        assert_eq!(default_search_key(&deleted), None);
+        assert_eq!(default_search_key(&serde_json::json!({})), None);
     }
 }

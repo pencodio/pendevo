@@ -6,10 +6,10 @@ use std::sync::{Arc, Mutex};
 
 use super::{Core, Event, folder_size, now_ms};
 use crate::api::{
-    BackupInfo, DatabaseInfo, IndexInfo, InstanceStatus, InstanceView, LogFile, NoticeLevel,
-    OpenTarget, PasswordChange, ProcessState, START_LINE_AFTER_MS,
+    BackupInfo, DatabaseInfo, IndexInfo, InstanceStatus, InstanceView, LogFile, NoticeAction,
+    NoticeLevel, OpenTarget, PasswordChange, ProcessState, START_LINE_AFTER_MS, SearchKeyState,
 };
-use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve};
+use crate::builds::resolve::{PinnedBuild, describe_pin, is_build_id, resolve, version_of_pin};
 use crate::catalog::ComponentKind;
 use crate::catalog::install::is_installed;
 use crate::databases::config::{InstanceConfig, validate_redis_password};
@@ -139,6 +139,9 @@ pub(super) struct InstanceEntry {
     pub databases_read: bool,
     /// Meilisearch: the indexes and their document counts, read from the running server.
     pub indexes: Vec<IndexInfo>,
+    /// Meilisearch: what the last read found about the default search key, for the Copy key
+    /// menu; never the key itself.
+    pub search_key: Option<SearchKeyState>,
     /// Databases whose create job runs or waits.
     pub creating: Vec<String>,
     /// Databases whose drop runs, with the id of the backup task that drops them.
@@ -208,6 +211,7 @@ impl InstanceEntry {
             disk_bytes,
             databases: Vec::new(),
             indexes: Vec::new(),
+            search_key: None,
             databases_read: false,
             creating: Vec::new(),
             dropping: Vec::new(),
@@ -353,6 +357,15 @@ impl Core {
             self.notify(NoticeLevel::Error, message);
             return;
         }
+        let entry = &self.instances[index];
+        if entry.instance.engine == Engine::Meilisearch
+            && !entry.is_running()
+            && let Err(message) = self.prepare_master_key(index)
+        {
+            self.instances[index].last_start_error = Some(message.clone());
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
         self.instances[index].last_start_error = None;
         let events = self.events.clone();
         let paths = self.paths.clone();
@@ -413,6 +426,56 @@ impl Core {
                 updated: None,
             });
         });
+    }
+
+    /// Gets a Meilisearch instance's master key ready before a start. An instance saved before
+    /// the key was on by default gets it turned on, once, with a toast whose Copy .env button
+    /// copies its new lines (design updates BG.2); a key the owner turned off later stays off.
+    /// A switch that is on without a key (a new instance) gets one made. What changed is
+    /// saved.
+    ///
+    /// * `index` - the instance's place in the list.
+    ///
+    /// Returns a message for the user when no key could be made.
+    pub(super) fn prepare_master_key(&mut self, index: usize) -> Result<(), String> {
+        let config = &mut self.instances[index].instance.config;
+        let was_done = config.master_key_update_done;
+        let turned_on = config.turn_master_key_on_once();
+        let mut result = Ok(());
+        let mut made_key = false;
+        if config.master_key && config.master_key_secret.is_none() {
+            match new_master_key() {
+                Ok(secret) => {
+                    config.master_key_secret = Some(secret);
+                    made_key = true;
+                }
+                Err(message) => result = Err(message),
+            }
+        }
+        if !was_done || made_key {
+            self.save_instances();
+        }
+        if turned_on {
+            let instance = &self.instances[index].instance;
+            // Named as the Databases list shows it: "Meilisearch 1.59" (design 2.1cu).
+            let version = version_of_pin(
+                &self.paths.bin(),
+                instance.engine.component(),
+                &instance.version,
+            );
+            let label = format!(
+                "{} {}",
+                instance.engine.display_name(),
+                version_line(instance.engine, &version)
+            );
+            let name = instance.name.clone();
+            self.notify_with_action(
+                NoticeLevel::Warning,
+                format!("{label} now needs a key. Copy .env again for the projects that use it."),
+                Some(NoticeAction::CopyMeilisearchEnv(name)),
+            );
+        }
+        result
     }
 
     /// Starts an instance because the user asked for it (Start, Add instance). A MongoDB
@@ -868,6 +931,7 @@ impl Core {
             self.instances[index].databases.clear();
             self.instances[index].databases_read = false;
             self.instances[index].indexes.clear();
+            self.instances[index].search_key = None;
         }
     }
 
@@ -1004,7 +1068,7 @@ impl Core {
                 }
             }
         };
-        let instance = Instance {
+        let mut instance = Instance {
             pinned_build: None,
             name: name.to_owned(),
             engine,
@@ -1017,6 +1081,17 @@ impl Core {
             users: Vec::new(),
             config: Default::default(),
         };
+        if engine == Engine::Meilisearch {
+            // The master key is on from the start (design updates BG.1), so Copy .env has
+            // the key even before the first start.
+            match new_master_key() {
+                Ok(secret) => instance.config.master_key_secret = Some(secret),
+                Err(message) => {
+                    self.notify(NoticeLevel::Error, message);
+                    return;
+                }
+            }
+        }
         let entry = InstanceEntry::new(instance, &self.paths, self.clock());
         self.instances.push(entry);
         self.save_instances();
@@ -1082,6 +1157,9 @@ impl Core {
             .config
             .master_key_secret
             .clone();
+        // So is the one-time switch-on of the update (design updates BG.2).
+        config.master_key_update_done =
+            self.instances[index].instance.config.master_key_update_done;
         if engine == Engine::Meilisearch && config.master_key && config.master_key_secret.is_none()
         {
             match new_master_key() {
@@ -1354,6 +1432,7 @@ impl Core {
         let linked_by = self.projects_linking(&instance.name);
         let connection = crate::api::ConnectionDetails::for_instance(&instance, &databases);
         let indexes = entry.indexes.clone();
+        let search_key = entry.search_key.clone();
         let start_error = entry.last_start_error.clone();
         let start_line = if instance_status.is_coming_up() {
             started_ms.and_then(|since| start_line(&logs, since, now_ms()))
@@ -1379,6 +1458,7 @@ impl Core {
             linked_by,
             connection,
             indexes,
+            search_key,
             start_line,
             start_error,
         }

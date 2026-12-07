@@ -1,18 +1,24 @@
 //! Meilisearch's own commands (roadmap milestone 18, design updates AO): Backup makes a dump
 //! of the whole instance, Restore replaces all its data with a dump (with Back up first), and
-//! the indexes are read again when the page or the window asks.
+//! the indexes are read again when the page or the window asks; the Copy key menu gets the
+//! master key and Meilisearch's default search key (design updates BG).
 
 use std::path::Path;
 
 use super::instances::SqlServer;
 use super::{Core, Event};
-use crate::api::{BackupReason, DUMPING_STEP, NoticeAction, NoticeLevel, TaskKind, TaskState};
+use crate::api::{
+    BackupReason, DUMPING_STEP, MeilisearchKey, NoticeAction, NoticeLevel, SearchKeyState,
+    TaskKind, TaskState,
+};
 use crate::databases::backup::{
     MEILISEARCH_BACKUP_SUFFIX, MEILISEARCH_DUMP_NAME, MEILISEARCH_DUMP_SUBJECT, new_backup_path,
 };
 use crate::databases::instance::{Engine, Instance};
 use crate::platform::windows::local_time_now;
-use crate::runtime::meilisearch::{is_meilisearch_dump, make_dump, not_a_dump_message};
+use crate::runtime::meilisearch::{
+    NO_SEARCH_KEY, is_meilisearch_dump, make_dump, master_key, not_a_dump_message, read_search_key,
+};
 use crate::sync::lock;
 
 /// What a worker reports once a Restore has ended.
@@ -230,6 +236,125 @@ impl Core {
         self.refresh_backups(name);
     }
 
+    /// Checks on a worker whether a Meilisearch instance has its default search key, for the
+    /// Copy key menu that just opened (design updates BG.4). A stopped instance is answered
+    /// at once.
+    ///
+    /// * `name` - the instance.
+    pub(super) fn read_search_key(&mut self, name: &str) {
+        let Some(index) = self.instance_index(name) else {
+            return;
+        };
+        let entry = &mut self.instances[index];
+        if entry.instance.engine != Engine::Meilisearch {
+            return;
+        }
+        if !entry.is_running() {
+            entry.search_key = Some(SearchKeyState::NotRunning);
+            return;
+        }
+        entry.search_key = Some(SearchKeyState::Reading);
+        let instance = entry.instance.clone();
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let state = match read_search_key(&instance) {
+                Ok(Some(_)) => SearchKeyState::Found,
+                Ok(None) => SearchKeyState::Missing,
+                Err(error) => SearchKeyState::Failed(error.to_string()),
+            };
+            let _ = events.send(Event::SearchKeyRead {
+                instance: instance.name.clone(),
+                state,
+            });
+        });
+    }
+
+    /// Keeps what a search key check found.
+    ///
+    /// * `name` - the instance.
+    /// * `state` - what the check found.
+    pub(super) fn on_search_key_read(&mut self, name: &str, state: SearchKeyState) {
+        if let Some(index) = self.instance_index(name) {
+            self.instances[index].search_key = Some(state);
+        }
+    }
+
+    /// Copy key › Master key or Search key (design updates BG.3): hands the key to the UI for
+    /// the clipboard with a "copied" toast. The master key is PenDevo's own; the search key
+    /// is read from the running instance on a worker.
+    ///
+    /// * `name` - the instance.
+    /// * `key` - which key.
+    pub(super) fn copy_meilisearch_key(&mut self, name: &str, key: MeilisearchKey) {
+        let Some(index) = self.meilisearch_index(name) else {
+            return;
+        };
+        let instance = self.instances[index].instance.clone();
+        match key {
+            MeilisearchKey::Master => match master_key(&instance) {
+                Ok(Some(plain)) => {
+                    self.put_on_clipboard(plain);
+                    self.notify(NoticeLevel::Success, "Master key copied.".to_owned());
+                }
+                Ok(None) => self.notify(
+                    NoticeLevel::Error,
+                    format!("The master key of {name} is off. Turn it on in Config."),
+                ),
+                Err(error) => self.notify(NoticeLevel::Error, error.to_string()),
+            },
+            MeilisearchKey::Search => {
+                if !self.instances[index].is_running() {
+                    self.instances[index].search_key = Some(SearchKeyState::NotRunning);
+                    self.notify(
+                        NoticeLevel::Error,
+                        format!("{name} is not running. Start the instance first."),
+                    );
+                    return;
+                }
+                let events = self.events.clone();
+                std::thread::spawn(move || {
+                    let result = read_search_key(&instance).map_err(|error| error.to_string());
+                    let _ = events.send(Event::SearchKeyForClipboard {
+                        instance: instance.name.clone(),
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
+    /// Hands a search key read for Copy key › Search key to the UI, or says why there is none.
+    ///
+    /// * `name` - the instance.
+    /// * `result` - the key, `None` when Meilisearch has none, or why it could not be read.
+    pub(super) fn on_search_key_for_clipboard(
+        &mut self,
+        name: &str,
+        result: Result<Option<String>, String>,
+    ) {
+        let state = match result {
+            Ok(Some(key)) => {
+                self.put_on_clipboard(key);
+                self.notify(NoticeLevel::Success, "Search key copied.".to_owned());
+                SearchKeyState::Found
+            }
+            Ok(None) => {
+                self.notify(NoticeLevel::Warning, NO_SEARCH_KEY.to_owned());
+                SearchKeyState::Missing
+            }
+            Err(message) => {
+                self.notify(
+                    NoticeLevel::Error,
+                    format!("Cannot read the search key of {name}. {message}"),
+                );
+                SearchKeyState::Failed(message)
+            }
+        };
+        if let Some(index) = self.instance_index(name) {
+            self.instances[index].search_key = Some(state);
+        }
+    }
+
     /// Reads the indexes of every running Meilisearch instance again, such as when the window
     /// gets the focus back after Laravel Scout imported documents.
     pub(super) fn read_all_indexes(&mut self) {
@@ -320,6 +445,47 @@ mod tests {
         core.backup_instance("mysql-8.4");
         assert!(last_notice(&core).contains("no Meilisearch instance named mysql-8.4"));
         assert!(core.tasks.is_empty());
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An instance saved with the key off before the update gets the key at its next start,
+    /// once, with the Copy .env toast; turned off again later, it is left alone (design
+    /// updates BG.2).
+    #[cfg(windows)]
+    #[test]
+    fn an_old_instance_gets_its_key_once_with_a_notice() {
+        let (root, mut core) = test_core("key-on");
+        let config = &mut core.instances[0].instance.config;
+        config.master_key = false;
+        config.master_key_update_done = false;
+        core.prepare_master_key(0).unwrap();
+        let config = &core.instances[0].instance.config;
+        assert!(config.master_key && config.master_key_update_done);
+        let key = config.master_key_secret.clone().expect("a key was made");
+        let notice = core.notices.last().unwrap();
+        assert_eq!(notice.level, NoticeLevel::Warning);
+        assert_eq!(
+            notice.text,
+            "Meilisearch 1.59 now needs a key. Copy .env again for the projects that use it."
+        );
+        assert_eq!(
+            notice.action,
+            Some(NoticeAction::CopyMeilisearchEnv(
+                "meilisearch-1.59".to_owned()
+            ))
+        );
+        let saved = crate::databases::instance::load_instances(core.paths.data()).unwrap();
+        assert!(saved[0].config.master_key && saved[0].config.master_key_update_done);
+
+        // The owner turns it off again: the next start keeps it off and says nothing.
+        core.instances[0].instance.config.master_key = false;
+        let count = core.notices.len();
+        core.prepare_master_key(0).unwrap();
+        let config = &core.instances[0].instance.config;
+        assert!(!config.master_key);
+        assert_eq!(config.master_key_secret.as_ref(), Some(&key), "kept");
+        assert_eq!(core.notices.len(), count);
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -5,14 +5,15 @@
 //! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
 //! arrives while the window is not in front, its taskbar button flashes. A crash toast has
 //! View log and Restart buttons; Restart also closes it. A backup's toast has Show in folder
-//! (design updates AJ). Warning and error toasts have a Copy
-//! button that puts the message, the end of the related log and the diagnostics on the
-//! clipboard, for a bug report.
+//! (design updates AJ); the one-time Meilisearch key-on toast has Copy .env (BG.2). Other
+//! warning and error toasts have a Copy button that puts the message, the end of the related
+//! log and the diagnostics on the clipboard, for a bug report.
 
 use eframe::egui::{self, Align2, Area, Id, Margin, Order, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
     Command, CoreHandle, Notice, NoticeAction, NoticeLevel, OpenTarget, Snapshot,
 };
+use pendevo_core::databases::connection::meilisearch_env_lines;
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs;
@@ -171,6 +172,10 @@ pub fn show(
                 }
                 let action = toast.notice.action.clone();
                 clicked = match (click, action) {
+                    (ToastClick::ViewLog, Some(NoticeAction::CopyMeilisearchEnv(name))) => {
+                        copy_meilisearch_env(ui.ctx(), snapshot, &name);
+                        clicked.take()
+                    }
                     (ToastClick::ViewLog, Some(action)) => Some(ToastAction::ViewLog(action)),
                     (ToastClick::Restart, Some(action)) => Some(ToastAction::Restart(action)),
                     (ToastClick::Copy, action) => Some(ToastAction::Copy {
@@ -239,8 +244,8 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
                 NoticeAction::Proxy => Command::StartProxy,
                 NoticeAction::Mailpit => Command::RestartMailpit,
                 NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
-                // This toast has no Restart button.
-                NoticeAction::ShowInFolder(_) => return,
+                // These toasts have no Restart button.
+                NoticeAction::ShowInFolder(_) | NoticeAction::CopyMeilisearchEnv(_) => return,
             };
             core.send(command);
         }
@@ -263,7 +268,25 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
             NoticeAction::ShowInFolder(path) => {
                 core.send(Command::Open(OpenTarget::ShowInFolder(path)));
             }
+            // Copy .env was carried out where the toast is drawn, which has the snapshot.
+            NoticeAction::CopyMeilisearchEnv(_) => {}
         },
+    }
+}
+
+/// Copies the `.env` lines of a Meilisearch instance, with its key, as the strip's Copy .env
+/// does; for the Copy .env button of the key-on toast (design updates BG.2).
+///
+/// * `context` - the egui context, for the clipboard.
+/// * `snapshot` - the instances.
+/// * `name` - the instance.
+fn copy_meilisearch_env(context: &egui::Context, snapshot: &Snapshot, name: &str) {
+    let instance = snapshot
+        .instances
+        .iter()
+        .find(|view| view.instance.name == name);
+    if let Some(view) = instance {
+        context.copy_text(meilisearch_env_lines(&view.instance, true));
     }
 }
 
@@ -290,7 +313,9 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
         NoticeLevel::Error => (theme.error_dot, theme.error_row),
     };
     let text = shown_text(notice);
-    let copyable = matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error);
+    // The key-on notice is no problem to report: it has Copy .env instead (design 2.1cu).
+    let copyable = matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error)
+        && !matches!(notice.action, Some(NoticeAction::CopyMeilisearchEnv(_)));
     let mut click = ToastClick::Nothing;
     pen::popup_frame(Margin::symmetric(14, 11))
         .fill(fill)
@@ -319,6 +344,14 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                                     .kind(ButtonKind::DangerOutline);
                                 if ui.add(stop).clicked() {
                                     click = ToastClick::Restart;
+                                }
+                                return;
+                            }
+                            if let NoticeAction::CopyMeilisearchEnv(_) = action {
+                                // The key-on notice: Copy .env takes the place of View log.
+                                let copy = PenButton::new("Copy .env").size(ButtonSize::Small);
+                                if ui.add(copy).clicked() {
+                                    click = ToastClick::ViewLog;
                                 }
                                 return;
                             }

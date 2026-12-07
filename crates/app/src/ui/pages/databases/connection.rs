@@ -1,5 +1,5 @@
-// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1m: the connection details behind Copy URL and Copy .env, and
-// the connection strip under an instance's header.
+// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cu, 2.1m: the connection details behind Copy URL and Copy .env,
+// and the connection strip under an instance's header (2.1cu: the Meilisearch strip in search.rs).
 
 //! Connection details of a database: which user connects, and the URL and `.env` lines a
 //! project puts in its config. They live in the core, so the `pendevo db create` command
@@ -46,6 +46,9 @@ pub enum StripTip {
     Compass,
     /// The Master key off chip of a Meilisearch instance.
     KeyOff,
+    /// The open Copy key menu of a Meilisearch instance, its Master key item drawn as
+    /// hovered.
+    KeyMenu,
 }
 
 /// Draws the connection strip of an instance (design updates BD): `127.0.0.1:<port> · <login>`

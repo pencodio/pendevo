@@ -1,5 +1,5 @@
 // 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf, 2.1t, 2.1c, 2.1cb, 2.1cm,
-// 2.1cr, 2.1cs, 2.1ct: Databases.
+// 2.1cr, 2.1cs, 2.1ct, 2.1cu: Databases.
 
 //! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, one
 //! line each, with an engine filter from six instances up (design updates AP), and the
@@ -74,6 +74,8 @@ pub struct DatabasesState {
     pub preview_strip_tip: Option<connection::StripTip>,
     /// How far the cards are scrolled down, held in place (design preview only).
     pub preview_scroll: Option<f32>,
+    /// The Meilisearch instance whose Copy key menu is open (design updates BG.3).
+    pub key_menu: Option<String>,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts

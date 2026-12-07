@@ -164,6 +164,18 @@ enum Event {
         instance: String,
         result: Result<Vec<crate::api::IndexInfo>, String>,
     },
+    /// A worker checked a Meilisearch instance's default search key for the Copy key menu.
+    SearchKeyRead {
+        instance: String,
+        state: crate::api::SearchKeyState,
+    },
+    /// A worker read a Meilisearch instance's default search key for Copy key › Search key:
+    /// the key, `None` when Meilisearch has none, or why it could not be read. The key goes
+    /// to the clipboard only and is never logged.
+    SearchKeyForClipboard {
+        instance: String,
+        result: Result<Option<String>, String>,
+    },
     Notice {
         level: NoticeLevel,
         text: String,
@@ -1212,6 +1224,10 @@ impl Core {
             } => self.restore_instance(&instance, &dump, backup_first),
             Command::RefuseDump(dump) => self.refuse_dump(&dump),
             Command::ReadIndexes(instance) => self.read_indexes(&instance),
+            Command::ReadSearchKey(instance) => self.read_search_key(&instance),
+            Command::CopyMeilisearchKey { instance, key } => {
+                self.copy_meilisearch_key(&instance, key);
+            }
             Command::CreateUser {
                 instance,
                 name,
@@ -1425,6 +1441,10 @@ impl Core {
                 self.check_projects_after_databases_read();
             }
             Event::IndexesRead { instance, result } => self.on_indexes_read(&instance, result),
+            Event::SearchKeyRead { instance, state } => self.on_search_key_read(&instance, state),
+            Event::SearchKeyForClipboard { instance, result } => {
+                self.on_search_key_for_clipboard(&instance, result);
+            }
             Event::RestoreDone(outcome) => self.on_restore_done(outcome),
             Event::Notice { level, text } => self.notify(level, text),
             Event::NoticeWithAction {

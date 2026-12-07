@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use pendevo_core::api::{
     BackupInfo, BackupReason, IndexInfo, InstanceStatus, InstanceView, Notice, NoticeAction,
-    NoticeLevel, ProcessState, Snapshot, Task, TaskKind, TaskState,
+    NoticeLevel, ProcessState, SearchKeyState, Snapshot, Task, TaskKind, TaskState,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::Access;
@@ -632,8 +632,8 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
     let hour = 60 * minute;
     let day = 24 * hour;
     let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+    search.config.master_key = master_key;
     if master_key {
-        search.config.master_key = true;
         search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
     }
     let mut view = instance_view(search, ProcessState::Running, Some(now - 3_600_000));
@@ -681,11 +681,11 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
     view
 }
 
-/// The connection strip screens (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs, 2.1ct; design updates BD):
-/// MongoDB 8.0 and Meilisearch 1.59 join the base instances, stopped unless their screen
-/// selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
+/// The connection strip screens (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs, 2.1ct, 2.1cu; design
+/// updates BD, BG): MongoDB 8.0 and Meilisearch 1.59 join the base instances, stopped unless
+/// their screen selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
 /// MongoDB without Compass; 2.1cr runs Redis with a password; 2.1cs and 2.1ct run
-/// Meilisearch with the master key on and off.
+/// Meilisearch with the master key on and off, and 2.1cu with it on, its Copy key menu open.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number; other screens get nothing.
@@ -693,7 +693,7 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
 fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if !matches!(
         screen,
-        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct"
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu"
     ) {
         return;
     }
@@ -725,8 +725,8 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
     } else {
         instance_view(mongodb, ProcessState::Stopped, None)
     };
-    let search = if matches!(screen, "2.1cs" | "2.1ct") {
-        meilisearch_view(screen == "2.1cs", now)
+    let search = if matches!(screen, "2.1cs" | "2.1ct" | "2.1cu") {
+        meilisearch_view(screen != "2.1ct", now)
     } else {
         instance_view(
             instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701),
@@ -747,6 +747,7 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
                 view.databases = twelve_databases(now);
             }
         }
+        "2.1cu" => key_on_notice(snapshot, now),
         "2.1cr" => {
             if let Some(view) = snapshot
                 .instances
@@ -762,6 +763,31 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
         }
         _ => {}
     }
+}
+
+/// Sets 2.1cu (design updates BG): Meilisearch 1.59 has its default search key, and the
+/// one-time toast says its master key was turned on by the update.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `now` - the fixtures' clock.
+fn key_on_notice(snapshot: &mut Snapshot, now: u64) {
+    let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.engine == Engine::Meilisearch)
+    else {
+        return;
+    };
+    view.search_key = Some(SearchKeyState::Found);
+    let name = view.instance.name.clone();
+    snapshot.notices.push(Notice {
+        id: 40,
+        level: NoticeLevel::Warning,
+        text: "Meilisearch 1.59 now needs a key. Copy .env again for the projects that use it."
+            .to_owned(),
+        at_ms: now,
+        action: Some(NoticeAction::CopyMeilisearchEnv(name)),
+    });
 }
 
 /// Returns the twelve databases of MySQL 8.4 in 2.1cb, by name.
@@ -805,8 +831,8 @@ pub(super) fn linked_instances(snapshot: &mut Snapshot, screen: &str, now: u64) 
     }
     if screen == "1.4ds" || screen == "1.3js" {
         let mut search = instance("meilisearch-1.59", Engine::Meilisearch, "1.59.0", 7701);
+        search.config.master_key = screen == "1.3js";
         if screen == "1.3js" {
-            search.config.master_key = true;
             search.config.master_key_secret = Secret::protect("fixture-master-key-0123").ok();
         }
         snapshot.instances.push(instance_view(
