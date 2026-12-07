@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use crate::command_pipe::answers::{
     MAILPIT, Observation, PROXY, Phase, Resolved, direct_url, failure_log_files, find_project,
-    last_lines, observe, project_status_word, resolve, service_status_word, target_url, url_note,
+    last_lines, observe, project_problems, project_status_word, resolve, service_status_word,
+    target_url, url_note,
 };
+use crate::command_pipe::check::checked_snapshot;
 use crate::command_pipe::protocol::{
     Action, ControlOutcome, Failure, Target, TargetKind, TargetOutcome,
 };
@@ -236,6 +238,7 @@ fn outcome(target: &Resolved, ok: bool, status: &str, message: String) -> Target
         direct_url: None,
         url_note: None,
         log_lines: Vec::new(),
+        problems: Vec::new(),
     }
 }
 
@@ -431,7 +434,8 @@ fn timed_out(target: &Resolved, observation: &Observation, timeout: Duration) ->
     )
 }
 
-/// Starts, stops or restarts one target and waits for the outcome.
+/// Starts, stops or restarts one target and waits for the outcome. A project that did not
+/// start or restart gets what needs a look in it, checked once more (roadmap 37.5).
 ///
 /// * `core` - the handle to the engine.
 /// * `target` - the target.
@@ -441,6 +445,32 @@ fn timed_out(target: &Resolved, observation: &Observation, timeout: Duration) ->
 ///
 /// Returns the outcome.
 fn control_one(
+    core: &CoreHandle,
+    target: &Resolved,
+    action: Action,
+    deadline: Instant,
+    timeout: Duration,
+) -> TargetOutcome {
+    let mut done = act_on_one(core, target, action, deadline, timeout);
+    if !done.ok && action != Action::Stop && target.kind == TargetKind::Project {
+        let snapshot = checked_snapshot(core, &core.snapshot(), &target.name);
+        if let Ok(view) = find_project(&snapshot, &target.name) {
+            done.problems = project_problems(view);
+        }
+    }
+    done
+}
+
+/// Starts, stops or restarts one target and waits for the outcome, without the problems.
+///
+/// * `core` - the handle to the engine.
+/// * `target` - the target.
+/// * `action` - start, stop or restart.
+/// * `deadline` - when the wait ends.
+/// * `timeout` - the whole wait, for messages.
+///
+/// Returns the outcome.
+fn act_on_one(
     core: &CoreHandle,
     target: &Resolved,
     action: Action,
@@ -486,11 +516,11 @@ fn control_one(
     }
     // The Web proxy has no Restart button: it is stopped and started again.
     if action == Action::Restart && target.kind == TargetKind::Service && target.name == PROXY {
-        let stopped = control_one(core, target, Action::Stop, deadline, timeout);
+        let stopped = act_on_one(core, target, Action::Stop, deadline, timeout);
         if !stopped.ok {
             return stopped;
         }
-        let mut started = control_one(core, target, Action::Start, deadline, timeout);
+        let mut started = act_on_one(core, target, Action::Start, deadline, timeout);
         if started.ok {
             started.message = format!("{} restarted and is running.", target.name);
         }

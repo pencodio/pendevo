@@ -31,12 +31,14 @@ Examples:
         .to_owned(),
         "describe" => "\
 pendevo describe: a project's URLs, ports, builds, linked databases with their
-user and password, and log files.
+user and password, log files, and what needs a look in it.
 
 Usage: pendevo describe [project] [--json]
   Without a project: the project of the current folder.
 
---json result: {\"name\", \"status\", \"error\", \"folder\", \"web_root\", \"runtime\",
+--json result: {\"name\", \"status\", \"error\",
+  \"problems\": [{\"code\", \"severity\" (problem, note), \"text\", \"found\", \"hint\"}],
+  \"folder\", \"web_root\", \"runtime\",
   \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
   \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
@@ -45,9 +47,15 @@ Usage: pendevo describe [project] [--json]
   \"logs\": [{\"process\", \"label\", \"path\"}]}
 url_note says why the urls do not answer and what to open instead, when the Web
 proxy is not installed or not running; otherwise it is null.
+problems lists what needs a look in the project folder (a missing .env, a PHP or
+Node.js version the project does not fit, a missing vendor folder), problems
+first, then notes; it is empty when nothing does. code is stable (folder_missing,
+php_version, config_database, ...); hint, or null, says what to do. PenDevo only
+reports these and never changes the folder.
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
-crashed; the databases' user and password go into the project's .env.
+crashed; fix what problems lists; the databases' user and password go into the
+project's .env.
 
 Examples:
   pendevo describe
@@ -384,10 +392,12 @@ Examples:
 const CONTROL_RESULT: &str = "\
 --json result: {\"action\", \"targets\": [{\"name\", \"kind\" (project, instance, service),
   \"ok\", \"status\", \"message\", \"url\", \"direct_url\", \"url_note\",
-  \"log_lines\": [{\"time_ms\", \"source\", \"text\"}]}]}
+  \"log_lines\": [{\"time_ms\", \"source\", \"text\"}],
+  \"problems\": [{\"code\", \"severity\", \"text\", \"found\", \"hint\"}]}]}
 Exit code 1 when a target did not get there: its message says why and what to do,
-and log_lines holds the last lines of a crash or of a project that gave no HTTP
-answer in time.
+log_lines holds the last lines of a crash or of a project that gave no HTTP
+answer in time, and problems what needs a look in a project that did not start
+(as in pendevo describe; empty otherwise).
 ";
 
 /// Returns the template words `--template` takes, for the create help.

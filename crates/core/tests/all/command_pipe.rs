@@ -132,6 +132,45 @@ fn hello_list_describe_and_find_answer_from_the_snapshot() {
         "{}",
         details.log_folder.display()
     );
+    // The web root has no index file.
+    let codes: Vec<&str> = details
+        .problems
+        .iter()
+        .map(|problem| problem.code.as_str())
+        .collect();
+    assert_eq!(codes, ["index_missing"], "{:?}", details.problems);
+
+    // composer.json is not watched: describe checks the project again before it answers.
+    let folder = setup.root.join("www").join("shop");
+    std::fs::write(folder.join("index.php"), "<?php echo 'shop';").unwrap();
+    std::fs::write(
+        folder.join("composer.json"),
+        r#"{"require":{"php":"^9.0"}}"#,
+    )
+    .unwrap();
+    let Answer::Project(details) = setup
+        .ask(Request::Describe {
+            project: "shop".to_owned(),
+        })
+        .unwrap()
+    else {
+        panic!("expected the details");
+    };
+    let php = details
+        .problems
+        .iter()
+        .find(|problem| problem.code == "php_version")
+        .unwrap_or_else(|| panic!("no php_version in {:?}", details.problems));
+    assert_eq!(php.severity, "problem");
+    assert!(php.text.contains("8.4.28"), "{}", php.text);
+    assert!(
+        details
+            .problems
+            .iter()
+            .all(|problem| problem.code != "index_missing"),
+        "{:?}",
+        details.problems
+    );
 
     let inside = setup.root.join("www").join("shop").join("public");
     let Answer::Found { project } = setup.ask(Request::FindProject { folder: inside }).unwrap()
@@ -174,6 +213,13 @@ fn a_failed_start_says_why_and_a_stop_of_a_stopped_project_is_done() {
         "{}",
         shop.message
     );
+    // A start that did not come up tells what needs a look.
+    let codes: Vec<&str> = shop
+        .problems
+        .iter()
+        .map(|problem| problem.code.as_str())
+        .collect();
+    assert_eq!(codes, ["index_missing"], "{:?}", shop.problems);
 
     let Answer::Control(outcome) = setup
         .ask(Request::Control {
@@ -187,6 +233,10 @@ fn a_failed_start_says_why_and_a_stop_of_a_stopped_project_is_done() {
     };
     assert!(outcome.all_ok(), "{outcome:?}");
     assert_eq!(outcome.targets[0].status, "stopped");
+    assert!(
+        outcome.targets[0].problems.is_empty(),
+        "only a failed start has them"
+    );
 
     let Answer::Control(outcome) = setup.ask(Request::Poweroff { timeout_secs: 30 }).unwrap()
     else {

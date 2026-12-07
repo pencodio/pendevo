@@ -9,7 +9,7 @@ use crate::api::{
 };
 use crate::command_pipe::protocol::{
     BuildUse, Failure, FailureKind, InstanceSummary, LinkedDatabase, List, LogEntry, LogPath,
-    PortUse, ProjectDetails, ProjectSummary, ServiceSummary, TargetKind,
+    PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary, TargetKind,
 };
 use crate::databases::instance::Engine;
 use crate::databases::mongodb::{encode_url_part, mongodb_url};
@@ -360,6 +360,7 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         name: view.name().to_owned(),
         status: project_status_word(view.status).to_owned(),
         error: view.error.clone(),
+        problems: project_problems(view),
         folder: project.folder.clone(),
         web_root: project.web_root_path(),
         runtime: runtime_word(&project.runtime).to_owned(),
@@ -375,6 +376,13 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         log_folder: view.log_folder.clone(),
         logs,
     })
+}
+
+/// Returns what needs a look in a project, as the pipe answers it: problems before notes.
+///
+/// * `view` - the project's view.
+pub fn project_problems(view: &ProjectView) -> Vec<ProjectProblem> {
+    view.problems.iter().map(ProjectProblem::from).collect()
 }
 
 /// Returns how a project connects to one instance of its Start with, password included.

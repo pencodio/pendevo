@@ -17,6 +17,7 @@
 //! clients on other computers are refused.
 
 pub mod answers;
+mod check;
 pub mod client;
 pub mod components;
 mod control;

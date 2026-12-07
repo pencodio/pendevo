@@ -424,6 +424,13 @@ pub enum Command {
     WindowFocused,
     /// The project page opened: check the project again (roadmap 37.2).
     CheckProject(ProjectId),
+    /// The command pipe is about to answer with a project's problems (`pendevo describe`, a
+    /// failed `pendevo start`): check the project again, then send on `done` the version of
+    /// the first snapshot that holds the result.
+    CheckProjectNow {
+        project: ProjectId,
+        done: std::sync::mpsc::Sender<u64>,
+    },
     /// The PC is going to sleep or woke up.
     PowerSuspend,
     PowerResume,

@@ -80,6 +80,16 @@ pub enum ProblemCode {
     StartPort,
 }
 
+impl Severity {
+    /// Returns the severity as written in JSON: `problem` or `note`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Severity::Problem => "problem",
+            Severity::Note => "note",
+        }
+    }
+}
+
 impl ProblemCode {
     /// Returns the code as written in JSON: `folder_missing`.
     pub fn as_str(self) -> &'static str {

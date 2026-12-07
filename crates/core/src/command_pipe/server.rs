@@ -14,6 +14,7 @@ use crate::clock::now_ms;
 use crate::command_pipe::answers::{
     describe, find_project, last_lines, list, log_files, project_for_folder, proxy_url, resolve,
 };
+use crate::command_pipe::check::checked_snapshot;
 use crate::command_pipe::components::{
     component_list, install_component, php_extensions, refresh_catalog, rescan,
 };
@@ -319,7 +320,8 @@ pub(super) fn answer_with_progress(
         .map(Answer::Update),
         Request::List => Ok(Answer::List(list(&snapshot))),
         Request::Describe { project } => {
-            describe(&snapshot, &project).map(|details| Answer::Project(Box::new(details)))
+            let checked = checked_snapshot(core, &snapshot, &project);
+            describe(&checked, &project).map(|details| Answer::Project(Box::new(details)))
         }
         Request::FindProject { folder } => {
             project_for_folder(&snapshot, &folder).map(|project| Answer::Found { project })

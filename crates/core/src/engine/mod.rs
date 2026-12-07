@@ -1207,6 +1207,11 @@ impl Core {
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
             Command::CheckProject(name) => self.on_check_project(&name),
+            Command::CheckProjectNow { project, done } => {
+                self.on_check_project(&project);
+                // The loop publishes after every command: the next snapshot holds the check.
+                let _ = done.send(self.version + 1);
+            }
             Command::WindowFocused => {
                 for entry in &mut self.projects {
                     entry.read_folder();

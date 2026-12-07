@@ -992,7 +992,14 @@ mod tests {
         );
 
         let describe = command_doc("describe");
-        for field in ["urls", "ports", "databases", "password", "log_folder"] {
+        for field in [
+            "urls",
+            "ports",
+            "databases",
+            "password",
+            "log_folder",
+            "problems",
+        ] {
             assert!(
                 describe.result_fields.iter().any(|name| name == field),
                 "{field}"

@@ -1117,6 +1117,10 @@ pub struct ProjectDetails {
     pub status: String,
     /// The error of a crash or a failed start.
     pub error: Option<String>,
+    /// What needs a look in the project (roadmap 37), problems before notes; empty when
+    /// nothing does. The project is checked again just before the answer.
+    #[serde(default)]
+    pub problems: Vec<ProjectProblem>,
     pub folder: PathBuf,
     /// The folder the web server serves (`public` for Laravel).
     pub web_root: PathBuf,
@@ -1145,6 +1149,43 @@ pub struct ProjectDetails {
     /// `<data>\\logs\\<project>`.
     pub log_folder: PathBuf,
     pub logs: Vec<LogPath>,
+}
+
+/// One thing in a project that needs a look (roadmap 37), as `pendevo describe` and a failed
+/// `pendevo start` give it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectProblem {
+    /// A stable code, such as `folder_missing` or `php_version`. Codes never change once
+    /// released; new ones may be added.
+    pub code: String,
+    /// `problem`, or `note` for what is worth knowing but does not stop the project.
+    pub severity: String,
+    /// One line saying what is wrong.
+    pub text: String,
+    /// What was found: file names, versions.
+    pub found: String,
+    /// What the user can do, sometimes naming a command; `None` when there is nothing to add.
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+impl ProjectProblem {
+    /// Returns whether this is a note rather than a problem.
+    pub fn is_note(&self) -> bool {
+        self.severity == "note"
+    }
+}
+
+impl From<&crate::project_check::Problem> for ProjectProblem {
+    fn from(problem: &crate::project_check::Problem) -> ProjectProblem {
+        ProjectProblem {
+            code: problem.code.as_str().to_owned(),
+            severity: problem.severity.as_str().to_owned(),
+            text: problem.text.clone(),
+            found: problem.found.clone(),
+            hint: problem.hint.clone(),
+        }
+    }
 }
 
 /// One port a project uses.
@@ -1231,6 +1272,10 @@ pub struct TargetOutcome {
     pub url_note: Option<String>,
     /// The last log lines of a crash or a failed start.
     pub log_lines: Vec<LogEntry>,
+    /// What needs a look in a project that did not start or restart (roadmap 37), problems
+    /// before notes; empty otherwise.
+    #[serde(default)]
+    pub problems: Vec<ProjectProblem>,
 }
 
 /// Log lines, oldest first.

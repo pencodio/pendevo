@@ -35,7 +35,9 @@ This PC runs its web projects, databases and services with PenDevo. Use the
 Node.js by other means.
 
 - In a project folder, start with `pendevo describe --json`: URLs, ports,
-  builds, database logins and log files. `pendevo help --json` is a short
+  builds, database logins, log files and \"problems\", what needs a look in the
+  folder (code, severity, text, found, hint); tell the user about each one with
+  severity problem and follow its hint. `pendevo help --json` is a short
   map of every command (usage, options, result fields);
   `pendevo help <command> --json` gives one command's full help and examples.
 - Builds: check the versions first with `pendevo components list <kind> --json`
@@ -52,7 +54,8 @@ Node.js by other means.
   `pendevo php artisan migrate`, `pendevo composer install`,
   `pendevo npm run build`, `pendevo exec -- <command>`.
 - `pendevo start` returns once the project's URL answers. On exit code 1, read
-  log_lines or run `pendevo logs --tail 50`, fix the cause and start again.
+  log_lines and problems or run `pendevo logs --tail 50`, fix the cause and
+  start again.
 - A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
   first, then `pendevo create`. Use the choices it reads from the repo without
   asking; tell the user which ones are defaults and how to change them.

@@ -4,8 +4,8 @@
 use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
-    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, RescanOutcome, ShareOutcome,
-    TargetKind, UpdateOffer, UpdateStatus,
+    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, ProjectProblem, RescanOutcome,
+    ShareOutcome, TargetKind, UpdateOffer, UpdateStatus,
 };
 use pendevo_core::databases::safety::size_text;
 use pendevo_core::update::age::BuildAge;
@@ -204,6 +204,7 @@ pub fn describe(details: &ProjectDetails) -> String {
     ));
     overview.push(("Log folder", details.log_folder.display().to_string()));
     let mut text = pairs(&overview);
+    text.push_str(&needs_a_look(&details.problems));
 
     text.push_str("\nBuilds\n");
     let rows: Vec<Vec<String>> = details
@@ -269,6 +270,39 @@ pub fn describe(details: &ProjectDetails) -> String {
             })
             .collect();
         text.push_str(&table(&["PROCESS", "LOG", "PATH"], &rows));
+    }
+    text
+}
+
+/// Returns what needs a look in a project (roadmap 37): the problems under "Needs a look",
+/// then the notes under "Good to know", each with what was found and its hint after "→".
+/// Each part starts with an empty line.
+///
+/// * `problems` - the problems and notes, problems first.
+///
+/// Returns the text, or nothing when the list is empty.
+pub fn needs_a_look(problems: &[ProjectProblem]) -> String {
+    let mut text = String::new();
+    for (heading, notes) in [("Needs a look", false), ("Good to know", true)] {
+        let part: Vec<&ProjectProblem> = problems
+            .iter()
+            .filter(|problem| problem.is_note() == notes)
+            .collect();
+        if part.is_empty() {
+            continue;
+        }
+        text.push('\n');
+        text.push_str(heading);
+        text.push('\n');
+        for problem in part {
+            text.push_str(&format!("  {}\n", problem.text));
+            if !problem.found.is_empty() {
+                text.push_str(&format!("    {}\n", problem.found));
+            }
+            if let Some(hint) = &problem.hint {
+                text.push_str(&format!("    \u{2192} {hint}\n"));
+            }
+        }
     }
     text
 }
@@ -464,6 +498,7 @@ pub fn outcome(outcome: &ControlOutcome) -> String {
             text.push_str(&format!("Last log lines of {}:\n", target.name));
             text.push_str(&log_lines(&target.log_lines));
         }
+        text.push_str(&needs_a_look(&target.problems));
     }
     text
 }
@@ -1378,6 +1413,30 @@ mod tests {
             name: "shop".to_owned(),
             status: "running".to_owned(),
             error: None,
+            problems: vec![
+                ProjectProblem {
+                    code: "php_version".to_owned(),
+                    severity: "problem".to_owned(),
+                    text: "PHP 8.4.28 does not fit composer.json".to_owned(),
+                    found: "require.php ^8.5".to_owned(),
+                    hint: Some("Pick a PHP that fits in Project settings".to_owned()),
+                },
+                ProjectProblem {
+                    code: "config_database".to_owned(),
+                    severity: "problem".to_owned(),
+                    text: "The database shop_old is not on mysql-8.4".to_owned(),
+                    found: "DB_DATABASE=shop_old; mysql-8.4 has shop".to_owned(),
+                    hint: None,
+                },
+                ProjectProblem {
+                    code: "node_modules_missing".to_owned(),
+                    severity: "note".to_owned(),
+                    text: "node_modules/ is missing; the packages are installed on the next start"
+                        .to_owned(),
+                    found: "package.json, no node_modules/".to_owned(),
+                    hint: None,
+                },
+            ],
             folder: PathBuf::from("D:\\www\\shop"),
             web_root: PathBuf::from("D:\\www\\shop\\public"),
             runtime: "php".to_owned(),
@@ -1446,6 +1505,17 @@ mod tests {
              Start with  mysql-8.4\n\
              Log folder  D:\\PenDevo\\data\\logs\\shop\n\
              \n\
+             Needs a look\n\
+             \x20 PHP 8.4.28 does not fit composer.json\n\
+             \x20   require.php ^8.5\n\
+             \x20   \u{2192} Pick a PHP that fits in Project settings\n\
+             \x20 The database shop_old is not on mysql-8.4\n\
+             \x20   DB_DATABASE=shop_old; mysql-8.4 has shop\n\
+             \n\
+             Good to know\n\
+             \x20 node_modules/ is missing; the packages are installed on the next start\n\
+             \x20   package.json, no node_modules/\n\
+             \n\
              Builds\n\
              COMPONENT  VERSION  FOLDER\n\
              PHP        8.4.28   D:\\PenDevo\\data\\bin\\php\\8.4.28\n\
@@ -1465,6 +1535,59 @@ mod tests {
              PROCESS  LOG     PATH\n\
              nginx    errors  D:\\PenDevo\\data\\logs\\shop\\nginx-error.log\n"
         );
+
+        // The JSON shape: every field of a problem, hint null when there is none.
+        let json = serde_json::to_value(&details).unwrap();
+        assert_eq!(
+            json["problems"][0],
+            serde_json::json!({
+                "code": "php_version",
+                "severity": "problem",
+                "text": "PHP 8.4.28 does not fit composer.json",
+                "found": "require.php ^8.5",
+                "hint": "Pick a PHP that fits in Project settings"
+            })
+        );
+        assert_eq!(
+            json["problems"][1]
+                .as_object()
+                .and_then(|problem| problem.get("hint")),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(json["problems"][2]["severity"], "note");
+
+        // Nothing needs a look: an empty array and no part in the text.
+        let clean = ProjectDetails {
+            problems: Vec::new(),
+            ..details
+        };
+        assert_eq!(
+            serde_json::to_value(&clean).unwrap()["problems"],
+            serde_json::json!([])
+        );
+        let text = describe(&clean);
+        assert!(!text.contains("Needs a look"), "{text}");
+        assert!(!text.contains("Good to know"), "{text}");
+    }
+
+    #[test]
+    fn a_project_with_only_notes_shows_good_to_know() {
+        let notes = [ProjectProblem {
+            code: "other_lockfile".to_owned(),
+            severity: "note".to_owned(),
+            text: "yarn.lock is there; the project uses npm".to_owned(),
+            found: "yarn.lock, package-lock.json".to_owned(),
+            hint: Some("Remove yarn.lock".to_owned()),
+        }];
+        assert_eq!(
+            needs_a_look(&notes),
+            "\n\
+             Good to know\n\
+             \x20 yarn.lock is there; the project uses npm\n\
+             \x20   yarn.lock, package-lock.json\n\
+             \x20   \u{2192} Remove yarn.lock\n"
+        );
+        assert_eq!(needs_a_look(&[]), "");
     }
 
     #[test]
@@ -1492,6 +1615,13 @@ mod tests {
                         text: "ready".to_owned(),
                     },
                 ],
+                problems: vec![ProjectProblem {
+                    code: "vendor_missing".to_owned(),
+                    severity: "problem".to_owned(),
+                    text: "vendor/ is missing while composer.json is there".to_owned(),
+                    found: "composer.json, no vendor/".to_owned(),
+                    hint: Some("Run pendevo composer install".to_owned()),
+                }],
             }],
         };
         assert_eq!(
@@ -1502,7 +1632,18 @@ mod tests {
              shop crashed. Fix it and run `pendevo start shop` again.\n\
              Last log lines of shop:\n\
              \x20 nginx    bind() failed\n\
-             \x20 php-cgi  ready\n"
+             \x20 php-cgi  ready\n\
+             \n\
+             Needs a look\n\
+             \x20 vendor/ is missing while composer.json is there\n\
+             \x20   composer.json, no vendor/\n\
+             \x20   \u{2192} Run pendevo composer install\n"
+        );
+        let json = serde_json::to_value(&outcome_answer).unwrap();
+        assert_eq!(json["targets"][0]["problems"][0]["code"], "vendor_missing");
+        assert_eq!(
+            json["targets"][0]["problems"][0]["hint"],
+            "Run pendevo composer install"
         );
         let nothing = ControlOutcome {
             action: "poweroff".to_owned(),
@@ -1528,6 +1669,7 @@ mod tests {
                 direct_url: Some("http://127.0.0.1:18080/".to_owned()),
                 url_note: Some(note.to_owned()),
                 log_lines: Vec::new(),
+                problems: Vec::new(),
             }],
         };
         assert_eq!(
