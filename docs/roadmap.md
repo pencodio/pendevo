@@ -1694,6 +1694,11 @@ imports must not run as an admin either.
   dump with `DEFINER=root@localhost` views/triggers/procedures (imports, definer is the chosen
   user); a user with access to all databases is refused; CLI `--user` cases.
 
+34.5 done in fa6ddb0: imports sign in as the chosen user (no temporary role), `DEFINER` becomes
+`CURRENT_USER`, `GTID_PURGED` and `SQL_LOG_BIN` lines are skipped, `--disable-triggers` dumps get
+a clear PostgreSQL message, CLI `--user`, dialog 2.7e/2.7f, Adminer link `adminer.<suffix>`.
+Real tests on PostgreSQL, MySQL 8.4 and MariaDB pass (including `SET GLOBAL general_log_file`).
+
 **Remaining steps, agreed 2026-12-07** (owner decisions at the top of `docs/security-review.md`).
 Each step with a UI change gets a design for the owner first.
 - **34.6 Shares and local services (M1, M3, M5).** M1, lightest form (owner: a share is meant to
