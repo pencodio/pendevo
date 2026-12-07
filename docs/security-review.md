@@ -18,7 +18,7 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 | Id | Severity | Finding | Checked |
 |----|----------|---------|---------|
 | H1 | High | PenDevo's folder can be changed by every local account | live (icacls) |
-| H2 | High | Importing a PostgreSQL dump runs commands hidden in it | code |
+| H2 | High | Importing a PostgreSQL dump runs commands hidden in it | live (psql 14.25) |
 | H3 | High | PostgreSQL superuser signs in without a password from any local account | code |
 | M1 | Medium | `.env`, `.git`, `vendor/` and other files are served, also through shares | code |
 | M2 | Medium | The elevated `.reg` import reads a file that can be swapped | code |
@@ -56,9 +56,16 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 - **How:** a `.sql` with `-- PostgreSQL database dump`, `SELECT 1;` and `\! calc.exe` starts
   Calculator during the trial load. `\o |cmd`, `\copy ... to program`, and `RESET ROLE;` followed
   by `COPY ... TO PROGRAM` also work. Same kind of bug as CVE-2025-8714.
-- **Fix:** send `\restrict <random key>` first (psql 17.6, 16.10, 15.14, 14.19, 13.22 and later)
-  and refuse imports with an older psql; import as a role that is not a superuser. Filtering lines
-  is not enough (a meta-command can follow `;` on the same line).
+- **Checked (2026-12-07):** a throw-away PostgreSQL 14.25 cluster, PenDevo's own psql with the
+  same arguments and the same input (`SET ROLE "<owner>";` then the dump). Both `\! echo ...` and
+  `RESET ROLE;` + `COPY (SELECT 1) TO PROGRAM 'echo ...'` wrote their marker files.
+  With `\restrict <key>` first, `\!` was refused but the `COPY ... TO PROGRAM` line still ran
+  (still connected as `postgres`). Connected as the database owner with `\restrict`, both were
+  refused ("must be superuser or a member of pg_execute_server_program").
+- **Fix:** both are needed: send `\restrict <random key>` first (psql 17.6, 16.10, 15.14, 14.19,
+  13.22 and later; 14.25 checked) and refuse imports with an older psql, and connect as the
+  database owner instead of `postgres` with `SET ROLE`. Filtering lines is not enough (a
+  meta-command can follow `;` on the same line).
 
 ### H3. PostgreSQL superuser signs in without a password from any local account
 - **Where:** `crates/core/src/services/postgres.rs:171-180` writes `trust` for `postgres` from
