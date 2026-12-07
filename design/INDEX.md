@@ -91,6 +91,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
 | 2.7 | Import into a database (no instance dropdown since design updates AJ) | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
+| 2.7e | Import into a database: Import as (design updates BE) | [`screens/2.7e-import-as.html`](screens/2.7e-import-as.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
+| 2.7f | Import into a database: no user can open the database (design updates BE) | [`screens/2.7f-import-no-user.html`](screens/2.7f-import-no-user.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
 | 2.8 | Instance config (MySQL, running: the build cannot change), with Remove instance… | [`screens/2.8-instance-config.html`](screens/2.8-instance-config.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8b | Instance config · Redis, stopped, with a password | [`screens/2.8b-instance-config-redis.html`](screens/2.8b-instance-config-redis.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |
 | 2.8c | Instance config · PostgreSQL | [`screens/2.8c-instance-config-postgresql.html`](screens/2.8c-instance-config-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/instance_config.rs` |

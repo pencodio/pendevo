@@ -1277,3 +1277,33 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    first, at the right: a spinner, "Downloading Adminer · 60%" in `muted` 12 and Cancel.
 5. **The scrolling frame** keeps Databases, Users and Backups (Redis: Keys; Meilisearch:
    Indexes and Backups); nothing follows the last card.
+
+## BE. Import as a user of the database (2.7, 2.7b, 2.7e, 2.7f; roadmap 34.4, owner 2026-12-07)
+
+For MySQL, MariaDB and PostgreSQL (MongoDB is unchanged). A dump from someone else must only reach
+the target database, so Import and Restore no longer run as `root`, `postgres` or `pendevo_admin`.
+
+1. **Import as** (2.7e). A second row under Into database / Instance: an **Import as** list on the
+   left, in the Into database column, and at its right a grey 12 pt note: "The dump runs as this
+   user, so it reaches only what the user can open. The user owns the imported tables, views and
+   triggers." The list holds the users of the instance whose access names the chosen database.
+   Never listed: `root`, `postgres`, `pendevo_admin`, and users with access to all databases. With
+   one user it is chosen; with more, the first by name. Changing Into database refreshes the list.
+2. **No user** (2.7f). When no user can be listed, the list gives way to a grey box (`paper`
+   fill, `line` border) reading "No user can open shop", with **+ Create user** beside it, which
+   opens Create user (2.4) with that database ticked; once it is made, the dialog lists it. Under
+   the row a grey box (`paper`, 12 pt): "A dump runs as a user of shop, so it cannot change other
+   databases or this computer. Create a user with access to shop first. Users with access to all
+   databases cannot import." Import is greyed, tooltip "Create a user for shop first".
+3. **Restore** (2.7b) works the same way.
+4. **What runs.** The client signs in as the chosen user with its stored password (PenDevo keeps
+   every user's password with DPAPI); no temporary login is made. PostgreSQL: the input starts
+   with `\restrict <random key>` and the dump's own `\restrict` / `\unrestrict` lines are
+   skipped. MySQL/MariaDB: `DEFINER=...` in the dump is changed to the chosen user, so views,
+   triggers and routines import. The client process may not start other programs (Job Object).
+5. **CLI.** `pendevo db import` and `pendevo db restore` take `--user <name>`. Without it, the
+   only eligible user is used; with none or several, the command fails and names the users, or
+   says that a user must be created first.
+6. **Extensions** (PostgreSQL). An import cannot create an extension that is not trusted (for
+   example PostGIS); the error says to create it first as `postgres` (Adminer, psql), then import
+   again. Trusted ones (`pgcrypto`, `uuid-ossp`, `hstore`, `citext`) still work.
