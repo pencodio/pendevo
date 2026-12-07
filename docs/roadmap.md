@@ -1468,6 +1468,22 @@ Rules fixed when the steps were planned (2026-12-07):
 | 37.4 | UI: the one-line band, the dialog and the row mark as approved in 37.3; previews and snapshots for 1.3o, 1.3p, 1.3pb and 1.1t, plus a project with only notes (the grey band) | Done: the band (`ui/pages/project/needs_a_look.rs`) under the other header bands on every tab, amber with the first problem and "(+N more)", grey "Good to know" for notes only, Details opens the dialog; the dialog `Dialog::ProjectProblems` (`ui/dialogs/needs_a_look.rs`) on a new shared `limited_frame` (body at most 260 pt with 16 pt padding, scrolls; ✕, Close and Esc close it; it closes by itself when the list empties); the row mark after the name with its tooltip (not for `start_port` alone), a click opens the page on its first tab with the dialog. Previews and snapshots 1.1t, 1.3o, 1.3p, 1.3pb and `1.3-good-to-know`; tests: the mark opens the page with the dialog, Details opens it and Close closes it. No existing snapshot changed |
 | 37.5 | CLI: `problems` in `pendevo describe --json` (code, severity, text, found, hint) and a "Needs a look" part in its text output; `pendevo start` prints the problems when the project does not come up (and in `--json`); `pendevo help --json` and the AI rules name the field. Tests: CLI output snapshots and the JSON shape | Done: `ProjectDetails.problems` and `TargetOutcome.problems` (protocol type `ProjectProblem`: code, severity `problem` or `note`, text, found, hint or null; always present, empty when none). describe checks the project again before it answers (new `Command::CheckProjectNow` replies with the version of the snapshot that holds the check, so a change to an unwatched file such as `composer.json` shows); a start or restart of a project that did not come up carries its problems, checked again the same way; a stop or a success carries none. Text: a "Needs a look" part after the overview of describe and after the log lines of a failed start, notes under "Good to know", what was found indented under each line and the hint after "→". The describe and start help (and so `pendevo help --json`) and the AI rules name the field. Tests: CLI text and JSON shape of describe, notes only, a failed start with its problems; pipe engine tests (describe gives index_missing, then php_version once `composer.json` changes; a failed start gives index_missing) |
 
+**Summary (2026-12-07).** Milestone 37 is closed. PenDevo now tells when a project no longer
+matches its folder and never changes anything itself: `crates/core/src/project_check` returns
+problems and notes (folder gone or empty, another kind than created, web root or index missing,
+PHP or Node.js not fitting the code, config files pointing at a port or database PenDevo does not
+have, `vendor/` or `package.json` missing, framework or start script gone, another package
+manager's lockfile, `node_modules/` missing as a note, and the port the app really listens on
+after a start that timed out). It runs when PenDevo opens, on Start, when watched files change,
+when the project page opens, on window focus (which the app now really sends) and after a
+database list is read. The project page shows one amber line (grey "Good to know" for notes
+only) with Details opening a scrolling dialog; a row gets an amber mark that opens the page with
+the dialog; `pendevo describe` and a failed `pendevo start` carry `problems`. Users are not
+checked: PenDevo cannot read a server's real user list. Full suite at the end: core 841
+(3 ignored), app 265 with design previews, core integration 57, catalog tool 34, fakesvc 13 + 25,
+cli 46 + 16; 0 failed. Left: the notes-only dialog title waits for the owner. Next are 34
+(security review), then 23 (user guide), then 38.
+
 ## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
