@@ -1444,6 +1444,30 @@ lockfile than the project's; `node_modules/` missing (a note only: packages are 
 start); when a start times out, the log shows the app listening on another port than the one
 PenDevo gave it through PORT ("The app listens on 5173; PenDevo gave it 41234 through PORT").
 
+Rules fixed when the steps were planned (2026-12-07):
+- A problem never blocks Start, Stop or any other action; what failed before still fails the
+  same way. A project with problems does not open its row by itself.
+- Each problem has a stable code (`folder_missing`, `looks_like_other`, `php_version`, …), a
+  severity (**problem** or **note**; `node_modules/` missing is a note), one line saying what is
+  wrong, one line of what was found (file names, versions) and an optional hint that names a
+  command. The same list feeds the page, the row, `describe` and `start`.
+- "Created as" is the project's template; `Blank` and `Existing` projects are only checked
+  against their runtime (a PHP folder that turned into a Node one, or the other way round).
+- A config file is only compared with PenDevo when it points at this computer (`127.0.0.1`,
+  `localhost`, `::1`): the port must be one of PenDevo's instances of that engine; the database
+  and the user are checked only while that instance runs (PenDevo knows its lists then), else
+  only the port is.
+- The wrong port of a process from a PenDevo terminal keeps its row warning (1.1g); the timeout
+  port line is for starts PenDevo made and shows in the box, not as a second row warning.
+
+| Step | What | Status |
+|---|---|---|
+| 37.1 | Core: the checks. A `project_check` module in `crates/core` with one function that reads a project's folder (no network, no process) and returns its problems, using the folder reading of `pendevo create` (`templates::detect`) plus a "looks like" reading for Laravel (`artisan`, `public/index.php`), WordPress (`wp-includes/`, `wp-config.php` or `wp-load.php`), Joomla (`configuration.php` or `libraries/src/`, `administrator/`), Next.js, Nuxt and Vite (their `package.json` dependency). Every check of the milestone text except the timeout port; PHP fit reads `require.php` and `config.platform.php` (Composer constraint syntax, the same matcher the template ranges use where possible); Node fit reads `engines.node` and `.nvmrc` (`lts/*` and names are skipped); the config files read `.env` `DB_*`, `wp-config.php` `DB_HOST`/`DB_NAME`/`DB_USER`, Joomla `configuration.php` `$host`/`$db`/`$user`, compared with a small list of PenDevo instances and their databases and users passed in. Tests: one fixture folder per problem and per clean template | Planned |
+| 37.2 | Core: when it runs and where it lands. `ProjectView.problems` (sorted, problems before notes); checked on Start (before the start sequence, never blocking), when a watched file changes (the folder watch adds `.env`, `wp-config.php`, `configuration.php`, `.nvmrc`, `artisan` and the folder itself going away), when the project page opens (a `CheckProject` command) and on window focus as the folder re-read does today. A start that times out with no HTTP answer reads the last lines of the app's log for a listening port ("localhost:5173", "port 5173", "http://127.0.0.1:5173") and adds the timeout port problem when it differs from `PORT`. Tests: engine tests with a fake folder (a file removed, the folder renamed away, the page-open command), the log port reader on real Vite, Next.js, Nuxt, Express and Astro start lines | Planned |
+| 37.3 | Design: the "This project needs a look" box on the project page (under the header bands, above the tabs; amber; each problem with its line, what was found in mono and the hint; notes in grey under the problems) and the warning mark on the row (a small amber mark after the name, tooltip "Needs a look: <first problem> (+N more)", clicking it opens the project page). New screens 1.3o and 1.1t, design updates BA; owner approves | Planned |
+| 37.4 | UI: the box and the row mark as approved in 37.3; previews and snapshots for 1.3o and 1.1t, plus a project with only notes | Planned |
+| 37.5 | CLI: `problems` in `pendevo describe --json` (code, severity, text, found, hint) and a "Needs a look" part in its text output; `pendevo start` prints the problems when the project does not come up (and in `--json`); `pendevo help --json` and the AI rules name the field. Tests: CLI output snapshots and the JSON shape | Planned |
+
 ## Milestone 34: Security review
 Asked by the owner on 2026-12-05, after a first look at PenDevo's risks. Comes after milestone 22
 and before 27 (self-update), and before PenDevo is given to other people. Scope only: the plan
