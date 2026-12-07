@@ -1632,6 +1632,9 @@ do, how to report a problem).
   artifact attestations) and reports them.
 Estimate: 34.1 to 34.3 about 1.5 to 2 hours.
 
+**Status (2026-12-07):** 34.1 to 34.3 done; the report is `docs/security-review.md` (3 high,
+10 medium, 20 low). Waiting for the owner to mark each finding fix, later or accept before 34.4.
+
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
 agreed in chat on 2026-12-06; the steps are planned before work starts.
