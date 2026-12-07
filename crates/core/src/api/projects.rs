@@ -250,6 +250,30 @@ impl ProjectView {
     pub fn name(&self) -> &str {
         self.project.name.as_str()
     }
+
+    /// Returns whether the row shows New: the project was found in a parked folder and its
+    /// page was never opened (roadmap 39).
+    pub fn is_new(&self) -> bool {
+        self.project.is_new()
+    }
+}
+
+/// The parked folders and what their last look skipped (roadmap 39), for Settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ParkedView {
+    /// Every parked folder, the projects folder first when it is parked.
+    pub folders: Vec<PathBuf>,
+    /// The subfolders that did not become a project, and why.
+    pub skipped: Vec<SkippedFolder>,
+}
+
+/// A subfolder of a parked folder that did not become a project (roadmap 39).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedFolder {
+    /// The subfolder.
+    pub folder: PathBuf,
+    /// Why, as a sentence for the owner.
+    pub reason: String,
 }
 
 /// What the project folder holds.

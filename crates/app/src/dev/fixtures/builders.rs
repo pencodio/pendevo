@@ -62,6 +62,7 @@ pub(super) fn project(name: &str, template: Template, runtime: Runtime) -> Proje
         behaviour: Behaviour::default(),
         xdebug: false,
         needs_reinstall: false,
+        parked: None,
     }
 }
 

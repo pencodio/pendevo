@@ -241,6 +241,32 @@ pub(super) fn plan_create(
     })
 }
 
+/// Works out a project for a folder found in a parked folder (roadmap 39) exactly as
+/// `pendevo create` in that folder would: the same defaults, folder reading and repo needs.
+/// Only the New project command is kept: the caller registers the project without
+/// downloads, databases, PHP extension changes or a start.
+///
+/// * `snapshot` - the engine's state as a snapshot.
+/// * `folder` - the subfolder of the parked folder.
+/// * `name` - the project name, already made safe from the folder's name.
+///
+/// Returns the New project command, or why `pendevo create` would refuse the folder.
+pub(crate) fn plan_parked(
+    snapshot: &Snapshot,
+    folder: &Path,
+    name: &str,
+) -> Result<CreateProject, String> {
+    let request = CreateRequest {
+        folder: Some(folder.to_path_buf()),
+        name: Some(name.to_owned()),
+        ..CreateRequest::default()
+    };
+    match plan_create(snapshot, &request) {
+        Ok(work) => Ok(work.create),
+        Err(failure) => Err(failure.message),
+    }
+}
+
 /// Reads `--template`; without it the project is an existing folder.
 ///
 /// * `request` - what the command asked for.

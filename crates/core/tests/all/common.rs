@@ -627,6 +627,7 @@ pub fn blank_project(name: &str, folder: &Path, runtime: Runtime) -> Project {
         behaviour: Behaviour::default(),
         xdebug: false,
         needs_reinstall: false,
+        parked: None,
     }
 }
 

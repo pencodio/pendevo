@@ -461,6 +461,26 @@ pub struct Project {
     /// `bin`; a project saved by an older PenDevo gets it at its first scan.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pinned_builds: BTreeMap<String, crate::builds::PinnedBuild>,
+    /// Set when PenDevo registered the project from a parked folder (roadmap 39); `None` for
+    /// a project the owner made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parked: Option<ParkedOrigin>,
+}
+
+/// Where a project found in a parked folder came from, and what the owner did with it since
+/// (roadmap 39).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedOrigin {
+    /// The parked folder the project folder is a direct subfolder of.
+    pub folder: PathBuf,
+    /// The owner changed the project since it was registered: a setting, the start command
+    /// or a linked database. A changed project stays when its folder is deleted; one that
+    /// was never changed goes away with it.
+    #[serde(default)]
+    pub changed: bool,
+    /// The project page was opened once; until then the project's row shows New.
+    #[serde(default)]
+    pub opened: bool,
 }
 
 /// Returns the schema version of a project file that does not name one: 1.
@@ -474,6 +494,20 @@ fn default_proxy_timeout() -> u32 {
 }
 
 impl Project {
+    /// Returns whether the project was found in a parked folder and its page was never
+    /// opened: its row shows New (roadmap 39).
+    pub fn is_new(&self) -> bool {
+        self.parked.as_ref().is_some_and(|origin| !origin.opened)
+    }
+
+    /// Notes that the owner changed a project found in a parked folder, so it stays when its
+    /// folder is deleted (roadmap 39). Other projects are left as they are.
+    pub fn mark_changed_by_owner(&mut self) {
+        if let Some(origin) = self.parked.as_mut() {
+            origin.changed = true;
+        }
+    }
+
     /// Returns the served folder.
     pub fn web_root_path(&self) -> PathBuf {
         if self.web_root.is_empty() {
@@ -923,6 +957,8 @@ pub fn duplicate(
     // the app beside the source.
     copy.needs_reinstall = false;
     copy.behaviour.start_on_open = false;
+    // The owner made the copy: it is not a parked project and stays if the folder goes.
+    copy.parked = None;
     let mut taken = reserved.to_vec();
     taken.extend(source.ports());
     reassign_ports(
@@ -1106,6 +1142,7 @@ pub(crate) mod tests {
             behaviour: Behaviour::default(),
             xdebug: false,
             needs_reinstall: false,
+            parked: None,
         }
     }
 

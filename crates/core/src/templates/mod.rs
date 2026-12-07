@@ -366,6 +366,7 @@ pub fn build_project(
         behaviour: Behaviour::default(),
         xdebug: false,
         needs_reinstall: false,
+        parked: None,
     })
 }
 

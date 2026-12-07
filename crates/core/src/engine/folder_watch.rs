@@ -5,7 +5,9 @@
 //! files the project check reads (`.env`, `wp-config.php`, …) and the folder going away make
 //! the project be checked again (roadmap 37.2). The web root is watched too, for its
 //! `.htaccess`, and a change of the URL rewriting in effect reloads a running project's Nginx
-//! (roadmap 37.7).
+//! (roadmap 37.7). The parked folders and their subfolders that wait for files are watched
+//! too: an entry made, deleted or renamed in them makes the engine look at them again
+//! (roadmap 39).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -56,7 +58,20 @@ impl FolderWatch {
                 event.kind,
                 notify::EventKind::Remove(notify::event::RemoveKind::Folder)
             );
+            // An entry made, deleted or renamed: the folder it is in may be a parked folder
+            // or a folder that waits for files (roadmap 39); the engine decides.
+            let entries_changed = matches!(
+                event.kind,
+                notify::EventKind::Create(_)
+                    | notify::EventKind::Remove(_)
+                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+            );
             for path in event.paths {
+                if entries_changed && let Some(folder) = path.parent() {
+                    let _ = events.send(Event::FolderEntriesChanged {
+                        folder: folder.to_path_buf(),
+                    });
+                }
                 if removed_folder {
                     let _ = events.send(Event::FolderChanged {
                         folder: path.clone(),
@@ -145,6 +160,17 @@ impl Core {
                 }
             }
         }
+        // The parked folders, for subfolders made, deleted or renamed, and the subfolders
+        // that wait for files (roadmap 39).
+        for folder in self
+            .parked_folders()
+            .into_iter()
+            .chain(self.parked.waiting())
+        {
+            if !folders.contains(&folder) {
+                folders.push(folder);
+            }
+        }
         self.folder_watch.sync(&folders);
     }
 
@@ -195,12 +221,21 @@ mod tests {
         watch.sync(std::slice::from_ref(&folder));
         std::fs::write(folder.join("readme.md"), "x").unwrap();
         std::fs::write(folder.join("package.json"), "{}").unwrap();
-        let event = receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("no change was reported");
-        match event {
-            Event::FolderChanged { folder: changed } => assert!(same_folder(&changed, &folder)),
-            other => unreachable!("unexpected event {other:?}"),
+        loop {
+            let event = receiver
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("no change was reported");
+            match event {
+                Event::FolderChanged { folder: changed } => {
+                    assert!(same_folder(&changed, &folder));
+                    break;
+                }
+                // New entries are reported for the parked folders too (roadmap 39).
+                Event::FolderEntriesChanged { folder: changed } => {
+                    assert!(same_folder(&changed, &folder));
+                }
+                other => unreachable!("unexpected event {other:?}"),
+            }
         }
         watch.sync(&[]);
         let _ = std::fs::remove_dir_all(&folder);

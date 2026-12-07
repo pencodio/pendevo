@@ -377,6 +377,8 @@ impl Core {
             return;
         }
         project.start_with = list;
+        // A linked database keeps a parked project when its folder goes (roadmap 39).
+        project.mark_changed_by_owner();
         if let Err(error) = project::save(self.paths.data(), &project) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;

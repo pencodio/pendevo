@@ -293,7 +293,7 @@ impl Core {
     /// * `request` - the form.
     ///
     /// Returns the project, or a message for the user.
-    fn project_from_request(&self, request: &CreateProject) -> Result<Project, String> {
+    pub(super) fn project_from_request(&self, request: &CreateProject) -> Result<Project, String> {
         let runtime = match &request.runtime {
             RuntimeRequest::Php {
                 php,
@@ -586,6 +586,11 @@ impl Core {
         }
         let old = self.projects[index].project.clone();
         let mut changed = changed;
+        // The parked origin is the engine's own; the page's copy may be older (roadmap 39).
+        changed.parked = old.parked.clone();
+        if changed != old {
+            changed.mark_changed_by_owner();
+        }
         if needs_reinstall(&self.paths.bin(), &old.runtime, &changed.runtime) {
             changed.needs_reinstall = true;
         }
@@ -825,6 +830,7 @@ impl Core {
             return;
         }
         project.behaviour.start_on_open = on;
+        project.mark_changed_by_owner();
         if let Err(error) = project::save(self.paths.data(), &project) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;
@@ -860,6 +866,7 @@ impl Core {
             command,
             auto_restart: false,
         }];
+        project.mark_changed_by_owner();
         if let Err(error) = project::save(self.paths.data(), &project) {
             self.notify(NoticeLevel::Error, error.to_string());
             return;

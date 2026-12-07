@@ -17,6 +17,7 @@ mod instances;
 mod links;
 mod meilisearch;
 mod open;
+mod parked;
 mod pecl;
 mod project_check;
 mod project_edits;
@@ -234,6 +235,11 @@ enum Event {
     },
     /// A watched file changed in a project folder.
     FolderChanged {
+        folder: PathBuf,
+    },
+    /// An entry of a watched folder was made, deleted or renamed: a parked folder may have
+    /// a new or a gone subfolder, or a folder that waits for files got some (roadmap 39).
+    FolderEntriesChanged {
         folder: PathBuf,
     },
     /// A project's Nginx was told to reload its config after its URL rewriting changed
@@ -651,6 +657,8 @@ struct Core {
     last_hot_scan: Instant,
     /// Watches project folders for package.json.
     folder_watch: folder_watch::FolderWatch,
+    /// What the last look at the parked folders found (roadmap 39).
+    parked: parked::ParkedState,
     /// The latest text for the clipboard, and the id the next one gets.
     clipboard: Option<crate::api::ClipboardText>,
     clipboard_id: u64,
@@ -878,6 +886,7 @@ impl Core {
             last_terminal_scan: Instant::now(),
             last_hot_scan: Instant::now(),
             folder_watch,
+            parked: parked::ParkedState::default(),
             clipboard: None,
             clipboard_id: 0,
             crash_watch: crashes::CrashWatch::default(),
@@ -943,6 +952,8 @@ impl Core {
         // After the builds are read, so pins resolve to their versions.
         let mark = Instant::now();
         core.check_all_projects();
+        // After the builds are read too: a new project picks from them (roadmap 39).
+        core.scan_parked();
         times.add(Stage::Projects, mark.elapsed());
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
@@ -985,6 +996,7 @@ impl Core {
             self.check_for_updates_when_due();
             self.check_shares();
             self.check_project_certs_when_due(time::OffsetDateTime::now_utc());
+            self.scan_parked_when_due();
             if self.last_terminal_scan.elapsed() >= TERMINAL_SCAN {
                 self.scan_terminals();
                 self.last_terminal_scan = Instant::now();
@@ -1213,7 +1225,11 @@ impl Core {
             Command::RenewHttps => self.renew_https(),
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
-            Command::CheckProject(name) => self.on_check_project(&name),
+            Command::CheckProject(name) => {
+                // Sent when the project page opens: a parked project is no longer New.
+                self.mark_opened(&name);
+                self.on_check_project(&name);
+            }
             Command::CheckProjectNow { project, done } => {
                 self.on_check_project(&project);
                 // The loop publishes after every command: the next snapshot holds the check.
@@ -1231,7 +1247,8 @@ impl Core {
                 self.refresh_https();
                 self.rescan_shell();
                 self.scan_terminals();
-                self.sync_folder_watch();
+                // Looks at the parked folders and watches them (roadmap 39).
+                self.scan_parked();
                 self.read_all_indexes();
             }
             Command::PowerSuspend => {
@@ -1318,6 +1335,7 @@ impl Core {
             Event::ProxyDone { result } => self.on_proxy_done(result),
             Event::ProxyReloaded { result, quiet } => self.on_proxy_reloaded(result, quiet),
             Event::FolderChanged { folder } => self.on_folder_changed(&folder),
+            Event::FolderEntriesChanged { folder } => self.on_folder_entries_changed(&folder),
             Event::ProjectNginxReloaded { name, result } => self.on_nginx_reloaded(&name, result),
             Event::UpdateChecked { id, result } => self.on_update_checked(id, result),
             Event::UpdateChecking { id } => self.on_update_checking(id),
@@ -1459,6 +1477,7 @@ impl Core {
         let old_suffix = self.settings.proxy.domain_suffix.clone();
         let new_suffix = settings.proxy.domain_suffix.clone();
         let https_port_changed = self.settings.proxy.https_port != settings.proxy.https_port;
+        let parked_before = self.parked_folders();
         if self.settings.download_proxy != settings.download_proxy {
             self.downloader = Downloader::with_proxy(&settings.download_proxy);
         }
@@ -1469,6 +1488,9 @@ impl Core {
         if old_suffix != new_suffix {
             self.move_domains(&old_suffix, &new_suffix);
             self.sync_dns();
+        }
+        if parked_before != self.parked_folders() {
+            self.scan_parked();
         }
     }
 
@@ -1608,16 +1630,13 @@ impl Core {
             folders: Folders {
                 root: self.paths.root().to_path_buf(),
                 data: self.paths.data().to_path_buf(),
-                projects: self
-                    .settings
-                    .projects_folder
-                    .clone()
-                    .unwrap_or_else(|| self.paths.www().to_path_buf()),
+                projects: self.projects_folder(),
                 is_fallback: self.paths.is_fallback(),
                 warnings: Vec::new(),
             },
             settings: self.settings.clone(),
             projects,
+            parked: self.parked_view(),
             instances,
             proxy,
             mailpit,

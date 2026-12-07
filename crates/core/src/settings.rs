@@ -87,6 +87,12 @@ pub struct Settings {
     /// Check GitHub for a newer PenDevo once a day (Settings › General › Updates, roadmap
     /// 27.2). On by default.
     pub check_for_updates_daily: bool,
+    /// The projects folder is a parked folder: each of its direct subfolders is a project
+    /// (roadmap 39). On by default, so settings files from before 39 park it too; it follows
+    /// the projects folder when that changes.
+    pub park_projects_folder: bool,
+    /// The other parked folders, added by the owner.
+    pub parked_folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
@@ -111,6 +117,8 @@ impl Default for Settings {
             pendevo_command: false,
             databases_folded: Vec::new(),
             check_for_updates_daily: true,
+            park_projects_folder: true,
+            parked_folders: Vec::new(),
         }
     }
 }
@@ -381,6 +389,30 @@ impl Settings {
         changed
     }
 
+    /// Returns every parked folder: the projects folder first when it is parked, then the
+    /// others, each once (roadmap 39).
+    ///
+    /// * `projects_folder` - the projects folder in use (`<root>\www` when none is set).
+    pub fn parked_folders(&self, projects_folder: &Path) -> Vec<PathBuf> {
+        let mut folders: Vec<PathBuf> = Vec::new();
+        let mut candidates: Vec<&Path> = Vec::new();
+        if self.park_projects_folder {
+            candidates.push(projects_folder);
+        }
+        for folder in &self.parked_folders {
+            candidates.push(folder);
+        }
+        for folder in candidates {
+            let known = folders
+                .iter()
+                .any(|known| crate::single_instance::same_folder(known, folder));
+            if !known {
+                folders.push(folder.to_path_buf());
+            }
+        }
+        folders
+    }
+
     /// Saves the settings to `<data>\settings.json`.
     ///
     /// * `data_dir` - `<data>`.
@@ -523,6 +555,46 @@ mod tests {
         let mut again = settings.clone();
         assert!(!again.repin(&mut |_, pin| Some(pin.to_owned())));
         assert_eq!(again, settings);
+    }
+
+    #[test]
+    fn parked_folders_are_saved_and_read() {
+        let folder = temp_dir("parked");
+        let settings = Settings {
+            park_projects_folder: false,
+            parked_folders: vec![PathBuf::from("E:\\clients"), PathBuf::from("F:\\lab")],
+            ..Settings::default()
+        };
+        settings.save(&folder).unwrap();
+        let loaded = Settings::load(&folder).unwrap();
+        assert_eq!(loaded, settings);
+        assert_eq!(
+            loaded.parked_folders(Path::new("D:\\PenDevo\\www")),
+            [PathBuf::from("E:\\clients"), PathBuf::from("F:\\lab")]
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn an_old_settings_file_parks_the_projects_folder() {
+        let folder = temp_dir("parked-old");
+        // A settings file from before roadmap 39 has no parked folder fields.
+        std::fs::write(
+            folder.join(SETTINGS_FILE),
+            r#"{"schema": 1, "projects_folder": null, "editor": "code"}"#,
+        )
+        .unwrap();
+        let settings = Settings::load(&folder).unwrap();
+        assert!(settings.park_projects_folder);
+        assert!(settings.parked_folders.is_empty());
+        // The projects folder is listed once, even when it is also added by hand.
+        let mut both = settings;
+        both.parked_folders = vec![PathBuf::from("d:/pendevo/WWW/")];
+        assert_eq!(
+            both.parked_folders(Path::new("D:\\PenDevo\\www")),
+            [PathBuf::from("D:\\PenDevo\\www")]
+        );
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

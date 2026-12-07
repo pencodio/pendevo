@@ -40,6 +40,8 @@ pub struct Snapshot {
     pub folders: Folders,
     pub settings: Settings,
     pub projects: Vec<ProjectView>,
+    /// The parked folders and the subfolders their last look skipped (roadmap 39).
+    pub parked: ParkedView,
     pub instances: Vec<InstanceView>,
     pub proxy: SharedService,
     pub mailpit: SharedService,
