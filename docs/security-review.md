@@ -195,7 +195,8 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 - **L11** Compass gets `mongodb://user:password@...` on its command line
   (`databases/tools.rs:357-366`); the CLI takes `--password` as an argument.
 - **L12** Download-proxy credentials are stored in clear in `settings.json` and shown in the
-  settings-change list and an error message. Fix: DPAPI, mask in the UI.
+  settings-change list and an error message. Fix: DPAPI, mask in the UI. **Owner, 2026-12-07:
+  dropped (accepted as is).**
 - **L13** If the user runs PenDevo as administrator, unelevated programs can drive it through the
   pipe (UAC bypass only). Fix: refuse clients with a lower integrity level, or warn.
 - **L14** Sharing a Node project exposes Vite `/@fs/`, `/__open-in-editor` and Next's
