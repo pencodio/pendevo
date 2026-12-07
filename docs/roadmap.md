@@ -1660,6 +1660,40 @@ only reach the target database.
   imports, PenDevo's own backups (with `\restrict` lines) and table ownership still work; no
   temporary login is left after success, failure and cancel.
 
+Done in 06521a3 for PostgreSQL (temporary role, `\restrict`, old psql refused, Job Object with
+one process) and for MySQL/MariaDB only `secure_file_priv` and `--local-infile=0`. The MySQL
+temporary login was not built: dumps with `DEFINER=` (views, triggers, routines, PenDevo's own
+backups) cannot load as a user without SET_ANY_DEFINER, and that right leads to root. Checked by
+hand on MySQL 8.4 (2026-12-07): an admin login writes any file through
+`SET GLOBAL general_log_file` + `general_log`, which `secure_file_priv` does not stop, so MySQL
+imports must not run as an admin either.
+
+**34.5 Import as a user of the database, agreed 2026-12-07 (design updates BE, screens 2.7e,
+2.7f).** Replaces the temporary logins of 34.4.
+- Import and Restore (dialog, engine, CLI) run as a user the owner picks: a user of the instance
+  whose access names the target database. Never `root`, `postgres`, `pendevo_admin` or a user
+  with access to all databases (owner: not selectable, on both engines). No eligible user: the
+  import is refused ("Create a user with access to <db> first").
+- The client signs in as that user with its DPAPI-stored password. PostgreSQL: no temporary
+  role, no `SET ROLE`; `\restrict` and the skipped `\restrict`/`\unrestrict` lines stay; old psql
+  still refused. MySQL/MariaDB: `DEFINER=...` (also inside `/*!50013 ... */` and `/*!50017 ... */`
+  comments) is rewritten to the chosen user; `--binary-mode`, `--local-infile=0` and the Job
+  Object stay. Leftover `pendevo_import_*` logins from 34.4 are still dropped at start.
+- PostgreSQL extensions that are not trusted fail with a message to create them first as
+  `postgres`.
+- CLI: `pendevo db import` / `db restore` get `--user <name>`; without it the only eligible user
+  is used, otherwise the command fails naming the choices.
+- UI: dialog 2.7/2.7b per design updates BE (2.7e Import as, 2.7f no user with + Create user
+  opening 2.4 with the database ticked). Previews `2.7e` and `2.7f`.
+- Also: the Adminer link follows the domain suffix (`adminer.<suffix>`, spec 2.x "Adminer follows
+  the suffix"); `ADMINER_DOMAIN` (`databases/tools.rs:18`) is used for the link and the domain
+  reservation; both `adminer.<suffix>` and `adminer.localhost` stay reserved and routed; the
+  tooltip text in design updates BD.
+- Tests: the 34.4 malicious-dump tests run through the chosen user on PostgreSQL, MySQL 8.4 and
+  MariaDB, plus `CREATE USER`, a write into another database, `SET GLOBAL general_log_file` and a
+  dump with `DEFINER=root@localhost` views/triggers/procedures (imports, definer is the chosen
+  user); a user with access to all databases is refused; CLI `--user` cases.
+
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
 agreed in chat on 2026-12-06; the steps are planned before work starts.
