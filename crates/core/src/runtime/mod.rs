@@ -14,6 +14,7 @@ pub mod postgres;
 pub mod project;
 pub mod proxy;
 pub mod redis;
+pub mod share_check;
 pub mod shared;
 pub mod slow_start;
 pub mod temp_files;

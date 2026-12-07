@@ -8,14 +8,15 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::api::{
-    Command, CoreHandle, NoticeLevel, ProjectStatus, ProjectView, ShareRequest, ShareState,
-    Snapshot,
+    Command, CoreHandle, NoticeLevel, ProjectStatus, ProjectView, ShareProblem, ShareRequest,
+    ShareState, Snapshot,
 };
 use crate::catalog::ComponentKind;
 use crate::command_pipe::answers::{find_project, project_status_word, service_status_word};
 use crate::command_pipe::protocol::{Failure, ShareOutcome, ShareStopped};
 use crate::command_pipe::server::closing_failure;
 use crate::command_pipe::{failed, newest_notice, refused};
+use crate::runtime::share_check::CHECK_LIMIT;
 use crate::wordpress::SiteAddress;
 
 /// How often the snapshot is read while a share starts or stops.
@@ -23,6 +24,10 @@ const POLL: Duration = Duration::from_millis(200);
 
 /// How long the app may take to take a share up (the share shows as starting) or refuse it.
 const TAKE_UP_WAIT: Duration = Duration::from_secs(15);
+
+/// How much longer than the check itself the command waits for its end: the last attempt
+/// may take a few seconds past the limit.
+const CHECK_SLACK: Duration = Duration::from_secs(30);
 
 /// Returns the newest error notice after a mark, preferring one that names the project.
 ///
@@ -187,14 +192,15 @@ fn kind_of(request: &ShareRequest) -> (&'static str, Option<String>) {
     }
 }
 
-/// Builds the answer of a live share.
+/// Builds the answer of a share that has its public address.
 ///
 /// * `snapshot` - the settings.
 /// * `view` - the project.
 /// * `url` - the public address.
 /// * `request` - what the share is.
 /// * `log` - the tunnel's log file.
-/// * `already_shared` - it was live before the command came.
+/// * `already_shared` - it was shared before the command came.
+/// * `problem` - why the address does not reach the project yet; `None` when it does.
 fn outcome(
     snapshot: &Snapshot,
     view: &ProjectView,
@@ -202,16 +208,19 @@ fn outcome(
     request: &ShareRequest,
     log: PathBuf,
     already_shared: bool,
+    problem: Option<ShareProblem>,
 ) -> ShareOutcome {
     let name = view.name();
     let (kind, hostname) = kind_of(request);
-    let message = if already_shared {
-        format!("{name} was shared already at {url}. Anyone with this URL can open it.")
-    } else {
-        format!(
+    let message = match problem {
+        Some(problem) => not_reachable_message(name, url, hostname.as_deref(), problem),
+        None if already_shared => {
+            format!("{name} was shared already at {url}. Anyone with this URL can open it.")
+        }
+        None => format!(
             "{name} is shared at {url}. Anyone with this URL can open it until the share \
              stops."
-        )
+        ),
     };
     ShareOutcome {
         project: name.to_owned(),
@@ -219,11 +228,65 @@ fn outcome(
         kind: kind.to_owned(),
         hostname,
         already_shared,
+        reachable: problem.is_none(),
+        reason: problem.map(|problem| problem.word().to_owned()),
         warnings: share_warnings(snapshot, view),
         log,
         message,
         stop: format!("pendevo share --stop {name}"),
     }
+}
+
+/// Returns the message of a share whose address did not reach the project in time.
+///
+/// * `project` - the project's name.
+/// * `url` - the public address.
+/// * `hostname` - the hostname of a named share.
+/// * `problem` - why.
+fn not_reachable_message(
+    project: &str,
+    url: &str,
+    hostname: Option<&str>,
+    problem: ShareProblem,
+) -> String {
+    let again = share_command(project, hostname);
+    let new_link = match hostname {
+        Some(_) => String::new(),
+        None => format!(
+            " For a new link, stop it with `pendevo share --stop {project}` and share it again."
+        ),
+    };
+    format!(
+        "{project} is shared at {url}, but the link did not open the project within {} s. {} \
+         The share is kept, since Cloudflare may still finish: run `{again}` to check again.\
+         {new_link} If only your browser cannot open it, turn on Secure DNS (Cloudflare) in \
+         Chrome, or wait a few minutes.",
+        CHECK_LIMIT.as_secs(),
+        problem.sentence()
+    )
+}
+
+/// Returns why a share's address does not reach the project, once the check has ended.
+///
+/// * `state` - the share's state.
+fn settled_problem(state: ShareState) -> Option<ShareProblem> {
+    match state {
+        ShareState::NotReachable {
+            reason,
+            checking: false,
+        } => Some(reason),
+        _ => None,
+    }
+}
+
+/// Returns whether a share's address is being checked now.
+///
+/// * `state` - the share's state.
+fn is_checking(state: ShareState) -> bool {
+    matches!(
+        state,
+        ShareState::Checking | ShareState::NotReachable { checking: true, .. }
+    )
 }
 
 /// Returns whether a share is what was asked for: any share when no hostname is given, else
@@ -241,17 +304,21 @@ fn same_share(request: &ShareRequest, hostname: Option<&str>) -> bool {
     }
 }
 
-/// Shares a running project and waits until its public address is live. A project that is
-/// shared already keeps its share; one that is still starting is waited for.
+/// Shares a running project and waits until its public address is live and PenDevo has
+/// checked that it reaches the project (roadmap 36.15). A project that is shared already keeps
+/// its share; one that is still starting is waited for, and one whose address did not reach it
+/// is checked again.
 ///
 /// * `core` - the handle to the engine.
 /// * `snapshot` - the engine's latest snapshot.
 /// * `project` - the project's name.
 /// * `hostname` - a hostname for a named share; `None` is a quick tunnel.
-/// * `timeout` - how long to wait for the public address.
+/// * `timeout` - how long to wait for the public address; the check of the address may take
+///   up to [`CHECK_LIMIT`] more.
 ///
-/// Returns the live share, or why there is none. A share that is not live in time is stopped,
-/// so nothing stays public behind a failed command.
+/// Returns the share, reachable or not, or why there is none. A share that has no address in
+/// time is stopped, so nothing stays public behind a failed command; one whose address did
+/// not reach the project is kept.
 pub(super) fn share_project(
     core: &CoreHandle,
     snapshot: &Snapshot,
@@ -264,6 +331,8 @@ pub(super) fn share_project(
     let id = view.project.name.clone();
     let hostname = hostname.map(str::trim).filter(|host| !host.is_empty());
     let mut sent = false;
+    // Check again was sent: an answer from before it is not taken.
+    let mut check_sent = false;
     if let Some(current) = &view.share {
         if !same_share(&current.request, hostname) {
             let at = current
@@ -286,7 +355,12 @@ pub(super) fn share_project(
                 &current.request,
                 current.log.clone(),
                 true,
+                None,
             ));
+        }
+        if settled_problem(current.state).is_some() {
+            core.send(Command::CheckShare(id.clone()));
+            check_sent = true;
         }
     } else {
         if let Some(refusal) = share_refusal(snapshot, view, hostname) {
@@ -309,7 +383,8 @@ pub(super) fn share_project(
         });
     }
     let started = Instant::now();
-    let deadline = started + timeout;
+    let mut deadline = started + timeout;
+    let mut check_extended = false;
     let mut seen_log: Option<PathBuf> = None;
     loop {
         std::thread::sleep(POLL);
@@ -325,16 +400,25 @@ pub(super) fn share_project(
         match &view.share {
             Some(share) => {
                 seen_log = Some(share.log.clone());
-                if share.state == ShareState::Live
-                    && let Some(url) = &share.url
-                {
+                if is_checking(share.state) {
+                    check_sent = false;
+                    if !check_extended {
+                        // The address is known: the check gets its own time.
+                        deadline = deadline.max(Instant::now() + CHECK_LIMIT + CHECK_SLACK);
+                        check_extended = true;
+                    }
+                }
+                let problem = settled_problem(share.state);
+                let settled = share.state == ShareState::Live || (problem.is_some() && !check_sent);
+                if settled && let Some(url) = &share.url {
                     return Ok(outcome(
                         &now,
                         view,
                         url,
                         &share.request,
                         share.log.clone(),
-                        false,
+                        !sent,
+                        problem,
                     ));
                 }
             }
@@ -510,5 +594,51 @@ mod tests {
             share_command("shop", Some("shop.example.com")),
             "pendevo share shop --host shop.example.com --yes"
         );
+    }
+
+    #[test]
+    fn a_share_that_does_not_reach_the_project_says_why_and_what_to_do() {
+        let quick = not_reachable_message(
+            "shop",
+            "https://calm-river.trycloudflare.com",
+            None,
+            ShareProblem::NameNotFound,
+        );
+        assert!(
+            quick.contains("within 90 s. Its name is not found on the internet."),
+            "{quick}"
+        );
+        assert!(
+            quick.contains("`pendevo share shop --yes` to check again"),
+            "{quick}"
+        );
+        assert!(quick.contains("For a new link"), "{quick}");
+        assert!(quick.contains("Secure DNS (Cloudflare)"), "{quick}");
+        let named = not_reachable_message(
+            "shop",
+            "https://shop.example.com",
+            Some("shop.example.com"),
+            ShareProblem::CloudflareNotReady,
+        );
+        assert!(
+            named.contains("`pendevo share shop --host shop.example.com --yes` to check again"),
+            "{named}"
+        );
+        assert!(!named.contains("For a new link"), "{named}");
+
+        let settled = ShareState::NotReachable {
+            reason: ShareProblem::NoAnswer,
+            checking: false,
+        };
+        let again = ShareState::NotReachable {
+            reason: ShareProblem::NoAnswer,
+            checking: true,
+        };
+        assert_eq!(settled_problem(settled), Some(ShareProblem::NoAnswer));
+        assert_eq!(settled_problem(again), None);
+        assert_eq!(settled_problem(ShareState::Live), None);
+        assert!(is_checking(again) && is_checking(ShareState::Checking));
+        assert!(!is_checking(settled) && !is_checking(ShareState::Starting));
+        assert_eq!(ShareProblem::NoAnswer.word(), "no_answer");
     }
 }

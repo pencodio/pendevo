@@ -196,6 +196,7 @@ pub fn site_conf(
     values.insert("origin", String::new());
     values.insert("forwarded_proto", "$scheme".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
+    values.insert("share_header", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -374,6 +375,7 @@ pub fn extra_route_conf(
     values.insert("origin", String::new());
     values.insert("forwarded_proto", "$scheme".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
+    values.insert("share_header", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -416,7 +418,9 @@ pub fn is_valid_public_host(host: &str) -> bool {
 /// port 443; PHP then sees `HTTPS=on` and builds links on the public address. Node projects
 /// get the `.localhost` name of the project as `Host` (and as `Origin` for requests from the
 /// public page), because Vite, Next.js and Nuxt dev servers answer only names they know;
-/// `X-Forwarded-Host` keeps the public name.
+/// `X-Forwarded-Host` keeps the public name. Every answer carries `X-PenDevo-Share:
+/// <project>`, so the share check (`runtime::share_check`) can tell the project's answers
+/// from Cloudflare's error pages.
 ///
 /// * `folders` - the proxy folders.
 /// * `project` - the shared project.
@@ -450,6 +454,14 @@ pub fn share_route_conf(
     values.insert("dev_resources", String::new());
     values.insert("forwarded_proto", "https".to_owned());
     values.insert("forwarded_port", "443".to_owned());
+    values.insert(
+        "share_header",
+        format!(
+            "    # PenDevo's share check knows the project's answers by this header.\n    add_header {} \"{}\" always;\n\n",
+            crate::runtime::share_check::SHARE_HEADER,
+            project.name
+        ),
+    );
     match project.runtime {
         Runtime::Js(_) => {
             let local = crate::domains::localhost_twin(&project.domain)

@@ -12,6 +12,9 @@ server {
     # Large uploads (extensions, plugins) never get 413 at the proxy.
     client_max_body_size 0;
 
+    # PenDevo's share check knows the project's answers by this header.
+    add_header X-PenDevo-Share "shop-next" always;
+
     # Redirects keep the address the browser used: a Location on the backend port
     # (or on a .localhost name sent as Host) becomes a path, kept relative.
     absolute_redirect off;

@@ -675,7 +675,8 @@ pub(super) fn dialogs(snapshot: &mut Snapshot) {
 }
 
 /// Sets up the share screens: 1.8 (own domain, Laravel with Vite running), 1.8b (quick link,
-/// WordPress with a fixed address), 1.1i (shop-api shared) and 1.1r (its Copy link popup).
+/// WordPress with a fixed address), 1.1i (shop-api shared), 1.1r (its Copy link popup) and 1.1s (a quick link
+/// that did not reach shop-api).
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number.
@@ -705,6 +706,17 @@ pub(super) fn share_screens(snapshot: &mut Snapshot, screen: &str) {
                     state: pendevo_core::api::ShareState::Live,
                     url: Some("https://shop-api.example.com".to_owned()),
                     log: PathBuf::from(r"D:\PenDevo\data\logs\share\named-tunnel.log"),
+                });
+            }
+            ("1.1s", "shop-api") => {
+                view.share = Some(pendevo_core::api::ShareView {
+                    request: pendevo_core::api::ShareRequest::Quick,
+                    state: pendevo_core::api::ShareState::NotReachable {
+                        reason: pendevo_core::api::ShareProblem::CloudflareNotReady,
+                        checking: false,
+                    },
+                    url: Some("https://calm-river-pick-1234.trycloudflare.com".to_owned()),
+                    log: PathBuf::from(r"D:\PenDevo\data\logs\share\shop-api.log"),
                 });
             }
             _ => {}

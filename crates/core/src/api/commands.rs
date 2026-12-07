@@ -104,6 +104,10 @@ pub enum Command {
     },
     /// Ends the sharing of a project; the project keeps running.
     StopShare(ProjectId),
+    /// Checks again whether a share that was not reachable now reaches the project.
+    CheckShare(ProjectId),
+    /// Replaces a quick share that is not reachable with a new quick tunnel (a new address).
+    NewShareLink(ProjectId),
     /// Settings › Sharing › Connect Cloudflare: log in, then create PenDevo's tunnel.
     ConnectCloudflare,
     /// Settings › Sharing › Disconnect: stops the named shares and deletes PenDevo's tunnel.

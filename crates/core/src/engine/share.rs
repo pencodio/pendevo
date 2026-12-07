@@ -2,22 +2,49 @@
 //!
 //! A quick share has its own `cloudflared` process, which prints a random public address. A
 //! named share gets a DNS record on the connected Cloudflare account and an ingress rule in the
-//! one named tunnel (see `engine::cloudflare`). Once the address answers, the Web proxy gets a
-//! route for it (`<project>.share.conf`). A share ends with Stop sharing, when the project
-//! stops, and when PenDevo closes.
+//! one named tunnel (see `engine::cloudflare`). Once the address is known, the Web proxy gets a
+//! route for it (`<project>.share.conf`) and PenDevo checks that the address really reaches the
+//! project (`runtime::share_check`, roadmap 36.15) before it calls the share working. A share
+//! ends with Stop sharing, when the project stops, and when PenDevo closes.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::{Core, Event};
-use crate::api::{NoticeLevel, ShareRequest, ShareState, ShareView};
+use crate::api::{NoticeLevel, ShareProblem, ShareRequest, ShareState, ShareView};
 use crate::catalog::ComponentKind;
 use crate::process::state::StateKind;
 use crate::process::supervisor::Service;
 use crate::project::ProjectId;
 use crate::runtime::tunnel;
 use crate::services::proxy::ShareRoute;
+
+/// Checks that a share's public address reaches the project: the address, the project's
+/// name and the share's cancel flag; `Ok` once it answered with the project, else why not.
+/// Tests pass a fake one.
+pub(super) type ShareChecker =
+    Arc<dyn Fn(&str, &str, &AtomicBool) -> Result<(), ShareProblem> + Send + Sync>;
+
+/// Returns the checker that opens the real public address.
+pub(super) fn real_share_checker() -> ShareChecker {
+    Arc::new(|address: &str, project: &str, cancel: &AtomicBool| {
+        crate::runtime::share_check::check_share(address, project, cancel)
+    })
+}
+
+/// Whether a share's public address reaches the project, once the address is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    /// The check runs (or waits for the address).
+    Checking,
+    /// The address answered with the project.
+    Reached,
+    /// The check ran out of time, and why.
+    NotReached(ShareProblem),
+    /// Check again runs after an earlier problem.
+    CheckingAgain(ShareProblem),
+}
 
 /// One shared project.
 pub(super) struct ShareEntry {
@@ -29,6 +56,8 @@ pub(super) struct ShareEntry {
     address: Option<String>,
     /// A named share's DNS record is in place.
     routed: bool,
+    /// Whether the address reaches the project.
+    reach: Reach,
     log: PathBuf,
     /// Tells this share apart from an earlier share of the same project, whose late answer
     /// must not touch it.
@@ -110,6 +139,7 @@ impl Core {
             service: Some(Arc::clone(&service)),
             address: None,
             routed: false,
+            reach: Reach::Checking,
             log: log.clone(),
             attempt,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -170,6 +200,7 @@ impl Core {
             service: None,
             address: None,
             routed: false,
+            reach: Reach::Checking,
             log: crate::runtime::cloudflare::runner_log(&self.paths),
             attempt,
             cancel: Arc::clone(&cancel),
@@ -233,20 +264,19 @@ impl Core {
                 continue;
             }
             if let ShareRequest::Named { hostname } = &entry.request {
-                let address = format!("https://{hostname}");
-                entry.address = Some(address.clone());
-                live.push((entry.project.clone(), address));
+                entry.address = Some(format!("https://{hostname}"));
+                entry.reach = Reach::Checking;
+                live.push(entry.project.clone());
             }
         }
         if live.is_empty() {
             return;
         }
         self.reload_proxy(true);
-        for (project, address) in live {
-            self.notify(
-                NoticeLevel::Success,
-                format!("{project} is shared at {address}. Anyone with the link can open it."),
-            );
+        for project in live {
+            if let Some(index) = self.share_index(&project) {
+                self.start_reach_check(index);
+            }
         }
     }
 
@@ -333,12 +363,10 @@ impl Core {
         };
         match result {
             Ok(address) => {
-                self.shares[index].address = Some(address.clone());
+                self.shares[index].address = Some(address);
+                self.shares[index].reach = Reach::Checking;
                 self.reload_proxy(true);
-                self.notify(
-                    NoticeLevel::Success,
-                    format!("{project} is shared at {address}. Anyone with the link can open it."),
-                );
+                self.start_reach_check(index);
             }
             Err(reason) => {
                 self.shares.remove(index).stop_in_background();
@@ -348,6 +376,102 @@ impl Core {
                 );
             }
         }
+    }
+
+    /// Starts the check that the public address of a share reaches the project, on a worker.
+    ///
+    /// * `index` - where the share is in the share list.
+    fn start_reach_check(&mut self, index: usize) {
+        let entry = &self.shares[index];
+        let Some(address) = entry.address.clone() else {
+            return;
+        };
+        let checker = Arc::clone(&self.share_checker);
+        let cancel = Arc::clone(&entry.cancel);
+        let events = self.events.clone();
+        let project = entry.project.clone();
+        let attempt = entry.attempt;
+        std::thread::spawn(move || {
+            let result = checker(&address, project.as_str(), &cancel);
+            let _ = events.send(Event::ShareReach {
+                project,
+                attempt,
+                result,
+            });
+        });
+    }
+
+    /// Applies the end of a reach check: the share is working, or not reachable yet (it is
+    /// kept, since Cloudflare may still finish).
+    ///
+    /// * `project` - the project.
+    /// * `attempt` - which share of the project it was.
+    /// * `result` - `Ok` when the address answered with the project, else why not.
+    pub(super) fn on_share_reach(
+        &mut self,
+        project: &ProjectId,
+        attempt: u64,
+        result: Result<(), ShareProblem>,
+    ) {
+        let Some(index) = self.share_attempt_index(project, attempt) else {
+            return;
+        };
+        let entry = &mut self.shares[index];
+        if !matches!(entry.reach, Reach::Checking | Reach::CheckingAgain(_)) {
+            return;
+        }
+        let address = entry.address.clone().unwrap_or_default();
+        match result {
+            Ok(()) => {
+                entry.reach = Reach::Reached;
+                self.notify(
+                    NoticeLevel::Success,
+                    format!("{project} is shared at {address}. Anyone with the link can open it."),
+                );
+            }
+            Err(problem) => {
+                entry.reach = Reach::NotReached(problem);
+                self.notify(
+                    NoticeLevel::Warning,
+                    format!(
+                        "{project} is shared at {address}, but the link does not open it yet. {}",
+                        problem.sentence()
+                    ),
+                );
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Check again: checks once more whether a share that was not reachable reaches the
+    /// project now.
+    ///
+    /// * `project` - the project.
+    pub(super) fn check_share_again(&mut self, project: &ProjectId) {
+        let Some(index) = self.share_index(project) else {
+            return;
+        };
+        let Reach::NotReached(problem) = self.shares[index].reach else {
+            return;
+        };
+        self.shares[index].reach = Reach::CheckingAgain(problem);
+        self.dirty = true;
+        self.start_reach_check(index);
+    }
+
+    /// New link: replaces a quick share with a new quick tunnel, which gets a new address.
+    /// A named share keeps its hostname, so it has no new link.
+    ///
+    /// * `project` - the project.
+    pub(super) fn new_share_link(&mut self, project: &ProjectId) {
+        let Some(index) = self.share_index(project) else {
+            return;
+        };
+        if self.shares[index].request != ShareRequest::Quick {
+            return;
+        }
+        self.stop_share(project);
+        self.start_share(project, ShareRequest::Quick);
     }
 
     /// Ends the sharing of a project; the project keeps running.
@@ -442,9 +566,18 @@ impl Core {
     pub(super) fn share_view(&self, project: &ProjectId) -> Option<ShareView> {
         let index = self.share_index(project)?;
         let entry = &self.shares[index];
-        let state = match entry.address {
-            Some(_) => ShareState::Live,
-            None => ShareState::Starting,
+        let state = match (&entry.address, entry.reach) {
+            (None, _) => ShareState::Starting,
+            (Some(_), Reach::Checking) => ShareState::Checking,
+            (Some(_), Reach::Reached) => ShareState::Live,
+            (Some(_), Reach::NotReached(reason)) => ShareState::NotReachable {
+                reason,
+                checking: false,
+            },
+            (Some(_), Reach::CheckingAgain(reason)) => ShareState::NotReachable {
+                reason,
+                checking: true,
+            },
         };
         Some(ShareView {
             request: entry.request.clone(),
@@ -537,6 +670,7 @@ mod tests {
             service: None,
             address: None,
             routed: false,
+            reach: Reach::Checking,
             log: PathBuf::from("named-tunnel.log"),
             attempt,
             cancel: Arc::clone(&cancel),
@@ -578,6 +712,198 @@ mod tests {
         // The closing stops a route that still runs.
         core.stop_all_shares_now();
         assert!(second.load(Ordering::SeqCst));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Loads an engine on an empty data folder, with a fake reach check.
+    ///
+    /// * `name` - the folder's name.
+    /// * `answers` - what the fake check answers, one per check, in order.
+    fn core_with_checker(
+        name: &str,
+        answers: Vec<Result<(), ShareProblem>>,
+    ) -> (PathBuf, Core, Arc<std::sync::Mutex<Vec<String>>>) {
+        let root = std::env::temp_dir().join(format!("pendevo-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::paths::Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(std::sync::RwLock::new(Arc::new(
+            crate::api::Snapshot::default(),
+        )));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let answers = Arc::new(std::sync::Mutex::new(answers));
+        let seen = Arc::clone(&asked);
+        core.share_checker = Arc::new(move |address: &str, project: &str, _: &AtomicBool| {
+            seen.lock().unwrap().push(format!("{project} {address}"));
+            answers.lock().unwrap().remove(0)
+        });
+        (root, core, asked)
+    }
+
+    /// Waits for the reach check's event and applies it; other events are dropped.
+    ///
+    /// * `core` - the engine.
+    fn apply_reach(core: &mut Core) {
+        // Other workers of the load may send their own events first.
+        loop {
+            let event = core
+                .events_in
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            if let Event::ShareReach {
+                project,
+                attempt,
+                result,
+            } = event
+            {
+                core.on_share_reach(&project, attempt, result);
+                return;
+            }
+        }
+    }
+
+    /// Returns the state of a project's share.
+    ///
+    /// * `core` - the engine.
+    /// * `project` - the project.
+    fn state_of(core: &Core, project: &ProjectId) -> ShareState {
+        core.share_view(project).unwrap().state
+    }
+
+    /// The share stays Sharing… until the check answers; a check that runs out of time keeps
+    /// the share as not reachable with the reason, and Check again makes it live.
+    #[test]
+    fn a_share_is_live_only_once_its_link_reaches_the_project() {
+        let (root, mut core, asked) = core_with_checker(
+            "share-reach",
+            vec![Err(ShareProblem::CloudflareNotReady), Ok(())],
+        );
+        let project = ProjectId::new("shop").unwrap();
+        starting_share(&mut core, &project, 7);
+        core.shares[0].routed = true;
+        core.named_shares_live();
+        assert_eq!(state_of(&core, &project), ShareState::Checking);
+        let notices = core.notices.len();
+
+        apply_reach(&mut core);
+        assert_eq!(
+            state_of(&core, &project),
+            ShareState::NotReachable {
+                reason: ShareProblem::CloudflareNotReady,
+                checking: false
+            }
+        );
+        assert_eq!(core.shares.len(), 1, "the share is kept");
+        assert_eq!(core.notices.len(), notices + 1);
+        let warning = core.notices.last().unwrap();
+        assert_eq!(warning.level, NoticeLevel::Warning);
+        assert!(
+            warning.text.contains("Cloudflare is not ready"),
+            "{}",
+            warning.text
+        );
+
+        core.check_share_again(&project);
+        assert_eq!(
+            state_of(&core, &project),
+            ShareState::NotReachable {
+                reason: ShareProblem::CloudflareNotReady,
+                checking: true
+            }
+        );
+        // A second Check again while one runs starts nothing.
+        core.check_share_again(&project);
+        apply_reach(&mut core);
+        assert_eq!(state_of(&core, &project), ShareState::Live);
+        let success = core.notices.last().unwrap();
+        assert_eq!(success.level, NoticeLevel::Success);
+        assert!(
+            success
+                .text
+                .contains("shop is shared at https://shop.example.com"),
+            "{}",
+            success.text
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            vec![
+                "shop https://shop.example.com".to_owned(),
+                "shop https://shop.example.com".to_owned()
+            ]
+        );
+        // Check again on a live share does nothing.
+        core.check_share_again(&project);
+        assert_eq!(state_of(&core, &project), ShareState::Live);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A check that ends after the share stopped, or after a new share started, is ignored.
+    #[test]
+    fn a_late_reach_answer_is_ignored() {
+        let (root, mut core, _) = core_with_checker("share-reach-late", Vec::new());
+        let project = ProjectId::new("shop").unwrap();
+        starting_share(&mut core, &project, 3);
+        core.shares[0].address = Some("https://shop.example.com".to_owned());
+        let notices = core.notices.len();
+        core.on_share_reach(&project, 2, Ok(()));
+        assert_eq!(state_of(&core, &project), ShareState::Checking);
+        core.stop_share(&project);
+        core.on_share_reach(&project, 3, Ok(()));
+        assert!(core.shares.is_empty());
+        assert_eq!(core.notices.len(), notices);
+        drop(core);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// New link stops a quick tunnel and starts a new one for the project; a named share has
+    /// no new link.
+    #[test]
+    fn new_link_replaces_a_quick_tunnel() {
+        let (root, mut core, _) = core_with_checker("share-new-link", Vec::new());
+        let project = ProjectId::new("shop").unwrap();
+        core.projects
+            .push(super::super::projects::ProjectEntry::new(
+                crate::project::tests::php_project("shop", 8081, 9104),
+            ));
+        let spec = tunnel::quick_tunnel_spec(
+            &core.paths,
+            &core.paths.cloudflared().join("cloudflared.exe"),
+            "shop",
+            crate::ports::Port(80),
+        );
+        let service = Service::new(
+            spec,
+            Arc::clone(&core.clock) as Arc<dyn crate::power::Clock>,
+        );
+        let cancel = Arc::new(AtomicBool::new(false));
+        core.shares.push(ShareEntry {
+            project: project.clone(),
+            request: ShareRequest::Quick,
+            service: Some(service),
+            address: Some("https://calm-river.trycloudflare.com".to_owned()),
+            routed: false,
+            reach: Reach::NotReached(ShareProblem::NameNotFound),
+            log: PathBuf::from("shop.log"),
+            attempt: 4,
+            cancel: Arc::clone(&cancel),
+        });
+        core.new_share_link(&project);
+        assert!(
+            cancel.load(Ordering::SeqCst),
+            "the old tunnel was not stopped"
+        );
+        // The new quick tunnel was asked for: here it is refused, the project does not run.
+        assert!(core.shares.is_empty());
+        let notice = core.notices.last().unwrap();
+        assert_eq!(notice.text, "Start shop before sharing it.");
+
+        let named_cancel = starting_share(&mut core, &project, 5);
+        core.new_share_link(&project);
+        assert!(!named_cancel.load(Ordering::SeqCst));
+        assert_eq!(core.shares.len(), 1);
         drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }

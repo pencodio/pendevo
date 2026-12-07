@@ -314,12 +314,19 @@ Usage: pendevo share [project] --yes [--host NAME] [--timeout SECS] [--json]
   AI tools: share only when the user asked for it, and tell the user the URL.
   Stop the share when the user no longer needs it.
 
+Once the URL is known, PenDevo opens it itself (for up to 90 s more) and calls
+the share working only when the answer comes from the project. When it does
+not, the share is kept and the result says reachable: false with the reason;
+run the same command again to check again.
+
 The project must be running (pendevo start), the Web proxy running and
 cloudflared installed (pendevo components install cloudflared VERSION); the
 error says which is missing. A project shared already keeps its URL.
 
 --json result: {\"project\", \"url\", \"kind\" (quick or named), \"hostname\",
-  \"already_shared\", \"warnings\", \"log\", \"message\", \"stop\"}
+  \"already_shared\", \"reachable\", \"reason\" (cloudflare_not_ready,
+  name_not_found or no_answer; null when reachable), \"warnings\", \"log\",
+  \"message\", \"stop\"}
 With --stop: {\"project\", \"was_shared\", \"url\", \"message\"}
 warnings say what visitors would find broken (Vite's dev server running, a
 WordPress site with a fixed address) and what to do about it.

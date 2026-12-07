@@ -276,11 +276,33 @@ fn share_php_through_engine(request: ShareRequest) {
         project: id.clone(),
         request,
     });
-    let snapshot = wait_for_snapshot(&core, "the share", Duration::from_secs(60), &|snapshot| {
+    // The address comes first, then PenDevo checks for up to 90 s that it reaches the project
+    // (roadmap 36.15).
+    let snapshot = wait_for_snapshot(&core, "the share", Duration::from_secs(180), &|snapshot| {
         project_view(snapshot, name)
             .and_then(|view| view.share.as_ref())
-            .is_some_and(|share| share.state == ShareState::Live)
+            .is_some_and(|share| {
+                share.state == ShareState::Live
+                    || matches!(
+                        share.state,
+                        ShareState::NotReachable {
+                            checking: false,
+                            ..
+                        }
+                    )
+            })
     });
+    let state = project_view(&snapshot, name)
+        .unwrap()
+        .share
+        .as_ref()
+        .unwrap()
+        .state;
+    assert_eq!(
+        state,
+        ShareState::Live,
+        "the link did not reach the project"
+    );
     let url = project_view(&snapshot, name)
         .unwrap()
         .share

@@ -667,6 +667,74 @@ fn screen_1_1r_projects_share_qr() {
     check("1.1r");
 }
 
+#[test]
+fn screen_1_1s_projects_share_not_reachable() {
+    check("1.1s");
+}
+
+/// The bar of a share whose link did not reach the project: Check again and New link send
+/// their commands, and Copy link still opens the QR code popup (36.14).
+#[test]
+fn check_again_and_new_link_send_their_commands() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("1.1s", fixtures::snapshot("1.1s"));
+    harness.run_steps(2);
+    harness.get_by_label("Check again").click();
+    harness.run_steps(2);
+    harness.get_by_label("New link").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::CheckShare(id) if id.as_str() == "shop-api")),
+        "{commands:?}"
+    );
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, Command::NewShareLink(id) if id.as_str() == "shop-api")
+        ),
+        "{commands:?}"
+    );
+    harness.get_by_label("Copy link").click();
+    harness.run_steps(3);
+    assert!(harness.query_by_label("Link copied").is_some());
+}
+
+/// A share on the user's own domain has no New link (its hostname stays), and while Check
+/// again runs its button says Checking… and does nothing.
+#[test]
+fn a_named_share_has_no_new_link_and_check_again_waits() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, ShareRequest, ShareState};
+
+    let mut snapshot = fixtures::snapshot("1.1s");
+    for project in &mut snapshot.projects {
+        if let Some(share) = &mut project.share {
+            share.request = ShareRequest::Named {
+                hostname: "shop-api.example.com".to_owned(),
+            };
+            if let ShareState::NotReachable { checking, .. } = &mut share.state {
+                *checking = true;
+            }
+        }
+    }
+    let (mut harness, receiver) = harness_with_commands("1.1s", snapshot);
+    harness.run_steps(2);
+    assert!(harness.query_by_label("New link").is_none());
+    harness.get_by_label("Checking…").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::CheckShare(_))),
+        "{commands:?}"
+    );
+}
+
 /// Copy link in the blue bar of a shared project copies the address and opens the popup with
 /// its QR code; Esc closes it.
 #[test]

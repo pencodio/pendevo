@@ -514,6 +514,12 @@ pub struct ShareOutcome {
     pub hostname: Option<String>,
     /// The project was shared already; nothing new was started.
     pub already_shared: bool,
+    /// PenDevo opened the public address and it answered with the project (roadmap 36.15).
+    /// `false`: the share is kept but the address did not reach the project in time.
+    pub reachable: bool,
+    /// Why it is not reachable: `cloudflare_not_ready`, `name_not_found` or `no_answer`;
+    /// `None` when it is.
+    pub reason: Option<String>,
     /// What visitors would find broken, each with what to do (Vite's dev server, a
     /// WordPress site with a fixed address).
     pub warnings: Vec<String>,

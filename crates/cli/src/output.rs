@@ -1348,6 +1348,8 @@ mod tests {
             kind: "quick".to_owned(),
             hostname: None,
             already_shared: false,
+            reachable: true,
+            reason: None,
             warnings: vec!["Vite's dev server is running.".to_owned()],
             log: PathBuf::from("D:\\data\\logs\\share\\shop.log"),
             message: "shop is shared at https://calm-river.trycloudflare.com.".to_owned(),

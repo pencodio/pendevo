@@ -116,7 +116,7 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
             state.projects.preview_terminal_tip = Some(id("joomla-demo"));
             state.projects.view.status = StatusTab::Running;
         }
-        "1.1i" | "1.1r" => {
+        "1.1i" | "1.1r" | "1.1s" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
             state.projects.view.status = StatusTab::Running;

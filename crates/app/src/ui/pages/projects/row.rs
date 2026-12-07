@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -16,7 +16,8 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     Command, CoreHandle, HttpCheck, MissingBuild, OpenTarget, ProcessKind, ProcessState,
-    ProcessView, ProjectStatus, ProjectView, ProjectWarning, ShareState, ShareView, Snapshot,
+    ProcessView, ProjectStatus, ProjectView, ProjectWarning, ShareRequest, ShareState, ShareView,
+    Snapshot,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::Runtime;
@@ -141,21 +142,27 @@ pub fn show(
     painter.galley(name_rect.min, name_galley, name_color);
     let mut domain_left = name_rect.right() + 8.0;
     if let Some(share) = &project.share {
-        let word = match share.state {
-            ShareState::Live => "Shared",
-            ShareState::Starting => "Sharing…",
+        // Amber while the public address does not reach the project (1.1s).
+        let (word, fill, ink) = match share.state {
+            ShareState::Live => ("Shared", theme.primary_tint, theme.primary_dark),
+            ShareState::Starting | ShareState::Checking => {
+                ("Sharing…", theme.primary_tint, theme.primary_dark)
+            }
+            ShareState::NotReachable { .. } => {
+                ("Not reachable yet", theme.warn_box, theme.warn_text)
+            }
         };
         let tag_left = domain_left + if name_hovered { 6.0 } else { 0.0 };
-        let galley = painter.layout_no_wrap(word.to_owned(), theme.body(11.0), theme.primary_dark);
+        let galley = painter.layout_no_wrap(word.to_owned(), theme.body(11.0), ink);
         let tag = Rect::from_min_size(
             Pos2::new(tag_left, center_y - 9.0),
             Vec2::new(galley.size().x + 12.0, 18.0),
         );
-        painter.rect_filled(tag, CornerRadius::same(4), theme.primary_tint);
+        painter.rect_filled(tag, CornerRadius::same(4), fill);
         painter.galley(
             Pos2::new(tag.left() + 6.0, center_y - galley.size().y / 2.0),
             galley,
-            theme.primary_dark,
+            ink,
         );
         domain_left = tag.right() + 8.0 - if name_hovered { 6.0 } else { 0.0 };
     }
@@ -799,14 +806,17 @@ fn show_details(
     bottom
 }
 
-/// The blue bar of a shared project: its public address, Copy link, Open and Stop sharing.
-/// Copy link copies the address and opens the popup with its QR code (1.1r).
+/// The blue bar of a shared project. Live: its public address, Copy link, Open and Stop
+/// sharing; Copy link copies the address and opens the popup with its QR code (1.1r). While
+/// the tunnel starts or its address is checked: what runs, and Stop sharing. When the address
+/// did not reach the project (1.1s): why, a hint for the user's own browser, Copy link, Check
+/// again, New link (quick links only) and Stop sharing.
 ///
 /// * `ui` - the detail area.
 /// * `state` - the UI state, for the Copy link popup.
 /// * `project` - the project.
 /// * `share` - how it is shared.
-/// * `core` - for Open and Stop sharing.
+/// * `core` - for Open, Check again, New link and Stop sharing.
 fn share_bar(
     ui: &mut Ui,
     state: &mut UiState,
@@ -815,6 +825,16 @@ fn share_bar(
     core: &CoreHandle,
 ) {
     let theme = theme();
+    let problem = match share.state {
+        ShareState::NotReachable { reason, checking } => Some((reason, checking)),
+        _ => None,
+    };
+    // Copy link works once the address is known and the check has ended.
+    let copyable = match share.state {
+        ShareState::Live | ShareState::NotReachable { .. } => share.url.as_ref(),
+        ShareState::Starting | ShareState::Checking => None,
+    };
+    let quick = share.request == ShareRequest::Quick;
     egui::Frame::new()
         .fill(theme.primary_tint)
         .corner_radius(CornerRadius::same(6))
@@ -829,6 +849,8 @@ fn share_bar(
             let mut copy_button = None;
             let mut open = false;
             let mut stop = false;
+            let mut check_again = false;
+            let mut new_link = false;
             pen::text_and_buttons(
                 ui,
                 |ui| {
@@ -836,16 +858,49 @@ fn share_bar(
                     stop = ui
                         .add(PenButton::new("Stop sharing").size(ButtonSize::Small))
                         .clicked();
-                    if share.url.is_some() {
+                    if let Some((_, checking)) = problem {
+                        if quick {
+                            new_link = ui
+                                .add(
+                                    PenButton::new("New link")
+                                        .size(ButtonSize::Small)
+                                        .enabled(!checking),
+                                )
+                                .clicked();
+                        }
+                        let label = if checking {
+                            "Checking…"
+                        } else {
+                            "Check again"
+                        };
+                        check_again = ui
+                            .add(
+                                PenButton::new(label)
+                                    .size(ButtonSize::Small)
+                                    .enabled(!checking),
+                            )
+                            .clicked();
+                    } else if copyable.is_some() {
                         open = ui
                             .add(PenButton::new("Open").size(ButtonSize::Small))
                             .clicked();
+                    }
+                    if copyable.is_some() {
                         copy_button =
                             Some(ui.add(PenButton::new("Copy link").size(ButtonSize::Small)));
                     }
                 },
-                |ui| match &share.url {
-                    Some(url) => {
+                |ui| match (problem, &share.url) {
+                    (Some((reason, _)), _) => {
+                        pen::spans(
+                            ui,
+                            &[
+                                ("Not reachable yet. ", theme.bold(12.0), theme.warn_text),
+                                (reason.sentence(), theme.body(12.0), theme.primary_dark),
+                            ],
+                        );
+                    }
+                    (None, Some(url)) if share.state == ShareState::Live => {
                         pen::spans(
                             ui,
                             &[
@@ -859,7 +914,17 @@ fn share_bar(
                             ],
                         );
                     }
-                    None => {
+                    (None, Some(url)) => {
+                        pen::spans(
+                            ui,
+                            &[
+                                ("Checking that ", theme.body(12.0), theme.primary_dark),
+                                (url.as_str(), theme.mono(12.0), theme.primary),
+                                (" opens the project…", theme.body(12.0), theme.primary_dark),
+                            ],
+                        );
+                    }
+                    (None, None) => {
                         pen::text(
                             ui,
                             "Starting the Cloudflare tunnel…",
@@ -869,7 +934,20 @@ fn share_bar(
                     }
                 },
             );
-            if let Some(url) = &share.url {
+            if problem.is_some() {
+                // A hint for the user's own browser, under the buttons at the bar's width.
+                ui.add_space(1.0);
+                ui.horizontal_wrapped(|ui| {
+                    pen::text(
+                        ui,
+                        "If only your browser cannot open it, turn on Secure DNS (Cloudflare) \
+                         in Chrome, or wait a few minutes.",
+                        theme.body(12.0),
+                        theme.ink2,
+                    );
+                });
+            }
+            if let Some(url) = copyable {
                 if let Some(button) = &copy_button {
                     let copied_now = button.clicked();
                     if copied_now {
@@ -884,6 +962,12 @@ fn share_bar(
                 if open {
                     core.send(Command::Open(OpenTarget::Url(url.clone())));
                 }
+            }
+            if check_again {
+                core.send(Command::CheckShare(project.project.name.clone()));
+            }
+            if new_link {
+                core.send(Command::NewShareLink(project.project.name.clone()));
             }
             if stop {
                 core.send(Command::StopShare(project.project.name.clone()));

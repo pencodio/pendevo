@@ -292,6 +292,13 @@ enum Event {
         attempt: u64,
         result: Result<String, String>,
     },
+    /// The check of a share's public address ended.
+    ShareReach {
+        project: ProjectId,
+        /// Which share of the project it was, so a stopped share's late answer is ignored.
+        attempt: u64,
+        result: Result<(), crate::api::ShareProblem>,
+    },
     /// The Cloudflare login printed the page the user must open.
     CloudflareLoginUrl {
         url: String,
@@ -663,6 +670,8 @@ struct Core {
     path: terminal_path::PathState,
     /// Projects shared on the internet.
     shares: Vec<share::ShareEntry>,
+    /// Checks that a share's public address reaches the project; tests pass a fake one.
+    share_checker: share::ShareChecker,
     /// The Cloudflare account and the named tunnel's runner.
     cloudflare: cloudflare::CloudflareState,
     /// The PenDevo CA while local HTTPS is set up.
@@ -875,6 +884,7 @@ impl Core {
             dns_rule_busy: false,
             path: terminal_path::PathState::default(),
             shares: Vec::new(),
+            share_checker: share::real_share_checker(),
             cloudflare: cloudflare::CloudflareState::new(),
             https_authority,
             https_state,
@@ -1024,6 +1034,8 @@ impl Core {
         match command {
             Command::StartShare { project, request } => self.start_share(&project, request),
             Command::StopShare(project) => self.stop_share(&project),
+            Command::CheckShare(project) => self.check_share_again(&project),
+            Command::NewShareLink(project) => self.new_share_link(&project),
             Command::ConnectCloudflare => self.connect_cloudflare(),
             Command::DisconnectCloudflare => self.disconnect_cloudflare(),
             Command::SetCloudflareDomain(domain) => self.set_cloudflare_domain(&domain),
@@ -1304,6 +1316,11 @@ impl Core {
                 attempt,
                 result,
             } => self.on_share_address(&project, attempt, result),
+            Event::ShareReach {
+                project,
+                attempt,
+                result,
+            } => self.on_share_reach(&project, attempt, result),
             Event::CloudflareLoginUrl { url } => self.on_cloudflare_login_url(url),
             Event::CloudflareConnected { id, end } => self.on_cloudflare_connected(id, end),
             Event::CloudflareDisconnected { result, hosts } => {

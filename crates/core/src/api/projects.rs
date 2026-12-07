@@ -157,8 +157,51 @@ pub enum ShareRequest {
 pub enum ShareState {
     /// The tunnel is starting and has no public address yet.
     Starting,
-    /// Visitors can open the public address.
+    /// The public address is known and PenDevo opens it to see that it reaches the project
+    /// (roadmap 36.15); the app still shows the share as Sharing….
+    Checking,
+    /// Visitors can open the public address: it answered with the project.
     Live,
+    /// The public address did not reach the project within the check's time. The share is
+    /// kept, since Cloudflare may still finish.
+    NotReachable {
+        /// Why, from the last attempt.
+        reason: ShareProblem,
+        /// Check again runs now.
+        checking: bool,
+    },
+}
+
+/// Why a share's public address does not reach the project yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareProblem {
+    /// Cloudflare answers for the address, but with its own error page (530, 1033, 502),
+    /// not with the project.
+    CloudflareNotReady,
+    /// Cloudflare's DNS does not know the address's name yet.
+    NameNotFound,
+    /// Nothing answered at the address.
+    NoAnswer,
+}
+
+impl ShareProblem {
+    /// Returns the sentence the app and the `pendevo` command show for it.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            ShareProblem::CloudflareNotReady => "Cloudflare is not ready for this link.",
+            ShareProblem::NameNotFound => "Its name is not found on the internet.",
+            ShareProblem::NoAnswer => "Nothing answers at this link.",
+        }
+    }
+
+    /// Returns the word `pendevo share --json` gives for it.
+    pub fn word(self) -> &'static str {
+        match self {
+            ShareProblem::CloudflareNotReady => "cloudflare_not_ready",
+            ShareProblem::NameNotFound => "name_not_found",
+            ShareProblem::NoAnswer => "no_answer",
+        }
+    }
 }
 
 /// The Cloudflare account used for named tunnels (Settings › Sharing).

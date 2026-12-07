@@ -1021,6 +1021,8 @@ fn share_gives_a_public_url_and_stop_ends_it() {
     let shared = ran.json()["result"].clone();
     assert_eq!(shared["kind"], "quick", "{shared}");
     assert_eq!(shared["already_shared"], false, "{shared}");
+    assert_eq!(shared["reachable"], true, "{shared}");
+    assert_eq!(shared["reason"], serde_json::Value::Null, "{shared}");
     assert_eq!(
         shared["stop"],
         format!("pendevo share --stop {PROJECT}"),
