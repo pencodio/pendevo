@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use pendevo_core::command_pipe::protocol::{ConfigChanges, CreateRequest, JsChoice};
+use pendevo_core::project::UrlRewriting;
 
 use super::{
     Command, CreateArgs, DEFAULT_CREATE_TIMEOUT_SECS, DEFAULT_TIMEOUT_SECS, Invocation,
@@ -86,7 +87,8 @@ pub(super) fn parse_project_command(
         });
     }
     let allowed: &[&str] = match word {
-        "create" => &PROJECT_VALUE_OPTIONS,
+        // URL rewriting is Auto for a new project; `pendevo config` changes it.
+        "create" => &PROJECT_VALUE_OPTIONS[..PROJECT_VALUE_OPTIONS.len() - 1],
         "config" => &[
             "--timeout",
             "--php",
@@ -98,6 +100,7 @@ pub(super) fn parse_project_command(
             "--start-with",
             "--start-on-open",
             "--command",
+            "--url-rewriting",
         ],
         _ => &["--timeout"],
     };
@@ -256,6 +259,18 @@ pub(super) fn parse_project_command(
                 },
                 None => None,
             };
+            let url_rewriting = match value("--url-rewriting") {
+                Some(text) => match UrlRewriting::parse(&text) {
+                    Some(setting) => Some(setting),
+                    None => {
+                        return Err(usage(format!(
+                            "--url-rewriting takes auto, front-controller (or index-php) or \
+                             files-only, not \"{text}\"."
+                        )));
+                    }
+                },
+                None => None,
+            };
             Command::Config {
                 project,
                 changes: ConfigChanges {
@@ -268,6 +283,7 @@ pub(super) fn parse_project_command(
                     start_with,
                     start_on_open,
                     command: value("--command"),
+                    url_rewriting,
                 },
             }
         }
@@ -384,6 +400,19 @@ mod tests {
         assert_eq!(changes.php.as_deref(), Some("8.4"));
         assert_eq!(changes.node.as_deref(), Some("none"));
         assert_eq!(changes.start_on_open, Some(false));
+        let Command::Config { changes, .. } = read("config shop --url-rewriting index-php")
+            .unwrap()
+            .command
+        else {
+            panic!("not config");
+        };
+        assert_eq!(changes.url_rewriting, Some(UrlRewriting::FrontController));
+        let Command::Config { changes, .. } =
+            read("config --url-rewriting=Files-Only").unwrap().command
+        else {
+            panic!("not config");
+        };
+        assert_eq!(changes.url_rewriting, Some(UrlRewriting::FilesOnly));
         assert_eq!(
             read("config shop --php 8.4 --timeout 60")
                 .unwrap()
@@ -431,6 +460,14 @@ mod tests {
                 "--start-on-open takes on or off",
             ),
             ("config --port 0", "--port needs a port from 1 to 65535"),
+            (
+                "config --url-rewriting always",
+                "--url-rewriting takes auto, front-controller (or index-php) or files-only",
+            ),
+            (
+                "create --url-rewriting auto",
+                "--url-rewriting does not go with `pendevo create`",
+            ),
             ("config --web-server iis", "iis"),
             ("config a b", "\"b\" is one too many"),
             ("config --php", "--php needs a value"),

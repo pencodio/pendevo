@@ -5,7 +5,7 @@ use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
     NewDatabase, PlannedService, ProjectConfig, ProjectDetails, ProjectProblem, RescanOutcome,
-    ShareOutcome, TargetKind, UpdateOffer, UpdateStatus,
+    ShareOutcome, TargetKind, UpdateOffer, UpdateStatus, UrlRewritingUse,
 };
 use pendevo_core::databases::safety::size_text;
 use pendevo_core::update::age::BuildAge;
@@ -163,6 +163,24 @@ pub fn list(list: &List) -> String {
     text
 }
 
+/// Returns the URL rewriting line of `pendevo describe`: "Send to index.php (Auto: Laravel
+/// detected)", "Files only (set for this project)" or "Apache reads .htaccess".
+///
+/// * `rewriting` - the project's URL rewriting.
+fn url_rewriting_text(rewriting: &UrlRewritingUse) -> String {
+    let mode = match rewriting.mode.as_str() {
+        "htaccess" => return rewriting.reason.clone(),
+        "front-controller" => "Send to index.php",
+        "files-only" => "Files only",
+        other => other,
+    };
+    if rewriting.setting == "auto" {
+        format!("{mode} (Auto: {})", rewriting.reason)
+    } else {
+        format!("{mode} ({})", rewriting.reason)
+    }
+}
+
 /// Returns the text of `pendevo describe`.
 ///
 /// * `details` - the project's details.
@@ -188,6 +206,9 @@ pub fn describe(details: &ProjectDetails) -> String {
     }
     overview.push(("Folder", details.folder.display().to_string()));
     overview.push(("Web root", details.web_root.display().to_string()));
+    if let Some(rewriting) = &details.url_rewriting {
+        overview.push(("URL rewriting", url_rewriting_text(rewriting)));
+    }
     let ports: Vec<String> = details
         .ports
         .iter()
@@ -1146,6 +1167,9 @@ pub fn config(config: &ProjectConfig) -> String {
         "Start on open",
         if config.start_on_open { "on" } else { "off" }.to_owned(),
     ));
+    if let Some(setting) = &config.url_rewriting {
+        rows.push(("URL rewriting", setting.clone()));
+    }
     rows.push((
         "Install",
         if config.install.is_empty() {
@@ -1439,6 +1463,11 @@ mod tests {
             ],
             folder: PathBuf::from("D:\\www\\shop"),
             web_root: PathBuf::from("D:\\www\\shop\\public"),
+            url_rewriting: Some(UrlRewritingUse {
+                setting: "auto".to_owned(),
+                mode: "front-controller".to_owned(),
+                reason: "Laravel detected".to_owned(),
+            }),
             runtime: "php".to_owned(),
             urls: vec![
                 "http://shop.localhost/".to_owned(),
@@ -1492,18 +1521,19 @@ mod tests {
         };
         assert_eq!(
             describe(&details),
-            "Project     shop\n\
-             Status      running\n\
-             Runtime     php\n\
-             URLs        http://shop.localhost/\n\
-             \x20           http://admin.shop.localhost/\n\
-             Direct URL  http://127.0.0.1:18080/\n\
-             Folder      D:\\www\\shop\n\
-             Web root    D:\\www\\shop\\public\n\
-             Ports       18080 (web server)\n\
-             \x20           19100 (php-cgi)\n\
-             Start with  mysql-8.4\n\
-             Log folder  D:\\PenDevo\\data\\logs\\shop\n\
+            "Project        shop\n\
+             Status         running\n\
+             Runtime        php\n\
+             URLs           http://shop.localhost/\n\
+             \x20              http://admin.shop.localhost/\n\
+             Direct URL     http://127.0.0.1:18080/\n\
+             Folder         D:\\www\\shop\n\
+             Web root       D:\\www\\shop\\public\n\
+             URL rewriting  Send to index.php (Auto: Laravel detected)\n\
+             Ports          18080 (web server)\n\
+             \x20              19100 (php-cgi)\n\
+             Start with     mysql-8.4\n\
+             Log folder     D:\\PenDevo\\data\\logs\\shop\n\
              \n\
              Needs a look\n\
              \x20 PHP 8.4.28 does not fit composer.json\n\
@@ -1555,6 +1585,37 @@ mod tests {
             Some(&serde_json::Value::Null)
         );
         assert_eq!(json["problems"][2]["severity"], "note");
+        assert_eq!(
+            json["url_rewriting"],
+            serde_json::json!({
+                "setting": "auto",
+                "mode": "front-controller",
+                "reason": "Laravel detected"
+            })
+        );
+
+        // A fixed setting, and Apache, which follows .htaccess.
+        for (setting, mode, reason, line) in [
+            (
+                "files-only",
+                "files-only",
+                "set for this project",
+                "Files only (set for this project)",
+            ),
+            (
+                "auto",
+                "htaccess",
+                "Apache reads .htaccess",
+                "Apache reads .htaccess",
+            ),
+        ] {
+            let rewriting = UrlRewritingUse {
+                setting: setting.to_owned(),
+                mode: mode.to_owned(),
+                reason: reason.to_owned(),
+            };
+            assert_eq!(url_rewriting_text(&rewriting), line);
+        }
 
         // Nothing needs a look: an empty array and no part in the text.
         let clean = ProjectDetails {

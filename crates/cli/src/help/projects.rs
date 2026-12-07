@@ -38,8 +38,8 @@ Usage: pendevo describe [project] [--json]
 
 --json result: {\"name\", \"status\", \"error\",
   \"problems\": [{\"code\", \"severity\" (problem, note), \"text\", \"found\", \"hint\"}],
-  \"folder\", \"web_root\", \"runtime\",
-  \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
+  \"folder\", \"web_root\", \"url_rewriting\": {\"setting\", \"mode\", \"reason\"},
+  \"runtime\", \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
   \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
   \"databases\": [{\"instance\", \"engine\", \"version\", \"status\", \"host\", \"port\",
@@ -52,6 +52,13 @@ Node.js version the project does not fit, a missing vendor folder), problems
 first, then notes; it is empty when nothing does. code is stable (folder_missing,
 php_version, config_database, ...); hint, or null, says what to do. PenDevo only
 reports these and never changes the folder.
+url_rewriting (null for Node.js and Bun) says what a URL that is not a file does
+on a PHP project: mode front-controller (sent to index.php) or files-only (404)
+on Nginx, htaccess on Apache (it reads .htaccess); reason says why (\"Laravel
+detected\", \".htaccess sends to index.php\", \"no front controller found\", \"set
+for this project\"). setting is auto, front-controller or files-only; change it
+with pendevo config --url-rewriting. Pretty URLs that give 404 on Nginx: set
+front-controller.
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
 crashed; fix what problems lists; the databases' user and password go into the
@@ -257,6 +264,12 @@ Usage: pendevo config [project] [options] [--json]
   --start-on-open on|off  start it when PenDevo opens
   --command C          the app's start command ({{port}} is its port; empty
                        removes it)
+  --url-rewriting M    a PHP project on Nginx: what a URL that is not a file
+                       does. auto (the default: index.php when the folder
+                       looks like Laravel, WordPress, Joomla, Drupal, Symfony
+                       or CodeIgniter, or its .htaccess sends to index.php),
+                       front-controller (send it to index.php; index-php
+                       works too) or files-only (404). Apache reads .htaccess.
   --timeout SECS       how long to wait for downloads and the restart (default
                        {create_timeout})
 
@@ -270,14 +283,16 @@ Next: pendevo start (or restart) when it was stopped, then pendevo describe
 
 --json result: {{\"name\", \"status\", \"folder\", \"web_root\", \"runtime\",
   \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
-  \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\", \"install\",
-  \"processes\", \"changed\", \"message\"}}; \"changed\" names each setting as the
-  project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
+  \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\",
+  \"url_rewriting\" (auto, front-controller or files-only; null for Node.js and
+  Bun), \"install\", \"processes\", \"changed\", \"message\"}}; \"changed\" names
+  each setting as the project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
 
 Examples:
   pendevo config
   pendevo config --php 8.3
   pendevo config shop --web-server nginx --port 8085 --json
+  pendevo config shop --url-rewriting front-controller
 ",
             create_timeout = crate::args::DEFAULT_CREATE_TIMEOUT_SECS
         ),

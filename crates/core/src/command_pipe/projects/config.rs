@@ -57,6 +57,10 @@ fn config_of(
         port,
         start_with: project.start_with.clone(),
         start_on_open: project.behaviour.start_on_open,
+        url_rewriting: match &project.runtime {
+            Runtime::Php(_) => Some(project.url_rewriting.word().to_owned()),
+            Runtime::Js(_) => None,
+        },
         install: install_words(&project.commands, Some(&project.folder)),
         processes: process_lines(&project.commands),
         changed,
@@ -157,6 +161,12 @@ pub(in crate::command_pipe) fn project_config(
             kind: ComponentKind::Bun,
             picked: pick_typed(snapshot, ComponentKind::Bun, typed, "--bun")?,
         });
+    }
+    if changes.url_rewriting.is_some() && !is_php {
+        return Err(refused(format!(
+            "{name} runs on Node.js or Bun, whose dev server answers every URL itself; \
+             --url-rewriting goes with a PHP project."
+        )));
     }
     let mut server_kind: Option<WebServerKind> = None;
     if let Some(typed) = &changes.web_server {
@@ -267,6 +277,9 @@ pub(in crate::command_pipe) fn project_config(
     }
     if let Some(on) = changes.start_on_open {
         changed.behaviour.start_on_open = on;
+    }
+    if let Some(setting) = changes.url_rewriting {
+        changed.url_rewriting = setting;
     }
     if let Some(command) = &changes.command {
         let command = command.trim();

@@ -10,12 +10,14 @@ use crate::api::{
 use crate::command_pipe::protocol::{
     BuildUse, Failure, FailureKind, InstanceSummary, LinkedDatabase, List, LogEntry, LogPath,
     PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary, TargetKind,
+    UrlRewritingUse,
 };
 use crate::databases::instance::Engine;
 use crate::databases::mongodb::{encode_url_part, mongodb_url};
 use crate::logs::tail::merge_by_time;
 use crate::ports::Port;
 use crate::project::{JsEngine, Runtime};
+use crate::settings::WebServerKind;
 
 /// The name of the Web proxy in requests and answers.
 pub const PROXY: &str = "proxy";
@@ -363,6 +365,7 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         problems: project_problems(view),
         folder: project.folder.clone(),
         web_root: project.web_root_path(),
+        url_rewriting: url_rewriting_use(view),
         runtime: runtime_word(&project.runtime).to_owned(),
         urls,
         direct_url: direct_url(project),
@@ -375,6 +378,31 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         databases,
         log_folder: view.log_folder.clone(),
         logs,
+    })
+}
+
+/// Returns the URL rewriting of a PHP project as `pendevo describe` gives it: the mode in
+/// effect on Nginx and why, or that Apache follows `.htaccess`; `None` for a Node.js or Bun
+/// project.
+///
+/// * `view` - the project's view.
+pub fn url_rewriting_use(view: &ProjectView) -> Option<UrlRewritingUse> {
+    let Runtime::Php(php) = &view.project.runtime else {
+        return None;
+    };
+    let found = view.url_rewriting.as_ref()?;
+    let setting = found.setting.word().to_owned();
+    Some(match php.web_server.kind {
+        WebServerKind::Apache => UrlRewritingUse {
+            setting,
+            mode: "htaccess".to_owned(),
+            reason: "Apache reads .htaccess".to_owned(),
+        },
+        WebServerKind::Nginx => UrlRewritingUse {
+            setting,
+            mode: found.mode.word().to_owned(),
+            reason: found.reason.clone(),
+        },
     })
 }
 

@@ -56,6 +56,10 @@ Node.js by other means.
 - `pendevo start` returns once the project's URL answers. On exit code 1, read
   log_lines and problems or run `pendevo logs --tail 50`, fix the cause and
   start again.
+- Pretty URLs that give 404 on a PHP project on Nginx: read url_rewriting of
+  `pendevo describe --json`. When its mode is files-only and the app has an
+  index.php front controller, run
+  `pendevo config --url-rewriting front-controller`.
 - A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
   first, then `pendevo create`. Use the choices it reads from the repo without
   asking; tell the user which ones are defaults and how to change them.

@@ -999,6 +999,8 @@ mod tests {
             "password",
             "log_folder",
             "problems",
+            "url_rewriting",
+            "reason",
         ] {
             assert!(
                 describe.result_fields.iter().any(|name| name == field),
@@ -1008,6 +1010,20 @@ mod tests {
         assert_eq!(
             describe.notes.as_deref(),
             Some("Without a project: the project of the current folder.")
+        );
+        let config = command_doc("config");
+        let rewriting = config
+            .options
+            .iter()
+            .find(|option| option.name == "--url-rewriting")
+            .expect("--url-rewriting");
+        assert_eq!(rewriting.value.as_deref(), Some("M"));
+        assert!(rewriting.meaning.contains("front-controller"));
+        assert!(
+            config
+                .result_fields
+                .iter()
+                .any(|name| name == "url_rewriting")
         );
     }
 

@@ -287,6 +287,9 @@ pub struct ConfigChanges {
     pub start_on_open: Option<bool>,
     /// The start command of the app process; empty removes it.
     pub command: Option<String>,
+    /// How the project's Nginx answers a URL that is not a file (roadmap 37.7).
+    #[serde(default)]
+    pub url_rewriting: Option<crate::project::UrlRewriting>,
 }
 
 impl ConfigChanges {
@@ -902,6 +905,10 @@ pub struct ProjectConfig {
     pub port: u16,
     pub start_with: Vec<String>,
     pub start_on_open: bool,
+    /// The URL rewriting setting of a PHP project (`auto`, `front-controller` or
+    /// `files-only`, roadmap 37.7); `None` for a Node.js or Bun project.
+    #[serde(default)]
+    pub url_rewriting: Option<String>,
     pub install: Vec<String>,
     /// The app processes, as `name: command`.
     pub processes: Vec<String>,
@@ -1124,6 +1131,10 @@ pub struct ProjectDetails {
     pub folder: PathBuf,
     /// The folder the web server serves (`public` for Laravel).
     pub web_root: PathBuf,
+    /// How the project's web server answers a URL that is not a file (roadmap 37.7); `None`
+    /// for a Node.js or Bun project.
+    #[serde(default)]
+    pub url_rewriting: Option<UrlRewritingUse>,
     /// `php`, `node` or `bun`.
     pub runtime: String,
     /// The addresses through the Web proxy: the domain first, then each alias.
@@ -1149,6 +1160,20 @@ pub struct ProjectDetails {
     /// `<data>\\logs\\<project>`.
     pub log_folder: PathBuf,
     pub logs: Vec<LogPath>,
+}
+
+/// The URL rewriting of a PHP project, as `pendevo describe` gives it (roadmap 37.7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UrlRewritingUse {
+    /// The project's setting: `auto`, `front-controller` or `files-only`.
+    pub setting: String,
+    /// What the web server does now: `front-controller` (a URL that is not a file goes to
+    /// `index.php`) or `files-only` (it gives 404) on Nginx; `htaccess` on Apache, which
+    /// follows the project's `.htaccess` and ignores the setting.
+    pub mode: String,
+    /// Why: "Laravel detected", ".htaccess sends to index.php", "no front controller found",
+    /// "set for this project" or "Apache reads .htaccess".
+    pub reason: String,
 }
 
 /// One thing in a project that needs a look (roadmap 37), as `pendevo describe` and a failed

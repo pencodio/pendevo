@@ -54,7 +54,7 @@ const DB_VALUE_OPTIONS: [&str; 7] = [
 ];
 
 /// The options of `create`, `config` and `delete` that take a value.
-const PROJECT_VALUE_OPTIONS: [&str; 16] = [
+const PROJECT_VALUE_OPTIONS: [&str; 17] = [
     "--timeout",
     "--template",
     "--name",
@@ -71,6 +71,7 @@ const PROJECT_VALUE_OPTIONS: [&str; 16] = [
     "--command",
     "--web-root",
     "--vite",
+    "--url-rewriting",
 ];
 
 /// The options of `exec` and the tool shortcuts that take a value.

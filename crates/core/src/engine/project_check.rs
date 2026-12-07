@@ -36,11 +36,14 @@ impl Core {
         }
     }
 
-    /// Checks a project the page of which has just opened.
+    /// Checks a project the page of which has just opened, or that `pendevo describe` asks
+    /// about. Its folder is read again first, so the URL rewriting in effect is current
+    /// (roadmap 37.7).
     ///
     /// * `name` - the project.
     pub(super) fn on_check_project(&mut self, name: &ProjectId) {
         if let Some(index) = self.project_index(name) {
+            self.reread_folder(index);
             self.check_project_at(index);
         }
     }

@@ -172,12 +172,22 @@ fn list_and_describe_print_tables_and_json() {
     let details = engine.run_in("describe", inside.clone());
     assert_eq!(details.code, exit::OK, "{}{}", details.out, details.err);
     assert!(
-        details.out.starts_with("Project     shop\n"),
+        details.out.starts_with("Project        shop\n"),
         "{}",
         details.out
     );
     assert!(
-        details.out.contains("Direct URL  http://127.0.0.1:18080/"),
+        details
+            .out
+            .contains("Direct URL     http://127.0.0.1:18080/"),
+        "{}",
+        details.out
+    );
+    // Roadmap 37.7: the URL rewriting in effect and why.
+    assert!(
+        details
+            .out
+            .contains("URL rewriting  Files only (Auto: no front controller found)"),
         "{}",
         details.out
     );
@@ -185,6 +195,14 @@ fn list_and_describe_print_tables_and_json() {
     assert_eq!(
         details.json()["result"]["direct_url"],
         "http://127.0.0.1:18080/"
+    );
+    assert_eq!(
+        details.json()["result"]["url_rewriting"],
+        serde_json::json!({
+            "setting": "auto",
+            "mode": "files-only",
+            "reason": "no front controller found"
+        })
     );
 
     let named = engine.run_in("describe SHOP --json", engine.root.clone());
@@ -920,6 +938,31 @@ fn config_prints_changes_and_refuses_unknown_versions() {
     assert_eq!(ran.json()["result"]["start_on_open"], true);
     let again = engine.run_in("config shop --json", engine.root.clone());
     assert_eq!(again.json()["result"]["start_on_open"], true);
+    assert_eq!(again.json()["result"]["url_rewriting"], "auto");
+
+    // Roadmap 37.7: the URL rewriting is set as the other settings, and describe shows it.
+    let ran = engine.run_in(
+        "config shop --url-rewriting front-controller --json",
+        engine.root.clone(),
+    );
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let result = &ran.json()["result"];
+    assert_eq!(result["url_rewriting"], "front-controller");
+    assert_eq!(
+        result["changed"][0],
+        "Proxy \u{203a} URL rewriting: Auto \u{2192} Send to index.php"
+    );
+    let details = engine.run_in("describe shop --json", engine.root.clone());
+    assert_eq!(
+        details.json()["result"]["url_rewriting"],
+        serde_json::json!({
+            "setting": "front-controller",
+            "mode": "front-controller",
+            "reason": "set for this project"
+        })
+    );
+    let ran = engine.run_in("config shop --url-rewriting sometimes", engine.root.clone());
+    assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
 
     // PHP 99.1 is not listed, so windows.php.net is checked first; the test engine is offline.
     let ran = engine.run_in("config shop --php 99.1 --json", engine.root.clone());
