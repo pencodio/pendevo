@@ -27,7 +27,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.1q | Projects · PenDevo over 6 months old, the notice at the top | [`screens/1.1q-projects-old-build.html`](screens/1.1q-projects-old-build.html) | 1100×640 | `crates/app/src/ui/widgets/old_build_notice.rs`, `pages/projects/list.rs` |
 | 1.1r | Projects · a shared project, the Copy link popup with the QR code | [`screens/1.1r-projects-share-qr.html`](screens/1.1r-projects-share-qr.html) | 1100×840 | `crates/app/src/ui/widgets/share_qr.rs`, `pages/projects/row.rs` |
 | 1.1s | Projects · a quick link that does not reach the project yet (amber Not reachable yet) | [`screens/1.1s-projects-share-not-reachable.html`](screens/1.1s-projects-share-not-reachable.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` |
-| 1.1t | Projects · a project that needs a look: the amber mark after its name, its tooltip shown (design updates BA) | [`screens/1.1t-projects-needs-a-look.html`](screens/1.1t-projects-needs-a-look.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` (roadmap 37.4) |
+| 1.1t | Projects · a project that needs a look: the amber mark after its name, its tooltip shown; clicking the mark opens the page with the dialog 1.3p (design updates BA) | [`screens/1.1t-projects-needs-a-look.html`](screens/1.1t-projects-needs-a-look.html) | 1100×640 | `crates/app/src/ui/pages/projects/row.rs` (roadmap 37.4) |
 | 1.2 | Project ··· menu | [`screens/1.2-project-menu.html`](screens/1.2-project-menu.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.2b | Project ··· menu · row near the bottom, opens upward | [`screens/1.2b-project-menu-upward.html`](screens/1.2b-project-menu-upward.html) | 1100×640 | `crates/app/src/ui/widgets/project_menu.rs`, `widgets/popup.rs` |
 | 1.3 | Project page | [`screens/1.3-project-php.html`](screens/1.3-project-php.html) | 1100×640 | `crates/app/src/ui/pages/project/header.rs`, `php.rs` |
@@ -44,8 +44,9 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 1.3l | Project page · Logs tab, Starting until the URL answers HTTP | [`screens/1.3l-project-http-wait.html`](screens/1.3l-project-http-wait.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `header.rs` |
 | 1.3m | Project page · Logs tab, a started project that gave no HTTP answer within the start timeout runs on with a warning | [`screens/1.3m-project-no-http-answer.html`](screens/1.3m-project-no-http-answer.html) | 1100×640 | `crates/app/src/ui/pages/project/logs.rs`, `header.rs` |
 | 1.3n | Project page · a shared project: the blue share bar under the header, the terminal icon and the blue Shared button that does nothing | [`screens/1.3n-project-shared.html`](screens/1.3n-project-shared.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs`, `header.rs`, `pages/projects/row.rs` |
-| 1.3o | Project page · This project needs a look: three problems on a Laravel project (design updates BA) | [`screens/1.3o-project-needs-a-look.html`](screens/1.3o-project-needs-a-look.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs` (roadmap 37.4) |
-| 1.3ob | Project page · This project needs a look: one problem and one note on a Next.js project (design updates BA) | [`screens/1.3ob-project-needs-a-look-note.html`](screens/1.3ob-project-needs-a-look-note.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs` (roadmap 37.4) |
+| 1.3o | Project page · the one-line amber "This project needs a look" band with Details, a Laravel project with five problems (design updates BA) | [`screens/1.3o-project-needs-a-look.html`](screens/1.3o-project-needs-a-look.html) | 1100×640 | `crates/app/src/ui/pages/project/mod.rs` (roadmap 37.4) |
+| 1.3p | Project needs a look dialog · five problems on a Laravel project, the list at its height limit and scrolling (design updates BA) | [`screens/1.3p-project-needs-a-look-dialog.html`](screens/1.3p-project-needs-a-look-dialog.html) | 1100×640 | `crates/app/src/ui/dialogs/` (roadmap 37.4) |
+| 1.3pb | Project needs a look dialog · one problem and one note in grey on a Next.js project (design updates BA) | [`screens/1.3pb-project-needs-a-look-dialog-note.html`](screens/1.3pb-project-needs-a-look-dialog-note.html) | 1100×640 | `crates/app/src/ui/dialogs/` (roadmap 37.4) |
 | 1.4 | New project · Joomla at the minimum size: the form scrolls, the footer stays | [`screens/1.4-new-project.html`](screens/1.4-new-project.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4b | New project · Blank with Node.js | [`screens/1.4b-new-project-blank.html`](screens/1.4b-new-project-blank.html) | 1100×640 | `crates/app/src/ui/dialogs/new_project.rs` |
 | 1.4c | New project · Start with, Joomla suggests the first MySQL instance | [`screens/1.4c-new-project-start-with.html`](screens/1.4c-new-project-start-with.html) | 1100×940 | `crates/app/src/ui/dialogs/new_project.rs`, `widgets/multi_select.rs` |
@@ -129,7 +130,7 @@ The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are no
 
 The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 
-The milestone 37 screens 1.1t, 1.3o and 1.3ob (the project check) are not in the spec: read `docs/design-updates.md` section BA for them. They wait for the owner's approval.
+The milestone 37 screens 1.1t, 1.3o, 1.3p and 1.3pb (the project check) are not in the spec: read `docs/design-updates.md` section BA for them. They wait for the owner's approval.
 
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 
