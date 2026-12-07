@@ -1611,7 +1611,7 @@ tests, signed releases ready for milestone 27, and a `SECURITY.md` (what PenDevo
 do, how to report a problem).
 
 **Plan (Claude, 2026-12-07), approved by the owner on 2026-12-07.** 6 review agents, one per area
-(Claude's choice; the owner left it open). `cargo-audit` and `cargo-deny` may be installed
+(owner's choice). `cargo-audit` and `cargo-deny` may be installed
 (`cargo install`, dev tools only, not shipped).
 - 34.1 Tool check: `cargo audit` (RustSec advisories), `cargo deny` (licenses, duplicates,
   unmaintained crates), and a list of every `unsafe` block and Windows API call for 34.2.
