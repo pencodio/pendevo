@@ -177,6 +177,11 @@ pub fn site_conf(
         Runtime::Php(_) => String::new(),
     };
     values.insert("dev_resources", dev_resources);
+    let twins = match project.runtime {
+        Runtime::Js(_) => twins_of(&names),
+        Runtime::Php(_) => Vec::new(),
+    };
+    values.insert("redirects", redirect_lines(project.backend_port(), &twins));
     let host_rewrite = if project.template == Template::Nuxt {
         nuxt_host_rewrite(&names)
     } else {
@@ -192,6 +197,54 @@ pub fn site_conf(
     values.insert("forwarded_proto", "$scheme".to_owned());
     values.insert("forwarded_port", "$server_port".to_owned());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the `.localhost` twins of a route's names, without repeats: the names a Node route
+/// may send as `Host` instead of the one the browser used.
+///
+/// * `names` - the route's names.
+fn twins_of(names: &[String]) -> Vec<String> {
+    let mut twins: Vec<String> = Vec::new();
+    for name in names {
+        if let Some(twin) = crate::domains::localhost_twin(name)
+            && !twins.contains(&twin)
+        {
+            twins.push(twin);
+        }
+    }
+    twins
+}
+
+/// Returns the server-level lines that keep a redirect on the address the browser used.
+///
+/// A `Location` that points at the backend port (the project's Nginx or Apache builds it from
+/// its own port), or at a `.localhost` name the route sends as `Host` instead of the browser's
+/// name, or at `http://` on the browser's own name and port (Apache never knows the browser
+/// used HTTPS), becomes a path, and `absolute_redirect off` keeps that path relative. The
+/// browser then stays on the name, port and scheme it used. Redirects to `https://` on the
+/// browser's own name, to other sites, and relative ones pass unchanged.
+///
+/// * `backend_port` - the port the route sends to.
+/// * `twins` - the `.localhost` names the route sends as `Host`, if any.
+///
+/// Returns the lines, each ending in a new line.
+fn redirect_lines(backend_port: Port, twins: &[String]) -> String {
+    let mut lines = String::from(
+        "    # Redirects keep the address the browser used: a Location on the backend port\n    # (or on a .localhost name sent as Host) becomes a path, kept relative.\n    absolute_redirect off;\n",
+    );
+    lines.push_str(&format!(
+        "    proxy_redirect ~^https?://[^/]+:{backend_port}(/.*)?$ $1;\n"
+    ));
+    for twin in twins {
+        let pattern = twin.replace('.', "\\.");
+        lines.push_str(&format!(
+            "    proxy_redirect ~^https?://{pattern}(:[0-9]+)?(/.*)?$ $2;\n"
+        ));
+    }
+    lines.push_str(
+        "    # Apache always writes http:// with the browser's name: keep the browser's scheme.\n    # Known limit: an app that sends https visitors to http on the same name loops.\n    proxy_redirect http://$http_host/ /;\n",
+    );
+    lines
 }
 
 /// Returns the lines that send the `.localhost` twin as the `Host` of every request to a Nuxt
@@ -315,6 +368,7 @@ pub fn extra_route_conf(
     values.insert("read_timeout", "600".to_owned());
     values.insert("html_dir", slashed(&folders.html()));
     values.insert("dev_resources", String::new());
+    values.insert("redirects", redirect_lines(route.backend_port, &[]));
     values.insert("host", "$http_host".to_owned());
     values.insert("host_rewrite", String::new());
     values.insert("origin", String::new());
@@ -404,6 +458,10 @@ pub fn share_route_conf(
             for host in hosts {
                 pattern.push(host.replace('.', "\\."));
             }
+            values.insert(
+                "redirects",
+                redirect_lines(project.backend_port(), std::slice::from_ref(&local)),
+            );
             values.insert("host", local.clone());
             values.insert(
                 "host_rewrite",
@@ -418,6 +476,7 @@ pub fn share_route_conf(
             );
         }
         Runtime::Php(_) => {
+            values.insert("redirects", redirect_lines(project.backend_port(), &[]));
             values.insert("host", "$http_host".to_owned());
             values.insert("host_rewrite", String::new());
             values.insert("origin", String::new());

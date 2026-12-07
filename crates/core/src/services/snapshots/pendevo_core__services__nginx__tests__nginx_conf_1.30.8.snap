@@ -39,11 +39,21 @@ http {
         https on;
     }
 
+    # The port the browser used, from the Web proxy; PHP sees it as $_SERVER['SERVER_PORT'].
+    # Opened on the backend port directly, it is this server's own port.
+    map $http_x_forwarded_port $pendevo_server_port {
+        default $server_port;
+        "~^[0-9]+$" $http_x_forwarded_port;
+    }
+
     server {
         listen 127.0.0.1:8082 default_server;
         server_name _;
         root "D:/PenDevo/www/shop-api/public";
         index index.php index.html index.htm;
+        # Folder redirects (/administrator to /administrator/) stay relative, so the browser
+        # keeps the name, port and scheme it used instead of this server's own port.
+        absolute_redirect off;
 
         location / {
             try_files $uri $uri/ /index.php?$args;
@@ -61,6 +71,8 @@ http {
             include "D:/PenDevo/data/bin/nginx/1.30.8/conf/fastcgi_params";
             fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
             fastcgi_param HTTPS $pendevo_https if_not_empty;
+            fastcgi_param SERVER_NAME $host;
+            fastcgi_param SERVER_PORT $pendevo_server_port;
             fastcgi_read_timeout 300s;
         }
 
