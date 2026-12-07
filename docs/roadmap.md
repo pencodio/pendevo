@@ -1598,9 +1598,9 @@ First look (Claude, 2026-12-05):
    `vendor/` can be read, and through a share by anyone on the internet. Consider denying dot
    files and folders by default (except `.well-known`) on Nginx and Apache, at least on share
    routes, and what else a share should never serve.
-9. **Injection**: project names, domains, aliases, paths and commands written into Nginx, Apache,
-   PHP and cloudflared config files, `.env` files, `cmd.exe` lines and the hosts/DNS rule.
-10. **Downloads and archives**: zip slip is handled (`enclosed_name`); also check tar.bz2 (Git),
+10. **Injection**: project names, domains, aliases, paths and commands written into Nginx, Apache,
+    PHP and cloudflared config files, `.env` files, `cmd.exe` lines and the hosts/DNS rule.
+11. **Downloads and archives**: zip slip is handled (`enclosed_name`); also check tar.bz2 (Git),
     PECL DLLs, hashes PenDevo computed itself where the source publishes none, redirects and TLS.
 
 Already in place: downloads only over HTTPS with SHA-256, PenDevo never runs elevated by itself, zip
@@ -1609,6 +1609,29 @@ extraction refuses paths outside the target.
 Expected results: a written report of findings (severity, how to reproduce, fix), the fixes with
 tests, signed releases ready for milestone 27, and a `SECURITY.md` (what PenDevo does and does not
 do, how to report a problem).
+
+**Proposed plan (Claude, 2026-12-07), waiting for the owner.** The owner stopped before approving;
+nothing has started. Open questions for the owner: approve the plan; 6 review agents (one per
+area, deeper) or 3 (two areas each, cheaper); may `cargo-audit` and `cargo-deny` be installed
+(`cargo install`, dev tools only, not shipped).
+- 34.1 Tool check: `cargo audit` (RustSec advisories), `cargo deny` (licenses, duplicates,
+  unmaintained crates), and a list of every `unsafe` block and Windows API call for 34.2.
+- 34.2 Review by area, each by an independent read-only agent (no tests; not given Claude's own
+  conclusions), cross-checked against outside checklists (OWASP, ANSSI secure Rust guidelines,
+  Microsoft guidance on UAC, ACLs and DLL loading): (a) local rights: elevated `.reg` imports,
+  data folder ACL outside C:\, PATH, DLL planting (items 2, 4); (b) network and shares: 127.0.0.1
+  listeners, a share exposing only its project, hidden files (6, 7, 9); (c) injection into config
+  files, `.env` and `cmd.exe` lines (10); (d) secrets in the CLI pipe, `describe --json`, logs,
+  diagnostics and command lines (5, 8); (e) downloads, archives and self-update (3, 11); (f) the
+  local HTTPS CA (1). Serious findings are checked by hand on Windows before they are reported.
+- 34.3 Report `docs/security-review.md` (severity, how to reproduce, proposed fix); the owner picks
+  what to fix and what to accept.
+- 34.4 on: fixes, one step per finding or group, with tests; UI changes get a design for the
+  owner first.
+- Last: `SECURITY.md`, the full suite and the summary. Signing: the owner accepted SHA-256 only
+  (2026-12-05), so the review only assesses options without the owner's PC (for example GitHub
+  artifact attestations) and reports them.
+Estimate: 34.1 to 34.3 about 1.5 to 2 hours.
 
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
