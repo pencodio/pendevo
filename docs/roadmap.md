@@ -1648,7 +1648,7 @@ catalog tool 34, fakesvc 13 + 19, cli 45 + 16; 0 failed. Real tests pass, includ
 real_cert_store and real_dns_rule with the owner, except the quick-tunnel tests (Cloudflare's
 429 limit) and PHP workers on 5.6 and 7.0. Left: PHP 5.6 and 7.0 run one request at a time (their
 php-cgi ignores `PHP_FCGI_CHILDREN`): build the spec's multi-process fallback for them, or keep
-it as a known limit, is for the owner to decide; CA Renew has no real test. Next are 37 (project
+it as a known limit, is for the owner to decide (since done in 36.9: one php-cgi per worker); CA Renew has no real test. Next are 37 (project
 check), then 34 (security review), then 23 (user guide).
 
 ## Milestone 38: Catalog refresh before the first release
