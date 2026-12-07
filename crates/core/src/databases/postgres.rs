@@ -38,7 +38,11 @@ pub fn validate_database_name(name: &str) -> Result<(), InvalidInput> {
 /// * `name` - the user name.
 pub fn validate_user_name(name: &str) -> Result<(), InvalidInput> {
     check_simple_name(name, 63, "user")?;
-    if name == SUPERUSER || name == "public" || name.starts_with("pg_") {
+    if name == SUPERUSER
+        || name == "public"
+        || name.starts_with("pg_")
+        || name.starts_with(IMPORT_ROLE_PREFIX)
+    {
         return Err(InvalidInput(format!(
             "{name} is reserved; pick another user name."
         )));
@@ -269,6 +273,179 @@ pub fn delete_user(user: &str, databases: &[String]) -> Result<Vec<Vec<String>>,
     Ok(steps)
 }
 
+/// Names of the temporary roles an import signs in as start with this. A user cannot take
+/// such a name; leftovers are dropped at the next start of the instance.
+pub const IMPORT_ROLE_PREFIX: &str = "pendevo_import_";
+
+/// Checks the name of an import's temporary role.
+///
+/// * `role` - the role name.
+fn check_import_role(role: &str) -> Result<(), InvalidInput> {
+    check_simple_name(role, 63, "user")?;
+    if !role.starts_with(IMPORT_ROLE_PREFIX) {
+        return Err(InvalidInput(format!(
+            "{role} is not a temporary import role."
+        )));
+    }
+    Ok(())
+}
+
+/// Returns whether a `psql` can lock its own backslash commands with `\restrict`, which an
+/// import needs (added in 13.22, 14.19, 15.14, 16.10, 17.6 and 18).
+///
+/// * `version` - the build's version, such as "17.12".
+pub fn psql_can_restrict(version: &str) -> bool {
+    let mut parts = version.split(['.', '-']);
+    let number = |part: Option<&str>| part.and_then(|text| text.trim().parse::<u32>().ok());
+    let Some(major) = number(parts.next()) else {
+        return false;
+    };
+    let minor = number(parts.next()).unwrap_or(0);
+    match major {
+        18.. => true,
+        17 => minor >= 6,
+        16 => minor >= 10,
+        15 => minor >= 14,
+        14 => minor >= 19,
+        13 => minor >= 22,
+        _ => false,
+    }
+}
+
+/// Builds the statements that make the temporary role an import signs in as: no superuser,
+/// rights on the target database only. When the database has its own user, the role is
+/// made a member of that user, and the import runs `SET ROLE` to it so the user owns the
+/// tables; otherwise the role gets every right on the database, its schemas and what is in
+/// them.
+///
+/// * `role` - the role's name, starting with [`IMPORT_ROLE_PREFIX`].
+/// * `password` - its random password.
+/// * `database` - the target database.
+/// * `owner` - the database's own user, or `None` for `postgres`.
+///
+/// Returns the statements in order; they may `\connect` to the database.
+pub fn create_import_role(
+    role: &str,
+    password: &str,
+    database: &str,
+    owner: Option<&str>,
+) -> Result<Vec<String>, InvalidInput> {
+    check_import_role(role)?;
+    validate_password(password)?;
+    validate_database_name(database)?;
+    let quoted = identifier(role);
+    let mut statements = vec![format!(
+        "CREATE ROLE {quoted} LOGIN PASSWORD {} NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
+        string_literal(password)
+    )];
+    match owner {
+        Some(owner) => {
+            validate_user_name(owner)?;
+            statements.push(format!("GRANT {} TO {quoted};", identifier(owner)));
+        }
+        None => {
+            statements.push(format!(
+                "GRANT ALL ON DATABASE {} TO {quoted};",
+                identifier(database)
+            ));
+            statements.push(connect(database));
+            statements.push(format!(
+                "DO $pendevo$ DECLARE schema_name text; BEGIN \
+                 FOR schema_name IN SELECT nspname FROM pg_namespace \
+                 WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' LOOP \
+                 EXECUTE format('GRANT ALL ON SCHEMA %I TO %I', schema_name, {role_text}); \
+                 EXECUTE format('GRANT ALL ON ALL TABLES IN SCHEMA %I TO %I', schema_name, {role_text}); \
+                 EXECUTE format('GRANT ALL ON ALL SEQUENCES IN SCHEMA %I TO %I', schema_name, {role_text}); \
+                 END LOOP; END $pendevo$;",
+                role_text = string_literal(role)
+            ));
+        }
+    }
+    Ok(statements)
+}
+
+/// Builds the statements that drop an import's temporary role: what it made in the target
+/// database goes to `new_owner` and its grants are removed first, because PostgreSQL refuses
+/// to drop a role that still owns or may use something.
+///
+/// * `role` - the temporary role.
+/// * `database` - the target database.
+/// * `new_owner` - the database's own user, or `None` for `postgres`.
+///
+/// Returns the statements in order.
+pub fn drop_import_role(
+    role: &str,
+    database: &str,
+    new_owner: Option<&str>,
+) -> Result<Vec<String>, InvalidInput> {
+    check_import_role(role)?;
+    validate_database_name(database)?;
+    let new_owner = match new_owner {
+        Some(owner) => {
+            validate_user_name(owner)?;
+            identifier(owner)
+        }
+        None => identifier(SUPERUSER),
+    };
+    let quoted = identifier(role);
+    Ok(vec![
+        connect(database),
+        limit_lock_wait(),
+        format!("REASSIGN OWNED BY {quoted} TO {new_owner};"),
+        format!("DROP OWNED BY {quoted};"),
+        connect(MAINTENANCE_DATABASE),
+        format!("DROP ROLE IF EXISTS {quoted};"),
+    ])
+}
+
+/// The query that lists the temporary import roles left on an instance.
+pub const LEFTOVER_IMPORT_ROLES_SQL: &str =
+    "SELECT rolname FROM pg_roles WHERE rolname LIKE 'pendevo\\_import\\_%' ORDER BY rolname;";
+
+/// Builds the statements that drop temporary import roles left by an import that never
+/// ended (PenDevo was closed or the computer stopped). What they own in each database goes
+/// to `postgres`.
+///
+/// * `roles` - the leftover roles.
+/// * `databases` - every database of the instance except `postgres`.
+///
+/// Returns the statements in order; empty when there is no role.
+pub fn drop_leftover_import_roles(
+    roles: &[String],
+    databases: &[String],
+) -> Result<Vec<String>, InvalidInput> {
+    if roles.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut quoted = Vec::new();
+    for role in roles {
+        check_import_role(role)?;
+        quoted.push(identifier(role));
+    }
+    let mut every_database = Vec::new();
+    for database in databases {
+        validate_database_name(database)?;
+        every_database.push(database.as_str());
+    }
+    every_database.push(MAINTENANCE_DATABASE);
+    let mut statements = Vec::new();
+    for database in every_database {
+        statements.push(connect(database));
+        statements.push(limit_lock_wait());
+        for role in &quoted {
+            statements.push(format!(
+                "REASSIGN OWNED BY {role} TO {};",
+                identifier(SUPERUSER)
+            ));
+            statements.push(format!("DROP OWNED BY {role};"));
+        }
+    }
+    for role in &quoted {
+        statements.push(format!("DROP ROLE IF EXISTS {role};"));
+    }
+    Ok(statements)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,6 +585,82 @@ mod tests {
         );
         assert_eq!(statements.last().unwrap(), "\\connect \"postgres\"");
         assert_eq!(recreate_database("shop", &[]).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn only_a_psql_with_restrict_can_import() {
+        for version in [
+            "13.22", "14.19", "14.25", "15.14", "16.10", "17.6", "18.0", "19.0",
+        ] {
+            assert!(psql_can_restrict(version), "{version}");
+        }
+        for version in ["12.22", "13.21", "14.18", "15.13", "16.9", "17.5", "", "x"] {
+            assert!(!psql_can_restrict(version), "{version}");
+        }
+    }
+
+    #[test]
+    fn import_role_names_are_reserved() {
+        assert!(validate_user_name("pendevo_import_abc").is_err());
+        assert!(create_import_role("shop_user", "pw", "shop", None).is_err());
+        assert!(drop_import_role("postgres", "shop", None).is_err());
+    }
+
+    /// The temporary role of an import into a database with its own user is a member of that
+    /// user and nothing more; into one owned by `postgres` it gets the database only.
+    #[test]
+    fn an_import_role_gets_the_target_database_only() {
+        let as_owner =
+            create_import_role("pendevo_import_ab12", "pw", "shop", Some("shop_user")).unwrap();
+        assert_eq!(
+            as_owner,
+            vec![
+                "CREATE ROLE \"pendevo_import_ab12\" LOGIN PASSWORD 'pw' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;",
+                "GRANT \"shop_user\" TO \"pendevo_import_ab12\";",
+            ]
+        );
+        let alone = create_import_role("pendevo_import_ab12", "pw", "shop", None).unwrap();
+        assert_eq!(
+            alone[1],
+            "GRANT ALL ON DATABASE \"shop\" TO \"pendevo_import_ab12\";"
+        );
+        assert_eq!(alone[2], "\\connect \"shop\"");
+        assert!(alone[3].starts_with("DO $pendevo$"));
+        assert!(alone[3].contains("'pendevo_import_ab12'"));
+        assert_eq!(
+            drop_import_role("pendevo_import_ab12", "shop", Some("shop_user")).unwrap(),
+            vec![
+                "\\connect \"shop\"",
+                "SET lock_timeout = '30s';",
+                "REASSIGN OWNED BY \"pendevo_import_ab12\" TO \"shop_user\";",
+                "DROP OWNED BY \"pendevo_import_ab12\";",
+                "\\connect \"postgres\"",
+                "DROP ROLE IF EXISTS \"pendevo_import_ab12\";",
+            ]
+        );
+        assert!(
+            drop_import_role("pendevo_import_ab12", "shop", None).unwrap()[2]
+                .ends_with("TO \"postgres\";")
+        );
+    }
+
+    #[test]
+    fn leftover_import_roles_are_dropped_from_every_database() {
+        assert!(
+            drop_leftover_import_roles(&[], &["shop".to_owned()])
+                .unwrap()
+                .is_empty()
+        );
+        let statements =
+            drop_leftover_import_roles(&["pendevo_import_x1".to_owned()], &["shop".to_owned()])
+                .unwrap();
+        assert_eq!(statements[0], "\\connect \"shop\"");
+        assert_eq!(statements[4], "\\connect \"postgres\"");
+        assert_eq!(
+            statements.last().unwrap(),
+            "DROP ROLE IF EXISTS \"pendevo_import_x1\";"
+        );
+        assert!(drop_leftover_import_roles(&["shop_user".to_owned()], &[]).is_err());
     }
 
     #[test]

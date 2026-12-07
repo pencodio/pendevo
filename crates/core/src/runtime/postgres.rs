@@ -8,6 +8,9 @@
 //!   30 s, then the job is terminated. A crashed instance is never restarted automatically.
 //! - SQL runs through the instance's own `psql` as `postgres`, which needs no password from
 //!   127.0.0.1.
+//! - An import runs as a temporary role with rights on its database only, never as
+//!   `postgres` (roadmap 34.4); roles left by an import that never ended are dropped after
+//!   the next start.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +19,8 @@ use std::time::Duration;
 
 use crate::catalog::install::component_dir;
 use crate::databases::instance::Instance;
-use crate::databases::postgres::{MAINTENANCE_DATABASE, SUPERUSER};
+use crate::databases::postgres::{self, MAINTENANCE_DATABASE, SUPERUSER};
+use crate::databases::secret::generate_password;
 use crate::paths::Paths;
 use crate::power::Clock;
 use crate::process::state::StateKind;
@@ -172,6 +176,9 @@ impl PostgresServer {
         let status = finish_start(&service, ready, label, postgres_log(&self.paths, instance))
             .map_err(|error| self.explain(instance, error))?;
         instance.initialized = true;
+        if !made_now {
+            drop_leftover_import_roles(&self.paths, instance);
+        }
         Ok(status)
     }
 
@@ -369,10 +376,25 @@ fn wait_until_ready(
 /// * `database` - the database to connect to.
 /// * `extra` - more arguments, after the connection ones.
 fn client_arguments(instance: &Instance, database: &str, extra: &[&str]) -> Vec<String> {
+    client_arguments_as(instance, SUPERUSER, database, extra)
+}
+
+/// The arguments that connect a client to the instance as a given role over TCP.
+///
+/// * `instance` - the instance.
+/// * `role` - the role to sign in as; a password goes in `PGPASSWORD`, never here.
+/// * `database` - the database to connect to.
+/// * `extra` - more arguments, after the connection ones.
+fn client_arguments_as(
+    instance: &Instance,
+    role: &str,
+    database: &str,
+    extra: &[&str],
+) -> Vec<String> {
     let mut list = vec![
         "--host=127.0.0.1".to_owned(),
         format!("--port={}", instance.port),
-        format!("--username={SUPERUSER}"),
+        format!("--username={role}"),
         format!("--dbname={database}"),
     ];
     for argument in extra {
@@ -539,9 +561,11 @@ pub struct ImportInput {
     pub on_progress: Box<dyn FnMut(u64) + Send>,
 }
 
-/// Streams a dump into a database through the instance's `psql` as `postgres`, stopping at
-/// the first error. Lines that would create or switch databases are skipped. The output of
-/// `psql` goes to [`import_log`].
+/// Streams a dump into a database through the instance's `psql`, stopping at the first
+/// error. `psql` signs in as a temporary role made for this import ([`ImportLogin`]), never
+/// as `postgres`, its backslash commands are locked with `\restrict` before the dump starts,
+/// and it runs in a job that lets it start no program. Lines that would create or switch
+/// databases are skipped. The output of `psql` goes to [`import_log`].
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running, initialized instance.
@@ -557,9 +581,170 @@ pub fn import_sql(
     input: ImportInput,
     cancel: &Arc<AtomicBool>,
 ) -> Result<u64, RunError> {
+    let version =
+        crate::builds::version_of_pin(&paths.bin(), instance.engine.component(), &instance.version);
+    if !postgres::psql_can_restrict(&version) {
+        return Err(RunError::Database {
+            message: format!(
+                "The psql of PostgreSQL {version} cannot lock its own commands (\\restrict), so a file could run programs on this computer. PenDevo imports only with PostgreSQL 13.22, 14.19, 15.14, 16.10, 17.6, 18 or later; install a newer build of this series."
+            ),
+        });
+    }
+    let login = ImportLogin::create(paths, instance, database, input.owner.clone())?;
+    let result = feed_import(paths, instance, database, input, &login, cancel);
+    login.drop_role(paths, instance);
+    result
+}
+
+/// The temporary role one import signs in as: `pendevo_import_<random>` with a random
+/// password, no superuser, rights on the target database only. It is dropped when the import
+/// ends; one left by an import that never ended is dropped at the next start.
+struct ImportLogin {
+    role: String,
+    password: String,
+    /// The target database.
+    database: String,
+    /// The database's own user, which the import runs as with `SET ROLE`; `None` for
+    /// `postgres`.
+    owner: Option<String>,
+}
+
+impl ImportLogin {
+    /// Makes the role on the server.
+    ///
+    /// * `paths` - the app folders.
+    /// * `instance` - a running instance.
+    /// * `database` - the target database.
+    /// * `owner` - the database's own user, or `None` for `postgres`.
+    ///
+    /// Returns the role, or why it could not be made (nothing is left on the server then).
+    fn create(
+        paths: &Paths,
+        instance: &Instance,
+        database: &str,
+        owner: Option<String>,
+    ) -> Result<ImportLogin, RunError> {
+        let random = |what: &str| {
+            generate_password().map_err(|error| RunError::Database {
+                message: format!("Cannot make a random {what} for the import: {error}"),
+            })
+        };
+        let suffix: String = random("name")?.to_lowercase().chars().take(12).collect();
+        let login = ImportLogin {
+            role: format!("{}{suffix}", postgres::IMPORT_ROLE_PREFIX),
+            password: random("password")?,
+            database: database.to_owned(),
+            owner,
+        };
+        let statements = postgres::create_import_role(
+            &login.role,
+            &login.password,
+            database,
+            login.owner.as_deref(),
+        )
+        .map_err(|error| RunError::Database { message: error.0 })?;
+        if let Err(error) = run_sql(paths, instance, &statements.join("\n")) {
+            login.drop_role(paths, instance);
+            return Err(error);
+        }
+        Ok(login)
+    }
+
+    /// Drops the role: what it made goes to the database's user (or `postgres`) first. A
+    /// failure is only logged; the role is dropped at the next start then.
+    ///
+    /// * `paths` - the app folders.
+    /// * `instance` - the instance.
+    fn drop_role(&self, paths: &Paths, instance: &Instance) {
+        let statements =
+            match postgres::drop_import_role(&self.role, &self.database, self.owner.as_deref()) {
+                Ok(statements) => statements,
+                Err(error) => {
+                    tracing::warn!("Cannot drop the import role {}: {error}", self.role);
+                    return;
+                }
+            };
+        if let Err(error) = run_sql(paths, instance, &statements.join("\n")) {
+            tracing::warn!(
+                "Cannot drop the import role {} on {}; it is dropped at the next start: {error}",
+                self.role,
+                instance.name
+            );
+        }
+    }
+}
+
+/// Drops the temporary import roles an import left on the instance when it never ended
+/// (PenDevo was closed or the computer stopped). Run after each start; a failure is only
+/// logged.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+pub fn drop_leftover_import_roles(paths: &Paths, instance: &Instance) {
+    match find_and_drop_leftover_roles(paths, instance) {
+        Ok(0) => {}
+        Ok(count) => tracing::info!(
+            "Dropped {count} temporary import role(s) left on {}",
+            instance.name
+        ),
+        Err(error) => tracing::warn!(
+            "Cannot drop the temporary import roles left on {}: {error}",
+            instance.name
+        ),
+    }
+}
+
+/// Lists the temporary import roles left on the instance and drops them.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+///
+/// Returns how many were dropped.
+fn find_and_drop_leftover_roles(paths: &Paths, instance: &Instance) -> Result<usize, RunError> {
+    let output = run_sql(paths, instance, postgres::LEFTOVER_IMPORT_ROLES_SQL)?;
+    let roles: Vec<String> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect();
+    if roles.is_empty() {
+        return Ok(0);
+    }
+    let databases: Vec<String> = list_databases(paths, instance)?
+        .into_iter()
+        .map(|database| database.name)
+        .collect();
+    let statements = postgres::drop_leftover_import_roles(&roles, &databases)
+        .map_err(|error| RunError::Database { message: error.0 })?;
+    run_sql(paths, instance, &statements.join("\n"))?;
+    Ok(roles.len())
+}
+
+/// Runs `psql` as the import's role and streams the dump into it.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running, initialized instance.
+/// * `database` - the target database.
+/// * `input` - the file and the callbacks.
+/// * `login` - the import's role.
+/// * `cancel` - set to `true` to stop `psql`.
+///
+/// Returns how many lines were skipped.
+fn feed_import(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    input: ImportInput,
+    login: &ImportLogin,
+    cancel: &Arc<AtomicBool>,
+) -> Result<u64, RunError> {
     use crate::databases::import::{Counting, PostgresFilter, copy_postgres};
     use std::io::Write;
 
+    let restrict_key = generate_password().map_err(|error| RunError::Database {
+        message: format!("Cannot make a random key for the import: {error}"),
+    })?;
     let log = import_log(paths, instance);
     write_heading(
         &log,
@@ -568,15 +753,18 @@ pub fn import_sql(
     let log_start = std::fs::metadata(&log)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
+    let mut environment = environment(paths, instance);
+    environment.set("PGPASSWORD", &login.password);
     let command = OneShot {
         program: postgres_bin(paths, instance).join("psql.exe"),
-        command_line: arguments(&client_arguments(
+        command_line: arguments(&client_arguments_as(
             instance,
+            &login.role,
             database,
             &["--no-psqlrc", "--quiet", "--set=ON_ERROR_STOP=1"],
         )),
         working_dir: paths.run(),
-        environment: environment(paths, instance).to_list(),
+        environment: environment.to_list(),
         log_file: log.clone(),
         timeout: DUMP_TIMEOUT,
     };
@@ -617,11 +805,13 @@ pub fn import_sql(
                 on_progress(done);
             }
         };
-        let mut result = Ok(());
+        // From here on psql runs no backslash command but \unrestrict with this key, which
+        // the dump cannot know.
+        let mut head = format!("\\restrict {restrict_key}\n");
         if let Some(owner) = &owner {
-            let line = format!("SET ROLE \"{}\";\n", owner.replace('"', "\"\""));
-            result = writer.write_all(line.as_bytes());
+            head.push_str(&format!("SET ROLE \"{}\";\n", owner.replace('"', "\"\"")));
         }
+        let mut result = writer.write_all(head.as_bytes());
         if result.is_ok() {
             result = copy_postgres(
                 &mut reader,
@@ -639,14 +829,15 @@ pub fn import_sql(
             shared.1 = Some(format!("Cannot read {}: {error}", file.display()));
         }
     });
-    let result = oneshot::run_with_input(&command, Some(cancel), feed);
+    let result = oneshot::run_alone_with_input(&command, Some(cancel), feed);
     let (skipped, feed_error) = crate::sync::lock(&outcome).clone();
     let code = result?;
     if code != 0 {
+        let tail = log_tail_since(&log, log_start);
         return Err(RunError::Database {
             message: format!(
-                "PostgreSQL stopped the import: {} See {}.",
-                log_tail_since(&log, log_start),
+                "PostgreSQL stopped the import: {}{tail} See {}.",
+                refusal_reason(&tail),
                 log.display()
             ),
         });
@@ -655,6 +846,24 @@ pub fn import_sql(
         return Err(RunError::Database { message });
     }
     Ok(skipped)
+}
+
+/// Explains in words why an import was refused, when the output of `psql` shows that the
+/// file tried something an import may not do.
+///
+/// * `output` - the last lines `psql` wrote.
+///
+/// Returns a sentence to put before the output, or nothing.
+fn refusal_reason(output: &str) -> &'static str {
+    if output.contains("backslash commands are restricted") {
+        "the file holds a psql command (a line that starts with \\, such as \\! or \\copy), which PenDevo does not run in an import. "
+    } else if output.contains("pg_execute_server_program")
+        || output.contains("pg_write_server_files")
+    {
+        "the file tried to run a program or write a file on this computer, which an import may not do. "
+    } else {
+        ""
+    }
 }
 
 /// Returns the `bin` folder of the instance's build.

@@ -298,6 +298,12 @@ impl PostgresFilter {
             self.in_copy_data = true;
             return line.to_vec();
         }
+        // pg_dump 17.6, 14.19 and later lock psql with keys of their own; PenDevo locks it
+        // with its own key before the dump starts, so these lines are left out (and not
+        // counted: they change nothing in the database).
+        if lower.starts_with("\\restrict") || lower.starts_with("\\unrestrict") {
+            return format!("-- Skipped by PenDevo: {trimmed}\n").into_bytes();
+        }
         let switches = lower.starts_with("\\connect")
             || lower == "\\c"
             || lower.starts_with("\\c ")
@@ -544,7 +550,8 @@ mod tests {
 
     #[test]
     fn postgres_dumps_keep_their_data_and_lose_database_switches() {
-        let dump = "CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
+        let dump = "\\restrict AbC123\n\
+                    CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
                     ALTER DATABASE shop OWNER TO dev;\n\
                     \\connect shop\n\
                     CREATE TABLE a (b text);\n\
@@ -553,7 +560,8 @@ mod tests {
                     COPY public.a (b) FROM stdin;\n\
                     \\connect inside data\n\
                     \\.\n\
-                    SELECT 1;\n";
+                    SELECT 1;\n\
+                    \\unrestrict AbC123\n";
         let mut reader = std::io::BufReader::new(dump.as_bytes());
         let mut output = Vec::new();
         let mut filter = PostgresFilter::new();
@@ -568,7 +576,8 @@ mod tests {
         let output = String::from_utf8(output).unwrap();
         assert_eq!(
             output,
-            "-- Skipped by PenDevo: CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
+            "-- Skipped by PenDevo: \\restrict AbC123\n\
+             -- Skipped by PenDevo: CREATE DATABASE shop WITH TEMPLATE = template0 ENCODING = 'UTF8';\n\
              -- Skipped by PenDevo: ALTER DATABASE shop OWNER TO dev;\n\
              -- Skipped by PenDevo: \\connect shop\n\
              CREATE TABLE a (b text);\n\
@@ -577,7 +586,8 @@ mod tests {
              COPY public.a (b) FROM stdin;\n\
              \\connect inside data\n\
              \\.\n\
-             SELECT 1;\n"
+             SELECT 1;\n\
+             -- Skipped by PenDevo: \\unrestrict AbC123\n"
         );
         assert_eq!(filter.skipped(), 5);
     }

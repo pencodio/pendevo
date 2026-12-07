@@ -16,6 +16,9 @@ max_connections=151
 # sql_mode: the server default
 # A development server needs no binary log; it would grow without bound.
 disable-log-bin
+# SELECT ... INTO OUTFILE and LOAD DATA INFILE work only in this folder, so SQL (an
+# imported file, say) cannot write files anywhere else on this computer.
+secure_file_priv="D:/PenDevo/data/run/mysql-files/mysql-8.0"
 
 # The override file is read here, so its values win over the ones above.
 !include D:/PenDevo/data/etc/instances/mysql-8.0/my.override.ini

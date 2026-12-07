@@ -88,10 +88,47 @@ pub fn run_with_input(
     feed: Box<dyn FnOnce(std::fs::File) + Send>,
 ) -> Result<u32, OneShotError> {
     let job = new_job(command)?;
+    run_in_job_with_input(command, &job, cancel, feed)
+}
+
+/// Runs a command like [`run_with_input`] in a job that holds this one process: the command
+/// cannot start any program of its own (a client reading a dump from someone else).
+///
+/// * `command` - what to run.
+/// * `cancel` - set to `true` to stop it early.
+/// * `feed` - writes the input.
+///
+/// Returns the exit code.
+pub fn run_alone_with_input(
+    command: &OneShot,
+    cancel: Option<&AtomicBool>,
+    feed: Box<dyn FnOnce(std::fs::File) + Send>,
+) -> Result<u32, OneShotError> {
+    if let Some(folder) = command.log_file.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let job = Job::new_single_process().map_err(|source| spawn_error(command, source))?;
+    run_in_job_with_input(command, &job, cancel, feed)
+}
+
+/// Starts a command in a job with its input written by `feed`, and waits for it.
+///
+/// * `command` - what to run.
+/// * `job` - the job it runs in.
+/// * `cancel` - set to `true` to stop it early.
+/// * `feed` - writes the input.
+///
+/// Returns the exit code.
+fn run_in_job_with_input(
+    command: &OneShot,
+    job: &Job,
+    cancel: Option<&AtomicBool>,
+    feed: Box<dyn FnOnce(std::fs::File) + Send>,
+) -> Result<u32, OneShotError> {
     let (child, input) =
-        spawn_with_input(&request(command, &job)).map_err(|source| spawn_error(command, source))?;
+        spawn_with_input(&request(command, job)).map_err(|source| spawn_error(command, source))?;
     let feeder = std::thread::spawn(move || feed(input));
-    let result = wait_for(command, &job, &child, cancel);
+    let result = wait_for(command, job, &child, cancel);
     // The command has ended, so a write still in progress fails and the thread returns.
     let _ = feeder.join();
     result
@@ -223,6 +260,47 @@ mod tests {
         assert_eq!(run_with_input(&findstr(&log), None, feed).unwrap(), 0);
         let output = std::fs::read_to_string(&log).unwrap();
         assert_eq!(output, "first line\r\nsecond line\r\n");
+        let _ = std::fs::remove_file(&log);
+    }
+
+    /// A command run alone reads its input, but a program it starts is refused.
+    #[test]
+    fn a_command_run_alone_cannot_start_a_program() {
+        use std::io::Write;
+        let log = temp_log("alone");
+        let feed = Box::new(|mut pipe: std::fs::File| {
+            let _ = pipe.write_all(b"only line\r\n");
+        });
+        assert_eq!(run_alone_with_input(&findstr(&log), None, feed).unwrap(), 0);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "only line\r\n");
+        let _ = std::fs::remove_file(&log);
+
+        let marker = std::env::temp_dir().join(format!(
+            "pendevo-oneshot-alone-marker-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir(&marker);
+        let command = OneShot {
+            program: cmd_exe(),
+            command_line: CommandLine::Raw(OsString::from("/D /Q")),
+            working_dir: std::env::temp_dir(),
+            environment: std::env::vars_os().collect(),
+            log_file: log.clone(),
+            timeout: Duration::from_secs(30),
+        };
+        // The child makes the marker folder itself; a redirect would be made by the parent.
+        let line = format!(
+            "\"{}\" /D /C mkdir \"{}\"\r\nexit 0\r\n",
+            cmd_exe().display(),
+            marker.display()
+        );
+        let feed = Box::new(move |mut pipe: std::fs::File| {
+            let _ = pipe.write_all(line.as_bytes());
+        });
+        let result = run_alone_with_input(&command, None, feed);
+        let output = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(result.is_ok(), "{result:?} {output}");
+        assert!(!marker.exists(), "a child process ran: {output}");
         let _ = std::fs::remove_file(&log);
     }
 

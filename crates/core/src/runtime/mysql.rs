@@ -689,6 +689,7 @@ pub fn import_sql(
             &[
                 "--batch",
                 "--binary-mode",
+                "--local-infile=0",
                 "--default-character-set=utf8mb4",
                 "--max-allowed-packet=1073741824",
                 database,
@@ -753,7 +754,8 @@ pub fn import_sql(
             shared.1 = Some(format!("Cannot read {}: {error}", file.display()));
         }
     });
-    let result = oneshot::run_with_input(&command, Some(cancel), feed);
+    // The client may start no program, whatever the file holds.
+    let result = oneshot::run_alone_with_input(&command, Some(cancel), feed);
     let (changes, feed_error) = crate::sync::lock(&outcome).clone();
     let code = result?;
     if code != 0 {

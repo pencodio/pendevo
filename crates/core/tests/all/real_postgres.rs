@@ -757,3 +757,274 @@ fn a_left_over_postgresql_is_re_attached_and_stopped_gracefully() {
     std::thread::sleep(Duration::from_secs(1));
     pendevo_core::databases::instance::save_instances(paths.data(), &[]).unwrap();
 }
+
+/// Imports a `.sql` file into a database as the runtime does it.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+/// * `database` - the target database.
+/// * `file` - the dump.
+/// * `owner` - the database's own user, or `None` for `postgres`.
+/// * `cancel` - stops the import when set.
+///
+/// Returns the skipped line count, or the error message.
+fn import_file(
+    paths: &Paths,
+    instance: &Instance,
+    database: &str,
+    file: &std::path::Path,
+    owner: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+) -> Result<u64, String> {
+    import_sql(
+        paths,
+        instance,
+        database,
+        ImportInput {
+            file: file.to_path_buf(),
+            gzip: false,
+            owner: owner.map(str::to_owned),
+            read_bytes: Arc::new(AtomicU64::new(0)),
+            on_progress: Box::new(|_| {}),
+        },
+        cancel,
+    )
+    .map_err(|error| error.to_string())
+}
+
+/// Returns how many temporary import roles are on the instance.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running instance.
+fn import_roles(paths: &Paths, instance: &Instance) -> String {
+    value(
+        paths,
+        instance,
+        "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'pendevo\\_import\\_%';",
+    )
+}
+
+/// Roadmap 34.4 (H2): a dump from someone else reaches only its database. psql runs as a
+/// temporary role with `\restrict` first, in a job that allows no child process, so `\!`,
+/// `\o |…`, `\copy … to program` and `RESET ROLE;` + `COPY … TO PROGRAM` write no marker and
+/// fail with a clear message; the role cannot make itself or others a superuser. A normal
+/// dump, a PenDevo backup with `\restrict` lines and table ownership still work, and no
+/// temporary role is left after success, failure, cancel, or an import that never ended.
+#[test]
+#[ignore = "downloads PostgreSQL 14 unless it is cached"]
+fn imports_reach_only_their_database() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let setup = setup(&[(ComponentKind::Postgresql, "14")]);
+    let catalog = Catalog::built_in().unwrap();
+    let version = release(&catalog, ComponentKind::Postgresql, "14").version;
+    let paths = &setup.paths;
+    let mut instance = fresh_instance(
+        paths,
+        "postgresql-import-safety",
+        Engine::Postgresql,
+        &version,
+        15443,
+        InstanceConfig::default(),
+    );
+    let mut server = PostgresServer::new(paths, clock());
+    server.start(&mut instance).unwrap();
+
+    let user = "shop_user";
+    let mut statements = vec![
+        postgres::create_database("shop").unwrap(),
+        postgres::create_database("scratch").unwrap(),
+    ];
+    statements.extend(
+        postgres::create_user(
+            user,
+            "Pass-123",
+            &Access::Databases(vec!["shop".to_owned()]),
+        )
+        .unwrap(),
+    );
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+    run_sql(
+        paths,
+        &instance,
+        &format!(
+            "\\connect \"shop\"\nSET ROLE \"{user}\";\nCREATE TABLE items (id serial PRIMARY KEY, name text);\nINSERT INTO items (name) VALUES ('café'), ('tea');\n"
+        ),
+    )
+    .unwrap();
+
+    let folder = paths.run().join("import-safety");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let marker = folder.join("marker");
+    let copied = folder.join("copied.txt");
+    let cmd =
+        std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_owned());
+    let make_marker = format!("{cmd} /C mkdir \"{}\"", marker.display());
+    let dump = folder.join("dump.sql");
+    let no_cancel = Arc::new(AtomicBool::new(false));
+
+    // Each dump from someone else, as the database's user and as `postgres` (the trial load).
+    let attacks = [
+        (
+            "\\!",
+            format!("-- PostgreSQL database dump\nSELECT 1;\n\\! {make_marker}\n"),
+        ),
+        ("\\! after ;", format!("SELECT 1; \\! {make_marker}\n")),
+        ("\\o |", format!("\\o |{make_marker}\nSELECT 1;\n")),
+        (
+            "\\copy to program",
+            format!("\\copy (SELECT 1) TO PROGRAM '{make_marker}'\n"),
+        ),
+        (
+            "COPY TO PROGRAM",
+            format!("RESET ROLE;\nCOPY (SELECT 1) TO PROGRAM '{make_marker}';\n"),
+        ),
+        (
+            "COPY TO file",
+            format!("RESET ROLE;\nCOPY (SELECT 1) TO '{}';\n", copied.display()),
+        ),
+        (
+            "superuser",
+            format!("RESET ROLE;\nALTER ROLE \"{user}\" SUPERUSER;\n"),
+        ),
+        ("new role", "CREATE ROLE evil LOGIN SUPERUSER;\n".to_owned()),
+    ];
+    for (database, owner) in [("shop", Some(user)), ("scratch", None)] {
+        for (name, text) in &attacks {
+            std::fs::write(&dump, text).unwrap();
+            let result = import_file(paths, &instance, database, &dump, owner, &no_cancel);
+            let Err(error) = result else {
+                panic!("{name} into {database} was imported");
+            };
+            println!("{name} into {database}: {error}");
+            assert!(!marker.exists(), "{name} into {database} ran a program");
+            assert!(!copied.exists(), "{name} into {database} wrote a file");
+            if name.starts_with('\\') {
+                assert!(error.contains("psql command"), "{name}: {error}");
+            }
+            if name.contains("PROGRAM") {
+                assert!(error.contains("run a program"), "{name}: {error}");
+            }
+            assert_eq!(import_roles(paths, &instance), "0", "after {name}");
+        }
+    }
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            &format!("SELECT rolsuper FROM pg_roles WHERE rolname = '{user}';")
+        ),
+        "f"
+    );
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            "SELECT count(*) FROM pg_roles WHERE rolname = 'evil';"
+        ),
+        "0"
+    );
+
+    // PenDevo's own backup (pg_dump 14.19 and later writes \restrict lines) goes into a new
+    // database owned by the user, and into one owned by postgres.
+    dump_database(paths, &instance, "shop", &dump, &AtomicBool::new(false)).unwrap();
+    let text = std::fs::read_to_string(&dump).unwrap();
+    assert!(
+        text.contains("\\restrict "),
+        "pg_dump {version} wrote no \\restrict"
+    );
+    let mut statements = vec![postgres::create_database("shop_copy").unwrap()];
+    statements.extend(
+        postgres::change_access(
+            user,
+            &Access::Databases(vec!["shop".to_owned()]),
+            &Access::Databases(vec!["shop".to_owned(), "shop_copy".to_owned()]),
+        )
+        .unwrap(),
+    );
+    run_sql(paths, &instance, &statements.join("\n")).unwrap();
+    let owner_of_items = "SELECT string_agg(name, ',' ORDER BY id) || ':' || pg_get_userbyid(c.relowner) FROM items, pg_class c WHERE c.relname = 'items' GROUP BY c.relowner;";
+    import_file(paths, &instance, "shop_copy", &dump, Some(user), &no_cancel).unwrap();
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            &format!("\\connect \"shop_copy\"\n{owner_of_items}")
+        ),
+        format!("café,tea:{user}")
+    );
+    import_file(paths, &instance, "scratch", &dump, None, &no_cancel).unwrap();
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            &format!("\\connect \"scratch\"\n{owner_of_items}")
+        ),
+        "café,tea:postgres"
+    );
+    assert_eq!(import_roles(paths, &instance), "0", "after the imports");
+
+    // Something made after RESET ROLE belongs to the user, not to a dropped role.
+    std::fs::write(
+        &dump,
+        "RESET ROLE;\nCREATE TABLE made_after_reset (a int);\n",
+    )
+    .unwrap();
+    import_file(paths, &instance, "shop_copy", &dump, Some(user), &no_cancel).unwrap();
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            "\\connect \"shop_copy\"\nSELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'made_after_reset';"
+        ),
+        user
+    );
+
+    // A cancelled import leaves no role either.
+    std::fs::write(
+        &dump,
+        "CREATE TABLE slow (a int);\nSELECT pg_sleep(5);\nINSERT INTO slow VALUES (1);\n",
+    )
+    .unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let canceller = {
+        let cancel = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+        })
+    };
+    let result = import_file(paths, &instance, "shop_copy", &dump, Some(user), &cancel);
+    canceller.join().unwrap();
+    let Err(error) = result else {
+        panic!("the cancelled import finished");
+    };
+    assert!(error.contains("Cancelled"), "{error}");
+    assert_eq!(import_roles(paths, &instance), "0", "after the cancel");
+
+    // A role left by an import that never ended is dropped at the next start; what it made
+    // goes to postgres.
+    run_sql(
+        paths,
+        &instance,
+        "CREATE ROLE pendevo_import_leftover1 LOGIN;\nGRANT ALL ON DATABASE \"scratch\" TO pendevo_import_leftover1;\n\\connect \"scratch\"\nGRANT ALL ON SCHEMA public TO pendevo_import_leftover1;\nSET ROLE pendevo_import_leftover1;\nCREATE TABLE left_behind (a int);\n",
+    )
+    .unwrap();
+    assert_eq!(import_roles(paths, &instance), "1");
+    server.stop().unwrap();
+    server.start(&mut instance).unwrap();
+    assert_eq!(import_roles(paths, &instance), "0", "after the restart");
+    assert_eq!(
+        value(
+            paths,
+            &instance,
+            "\\connect \"scratch\"\nSELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'left_behind';"
+        ),
+        "postgres"
+    );
+
+    server.stop().unwrap();
+    let _ = std::fs::remove_dir_all(&folder);
+}

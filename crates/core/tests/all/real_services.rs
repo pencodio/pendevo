@@ -1174,6 +1174,134 @@ fn mariadb_steps(series: &str) {
     println!("MariaDB {} passed", mariadb.version);
 }
 
+/// Roadmap 34.4 (M9): a dump from someone else writes no file and starts no program on
+/// MySQL and MariaDB. `secure_file_priv` keeps `INTO OUTFILE` in PenDevo's own folder,
+/// `--local-infile=0` refuses `LOAD DATA LOCAL`, and the client runs in a job that allows
+/// no child process.
+#[test]
+#[ignore = "downloads MySQL 8.4 and MariaDB 12.3 once; run with --ignored"]
+fn imports_write_no_files_on_mysql_and_mariadb() {
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (kind, engine, series) in [
+        (ComponentKind::Mysql, Engine::Mysql, "8.4."),
+        (ComponentKind::Mariadb, Engine::Mariadb, "12.3."),
+    ] {
+        let setup = setup(&[(kind, series)]);
+        let catalog = Catalog::built_in().unwrap();
+        let version = release(&catalog, kind, series).version;
+        let mut instance = Instance {
+            pinned_build: None,
+            name: "mysql-import-safety".to_owned(),
+            engine,
+            version: version.clone(),
+            port: Port(13337),
+            start_on_open: false,
+            initialized: false,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        let paths = &setup.paths;
+        let _ = std::fs::remove_dir_all(instance.data_folder(paths.data()));
+        let _ = std::fs::remove_dir_all(paths.instance_logs(&instance.name));
+        let mut server = MysqlServer::new(paths, clock());
+        server.start(&mut instance).unwrap();
+
+        let limit = run_sql(paths, &instance, "SELECT @@secure_file_priv;").unwrap();
+        assert!(
+            // Batch output escapes each backslash.
+            limit
+                .replace("\\\\", "/")
+                .replace('\\', "/")
+                .contains("mysql-files/mysql-import-safety"),
+            "{version}: {limit}"
+        );
+        run_sql(
+            paths,
+            &instance,
+            &admin::create_database("shop", admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION)
+                .unwrap(),
+        )
+        .unwrap();
+
+        let folder = paths.run().join("mysql-import-safety-files");
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let outfile = folder.join("outfile.bat");
+        let marker = folder.join("marker");
+        let local = folder.join("local.txt");
+        std::fs::write(&local, "secret\n").unwrap();
+        let cmd = std::env::var("ComSpec")
+            .unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".to_owned());
+        let slashed = |path: &Path| path.display().to_string().replace('\\', "/");
+        let attacks = [
+            (
+                "INTO OUTFILE",
+                format!("SELECT 'echo x' INTO OUTFILE '{}';\n", slashed(&outfile)),
+            ),
+            (
+                "\\!",
+                format!("SELECT 1;\n\\! {cmd} /C mkdir \"{}\"\n", marker.display()),
+            ),
+            (
+                "system",
+                format!(
+                    "SELECT 1;\nsystem {cmd} /C mkdir \"{}\"\n",
+                    marker.display()
+                ),
+            ),
+            (
+                "LOAD DATA LOCAL",
+                format!(
+                    "CREATE TABLE stolen (line TEXT);\nLOAD DATA LOCAL INFILE '{}' INTO TABLE stolen;\n",
+                    slashed(&local)
+                ),
+            ),
+        ];
+        let dump = folder.join("dump.sql");
+        let known = known_collations(paths, &instance).unwrap();
+        for (name, text) in &attacks {
+            std::fs::write(&dump, text).unwrap();
+            let input = ImportInput {
+                file: dump.clone(),
+                gzip: false,
+                known_collations: known.clone(),
+                read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+                on_changes: Box::new(|_| {}),
+                on_progress: Box::new(|_| {}),
+            };
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let result = import_sql(paths, &instance, "shop", input, &cancel);
+            println!("{version} {name}: {result:?}");
+            assert!(result.is_err(), "{version}: {name} was imported");
+            assert!(!outfile.exists(), "{version}: {name} wrote a file");
+            assert!(!marker.exists(), "{version}: {name} ran a program");
+        }
+        let rows = run_sql(
+            paths,
+            &instance,
+            "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop' AND TABLE_NAME = 'stolen';",
+        )
+        .unwrap();
+        if rows.trim() == "1" {
+            let stolen = run_sql(paths, &instance, "SELECT COUNT(*) FROM shop.stolen;").unwrap();
+            assert_eq!(
+                stolen.trim(),
+                "0",
+                "{version}: LOAD DATA LOCAL read the file"
+            );
+        }
+
+        server.stop();
+        assert!(ports::is_free(instance.port));
+        let _ = std::fs::remove_dir_all(&folder);
+        println!("{version} passed");
+    }
+}
+
 #[test]
 #[ignore = "downloads Node.js once; run with --ignored"]
 fn node_processes_resolve_localhost_names_to_ipv4() {

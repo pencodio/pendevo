@@ -20,10 +20,11 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_WRITE, OPEN_ALWAYS, OPEN_EXISTING, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-    QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+    AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectBasicAccountingInformation,
+    JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+    TerminateJobObject,
 };
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::Threading::{
@@ -54,6 +55,31 @@ impl Job {
     ///
     /// Returns the job, or the OS error from `CreateJobObjectW` or `SetInformationJobObject`.
     pub fn new() -> io::Result<Job> {
+        // Only kill-on-close. No breakaway flags and no process-count limits: Apache, Nginx,
+        // php-cgi, npm and Composer all need grandchildren, which join the job by themselves.
+        Job::with_limits(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, 0)
+    }
+
+    /// Creates a job like [`Job::new`] that holds one process at most: the program started
+    /// in it cannot start a program of its own (`psql` or `mysql` reading a dump from
+    /// someone else).
+    ///
+    /// Returns the job, or the OS error from `CreateJobObjectW` or `SetInformationJobObject`.
+    pub fn new_single_process() -> io::Result<Job> {
+        Job::with_limits(
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            1,
+        )
+    }
+
+    /// Creates an empty job with the given limits.
+    ///
+    /// * `flags` - the `JOB_OBJECT_LIMIT_…` flags.
+    /// * `active_processes` - the most processes at once; read only with
+    ///   `JOB_OBJECT_LIMIT_ACTIVE_PROCESS`.
+    ///
+    /// Returns the job, or the OS error from `CreateJobObjectW` or `SetInformationJobObject`.
+    fn with_limits(flags: u32, active_processes: u32) -> io::Result<Job> {
         // SAFETY: null security attributes give a non-inheritable handle; a null name makes
         // an anonymous job. Both are valid arguments.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
@@ -61,9 +87,8 @@ impl Job {
 
         // SAFETY: the structure is plain data for which all-zero bytes are a valid value.
         let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        // Only kill-on-close. No breakaway flags and no process-count limits: Apache, Nginx,
-        // php-cgi, npm and Composer all need grandchildren, which join the job by themselves.
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        limits.BasicLimitInformation.LimitFlags = flags;
+        limits.BasicLimitInformation.ActiveProcessLimit = active_processes;
 
         // SAFETY: `handle` is a valid job handle, and the pointer and size describe `limits`,
         // which lives until the call returns.

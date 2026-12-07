@@ -16,6 +16,15 @@ pub fn my_ini_path(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
     paths.instance_etc(&instance.name).join("my.ini")
 }
 
+/// Returns the only folder where the server reads and writes files for SQL
+/// (`secure_file_priv`): `<data>\run\mysql-files\<instance>`.
+///
+/// * `paths` - the app folders.
+/// * `instance` - a MySQL or MariaDB instance.
+pub fn mysql_files_folder(paths: &Paths, instance: &Instance) -> std::path::PathBuf {
+    paths.run().join("mysql-files").join(&instance.name)
+}
+
 /// Name of the override file of a MySQL or MariaDB instance, next to its `my.ini`.
 pub const MY_OVERRIDE_FILE: &str = "my.override.ini";
 
@@ -97,6 +106,10 @@ pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError>
     values.insert("sql_mode", sql_mode_line(&options.sql_mode));
     values.insert("error_log", slashed(&logs.join("mysql-error.log")));
     values.insert(
+        "secure_file_priv",
+        slashed(&mysql_files_folder(paths, instance)),
+    );
+    values.insert(
         "pid_file",
         slashed(&paths.run().join(format!("{}.pid", instance.name))),
     );
@@ -112,7 +125,11 @@ pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError>
 /// Returns the path of `my.ini`.
 pub fn write_my_ini(paths: &Paths, instance: &Instance) -> Result<std::path::PathBuf, ConfigError> {
     let text = my_ini(paths, instance)?;
-    for folder in [paths.instance_logs(&instance.name), paths.run()] {
+    for folder in [
+        paths.instance_logs(&instance.name),
+        paths.run(),
+        mysql_files_folder(paths, instance),
+    ] {
         if let Err(source) = std::fs::create_dir_all(&folder) {
             return Err(ConfigError::Write {
                 path: folder,
@@ -232,6 +249,9 @@ mod tests {
         let text = my_ini(&paths, &mysql).unwrap();
         assert!(text.contains("sql_mode=\"NO_ENGINE_SUBSTITUTION\"\n"));
         assert!(text.contains("datadir=\"D:/PenDevo/data/databases/mysql-8.4\""));
+        assert!(
+            text.contains("\nsecure_file_priv=\"D:/PenDevo/data/run/mysql-files/mysql-8.4\"\n")
+        );
         mysql.config.innodb_buffer_pool_size = "lots".to_owned();
         assert!(my_ini(&paths, &mysql).is_err());
     }
