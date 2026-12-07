@@ -77,6 +77,12 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.1g | Databases · ten instances in six groups, the engine filter, MONGODB folded, the tooltip of a line | [`screens/2.1g-databases-many.html`](screens/2.1g-databases-many.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.1gf | Databases · the engine filter set to MySQL | [`screens/2.1gf-databases-filtered.html`](screens/2.1gf-databases-filtered.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
 | 2.1t | Databases · a long start: Starting · 2:31, the server's last log line, Stop works | [`screens/2.1t-databases-slow-start.html`](screens/2.1t-databases-slow-start.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs` |
+| 2.1c | Databases · MySQL with the connection strip under the header, the 127.0.0.1 hint open | [`screens/2.1c-databases-connection-strip.html`](screens/2.1c-databases-connection-strip.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `connection.rs` |
+| 2.1cb | Databases · twelve databases scrolled down, the strip stays in view; Adminer downloading, HeidiSQL not installed | [`screens/2.1cb-databases-connection-strip-scrolled.html`](screens/2.1cb-databases-connection-strip-scrolled.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `connection.rs` |
+| 2.1cm | Databases · MongoDB in the connection strip, Compass not installed with the Get Compass tooltip | [`screens/2.1cm-databases-connection-strip-mongodb.html`](screens/2.1cm-databases-connection-strip-mongodb.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `connection.rs` |
+| 2.1cr | Databases · Redis with a password in the connection strip, the 127.0.0.1 hint open | [`screens/2.1cr-databases-connection-strip-redis.html`](screens/2.1cr-databases-connection-strip-redis.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `connection.rs`, `tables.rs` |
+| 2.1cs | Databases · Meilisearch with the master key on in the connection strip, the Copy .env tooltip | [`screens/2.1cs-databases-connection-strip-meilisearch.html`](screens/2.1cs-databases-connection-strip-meilisearch.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `search.rs` |
+| 2.1ct | Databases · Meilisearch with the master key off: the Master key off tag and its tooltip | [`screens/2.1ct-databases-connection-strip-meilisearch-nokey.html`](screens/2.1ct-databases-connection-strip-meilisearch-nokey.html) | 1100×640 | `crates/app/src/ui/pages/databases/mod.rs`, `search.rs` |
 | 2.2 | Add database instance | [`screens/2.2-add-instance.html`](screens/2.2-add-instance.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.2m | Add database instance · MongoDB, mongosh comes with the first instance | [`screens/2.2m-add-instance-mongodb.html`](screens/2.2m-add-instance-mongodb.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.2s | Add database instance · Meilisearch, the Version list open with end of life lines | [`screens/2.2s-add-instance-meilisearch.html`](screens/2.2s-add-instance-meilisearch.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
@@ -139,6 +145,8 @@ The milestone 36 screens 4.1j, 4.1k and 4.3 (renewing the Local HTTPS CA) are no
 The milestone 36 screen 2.1t (a database start that takes long) is not in the spec: read `docs/design-updates.md` section AZ for it; the preview `strip-starting` shows the time spent on the Services strip.
 
 The milestone 37 screens 1.1t, 1.3o, 1.3p and 1.3pb (the project check) are not in the spec: read `docs/design-updates.md` section BA for them. The owner approved them on 2026-12-07.
+
+The milestone 37 screens 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs and 2.1ct (the connection strip on the instance page) are not in the spec: read `docs/design-updates.md` section BD for them. The owner approved them on 2026-12-07. The strip replaces the connection box at the bottom of 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s and 2.1sb.
 
 The milestone 39 screens 1.1u, 1.6b, 1.6c, 1.6d and 4.1l (parked folders) are not in the spec: read `docs/design-updates.md` section BC for them. The owner approved them on 2026-12-07.
 

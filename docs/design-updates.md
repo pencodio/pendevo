@@ -1224,3 +1224,54 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    databases (manage them in Databases)". There is **no typed name**: none of the user's work
    goes. The red button is **Remove from PenDevo**. 1.6 (typed name, "Stop and delete") is
    replaced by 1.6b to 1.6d.
+
+## BD. The connection strip on the instance page (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs, 2.1ct; roadmap 37.9)
+
+1. **Why.** The connection box (the connection string with Copy, Adminer, HeidiSQL, Compass,
+   the 127.0.0.1 hint, the Adminer download and Install HeidiSQL) sat under Databases, Users
+   and Backups, so reaching it took a long scroll (owner, 2026-12-07). It becomes a compact
+   strip right under the header, outside the scrolling frame, so it is always in view. It
+   replaces the connection box of 2.1, 2.1x, 2.1p, 2.1m, 2.1mb, 2.1s and 2.1sb (and of
+   design updates AI.6 and AO.5); where those files still show the box, this section wins.
+2. **The header.** The info line under the title loses the address (the strip shows it):
+   "Server 8.4.11 · 88 MB · 3 databases · `data\mysql-8.4`", one line cut with "…".
+   **Start when PenDevo opens** moves to the right end of that line. A long start's log line
+   (design updates AZ) still shows under it.
+3. **The strip.** A white card (radius 10, `line` border), 12 pt under the info line and 12 pt
+   above the frame of the cards; padding 7 pt top and bottom, 14 left, 10 right; one line 28
+   pt high. On the left, 12 pt: the address `127.0.0.1:<port>` in mono `ink`, then for the
+   SQL engines and MongoDB " · " (`muted`) and the login in bold `ink` (the user of the first
+   database, or on MongoDB without authentication its first database), then an info mark (a
+   15 pt circled i, `muted`). Its tooltip (330 pt wide) has the masked connection URL in mono
+   and "Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where
+   the server does not listen." in `ink2`. On the right, small buttons (28 pt):
+   - **MySQL, MariaDB, PostgreSQL:** Copy URL (the URL with the password), **Adminer**
+     (tooltip "Opens Adminer at adminer.localhost, signed in as this user"; "Adminer ↓" with
+     the download tooltip before Adminer is installed) and **HeidiSQL** (tooltip "Opens
+     HeidiSQL with this connection"), or **Install HeidiSQL** (tooltip "Opens the HeidiSQL
+     download page") when HeidiSQL is missing. Adminer and HeidiSQL need a running instance
+     ("Start the instance first").
+   - **MongoDB:** Copy URL, then the 12 pt link **Get Compass ↗** when Compass is missing; its
+     tooltip holds the old line "Browse your data with MongoDB Compass, MongoDB's free app."
+     and the download page in mono. With Compass installed the link reads **Open in
+     Compass**; for MongoDB older than 7.0 the strip says "Compass needs MongoDB 7.0 or
+     newer." in `muted` 12.
+   - **Redis:** Copy URL and, with a password, **Copy password** (it moved here from the Keys
+     card). The Keys card says "Redis keeps keys, not databases and users. Projects connect
+     with the address and password above." (without a password: "… with the address above;
+     there is no password. Set one in Config.").
+   - **Meilisearch:** Copy URL, **Copy .env** (its tooltip is the Laravel Scout lines with the
+     key masked), **Copy key** while the master key is on (tooltip "Projects send this key
+     (MEILISEARCH_KEY in Copy .env); the dashboard asks for it once.") and **Open dashboard
+     ↗**. With the master key off, a "Master key off" chip (22 pt, `warn_box`, `warn_text`
+     12) follows the info mark; its tooltip is the old paragraph "Master key off: anyone on
+     this computer can read and change every index without a key; nothing else can (it
+     listens on 127.0.0.1 only). Turn it on in Config." (a tooltip cannot hold a link; Config
+     is in the header).
+   - No Copy .env on the SQL and MongoDB strips: each database row has its own (owner's
+     choice).
+4. **Adminer downloading (2.1cb).** Adminer ↓ is greyed ("Adminer is downloading; it opens
+   when the download ends.") and the strip grows by a second line, 20 pt high, 6 pt under the
+   first, at the right: a spinner, "Downloading Adminer · 60%" in `muted` 12 and Cancel.
+5. **The scrolling frame** keeps Databases, Users and Backups (Redis: Keys; Meilisearch:
+   Indexes and Backups); nothing follows the last card.
