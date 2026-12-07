@@ -356,6 +356,48 @@ impl ParkedView {
     }
 }
 
+/// Returns why a folder cannot be parked (`pendevo park` and Settings › Parked folders): a
+/// drive root, PenDevo's own folder or a folder inside its data folder, and a project's folder
+/// or a folder inside one, whose subfolders are not projects.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `folder` - the folder.
+///
+/// Returns the refusal, or `None` when the folder can be parked.
+pub fn park_refusal(snapshot: &super::Snapshot, folder: &Path) -> Option<String> {
+    let is_inside = |folder: &Path, outer: &Path| {
+        folder
+            .ancestors()
+            .any(|ancestor| crate::single_instance::same_folder(ancestor, outer))
+    };
+    if folder.parent().is_none() {
+        return Some(format!(
+            "{} is a whole drive. Park the folder that holds your projects, such as {}.",
+            folder.display(),
+            folder.join("sites").display()
+        ));
+    }
+    let root = &snapshot.folders.root;
+    let data = &snapshot.folders.data;
+    if crate::single_instance::same_folder(folder, root) || is_inside(folder, data) {
+        return Some(format!(
+            "{} is PenDevo's own folder. Park the folder that holds your projects.",
+            folder.display()
+        ));
+    }
+    for view in &snapshot.projects {
+        if is_inside(folder, &view.project.folder) {
+            return Some(format!(
+                "{} is in the folder of the project {}, so its subfolders are not projects. \
+                 Park the folder that holds your projects.",
+                folder.display(),
+                view.name()
+            ));
+        }
+    }
+    None
+}
+
 /// A subfolder of a parked folder that did not become a project (roadmap 39).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedFolder {

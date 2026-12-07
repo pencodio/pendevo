@@ -435,6 +435,27 @@ pub fn settings_changes(
         folder(&new.projects_folder),
     );
     list.add(
+        "General › Park the projects folder",
+        on_off(old.park_projects_folder),
+        on_off(new.park_projects_folder),
+    );
+    let parked = |folders: &[std::path::PathBuf]| {
+        if folders.is_empty() {
+            "none".to_owned()
+        } else {
+            let names: Vec<String> = folders
+                .iter()
+                .map(|folder| folder.display().to_string())
+                .collect();
+            names.join(", ")
+        }
+    };
+    list.add(
+        "General › Parked folders",
+        parked(&old.parked_folders),
+        parked(&new.parked_folders),
+    );
+    list.add(
         "General › Restart projects that were running",
         on_off(old.restart_running_projects),
         on_off(new.restart_running_projects),

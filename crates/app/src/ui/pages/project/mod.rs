@@ -590,7 +590,15 @@ pub fn show(
             match tab {
                 ProjectTab::Logs => {}
                 ProjectTab::General => {
-                    other::general(ui, state, view, &snapshot.settings.proxy.domain_suffix)
+                    let recycled =
+                        crate::ui::dialogs::delete_project::removes_code_folder(view, snapshot);
+                    other::general(
+                        ui,
+                        state,
+                        view,
+                        &snapshot.settings.proxy.domain_suffix,
+                        recycled,
+                    )
                 }
                 ProjectTab::Runtime => runtime::show(ui, state, view, snapshot),
                 ProjectTab::Php => php::show(ui, state, view, snapshot, core),

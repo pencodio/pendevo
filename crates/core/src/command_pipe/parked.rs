@@ -200,51 +200,17 @@ fn is_parked(snapshot: &Snapshot, folder: &Path) -> bool {
         .any(|parked| same_folder(parked, folder))
 }
 
-/// Refuses folders whose subfolders are not projects: a drive root, PenDevo's own folder or
-/// a folder inside its data folder, and a project's folder or a folder inside one.
+/// Refuses folders whose subfolders are not projects, as Settings › Parked folders does.
 ///
 /// * `snapshot` - the engine's latest snapshot.
 /// * `folder` - the folder.
 ///
 /// Returns nothing when the folder can be parked, or the refusal.
 fn check_parkable(snapshot: &Snapshot, folder: &Path) -> Result<(), Failure> {
-    if folder.parent().is_none() {
-        return Err(refused(format!(
-            "{} is a whole drive. Park the folder that holds your projects, such as \
-             {}.",
-            folder.display(),
-            folder.join("sites").display()
-        )));
+    match crate::api::park_refusal(snapshot, folder) {
+        Some(message) => Err(refused(message)),
+        None => Ok(()),
     }
-    let root = &snapshot.folders.root;
-    let data = &snapshot.folders.data;
-    if same_folder(folder, root) || is_inside(folder, data) {
-        return Err(refused(format!(
-            "{} is PenDevo's own folder. Park the folder that holds your projects.",
-            folder.display()
-        )));
-    }
-    for view in &snapshot.projects {
-        if is_inside(folder, &view.project.folder) {
-            return Err(refused(format!(
-                "{} is in the folder of the project {}, so its subfolders are not projects. \
-                 Park the folder that holds your projects.",
-                folder.display(),
-                view.name()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Returns whether a folder is another folder or inside it.
-///
-/// * `folder` - the folder.
-/// * `outer` - the folder it may be in.
-fn is_inside(folder: &Path, outer: &Path) -> bool {
-    folder
-        .ancestors()
-        .any(|ancestor| same_folder(ancestor, outer))
 }
 
 /// Returns "no projects", "1 project" or "N projects".

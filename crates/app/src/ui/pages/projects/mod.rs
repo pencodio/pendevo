@@ -50,6 +50,8 @@ pub struct ProjectsState {
     /// The row whose needs-a-look mark shows its tooltip without a pointer (design preview
     /// only).
     pub preview_problem_tip: Option<ProjectId>,
+    /// The row whose New tag shows its tooltip without a pointer (design preview only).
+    pub preview_new_tip: Option<ProjectId>,
     /// Components the user ticked in Install the basics.
     pub basics_ticked: Vec<ComponentKind>,
     /// Rows of Install the basics whose download was cancelled (`true`) or failed (`false`)

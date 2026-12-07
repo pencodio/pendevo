@@ -35,7 +35,8 @@ fn status(changed: bool) -> RowStatus {
 /// * `state` - the UI state with the draft.
 /// * `view` - the project.
 /// * `suffix` - the domain suffix set in Settings, without its dot.
-pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &str) {
+/// * `recycled` - Delete moves the folder to the Recycle Bin (it is in a parked folder).
+pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &str, recycled: bool) {
     form::title(
         ui,
         "General",
@@ -60,7 +61,12 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
         form::row(ui, RUNTIME_ROW, false, "Folder", RowStatus::None, |ui| {
             let folder = view.project.folder.display().to_string();
             form::fixed_value(ui, &folder, 360.0);
-            form::note(ui, "PenDevo never deletes this folder.");
+            let note = if recycled {
+                "The folder is in a parked folder, so deleting the project moves it to the Recycle Bin."
+            } else {
+                "Deleting the project keeps this folder; PenDevo never deletes it."
+            };
+            form::note(ui, note);
         });
         if form::row(
             ui,

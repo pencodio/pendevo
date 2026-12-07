@@ -281,6 +281,7 @@ fn tab_body(
     let mut update_clicked: Option<String> = None;
     let mut https_dialog: Option<Dialog> = None;
     let reveal_updates = std::mem::take(&mut state.settings.reveal_updates);
+    let mut parked_error = std::mem::take(&mut state.settings.parked_error);
     let mut sharing_state = SharingGroup {
         domain: std::mem::take(&mut state.settings.cloudflare_domain),
         install: false,
@@ -299,6 +300,7 @@ fn tab_body(
                         cancelling: &mut sharing_state.cancelling,
                         update: &mut update_clicked,
                         reveal_updates,
+                        parked_error: &mut parked_error,
                     };
                     general_tab(ui, form, snapshot, core, links)
                 }
@@ -316,6 +318,7 @@ fn tab_body(
             ui.add_space(8.0);
         });
     state.settings.cloudflare_domain = sharing_state.domain;
+    state.settings.parked_error = parked_error;
     state.cancelling = sharing_state.cancelling;
     if orphans_clicked {
         state.dialog = Some(Dialog::Orphans);

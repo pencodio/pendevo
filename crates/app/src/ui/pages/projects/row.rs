@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t, 1.1u: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -142,11 +142,37 @@ pub fn show(
     };
     painter.galley(name_rect.min, name_galley, name_color);
     let mut domain_left = name_rect.right() + 8.0;
+    // The marks after the name start here, moved right by the hover arrow.
+    let mut marks_left = name_rect.right();
+    if project.is_new() {
+        // Found in a parked folder and not opened, started or changed yet (1.1u).
+        let tag_left = name_rect.right() + 8.0 + if name_hovered { 6.0 } else { 0.0 };
+        let galley = painter.layout_no_wrap("New".to_owned(), theme.body(11.0), theme.primary_dark);
+        let tag = Rect::from_min_size(
+            Pos2::new(tag_left, center_y - 9.0),
+            Vec2::new(galley.size().x + 12.0, 18.0),
+        );
+        painter.rect_filled(tag, CornerRadius::same(4), theme.primary_tint);
+        painter.galley(
+            Pos2::new(tag.left() + 6.0, center_y - galley.size().y / 2.0),
+            galley,
+            theme.primary_dark,
+        );
+        let response = ui.interact(tag, egui::Id::unique(("project-new", &id)), Sense::hover());
+        let tip = new_tag_tooltip(project);
+        if state.projects.preview_new_tip.as_ref() == Some(&id) {
+            response.show_tooltip_ui(|ui| new_tag_tooltip_ui(ui, &tip));
+        } else {
+            response.on_hover_ui(|ui| new_tag_tooltip_ui(ui, &tip));
+        }
+        marks_left = tag.right() + 4.0 - if name_hovered { 6.0 } else { 0.0 };
+        domain_left = tag.right() + 8.0 - if name_hovered { 6.0 } else { 0.0 };
+    }
     let problems = needs_a_look::row_problems(project);
     if !problems.is_empty() {
         // The project check found something: the amber mark opens the page with the dialog
         // (1.1t).
-        let mark_left = name_rect.right() + 4.0 + if name_hovered { 6.0 } else { 0.0 };
+        let mark_left = marks_left + 4.0 + if name_hovered { 6.0 } else { 0.0 };
         let mark = Rect::from_min_size(Pos2::new(mark_left, center_y - 9.0), Vec2::new(18.0, 18.0));
         painter.rect_filled(mark, CornerRadius::same(4), theme.warn_box);
         needs_a_look::paint_warn_triangle(&painter, mark.center(), 14.0, theme.warn);
@@ -535,6 +561,68 @@ fn row_actions(
 }
 
 /// The tooltip of the share button while the project is shared.
+/// What the New tag's tooltip says (1.1u): where the project was found and, when its name
+/// got a number, why.
+struct NewTip {
+    /// The parked folder.
+    folder: String,
+    /// "Named api-2: <what was taken> is used by ", who has it, and whether that is a path.
+    naming: Option<(String, String, bool)>,
+}
+
+/// Returns the New tag's tooltip of a project found in a parked folder.
+///
+/// * `project` - the project.
+fn new_tag_tooltip(project: &ProjectView) -> NewTip {
+    let origin = project.project.parked.as_ref();
+    let folder = origin
+        .map(|origin| origin.folder.display().to_string())
+        .unwrap_or_default();
+    let naming = origin
+        .and_then(|origin| origin.named.as_ref())
+        .map(|named| {
+            // A taken name is held by a project folder; a taken domain by a project's name.
+            let path = !named.taken.contains('.');
+            (
+                format!("Named {}: {} is used by ", project.name(), named.taken),
+                named.by.clone(),
+                path,
+            )
+        });
+    NewTip { folder, naming }
+}
+
+/// Draws the New tag's tooltip: "Found in <folder> · New until you open or start it", and
+/// the naming reason under it.
+///
+/// * `ui` - the tooltip.
+/// * `tip` - what it says.
+fn new_tag_tooltip_ui(ui: &mut Ui, tip: &NewTip) {
+    let theme = theme();
+    ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
+    ui.horizontal(|ui| {
+        pen::text(ui, "Found in ", theme.body(12.0), theme.ink);
+        pen::text(ui, tip.folder.as_str(), theme.mono(12.0), theme.ink);
+        pen::text(
+            ui,
+            " · New until you open or start it",
+            theme.body(12.0),
+            theme.ink,
+        );
+    });
+    if let Some((named, by, path)) = &tip.naming {
+        ui.horizontal(|ui| {
+            pen::text(ui, named.as_str(), theme.body(12.0), theme.ink);
+            let font = if *path {
+                theme.mono(12.0)
+            } else {
+                theme.body(12.0)
+            };
+            pen::text(ui, by.as_str(), font, theme.ink);
+        });
+    }
+}
+
 pub const SHARED_TIP: &str = "Shared · stop it with Stop sharing in the blue bar";
 
 /// Draws the icon button next to Stop that shares a running project (design updates O.10).

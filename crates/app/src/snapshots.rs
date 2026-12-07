@@ -924,6 +924,13 @@ fn screen_1_1t_projects_needs_a_look() {
     check("1.1t");
 }
 
+/// Projects found in a parked folder show the New tag; the tooltip of api-2 says why it got
+/// a number (1.1u).
+#[test]
+fn screen_1_1u_projects_parked_new() {
+    check("1.1u");
+}
+
 #[test]
 fn screen_1_3o_project_needs_a_look() {
     check("1.3o");
@@ -982,6 +989,99 @@ fn clicking_harness(screen: &str) -> Harness<'static, PenDevoApp> {
         .with_size(egui::vec2(size[0], size[1]))
         .with_context_setup(set_up_test_context)
         .build_eframe(move |_creation_context| app)
+}
+
+/// Move to Recycle Bin (1.6b) keeps the dialog open while the folder moves; when the Recycle
+/// Bin refuses, the dialog turns in place into Delete permanently with the typed name (1.6c).
+#[test]
+fn a_refused_move_turns_the_delete_dialog_into_delete_permanently() {
+    use crate::app::Dialog;
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, DeleteOutcome, DeleteResult};
+    use pendevo_core::project::ProjectId;
+
+    let shared = Arc::new(RwLock::new(Arc::new(fixtures::snapshot("1.6b"))));
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::clone(&shared));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.6b", &mut app.state);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 640.0))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Move to Recycle Bin").click();
+    harness.run_steps(2);
+    let done = receiver
+        .try_iter()
+        .find_map(|command| match command {
+            Command::DeleteProject {
+                permanent: false,
+                done,
+                ..
+            } => done,
+            _ => None,
+        })
+        .expect("Move to Recycle Bin sends a Delete that reports back");
+    let invoice = ProjectId::new("invoice-app").unwrap();
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(Dialog::DeleteProject(invoice.clone())),
+        "the dialog stays open while the folder moves"
+    );
+
+    // The core reports the refusal and the project's view says why.
+    let reason = "the Recycle Bin cannot take it".to_owned();
+    if let Ok(mut slot) = shared.write() {
+        *slot = Arc::new(fixtures::snapshot("1.6c"));
+    }
+    done.send(DeleteOutcome {
+        project: "invoice-app".to_owned(),
+        folder: std::path::PathBuf::from(r"D:\PenDevo\www\invoice-app"),
+        result: DeleteResult::RecycleBinRefused(reason),
+        linked: Vec::new(),
+        message: String::new(),
+    })
+    .unwrap();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(Dialog::DeleteProject(invoice))
+    );
+    harness.get_by_label("Delete permanently");
+    harness.get_by_label("Project name to confirm");
+}
+
+/// Remove from PenDevo (1.6d) sends the Delete and closes at once: no folder moves.
+#[test]
+fn remove_from_pendevo_closes_the_dialog_at_once() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let snapshot = fixtures::snapshot("1.6d");
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(sender, Arc::new(RwLock::new(Arc::new(snapshot))));
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.6d", &mut app.state);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(1100.0, 640.0))
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(2);
+    harness.get_by_label("Remove from PenDevo").click();
+    harness.run_steps(2);
+    let sent = receiver.try_iter().any(|command| {
+        matches!(
+            command,
+            Command::DeleteProject {
+                permanent: false,
+                done: None,
+                ..
+            }
+        )
+    });
+    assert!(sent, "Remove from PenDevo sends the Delete");
+    assert_eq!(harness.state().state.dialog, None);
 }
 
 /// Clicking the needs-a-look mark of a row opens the project page with the dialog open
@@ -1311,8 +1411,23 @@ fn screen_1_5_on_start_commands() {
 }
 
 #[test]
-fn screen_1_6_delete_project() {
-    check("1.6");
+fn screen_1_6b_delete_project_parked() {
+    check("1.6b");
+}
+
+#[test]
+fn screen_1_6c_delete_project_permanent() {
+    check("1.6c");
+}
+
+#[test]
+fn screen_1_6d_remove_project() {
+    check("1.6d");
+}
+
+#[test]
+fn screen_4_1l_settings_parked_folders() {
+    check("4.1l");
 }
 
 #[test]

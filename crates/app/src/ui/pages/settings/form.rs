@@ -55,6 +55,8 @@ pub struct SettingsState {
     /// The sidebar's Update available was clicked: General scrolls to its Updates group on
     /// the next frame.
     pub reveal_updates: bool,
+    /// Why the folder picked with Parked folders › Add folder cannot be parked (4.1l).
+    pub parked_error: Option<String>,
 }
 
 /// How long the page waits for its own Save to show in the snapshot before it looks for
@@ -337,6 +339,8 @@ impl Form {
         match tab {
             SettingsTab::General => {
                 typed(&self.projects_folder, &saved.projects_folder)
+                    || draft.park_projects_folder != old.park_projects_folder
+                    || draft.parked_folders != old.parked_folders
                     || draft.restart_running_projects != old.restart_running_projects
                     || draft.check_for_updates_daily != old.check_for_updates_daily
                     || draft.close_action != old.close_action

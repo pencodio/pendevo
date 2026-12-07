@@ -10,6 +10,7 @@ mod builders;
 mod components;
 mod databases;
 mod needs_a_look;
+mod parked;
 mod project_page;
 mod projects;
 mod services;
@@ -19,7 +20,8 @@ mod ui_state;
 use std::path::PathBuf;
 
 use pendevo_core::api::{
-    Folders, Notice, NoticeLevel, ProcessState, SharedService, Snapshot, StartProgress, StartStage,
+    Folders, Notice, NoticeLevel, ParkedView, ProcessState, SharedService, Snapshot, StartProgress,
+    StartStage,
 };
 use pendevo_core::ports::Port;
 use pendevo_core::settings::Settings;
@@ -28,6 +30,7 @@ use app_wide::{closing_screens, leftovers, quit_long, strip_starting, toasts};
 use components::{components, components_screens};
 use databases::{databases, instances, linked_instances};
 use needs_a_look::needs_a_look;
+use parked::parked_screens;
 use project_page::{missing_builds, project_page};
 use projects::{
     blank_states, dialogs, first_run, http_wait, no_proxy_yet, node_starting, projects,
@@ -81,6 +84,11 @@ fn base_snapshot(now: u64) -> Snapshot {
             ..Settings::default()
         },
         projects: projects(now),
+        // The projects folder is parked by default.
+        parked: ParkedView {
+            folders: vec![PathBuf::from(r"D:\PenDevo\www")],
+            skipped: Vec::new(),
+        },
         instances: instances(now),
         proxy: SharedService {
             state: ProcessState::Running,
@@ -142,7 +150,12 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
                 linked_instances(snapshot, screen, now);
             }
         }
-        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4ds" | "1.4e" | "1.4f" | "1.4g" | "1.5" | "1.6" => {
+        "1.1u" | "1.6b" | "1.6c" | "1.6d" => parked_screens(snapshot, screen),
+        "4.1l" => {
+            settings_screens(snapshot, screen, now);
+            parked_screens(snapshot, screen);
+        }
+        "1.4" | "1.4b" | "1.4c" | "1.4d" | "1.4ds" | "1.4e" | "1.4f" | "1.4g" | "1.5" => {
             dialogs(snapshot);
             if screen.starts_with("1.4") {
                 linked_instances(snapshot, screen, now);
@@ -199,12 +212,14 @@ const SCREEN_SIZES: &[(&[&str], [f32; 2])] = &[
     // 1.1i in a taller window, so the Copy link popup fits under its button.
     (&["1.1r"], [1100.0, 840.0]),
     // Settings › General down to the Updates group with the release notes.
-    (&["4.1f"], [1100.0, 1000.0]),
+    (&["4.1f"], [1100.0, 1200.0]),
     // Settings › General down to the Updates group.
-    (&["4.1g", "4.1h", "4.1i"], [1100.0, 780.0]),
+    (&["4.1g", "4.1h", "4.1i"], [1100.0, 980.0]),
     // Tall enough to show the WordPress choice at the bottom of the Change the domain suffix
     // confirmation.
     (&["suffix"], [1100.0, 900.0]),
+    // Settings â€º General down to the Updates group, past Parked folders.
+    (&["4.1l"], [1100.0, 1080.0]),
 ];
 
 /// Returns the window size of a screen in points: the size [`SCREEN_SIZES`] gives it, otherwise

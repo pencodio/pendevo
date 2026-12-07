@@ -61,6 +61,8 @@ pub struct DialogForms {
     pub on_start: Option<on_start::Form>,
     /// What was typed in Delete project's or Drop database's confirmation field.
     pub delete_typed: String,
+    /// The outcome Delete project waits for while a code folder goes to the Recycle Bin.
+    pub delete_waiting: Option<delete_project::DeleteWait>,
     pub add_instance: Option<add_instance::Form>,
     pub create_database: Option<create_database::Form>,
     pub create_user: Option<create_user::Form>,
@@ -82,6 +84,7 @@ impl Default for DialogForms {
             new_project: None,
             on_start: None,
             delete_typed: String::new(),
+            delete_waiting: None,
             add_instance: None,
             create_database: None,
             create_user: None,
@@ -104,6 +107,7 @@ impl DialogForms {
         self.new_project = None;
         self.on_start = None;
         self.delete_typed.clear();
+        self.delete_waiting = None;
         self.add_instance = None;
         self.create_database = None;
         self.create_user = None;

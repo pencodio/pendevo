@@ -118,6 +118,8 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
         }
         // The pointer rests on crm-laravel's needs-a-look mark: its tooltip shows.
         "1.1t" => state.projects.preview_problem_tip = Some(id("crm-laravel")),
+        // The pointer rests on the New tag of api-2: its tooltip shows.
+        "1.1u" => state.projects.preview_new_tip = Some(id("api-2")),
         "1.1i" | "1.1r" | "1.1s" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
@@ -241,7 +243,7 @@ fn set_up_components(screen: &str, state: &mut UiState) {
 /// * `state` - the UI state to change.
 fn set_up_settings(screen: &str, state: &mut UiState) {
     match screen {
-        "4.1" | "4.1f" | "4.1g" | "4.1h" | "4.1i" => state.navigate(Page::Settings),
+        "4.1" | "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.1l" => state.navigate(Page::Settings),
         "4.2" | "4.2b" | "4.2c" | "4.2d" => {
             state.navigate(Page::Settings);
             state.dialog = Some(Dialog::Update("0.3.0".to_owned()));
@@ -309,7 +311,8 @@ fn set_up_settings(screen: &str, state: &mut UiState) {
 fn set_up_other_dialogs(screen: &str, state: &mut UiState) {
     match screen {
         "1.5" => state.dialog = Some(Dialog::OnStart(id("joomla-demo"))),
-        "1.6" => state.dialog = Some(Dialog::DeleteProject(id("joomla-demo"))),
+        "1.6b" | "1.6c" => state.dialog = Some(Dialog::DeleteProject(id("invoice-app"))),
+        "1.6d" => state.dialog = Some(Dialog::DeleteProject(id("legacy-site"))),
         "1.7" => state.dialog = Some(Dialog::DuplicateProject(id("shop-api"))),
         "1.8" => state.dialog = Some(Dialog::ShareProject(id("shop-api"))),
         "1.8b" | "share-setup" => state.dialog = Some(Dialog::ShareProject(id("blog-wp"))),
