@@ -5,8 +5,8 @@
 //! progress, the error line, process chips, the Xdebug state, a suggestion or a warning. A
 //! project that waits for a database instance it starts with shows that instance as its
 //! first chip; one whose instance did not start says so, with the instance's log (1.1m). A
-//! running row has a terminal icon left of Share, and a stale `public/hot` shows as a warning
-//! with Remove public/hot (1.1n). A started project waits for its address to answer HTTP,
+//! row has a terminal icon in every status but Not set up, and a stale `public/hot` shows as
+//! a warning with Remove public/hot (1.1n). A started project waits for its address to answer HTTP,
 //! and one that gave no answer within its start timeout runs on with a warning (1.1o).
 
 use eframe::egui::{
@@ -435,10 +435,16 @@ fn row_actions(
         missing_build::install_button(ui, project, missing, snapshot, core, true);
         return;
     }
+    // Share (running only), then the terminal icon right after the status's buttons in every
+    // status but Not set up, which has its own Open terminal button (design updates AG.4).
+    if project.status == ProjectStatus::Running {
+        share_button(ui, state, project);
+    }
+    if project.status != ProjectStatus::NotSetUp {
+        terminal_button(ui, state, project, core, ButtonSize::Row);
+    }
     match project.status {
         ProjectStatus::Running => {
-            share_button(ui, state, project);
-            terminal_button(ui, state, project, core, ButtonSize::Row);
             if ui
                 .add(row("Stop").kind(ButtonKind::DangerOutline))
                 .clicked()
@@ -483,7 +489,6 @@ fn row_actions(
             }
         }
         ProjectStatus::InTerminal => {
-            terminal_button(ui, state, project, core, ButtonSize::Row);
             if ui
                 .add(row("Stop…").kind(ButtonKind::DangerOutline))
                 .clicked()
@@ -556,7 +561,7 @@ fn share_button_with(ui: &mut Ui, state: &mut UiState, project: &ProjectView, bu
     }
 }
 
-/// Draws the icon button left of Share that opens a terminal with the project's runtime on
+/// Draws the terminal icon button that opens a terminal with the project's runtime on
 /// PATH, like Open terminal here (1.1n). The project page header has it too (1.3n).
 ///
 /// * `ui` - the right-to-left action cell.

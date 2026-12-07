@@ -98,9 +98,9 @@ pub fn show(
     );
 }
 
-/// Draws Open and Stop, Restart or Start, depending on the status. A running project also gets
-/// the terminal icon and Share ("Shared", blue and inert, while shared); one started in a
-/// terminal gets the terminal icon left of Stop… (1.3n).
+/// Draws Open and Stop, Restart or Start, depending on the status, then the terminal icon in
+/// every status; a running project also gets Share ("Shared", blue and inert, while shared)
+/// (1.3n). A project with a missing build gets only Install.
 ///
 /// * `ui` - the right-to-left action row.
 /// * `state` - the UI state, for the Stop dialog.
@@ -122,12 +122,14 @@ fn actions(
         missing_build::install_button(ui, view, &missing, snapshot, core, false);
         return;
     }
+    // Share (running only), then the terminal icon right after the status's buttons in every
+    // status (design updates O.10).
+    if view.status == ProjectStatus::Running {
+        row::share_header_button(ui, state, view);
+    }
+    row::terminal_button(ui, state, view, core, ButtonSize::Normal);
     match view.status {
         ProjectStatus::Running | ProjectStatus::Starting | ProjectStatus::Stopping => {
-            if view.status == ProjectStatus::Running {
-                row::share_header_button(ui, state, view);
-                row::terminal_button(ui, state, view, core, ButtonSize::Normal);
-            }
             let can_stop = enabled && view.status != ProjectStatus::Stopping;
             let stop = PenButton::new("Stop")
                 .kind(ButtonKind::DangerOutline)
@@ -168,7 +170,6 @@ fn actions(
             }
         }
         ProjectStatus::InTerminal => {
-            row::terminal_button(ui, state, view, core, ButtonSize::Normal);
             if ui
                 .add(PenButton::new("Stop…").kind(ButtonKind::DangerOutline))
                 .clicked()

@@ -952,6 +952,93 @@ fn the_header_of_a_project_in_a_terminal_has_the_terminal_icon() {
     );
 }
 
+/// The project page header has the terminal icon in every status, right after the status's
+/// buttons; on a stopped project it opens the terminal (roadmap 36.19).
+#[test]
+fn the_header_has_the_terminal_icon_in_every_status() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{Command, ProjectStatus};
+
+    let statuses = [
+        (ProjectStatus::Stopped, "1.3-stopped"),
+        (ProjectStatus::Crashed, "1.3-crashed"),
+        (ProjectStatus::Starting, "1.3-starting"),
+        (ProjectStatus::NotSetUp, "1.3-not-set-up"),
+    ];
+    let mut results = egui_kittest::SnapshotResults::default();
+    for (status, name) in statuses {
+        let mut snapshot = fixtures::snapshot("1.3d");
+        for project in &mut snapshot.projects {
+            if project.name() == "shop-next" {
+                project.status = status;
+            }
+        }
+        let (mut harness, receiver) = harness_with_commands("1.3d", snapshot);
+        harness.run_steps(4);
+        harness.snapshot(name);
+        results.extend_harness(&mut harness);
+        if status == ProjectStatus::Stopped {
+            harness.get_by_label("Open terminal for shop-next").click();
+            harness.run_steps(2);
+            let commands: Vec<Command> = receiver.try_iter().collect();
+            assert!(
+                commands.iter().any(|command| matches!(
+                    command,
+                    Command::OpenTerminal(id) if id.as_str() == "shop-next"
+                )),
+                "{commands:?}"
+            );
+        }
+    }
+    results.unwrap();
+}
+
+/// A stopped row's terminal icon opens the terminal, and a project with a missing build has
+/// no terminal icon in its row or its page header (roadmap 36.19).
+#[test]
+fn the_terminal_icon_of_a_stopped_row_and_none_with_a_missing_build() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("1.1", fixtures::snapshot("1.1"));
+    harness.run_steps(2);
+    harness.get_by_label("Open terminal for blog-wp").click();
+    harness.run_steps(2);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands.iter().any(
+            |command| matches!(command, Command::OpenTerminal(id) if id.as_str() == "blog-wp")
+        ),
+        "{commands:?}"
+    );
+
+    let (mut harness, _receiver) = harness_with_commands("1.1l", fixtures::snapshot("1.1l"));
+    harness.run_steps(2);
+    assert!(
+        harness
+            .query_by_label("Open terminal for legacy-site")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("Open terminal for blog-wp")
+            .is_none()
+    );
+    assert!(
+        harness
+            .query_by_label("Open terminal for crm-laravel")
+            .is_some()
+    );
+
+    let (mut harness, _receiver) = harness_with_commands("1.3i", fixtures::snapshot("1.3i"));
+    harness.run_steps(4);
+    assert!(
+        harness
+            .query_by_label("Open terminal for legacy-site")
+            .is_none()
+    );
+}
+
 /// While a project is shared, its share button in the project page header and in its row
 /// does nothing: no Stop sharing and no Share project dialog (roadmap 36.18).
 #[test]
