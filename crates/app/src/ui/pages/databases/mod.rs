@@ -174,8 +174,14 @@ const GROUPS: [(Engine, &str, &str); 6] = [
 /// The engine filter shows from this many instances up (design updates AP.3).
 const FILTER_FROM: usize = 6;
 
-/// Height of one instance line (design updates AP.1, AP.8).
-const ROW_HEIGHT: f32 = 26.0;
+/// Height of one instance line (design updates AP.1, AP.8, AP.9).
+const ROW_HEIGHT: f32 = 30.0;
+
+/// Space between two instance lines, so their fills never touch (design updates AP.9).
+const ROW_GAP: f32 = 2.0;
+
+/// Space between a group header and its first instance line (design updates AP.9).
+const HEADER_GAP: f32 = 4.0;
 
 /// How far the instance lines start in from the group header band (design updates AP.8).
 const ROW_INDENT: f32 = 12.0;
@@ -314,7 +320,11 @@ fn instance_list(
                 if folded {
                     continue;
                 }
-                for view in views {
+                ui.add_space(HEADER_GAP);
+                for (index, view) in views.into_iter().enumerate() {
+                    if index > 0 {
+                        ui.add_space(ROW_GAP);
+                    }
                     let is_selected = selected == Some(view.instance.name.as_str());
                     if instance_item(ui, state, view, is_selected, &snapshot.components).clicked() {
                         state.databases.selected = Some(view.instance.name.clone());
