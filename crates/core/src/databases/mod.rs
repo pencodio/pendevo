@@ -10,6 +10,7 @@ pub mod config;
 pub mod connection;
 pub mod create;
 pub mod import;
+pub mod import_user;
 pub mod instance;
 pub mod mongodb;
 pub mod postgres;

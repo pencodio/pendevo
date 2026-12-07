@@ -118,6 +118,7 @@ fn db_request(
             backup_first,
             drop_tables,
             quick,
+            user,
         } => (
             Request::ImportDatabase {
                 target: database_target(setup, database, instance.as_deref())?,
@@ -125,6 +126,7 @@ fn db_request(
                 backup_first: *backup_first,
                 drop_tables: *drop_tables,
                 quick: *quick,
+                user: user.clone(),
                 timeout_secs,
             },
             Some(format!("Importing into {database}")),
@@ -148,6 +150,7 @@ fn db_request(
             file,
             instance,
             quick,
+            user,
         } => {
             let source = match file {
                 Some(file) => RestoreSource::File {
@@ -161,6 +164,7 @@ fn db_request(
                     target: database_target(setup, database, instance.as_deref())?,
                     source,
                     quick: *quick,
+                    user: user.clone(),
                     timeout_secs,
                 },
                 Some(format!("Checking the backup and restoring {database}")),

@@ -1248,7 +1248,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    and "Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where
    the server does not listen." in `ink2`. On the right, small buttons (28 pt):
    - **MySQL, MariaDB, PostgreSQL:** Copy URL (the URL with the password), **Adminer**
-     (tooltip "Opens Adminer at adminer.localhost, signed in as this user"; "Adminer ↓" with
+     (tooltip "Opens Adminer at adminer.<suffix>, signed in as this user", with the current
+     domain suffix, so `adminer.localhost` by default (roadmap 34.5); "Adminer ↓" with
      the download tooltip before Adminer is installed) and **HeidiSQL** (tooltip "Opens
      HeidiSQL with this connection"), or **Install HeidiSQL** (tooltip "Opens the HeidiSQL
      download page") when HeidiSQL is missing. Adminer and HeidiSQL need a running instance

@@ -170,7 +170,13 @@ fn mysql_84(view: &mut InstanceView, screen: &str, now: u64, backups: &Path) {
         databases.insert(2, database("crm", 2, None));
     }
     view.databases = databases;
-    if screen != "2.4" {
+    // 2.7e lists the users that can import into shop; 2.7f has none (design updates BE).
+    let users: &[&str] = match screen {
+        "2.4" | "2.7f" => &[],
+        "2.7e" => &["shop_user", "shop_reader"],
+        _ => &["shop"],
+    };
+    for name in users {
         let access = if screen == "2.5" {
             Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()])
         } else {
@@ -178,7 +184,7 @@ fn mysql_84(view: &mut InstanceView, screen: &str, now: u64, backups: &Path) {
         };
         if let Ok(password) = Secret::protect("fixture-password") {
             view.instance.users.push(DbUser {
-                name: "shop".to_owned(),
+                name: (*name).to_owned(),
                 password,
                 access,
             });

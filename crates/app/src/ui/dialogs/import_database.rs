@@ -1,4 +1,4 @@
-// 2.7: Import into a database.
+// 2.7, 2.7e, 2.7f: Import into a database.
 
 //! Import into a database (spec: 2.7): the database of the instance whose page opened it (no
 //! instance to pick, design updates AJ), the source (a dump file or one of PenDevo's backups
@@ -6,7 +6,9 @@
 //! all tables, and the progress of the running import. MongoDB takes mongodump archives and drops collections
 //! instead of tables; its first import gets MongoDB Database Tools first (design updates
 //! AI.5). With the drop option ticked, Import first asks in the dialog itself (design updates
-//! AM).
+//! AM). On MySQL, MariaDB and PostgreSQL the dump runs as a user of the database picked in
+//! Import as (2.7e); with no such user Import is greyed and + Create user opens Create user
+//! with the database ticked (2.7f, design updates BE).
 
 use std::path::PathBuf;
 
@@ -15,10 +17,11 @@ use pendevo_core::api::{
     BackupInfo, Command, CoreHandle, GETTING_DATABASE_TOOLS_STEP, ImportSource, InstanceView,
     Snapshot, Task, TaskKind, TaskState,
 };
+use pendevo_core::databases::import_user::import_users;
 use pendevo_core::databases::instance::Engine;
 
-use crate::app::UiState;
-use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
+use crate::app::{Dialog, UiState};
+use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, create_user, db_form};
 use crate::ui::format;
 use crate::ui::pages::databases::backups::{running_backup, running_import};
 use crate::ui::pages::project::form;
@@ -40,6 +43,8 @@ pub struct Form {
     pub path: String,
     pub backup_first: bool,
     pub drop_tables: bool,
+    /// The user the dump runs as (Import as, design updates BE); empty until one is listed.
+    pub user: String,
     /// Import was clicked with the drop option ticked: the red box and the footer with
     /// Drop tables and import show until the user confirms, goes back or changes an option.
     pub confirm_drop: bool,
@@ -82,6 +87,7 @@ impl Form {
             path: String::new(),
             backup_first: true,
             drop_tables: true,
+            user: String::new(),
             confirm_drop: false,
             scroll_to_warning: false,
             following: None,
@@ -103,7 +109,7 @@ impl Form {
 
     /// Returns what the user can change in the form, so a change while the drop is being
     /// confirmed is noticed.
-    fn choices(&self) -> (String, bool, Option<PathBuf>, String, bool, bool) {
+    fn choices(&self) -> (String, bool, Option<PathBuf>, String, bool, bool, String) {
         (
             self.database.clone(),
             self.from_backup,
@@ -111,7 +117,19 @@ impl Form {
             self.path.clone(),
             self.backup_first,
             self.drop_tables,
+            self.user.clone(),
         )
+    }
+
+    /// Keeps Import as on a user that may run the import: the one picked while it is still
+    /// listed, otherwise the first by name, or none (design updates BE).
+    ///
+    /// * `view` - the instance with its users.
+    fn keep_user_listed(&mut self, view: &InstanceView) {
+        let listed = import_users(&view.instance, &self.database);
+        if !listed.contains(&self.user) {
+            self.user = listed.first().cloned().unwrap_or_default();
+        }
     }
 
     /// Returns the backup the form imports: the one Restore picked while it is still a backup
@@ -138,6 +156,12 @@ impl Form {
         {
             return Err("Pick a database.".to_owned());
         }
+        // MySQL, MariaDB and PostgreSQL run the dump as a user of the database; without one,
+        // Import is greyed and its tooltip says so (2.7f).
+        let is_mongodb = view.instance.engine == Engine::Mongodb;
+        if !is_mongodb && !import_users(&view.instance, &self.database).contains(&self.user) {
+            return Err(String::new());
+        }
         let source = if self.from_backup {
             match self.chosen_backup(view) {
                 Some(backup) => ImportSource::Backup(backup.path.clone()),
@@ -149,7 +173,7 @@ impl Form {
                 return Err(String::new());
             }
             let lower = path.to_lowercase();
-            if view.instance.engine == Engine::Mongodb {
+            if is_mongodb {
                 let archive = lower.ends_with(".archive.gz")
                     || lower.ends_with(".archive")
                     || lower.ends_with(".zip");
@@ -176,6 +200,7 @@ impl Form {
             backup_first: self.backup_first || self.from_backup,
             drop_tables: self.drop_tables,
             trial_load: true,
+            user: (!is_mongodb).then(|| self.user.clone()),
         })
     }
 }
@@ -284,6 +309,8 @@ pub fn show(
     {
         form.database = first.name.clone();
     }
+    // Import as follows the picked database and the users made meanwhile (2.7e, 2.7f).
+    form.keep_user_listed(view);
     // The dialog follows the import it started; until the core has taken the command, Import
     // stays disabled. Without an import of its own (opened again during one), it shows the
     // import that runs. An import whose task has left the snapshot is no longer followed, and
@@ -341,10 +368,13 @@ pub fn show(
     // return. The step shows "Dropping… cannot be cancelled" and Cancel is hidden.
     let can_cancel = running_task.is_none_or(Task::can_cancel);
     let is_mongodb = view.instance.engine == Engine::Mongodb;
+    // No user can open the database: Import is greyed and says why (2.7f).
+    let no_user = !is_mongodb && form.user.is_empty();
     let mut import = false;
     let mut confirm = false;
     let mut go_back = false;
     let mut cancel = false;
+    let mut create_user = false;
     let closed = dialogs::frame(
         ctx,
         page,
@@ -354,7 +384,9 @@ pub fn show(
         &mut form,
         |ui, form| {
             let before = form.choices();
-            ui.add_enabled_ui(!running, |ui| body(ui, form, snapshot, view));
+            ui.add_enabled_ui(!running, |ui| {
+                create_user = body(ui, form, snapshot, view);
+            });
             // Changing an option while the drop is being confirmed goes back to Import.
             if form.confirm_drop && form.choices() != before {
                 form.confirm_drop = false;
@@ -399,7 +431,12 @@ pub fn show(
                 return;
             }
             let button = PenButton::primary("Import").enabled(request.is_ok() && !running);
-            if ui.add(button).clicked() {
+            let mut clicked = ui.add(button);
+            if no_user {
+                clicked = clicked
+                    .on_disabled_hover_text(format!("Create a user for {} first", form.database));
+            }
+            if clicked.clicked() {
                 import = true;
             }
             if !can_cancel {
@@ -425,6 +462,17 @@ pub fn show(
     );
     if go_back {
         form.confirm_drop = false;
+    }
+    // + Create user opens Create user over this dialog with the database ticked; the dialog
+    // comes back when it closes and lists the new user (design updates BE).
+    if create_user {
+        let mut create = create_user::Form::new(&form.instance);
+        create.ticks.databases = vec![form.database.clone()];
+        state.dialogs.create_user = Some(create);
+        let instance = form.instance.clone();
+        state.dialogs.import_database = Some(form);
+        dialogs::open_over(state, Dialog::CreateUser(instance));
+        return;
     }
     // With the drop option ticked, Import asks first; the red button starts the import.
     if import && form.drop_tables {
@@ -471,13 +519,15 @@ pub fn show(
     state.dialogs.import_database = Some(form);
 }
 
-/// Draws the instance, the database, the source and the two options.
+/// Draws the instance, the database, Import as, the source and the two options.
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
 /// * `snapshot` - the instances.
 /// * `view` - the picked instance.
-fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) {
+///
+/// Returns true when + Create user was clicked.
+fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) -> bool {
     let width = ui.available_width();
     let column = ((width - 12.0) / 2.0).floor();
     ui.horizontal_top(|ui| {
@@ -537,9 +587,14 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
         });
     });
     ui.add_space(14.0);
+    let is_mongodb = view.instance.engine == Engine::Mongodb;
+    let mut create_user = false;
+    if !is_mongodb && !view.databases.is_empty() {
+        create_user = import_as(ui, form, view, column);
+        ui.add_space(14.0);
+    }
 
     dialogs::label(ui, "Source");
-    let is_mongodb = view.instance.engine == Engine::Mongodb;
     let file_kinds: &[(&str, Part)] = if is_mongodb {
         &[
             (".archive.gz", Part::Code),
@@ -689,6 +744,109 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
             (" before importing", Part::Plain),
         ],
     );
+    create_user
+}
+
+/// Draws Import as: the users that may run the dump with a note (2.7e), or, with none, a
+/// grey field, + Create user and why a user is needed (2.7f, design updates BE).
+///
+/// * `ui` - the dialog body.
+/// * `form` - the form: the database and the picked user.
+/// * `view` - the instance with its users.
+/// * `column` - the width of each of the two columns.
+///
+/// Returns true when + Create user was clicked.
+fn import_as(ui: &mut Ui, form: &mut Form, view: &InstanceView, column: f32) -> bool {
+    let theme = theme();
+    let users = import_users(&view.instance, &form.database);
+    let mut create_user = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            dialogs::label(ui, "Import as");
+            if users.is_empty() {
+                let (rect, _) =
+                    ui.allocate_exact_size(Vec2::new(column, FIELD_HEIGHT), Sense::hover());
+                let painter = ui.painter();
+                painter.rect(
+                    rect,
+                    theme.radius_control,
+                    theme.subtle,
+                    egui::Stroke::new(theme.stroke_line, theme.line),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    egui::pos2(rect.left() + 10.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    format!("No user can open {}", form.database),
+                    theme.body(13.0),
+                    theme.muted,
+                );
+            } else {
+                let mut index = users
+                    .iter()
+                    .position(|name| name == &form.user)
+                    .unwrap_or(0);
+                if form::select_sized(ui, "Import as", &mut index, &users, column, FIELD_HEIGHT)
+                    && let Some(name) = users.get(index)
+                {
+                    form.user = name.clone();
+                }
+            }
+        });
+        // The right column sits on the field's line: the note's last line or the button.
+        ui.vertical(|ui| {
+            ui.set_width(column);
+            if users.is_empty() {
+                ui.add_space(ui.text_style_height(&egui::TextStyle::Body) + 4.0);
+                ui.add_space((FIELD_HEIGHT - 32.0).max(0.0) / 2.0);
+                if ui.add(PenButton::new("+ Create user")).clicked() {
+                    create_user = true;
+                }
+            } else {
+                pen::wrapped(
+                    ui,
+                    "The dump runs as this user, so it reaches only what the user can open. \
+                     The user owns the imported tables, views and triggers.",
+                    theme.body(12.0),
+                    theme.muted,
+                );
+            }
+        });
+    });
+    if users.is_empty() {
+        ui.add_space(14.0);
+        let database = form.database.as_str();
+        egui::Frame::new()
+            .fill(theme.subtle)
+            .corner_radius(8)
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                dialogs::paragraph(
+                    ui,
+                    &[
+                        ("A dump runs as a user of ", Part::Plain),
+                        (database, Part::Code),
+                        (
+                            ", so it cannot change other databases or this computer. Create a \
+                             user with access to ",
+                            Part::Plain,
+                        ),
+                        (database, Part::Code),
+                        (
+                            " first. Users with access to all databases cannot import.",
+                            Part::Plain,
+                        ),
+                    ],
+                    12.0,
+                    theme.ink2,
+                    theme.ink2,
+                );
+            });
+    }
+    create_user
 }
 
 /// Draws the red box that asks before an import that drops every table (collection) first.

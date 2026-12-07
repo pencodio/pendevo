@@ -12,9 +12,9 @@ use crate::catalog::ComponentKind;
 use crate::catalog::install::installed_versions;
 use crate::databases::instance::Engine;
 use crate::databases::tools::{
-    COMPASS_DOWNLOAD, adminer_direct_url, adminer_has_postgresql, adminer_proxy_url, adminer_query,
-    compass_arguments, compass_connection_string, find_compass, find_heidisql, heidisql_arguments,
-    login_of,
+    COMPASS_DOWNLOAD, adminer_direct_url, adminer_domain, adminer_has_postgresql,
+    adminer_proxy_url, adminer_query, compass_arguments, compass_connection_string, find_compass,
+    find_heidisql, heidisql_arguments, login_of,
 };
 use crate::platform::windows::shell_open;
 use crate::ports::{Port, allocate, is_free};
@@ -96,7 +96,7 @@ impl Core {
             Some(port) => vec![ExtraRoute {
                 name: "adminer".to_owned(),
                 // adminer.<suffix>; the route also answers adminer.localhost.
-                domain: format!("adminer.{}", self.settings.proxy.domain_suffix),
+                domain: adminer_domain(&self.settings.proxy.domain_suffix),
                 backend_port: port,
             }],
             None => Vec::new(),
@@ -128,7 +128,7 @@ impl Core {
     }
 
     /// Opens Adminer for an instance: installs Adminer first when needed, starts it on the
-    /// newest installed PHP, adds the `adminer.localhost` route and opens the browser.
+    /// newest installed PHP, adds the `adminer.<suffix>` route and opens the browser.
     ///
     /// * `instance` - the SQL instance to point Adminer at.
     pub(super) fn open_adminer(&mut self, instance: &str) {
@@ -423,7 +423,8 @@ impl Core {
             projects.push(entry.project.clone());
         }
         let ticket = server.update(projects);
-        let through_proxy = adminer_proxy_url(proxy_port, &query);
+        let through_proxy =
+            adminer_proxy_url(proxy_port, &self.settings.proxy.domain_suffix, &query);
         let events = self.events.clone();
         std::thread::spawn(move || {
             let url = match ticket.wait(ROUTE_TIMEOUT) {

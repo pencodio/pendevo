@@ -6,7 +6,11 @@
 //! - collations the server does not know (MariaDB's `utf8mb4_uca1400_ai_ci` on MySQL, say)
 //!   are replaced with the server's nearest one, and each change is listed;
 //! - `USE` and `CREATE DATABASE` lines are turned into comments, so everything goes into
-//!   the database the user picked.
+//!   the database the user picked, and so are `SET @@GLOBAL.GTID_PURGED` and
+//!   `SET @@SESSION.SQL_LOG_BIN` of dumps from GTID servers, which the import's user may not
+//!   run;
+//! - every `DEFINER=…` becomes `DEFINER=CURRENT_USER`, the user the import runs as (roadmap
+//!   34.5), so views, triggers and routines import without rights to name another user.
 
 use std::collections::{BTreeSet, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -98,6 +102,10 @@ pub struct Rewriter {
     known: HashSet<String>,
     /// The changes made, as "from → to".
     changes: BTreeSet<String>,
+    /// How many lines were turned into comments.
+    skipped: u64,
+    /// A skipped server setting goes on over the next line (a long `GTID_PURGED` list).
+    in_setting: bool,
 }
 
 impl Rewriter {
@@ -108,6 +116,8 @@ impl Rewriter {
         Rewriter {
             known,
             changes: BTreeSet::new(),
+            skipped: 0,
+            in_setting: false,
         }
     }
 
@@ -116,13 +126,25 @@ impl Rewriter {
         self.changes.iter().cloned().collect()
     }
 
+    /// Returns how many lines were turned into comments so far: database switches and the
+    /// server settings of a dump from a GTID server.
+    pub fn skipped(&self) -> u64 {
+        self.skipped
+    }
+
     /// Rewrites one line (with its line break, if any).
     ///
     /// * `line` - the line as read.
     ///
     /// Returns the line to send.
     pub fn rewrite(&mut self, line: &[u8]) -> Vec<u8> {
-        if is_database_switch(line) {
+        let setting = self.in_setting || is_server_setting(line);
+        if setting || is_database_switch(line) {
+            if setting {
+                // The statement ends on the line that ends with `;`.
+                self.in_setting = !line.trim_ascii_end().ends_with(b";");
+            }
+            self.skipped += 1;
             let mut commented = b"-- Skipped by PenDevo: ".to_vec();
             commented.extend_from_slice(line);
             return commented;
@@ -130,6 +152,9 @@ impl Rewriter {
         let mut output = line.to_vec();
         for keyword in [&b"collate"[..], &b"collation_connection"[..]] {
             output = self.replace_after(&output, keyword);
+        }
+        if !is_data_line(&output) {
+            output = rewrite_definers(&output);
         }
         output
     }
@@ -193,6 +218,142 @@ fn is_database_switch(line: &[u8]) -> bool {
     }
     let lower = trimmed.to_lowercase();
     lower.starts_with("use ") || lower.starts_with("use`") || lower.starts_with("create database")
+}
+
+/// Returns whether a line starts a server setting that mysqldump writes for a server with
+/// GTIDs: `SET @@GLOBAL.GTID_PURGED=…` (also over several lines) and
+/// `SET @@SESSION.SQL_LOG_BIN=…`. The user an import runs as may not change them, and they
+/// do not matter here: PenDevo's servers keep no binary log.
+///
+/// * `line` - one line of the dump.
+fn is_server_setting(line: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(line).to_lowercase();
+    let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    ["set@@global.gtid_purged", "set@@session.sql_log_bin"]
+        .iter()
+        .any(|start| compact.starts_with(start))
+}
+
+/// Returns whether a line holds rows (`INSERT` or `REPLACE`): its text is data, where a
+/// definer is never rewritten.
+///
+/// * `line` - one line of the dump.
+fn is_data_line(line: &[u8]) -> bool {
+    let start = line.trim_ascii_start();
+    start.len() >= 7
+        && (start[..7].eq_ignore_ascii_case(b"insert ")
+            || start[..7].eq_ignore_ascii_case(b"replace"))
+}
+
+/// What a definer becomes: the user the import signs in as (roadmap 34.5).
+const IMPORT_DEFINER: &[u8] = b"DEFINER=CURRENT_USER";
+
+/// Rewrites every `DEFINER=<account>` of a line (in `CREATE VIEW`, `TRIGGER`, `PROCEDURE`,
+/// `FUNCTION` and `EVENT`, also inside versioned comments such as `/*!50013 … */`) to
+/// `DEFINER=CURRENT_USER`, so views, triggers and routines import as the user the import runs
+/// as. An account the rewrite cannot read is left as it is: the server then refuses it,
+/// because that user may not name another definer.
+///
+/// * `line` - one line of the dump.
+///
+/// Returns the line to send.
+pub fn rewrite_definers(line: &[u8]) -> Vec<u8> {
+    let keyword = b"definer";
+    let mut output = Vec::with_capacity(line.len());
+    let mut position = 0;
+    while let Some(found) = find_ignoring_case(&line[position..], keyword) {
+        let start = position + found;
+        let after_keyword = start + keyword.len();
+        let whole_word = (start == 0 || !is_name_byte(line[start - 1]))
+            && !line.get(after_keyword).copied().is_some_and(is_name_byte);
+        let mut cursor = after_keyword;
+        while cursor < line.len() && matches!(line[cursor], b' ' | b'\t') {
+            cursor += 1;
+        }
+        let account_end = if whole_word && line.get(cursor) == Some(&b'=') {
+            cursor += 1;
+            while cursor < line.len() && matches!(line[cursor], b' ' | b'\t') {
+                cursor += 1;
+            }
+            account_end(line, cursor)
+        } else {
+            None
+        };
+        match account_end {
+            Some(end) => {
+                output.extend_from_slice(&line[position..start]);
+                output.extend_from_slice(IMPORT_DEFINER);
+                position = end;
+            }
+            None => {
+                output.extend_from_slice(&line[position..after_keyword]);
+                position = after_keyword;
+            }
+        }
+    }
+    output.extend_from_slice(&line[position..]);
+    output
+}
+
+/// Reads a MySQL account (`` `user`@`host` ``, `'user'@'host'`, `user@host`, `CURRENT_USER`
+/// or `CURRENT_USER()`).
+///
+/// * `line` - the line.
+/// * `start` - where the account starts.
+///
+/// Returns where it ends, or `None` when there is no account there.
+fn account_end(line: &[u8], start: usize) -> Option<usize> {
+    let user_end = account_part_end(line, start)?;
+    let current_user = line[start..user_end].eq_ignore_ascii_case(b"current_user");
+    if current_user {
+        let rest = &line[user_end..];
+        if rest.starts_with(b"()") {
+            return Some(user_end + 2);
+        }
+        return Some(user_end);
+    }
+    if line.get(user_end) != Some(&b'@') {
+        return Some(user_end);
+    }
+    account_part_end(line, user_end + 1)
+}
+
+/// Reads one part of an account: a name in backticks, single or double quotes, or a bare
+/// name.
+///
+/// * `line` - the line.
+/// * `start` - where the part starts.
+///
+/// Returns where it ends, or `None` when the part is empty or its quote is not closed.
+fn account_part_end(line: &[u8], start: usize) -> Option<usize> {
+    let first = *line.get(start)?;
+    if matches!(first, b'`' | b'\'' | b'"') {
+        let mut cursor = start + 1;
+        while cursor < line.len() {
+            let byte = line[cursor];
+            if byte == b'\\' && first != b'`' {
+                cursor += 2;
+                continue;
+            }
+            if byte == first {
+                // A doubled quote stands for the quote itself.
+                if line.get(cursor + 1) == Some(&first) {
+                    cursor += 2;
+                    continue;
+                }
+                return Some(cursor + 1);
+            }
+            cursor += 1;
+        }
+        return None;
+    }
+    let mut cursor = start;
+    while cursor < line.len()
+        && (is_name_byte(line[cursor]) || matches!(line[cursor], b'$' | b'.' | b'%' | b'-'))
+    {
+        cursor += 1;
+    }
+    if cursor == start { None } else { Some(cursor) }
 }
 
 /// Returns whether a byte can be part of a collation or character set name.
@@ -524,6 +685,33 @@ mod tests {
     }
 
     #[test]
+    fn gtid_settings_become_comments() {
+        let dump = [
+            "SET @MYSQLDUMP_TEMP_LOG_BIN = @@SESSION.SQL_LOG_BIN;\n",
+            "SET @@SESSION.SQL_LOG_BIN= 0;\n",
+            "SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5,\n",
+            "4f22ab58-71ca-11e1-9e33-c80aa9429562:1-9';\n",
+            "CREATE TABLE a (b INT);\n",
+            "SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;\n",
+        ];
+        let mut rewriter = Rewriter::new(mysql_collations());
+        let output: Vec<String> = dump
+            .iter()
+            .map(|line| String::from_utf8(rewriter.rewrite(line.as_bytes())).unwrap())
+            .collect();
+        assert_eq!(output[0], dump[0], "reading the setting is allowed");
+        for index in [1, 2, 3, 5] {
+            assert!(
+                output[index].starts_with("-- Skipped by PenDevo: "),
+                "{}",
+                output[index]
+            );
+        }
+        assert_eq!(output[4], dump[4]);
+        assert_eq!(rewriter.skipped(), 4);
+    }
+
+    #[test]
     fn a_dump_is_copied_line_by_line() {
         let dump = "SET NAMES utf8mb4;\nUSE shop;\nCREATE TABLE a (b TEXT) COLLATE utf8mb4_uca1400_ai_ci;\nINSERT INTO a VALUES ('x');";
         let mut reader =
@@ -621,5 +809,65 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "SELECT 1;\n");
         assert_eq!(last, (10, 10));
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    fn definers(line: &str) -> String {
+        String::from_utf8(rewrite_definers(line.as_bytes())).unwrap()
+    }
+
+    /// Every definer of mysqldump, MariaDB, phpMyAdmin and Adminer dumps becomes the user
+    /// the import runs as; `SQL SECURITY DEFINER` and rows are left alone.
+    #[test]
+    fn definers_become_the_import_user() {
+        assert_eq!(
+            definers("/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n"),
+            "/*!50013 DEFINER=CURRENT_USER SQL SECURITY DEFINER */\n"
+        );
+        assert_eq!(
+            definers(
+                "/*!50003 CREATE*/ /*!50017 DEFINER=`root`@`%`*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.b = 1 */;;\n"
+            ),
+            "/*!50003 CREATE*/ /*!50017 DEFINER=CURRENT_USER*/ /*!50003 TRIGGER t BEFORE INSERT ON a FOR EACH ROW SET NEW.b = 1 */;;\n"
+        );
+        assert_eq!(
+            definers("CREATE DEFINER=`root`@`localhost` PROCEDURE `p`()\n"),
+            "CREATE DEFINER=CURRENT_USER PROCEDURE `p`()\n"
+        );
+        assert_eq!(
+            definers(
+                "CREATE ALGORITHM=UNDEFINED DEFINER = 'ad''min'@'127.0.0.1' SQL SECURITY DEFINER VIEW v AS SELECT 1;\n"
+            ),
+            "CREATE ALGORITHM=UNDEFINED DEFINER=CURRENT_USER SQL SECURITY DEFINER VIEW v AS SELECT 1;\n"
+        );
+        assert_eq!(
+            definers("/*!50106 CREATE*/ /*!50117 DEFINER=root@localhost*/ /*!50106 EVENT e */\n"),
+            "/*!50106 CREATE*/ /*!50117 DEFINER=CURRENT_USER*/ /*!50106 EVENT e */\n"
+        );
+        assert_eq!(
+            definers("CREATE DEFINER=CURRENT_USER() FUNCTION f() RETURNS INT RETURN 1;\n"),
+            "CREATE DEFINER=CURRENT_USER FUNCTION f() RETURNS INT RETURN 1;\n"
+        );
+        assert_eq!(
+            definers(
+                "CREATE DEFINER=\"x\"@\"y\" VIEW v AS SELECT 1; CREATE DEFINER=`a`@`b` VIEW w AS SELECT 1;\n"
+            ),
+            "CREATE DEFINER=CURRENT_USER VIEW v AS SELECT 1; CREATE DEFINER=CURRENT_USER VIEW w AS SELECT 1;\n"
+        );
+        // Not a definer clause, or one that cannot be read: left as it is, so the server
+        // refuses it.
+        for kept in [
+            "SQL SECURITY DEFINER VIEW v\n",
+            "SELECT definers FROM t;\n",
+            "CREATE DEFINER=`root VIEW v\n",
+        ] {
+            assert_eq!(definers(kept), kept);
+        }
+        let mut rewriter = Rewriter::new(HashSet::new());
+        let row = b"INSERT INTO notes VALUES ('DEFINER=`root`@`localhost`');\n";
+        assert_eq!(rewriter.rewrite(row), row.to_vec());
+        assert_eq!(
+            rewriter.rewrite(b"/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n"),
+            b"/*!50013 DEFINER=CURRENT_USER SQL SECURITY DEFINER */\n".to_vec()
+        );
     }
 }

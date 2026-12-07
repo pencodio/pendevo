@@ -298,7 +298,7 @@ fn read_backup(line: &DbLine) -> Result<DbCommand, UsageError> {
 /// * `allowed` - the options this command takes; the ones it adds are pushed here.
 fn read_import(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbCommand, UsageError> {
     let words = line.names(2, "a database name and a file")?;
-    allowed.extend(["--no-backup", "--drop-tables"]);
+    allowed.extend(["--no-backup", "--drop-tables", "--user"]);
     if line.options.drop_tables {
         allowed.extend(["--yes", "--quick"]);
         if !line.options.yes {
@@ -323,6 +323,7 @@ fn read_import(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbComma
         backup_first: !line.options.no_backup,
         drop_tables: line.options.drop_tables,
         quick: line.options.quick,
+        user: line.options.user.clone(),
     })
 }
 
@@ -389,7 +390,7 @@ fn read_restore(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbComm
             )));
         }
     };
-    allowed.extend(["--yes", "--quick", "--latest"]);
+    allowed.extend(["--yes", "--quick", "--latest", "--user"]);
     if !line.options.yes {
         let which = file.as_deref().unwrap_or("--latest");
         return Err(line.usage(format!(
@@ -403,6 +404,7 @@ fn read_restore(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbComm
         file,
         instance: line.options.instance.clone(),
         quick: line.options.quick,
+        user: line.options.user.clone(),
     })
 }
 
@@ -496,6 +498,7 @@ mod tests {
                 backup_first: false,
                 drop_tables: true,
                 quick: true,
+                user: None,
             })
         );
         assert_eq!(
@@ -507,6 +510,7 @@ mod tests {
                 backup_first: true,
                 drop_tables: false,
                 quick: false,
+                user: None,
             })
         );
         assert_eq!(
@@ -538,6 +542,7 @@ mod tests {
                 file: None,
                 instance: None,
                 quick: true,
+                user: None,
             })
         );
         let invocation = read("db restore shop D:\\dumps\\shop.sql.gz -y --timeout 600").unwrap();
@@ -548,9 +553,42 @@ mod tests {
                 file: Some("D:\\dumps\\shop.sql.gz".to_owned()),
                 instance: None,
                 quick: false,
+                user: None,
             })
         );
         assert_eq!(invocation.timeout_secs, 600);
+        // Import and restore run as a user of the database (roadmap 34.5).
+        assert_eq!(
+            read("db import shop shop.sql --user shop_user")
+                .unwrap()
+                .command,
+            Command::Db(DbCommand::Import {
+                database: "shop".to_owned(),
+                file: PathBuf::from("shop.sql"),
+                instance: None,
+                backup_first: true,
+                drop_tables: false,
+                quick: false,
+                user: Some("shop_user".to_owned()),
+            })
+        );
+        assert_eq!(
+            read("db restore shop --latest --yes --user=shop_reader")
+                .unwrap()
+                .command,
+            Command::Db(DbCommand::Restore {
+                database: "shop".to_owned(),
+                file: None,
+                instance: None,
+                quick: false,
+                user: Some("shop_reader".to_owned()),
+            })
+        );
+        assert_eq!(
+            read("db backup shop --user shop_user").unwrap_err().message,
+            "--user does not go with `pendevo db backup`. Run `pendevo help db backup` to see \
+             its options."
+        );
         assert_eq!(
             read("db export shop D:\\shop.sql.gz -y --instance pg")
                 .unwrap_err()

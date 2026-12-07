@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use crate::catalog::install::component_dir;
 use crate::databases::admin::{ADMIN_USER, first_start_init_file, root_recovery_init_file};
+use crate::databases::import_user::ImportUser;
 use crate::databases::instance::{Engine, Instance};
 use crate::databases::secret::generate_password;
 use crate::paths::Paths;
@@ -637,13 +638,16 @@ pub fn database_defaults(
     }
 }
 
-/// What an import reads and how it reports.
+/// What an import reads, who it runs as and how it reports.
 pub struct ImportInput {
     /// A `.sql` file, or a `.sql.gz` when `gzip` is set.
     pub file: PathBuf,
     pub gzip: bool,
     /// Every collation the server knows, in lower case.
     pub known_collations: std::collections::HashSet<String>,
+    /// The user the client signs in as, a user of the target database (roadmap 34.5); it
+    /// becomes the definer of the views, triggers and routines the import creates.
+    pub user: ImportUser,
     /// Bytes of `file` read so far.
     pub read_bytes: Arc<AtomicU64>,
     /// Called with the collation changes each time one is added.
@@ -652,13 +656,16 @@ pub struct ImportInput {
     pub on_progress: Box<dyn FnMut(u64) + Send>,
 }
 
-/// Streams a dump into a database through the instance's `mysql` client as `pendevo_admin`
-/// (spec: "Import and restore"). The client's output goes to [`import_log`].
+/// Streams a dump into a database through the instance's `mysql` client (spec: "Import and
+/// restore"). The client signs in as the chosen user of the database with its own password,
+/// never as `root` or `pendevo_admin`, reads no local file and runs in a job that lets it
+/// start no program; every `DEFINER=` of the dump becomes that user. The client's output
+/// goes to [`import_log`].
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running, initialized instance.
 /// * `database` - the target database.
-/// * `input` - the file and the callbacks.
+/// * `input` - the file, the user and the callbacks.
 /// * `cancel` - set to `true` to stop the client.
 ///
 /// Returns the collation changes made.
@@ -675,17 +682,22 @@ pub fn import_sql(
     let log = import_log(paths, instance);
     write_heading(
         &log,
-        &format!("Import into {database} from {}", input.file.display()),
+        &format!(
+            "Import into {database} as {} from {}",
+            input.user.name,
+            input.file.display()
+        ),
     );
     let log_start = std::fs::metadata(&log)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
     let mut environment = environment(paths, instance);
-    environment.set("MYSQL_PWD", admin_password(instance)?);
+    environment.set("MYSQL_PWD", &input.user.password);
     let command = OneShot {
         program: mysql_bin(paths, instance).join(programs(instance.engine).client),
-        command_line: arguments(&client_arguments(
+        command_line: arguments(&client_arguments_as(
             instance,
+            &input.user.name,
             &[
                 "--batch",
                 "--binary-mode",
@@ -709,6 +721,7 @@ pub fn import_sql(
             file,
             gzip,
             known_collations,
+            user: _,
             read_bytes,
             mut on_changes,
             mut on_progress,
@@ -759,11 +772,12 @@ pub fn import_sql(
     let (changes, feed_error) = crate::sync::lock(&outcome).clone();
     let code = result?;
     if code != 0 {
+        let tail = log_tail_since(&log, log_start);
         return Err(RunError::Database {
             message: format!(
-                "{} stopped the import: {} See {}.",
+                "{} stopped the import: {}{tail} See {}.",
                 instance.engine.display_name(),
-                log_tail_since(&log, log_start),
+                import_refusal_reason(&tail),
                 log.display()
             ),
         });
@@ -772,6 +786,26 @@ pub fn import_sql(
         return Err(RunError::Database { message });
     }
     Ok(changes)
+}
+
+/// Explains in words why an import was refused, when the client's output shows that the file
+/// tried something its user may not do.
+///
+/// * `output` - the last lines the client wrote.
+///
+/// Returns a sentence to put before the output, or nothing.
+fn import_refusal_reason(output: &str) -> &'static str {
+    if output.contains("ERROR 1227") || output.contains("SUPER") || output.contains("SET_USER_ID") {
+        "the file needs a right the import's user does not have (a server setting, another user as definer, or a file on this computer), which an import may not do. "
+    } else if output.contains("ERROR 1044")
+        || output.contains("ERROR 1142")
+        || output.contains("ERROR 1045")
+        || output.contains("Access denied")
+    {
+        "the file tried to reach something outside its database (another database, a user or a file on this computer), which an import may not do. "
+    } else {
+        ""
+    }
 }
 
 /// Deletes the one-time init file, retrying for a few seconds while MySQL still closes it.
@@ -835,13 +869,26 @@ pub fn error_log(paths: &Paths, instance: &Instance) -> PathBuf {
 
 /// The arguments that connect a client to the instance as `pendevo_admin` over TCP, without
 /// reading any option file of the user's own MySQL install.
+///
+/// * `instance` - the instance.
+/// * `extra` - more arguments, after the connection ones.
 fn client_arguments(instance: &Instance, extra: &[&str]) -> Vec<String> {
+    client_arguments_as(instance, ADMIN_USER, extra)
+}
+
+/// The arguments that connect a client to the instance as a given user over TCP, without
+/// reading any option file of the user's own MySQL install.
+///
+/// * `instance` - the instance.
+/// * `user` - the user to sign in as; its password goes in `MYSQL_PWD`, never here.
+/// * `extra` - more arguments, after the connection ones.
+fn client_arguments_as(instance: &Instance, user: &str, extra: &[&str]) -> Vec<String> {
     let mut list = vec![
         "--no-defaults".to_owned(),
         "--protocol=TCP".to_owned(),
         "--host=127.0.0.1".to_owned(),
         format!("--port={}", instance.port),
-        format!("--user={ADMIN_USER}"),
+        format!("--user={user}"),
     ];
     if instance.engine == Engine::Mariadb {
         // MariaDB 11.4 and later clients print a warning line about the server certificate
@@ -903,6 +950,22 @@ fn admin_password(instance: &Instance) -> Result<String, RunError> {
 mod tests {
     use super::*;
     use crate::databases::secret::Secret;
+
+    #[test]
+    fn refused_imports_say_why() {
+        assert!(
+            import_refusal_reason("ERROR 1227 (42000) at line 1: Access denied; you need (at least one of) the SUPER or SYSTEM_VARIABLES_ADMIN privilege(s) for this operation")
+                .contains("a server setting")
+        );
+        assert!(
+            import_refusal_reason("ERROR 1044 (42000) at line 1: Access denied for user 'shop_user'@'localhost' to database 'other'")
+                .contains("outside its database")
+        );
+        assert_eq!(
+            import_refusal_reason("ERROR 1064 (42000) at line 1: You have an error"),
+            ""
+        );
+    }
 
     #[test]
     fn database_sizes_are_read_from_tab_separated_rows() {

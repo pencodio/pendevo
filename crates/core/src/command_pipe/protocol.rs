@@ -113,6 +113,10 @@ pub enum Request {
         /// Skip the trial load of an import with `drop_tables` (`--quick`).
         #[serde(default)]
         quick: bool,
+        /// The user the dump runs as (`--user`); `None` takes the only user of the
+        /// database (roadmap 34.5).
+        #[serde(default)]
+        user: Option<String>,
         timeout_secs: u64,
     },
     /// Restore one of PenDevo's backups (or a dump file) into a database with the safety
@@ -122,6 +126,10 @@ pub enum Request {
         source: RestoreSource,
         /// Skip the trial load (`--quick`).
         quick: bool,
+        /// The user the backup runs as (`--user`); `None` takes the only user of the
+        /// database (roadmap 34.5).
+        #[serde(default)]
+        user: Option<String>,
         timeout_secs: u64,
     },
     /// The backups in an instance's backup folder: of one database, or of all of them.

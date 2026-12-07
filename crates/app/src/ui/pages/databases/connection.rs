@@ -16,7 +16,7 @@ use pendevo_core::api::{
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::instance::{Engine, major};
-use pendevo_core::databases::tools::{COMPASS_DOWNLOAD, HEIDISQL_DOWNLOAD};
+use pendevo_core::databases::tools::{COMPASS_DOWNLOAD, HEIDISQL_DOWNLOAD, adminer_domain};
 
 pub use pendevo_core::databases::connection::{
     Login, covers, env_lines, login_for, meilisearch_env_lines, url,
@@ -111,6 +111,7 @@ pub fn strip(
                         adminer_ready,
                         adminer_task,
                         running,
+                        &snapshot.settings.proxy.domain_suffix,
                     );
                 }
                 if let Some(compass) = compass {
@@ -187,6 +188,7 @@ fn heidisql_button(ui: &mut Ui, core: &CoreHandle, instance: &str, installed: bo
 /// * `ready` - whether a usable Adminer build is installed.
 /// * `download` - the running Adminer download, if any.
 /// * `running` - whether the instance runs.
+/// * `suffix` - the domain suffix: Adminer opens at `adminer.<suffix>`.
 fn adminer_button(
     ui: &mut Ui,
     core: &CoreHandle,
@@ -194,6 +196,7 @@ fn adminer_button(
     ready: bool,
     download: Option<&Task>,
     running: bool,
+    suffix: &str,
 ) {
     if download.is_some() {
         // The progress shows on the strip's second line.
@@ -210,7 +213,10 @@ fn adminer_button(
     adminer = if !running {
         adminer.on_disabled_hover_text("Start the instance first")
     } else if ready {
-        adminer.on_hover_text("Opens Adminer at adminer.localhost, signed in as this user")
+        adminer.on_hover_text(format!(
+            "Opens Adminer at {}, signed in as this user",
+            adminer_domain(suffix)
+        ))
     } else {
         adminer.on_hover_text(
             "Downloads Adminer first (about 0.5 MB), then opens it. Manage it in Components.",

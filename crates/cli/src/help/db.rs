@@ -92,8 +92,9 @@ pendevo db import: import a dump into a database, as Import in PenDevo does:
 PenDevo backs the database up first. MySQL, MariaDB and PostgreSQL take .sql,
 .sql.gz or .zip; MongoDB takes .archive.gz, .archive or a zipped mongodump.
 
-Usage: pendevo db import <name> <file> [--instance I] [--no-backup]
+Usage: pendevo db import <name> <file> [--instance I] [--user U] [--no-backup]
                          [--drop-tables --yes [--quick]] [--timeout SECS] [--json]
+  --user U         the user the dump runs as{DB_IMPORT_USER}
   --no-backup      skip the backup made first
   --drop-tables    empty the database before the import (collections on
                    MongoDB); needs --yes
@@ -144,11 +145,12 @@ pendevo db restore: replace everything in a database with a backup, as Restore
 on PenDevo's Backups card does.
 
 Usage: pendevo db restore <name> (--latest | <file>) --yes [--quick]
-                          [--instance I] [--timeout SECS] [--json]
+                          [--instance I] [--user U] [--timeout SECS] [--json]
   --latest         the newest backup of the database
   <file>           a file name from pendevo db backups, or a dump's path
   --yes            needed: without it nothing is restored and the exit code is 2
   --quick          skip the trial load into a temporary database
+  --user U         the user the backup runs as{DB_IMPORT_USER}
 {DB_TARGET}
 {DB_SAFETY}The backup made first cannot be skipped; the output names it, with the
 command that undoes the restore.
@@ -226,6 +228,13 @@ const DB_TARGET: &str =
   --timeout SECS   how long to wait (default 120); the work goes on in PenDevo
                    after that, and the exit code is 1
 ";
+
+/// The rest of the `--user` line of db import and db restore (roadmap 34.5).
+const DB_IMPORT_USER: &str = " on MySQL, MariaDB and PostgreSQL:
+                   a user whose access names the database (not root, postgres
+                   or a user with access to all databases), so the file
+                   reaches only that database. Without it, the only such user;
+                   with none or several the command fails and names them.";
 
 /// The --json result of db drop, backup, import, export and restore.
 const DB_TASK_RESULT: &str = "\

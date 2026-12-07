@@ -80,6 +80,7 @@ fn a_refused_import_ends_as_a_failed_task_with_the_reason() {
         backup_first: true,
         drop_tables: true,
         trial_load: true,
+        user: None,
     });
     let snapshot = wait_for(&core, |snapshot| {
         snapshot

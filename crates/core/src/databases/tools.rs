@@ -14,8 +14,18 @@ use crate::databases::postgres::SUPERUSER;
 use crate::ports::Port;
 use crate::services::slashed;
 
-/// The proxy domain of Adminer. Project names cannot take it.
+/// The `.localhost` name of Adminer's proxy route, which answers whatever the domain
+/// suffix is. Project names cannot take it.
 pub const ADMINER_DOMAIN: &str = "adminer.localhost";
+
+/// Returns the name of Adminer's proxy route with the domain suffix, such as `adminer.test`
+/// (spec: "Adminer follows the suffix"). Project names cannot take it.
+///
+/// * `suffix` - the domain suffix of the settings, such as `test` or `localhost`.
+pub fn adminer_domain(suffix: &str) -> String {
+    format!("adminer.{suffix}")
+}
+
 /// Where the Install HeidiSQL button sends the user.
 pub const HEIDISQL_DOWNLOAD: &str = "https://www.heidisql.com/download.php";
 /// Where the Get Compass link sends the user: MongoDB's official download page.
@@ -132,15 +142,18 @@ pub fn adminer_query(engine: Engine, port: Port, user: &str, database: Option<&s
     query
 }
 
-/// Returns the address of Adminer through the Web proxy.
+/// Returns the address of Adminer through the Web proxy, on the domain suffix of the
+/// settings (`adminer.test`, say).
 ///
 /// * `proxy_port` - the port the proxy listens on.
+/// * `suffix` - the domain suffix, such as `test` or `localhost`.
 /// * `query` - from [`adminer_query`].
-pub fn adminer_proxy_url(proxy_port: Port, query: &str) -> String {
+pub fn adminer_proxy_url(proxy_port: Port, suffix: &str, query: &str) -> String {
+    let domain = adminer_domain(suffix);
     if proxy_port == Port(80) {
-        format!("http://{ADMINER_DOMAIN}/{query}")
+        format!("http://{domain}/{query}")
     } else {
-        format!("http://{ADMINER_DOMAIN}:{proxy_port}/{query}")
+        format!("http://{domain}:{proxy_port}/{query}")
     }
 }
 
@@ -470,13 +483,19 @@ mod tests {
             "--nettype=0 --host=\"127.0.0.1\" --port=3308 --user=\"root\""
         );
         assert_eq!(
-            adminer_proxy_url(Port(80), "?x"),
+            adminer_proxy_url(Port(80), "localhost", "?x"),
             "http://adminer.localhost/?x"
         );
         assert_eq!(
-            adminer_proxy_url(Port(8000), "?x"),
+            adminer_proxy_url(Port(8000), "localhost", "?x"),
             "http://adminer.localhost:8000/?x"
         );
+        // Adminer follows the domain suffix.
+        assert_eq!(
+            adminer_proxy_url(Port(80), "test", "?x"),
+            "http://adminer.test/?x"
+        );
+        assert_eq!(adminer_domain("test"), "adminer.test");
         assert_eq!(
             adminer_direct_url(Port(8090), "?x"),
             "http://127.0.0.1:8090/?x"

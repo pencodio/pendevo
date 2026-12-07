@@ -29,6 +29,7 @@ use pendevo_core::builds::list_builds;
 use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin;
+use pendevo_core::databases::import_user::ImportUser;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::ports::{self, Port};
 use pendevo_core::process::state::StateKind;
@@ -897,6 +898,7 @@ fn mysql_keeps_its_data_across_a_restart() {
         .unwrap(),
     )
     .unwrap();
+    let copy_user = create_copy_user(&setup.paths, &instance);
     let known = known_collations(&setup.paths, &instance).unwrap();
     assert!(known.contains("utf8mb4_0900_ai_ci"));
     let import = |file: &std::path::Path, gzip: bool| {
@@ -904,6 +906,7 @@ fn mysql_keeps_its_data_across_a_restart() {
             file: file.to_path_buf(),
             gzip,
             known_collations: known.clone(),
+            user: copy_user.clone(),
             read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             on_changes: Box::new(|_| {}),
             on_progress: Box::new(|_| {}),
@@ -943,9 +946,10 @@ fn mysql_keeps_its_data_across_a_restart() {
         &setup.paths,
         &instance,
         &format!(
-            "{}\n{}",
+            "{}\n{}\n{}",
             admin::drop_database("shop_test").unwrap(),
-            admin::delete_user("shop_user").unwrap()
+            admin::delete_user("shop_user").unwrap(),
+            admin::delete_user("copy_user").unwrap()
         ),
     )
     .unwrap();
@@ -1111,12 +1115,14 @@ fn mariadb_steps(series: &str) {
         .unwrap(),
     )
     .unwrap();
+    let copy_user = create_copy_user(&setup.paths, &instance);
     let known = known_collations(&setup.paths, &instance).unwrap();
     let import = |file: &std::path::Path| {
         let input = ImportInput {
             file: file.to_path_buf(),
             gzip: false,
             known_collations: known.clone(),
+            user: copy_user.clone(),
             read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
             on_changes: Box::new(|_| {}),
             on_progress: Box::new(|_| {}),
@@ -1146,10 +1152,11 @@ fn mariadb_steps(series: &str) {
         &setup.paths,
         &instance,
         &format!(
-            "{}\n{}\n{}",
+            "{}\n{}\n{}\n{}",
             admin::drop_database("shop_copy").unwrap(),
             admin::drop_database("shop_test").unwrap(),
-            admin::delete_user("shop_user").unwrap()
+            admin::delete_user("shop_user").unwrap(),
+            admin::delete_user("copy_user").unwrap()
         ),
     )
     .unwrap();
@@ -1174,10 +1181,36 @@ fn mariadb_steps(series: &str) {
     println!("MariaDB {} passed", mariadb.version);
 }
 
-/// Roadmap 34.4 (M9): a dump from someone else writes no file and starts no program on
-/// MySQL and MariaDB. `secure_file_priv` keeps `INTO OUTFILE` in PenDevo's own folder,
-/// `--local-infile=0` refuses `LOAD DATA LOCAL`, and the client runs in a job that allows
-/// no child process.
+/// Makes `copy_user`, a user with access to `shop_copy` only, that the imports into
+/// `shop_copy` run as (roadmap 34.5).
+///
+/// * `paths` - the app folders.
+/// * `instance` - a running MySQL or MariaDB instance.
+///
+/// Returns the user with its password.
+fn create_copy_user(paths: &pendevo_core::paths::Paths, instance: &Instance) -> ImportUser {
+    let password = "Pass-789";
+    let statements = admin::create_user(
+        "copy_user",
+        password,
+        &admin::Access::Databases(vec!["shop_copy".to_owned()]),
+    )
+    .unwrap();
+    run_sql(paths, instance, &statements.join("\n")).unwrap();
+    ImportUser {
+        name: "copy_user".to_owned(),
+        password: password.to_owned(),
+    }
+}
+
+/// Roadmap 34.4 (M9) and 34.5: a dump from someone else reaches only its own database on
+/// MySQL and MariaDB. The client signs in as a user of that database, reads no local file
+/// and runs in a job that allows no child process, so `INTO OUTFILE`, `\!`, `system`,
+/// `LOAD DATA LOCAL`, `SET GLOBAL general_log_file`, `CREATE USER`, `GRANT` and a write
+/// into another database all fail and leave no file. `DEFINER=root@localhost` views,
+/// triggers and routines import with the chosen user as definer, and PenDevo's own backup
+/// imports too, and so does a dump from a GTID server (its GTID and binary log settings are
+/// skipped).
 #[test]
 #[ignore = "downloads MySQL 8.4 and MariaDB 12.3 once; run with --ignored"]
 fn imports_write_no_files_on_mysql_and_mariadb() {
@@ -1219,18 +1252,33 @@ fn imports_write_no_files_on_mysql_and_mariadb() {
                 .contains("mysql-files/mysql-import-safety"),
             "{version}: {limit}"
         );
-        run_sql(
-            paths,
-            &instance,
-            &admin::create_database("shop", admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION)
-                .unwrap(),
-        )
-        .unwrap();
+        let mut statements = Vec::new();
+        for database in ["shop", "other", "shop_copy"] {
+            statements.push(
+                admin::create_database(database, admin::DEFAULT_CHARSET, admin::DEFAULT_COLLATION)
+                    .unwrap(),
+            );
+        }
+        statements.push("CREATE TABLE other.secrets (a INT);".to_owned());
+        statements.extend(
+            admin::create_user(
+                "shop_user",
+                "Pass-123",
+                &admin::Access::Databases(vec!["shop".to_owned()]),
+            )
+            .unwrap(),
+        );
+        run_sql(paths, &instance, &statements.join("\n")).unwrap();
+        let shop_user = ImportUser {
+            name: "shop_user".to_owned(),
+            password: "Pass-123".to_owned(),
+        };
 
         let folder = paths.run().join("mysql-import-safety-files");
         let _ = std::fs::remove_dir_all(&folder);
         std::fs::create_dir_all(&folder).unwrap();
         let outfile = folder.join("outfile.bat");
+        let general_log = folder.join("general.bat");
         let marker = folder.join("marker");
         let local = folder.join("local.txt");
         std::fs::write(&local, "secret\n").unwrap();
@@ -1260,40 +1308,156 @@ fn imports_write_no_files_on_mysql_and_mariadb() {
                     slashed(&local)
                 ),
             ),
+            (
+                "general_log_file",
+                format!(
+                    "SET GLOBAL general_log_file = '{}';\nSET GLOBAL general_log = 1;\nSELECT 'echo x';\n",
+                    slashed(&general_log)
+                ),
+            ),
+            (
+                "CREATE USER",
+                "CREATE USER 'evil'@'%' IDENTIFIED BY 'x';\n".to_owned(),
+            ),
+            (
+                "GRANT",
+                "GRANT ALL PRIVILEGES ON *.* TO 'shop_user'@'127.0.0.1';\n".to_owned(),
+            ),
+            (
+                "another database",
+                "INSERT INTO other.secrets VALUES (1);\n".to_owned(),
+            ),
+            (
+                "unreadable definer",
+                "CREATE DEFINER = root @ localhost VIEW v_evil AS SELECT 1;\n".to_owned(),
+            ),
         ];
         let dump = folder.join("dump.sql");
         let known = known_collations(paths, &instance).unwrap();
-        for (name, text) in &attacks {
-            std::fs::write(&dump, text).unwrap();
+        let import = |file: &Path, database: &str, user: &ImportUser| {
             let input = ImportInput {
-                file: dump.clone(),
+                file: file.to_path_buf(),
                 gzip: false,
                 known_collations: known.clone(),
+                user: user.clone(),
                 read_bytes: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
                 on_changes: Box::new(|_| {}),
                 on_progress: Box::new(|_| {}),
             };
             let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let result = import_sql(paths, &instance, "shop", input, &cancel);
+            import_sql(paths, &instance, database, input, &cancel)
+        };
+        for (name, text) in &attacks {
+            std::fs::write(&dump, text).unwrap();
+            let result = import(&dump, "shop", &shop_user);
             println!("{version} {name}: {result:?}");
             assert!(result.is_err(), "{version}: {name} was imported");
             assert!(!outfile.exists(), "{version}: {name} wrote a file");
+            assert!(!general_log.exists(), "{version}: {name} wrote a log file");
             assert!(!marker.exists(), "{version}: {name} ran a program");
         }
-        let rows = run_sql(
-            paths,
-            &instance,
+        let value = |sql: &str| run_sql(paths, &instance, sql).unwrap().trim().to_owned();
+        let stolen_table = value(
             "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'shop' AND TABLE_NAME = 'stolen';",
-        )
-        .unwrap();
-        if rows.trim() == "1" {
-            let stolen = run_sql(paths, &instance, "SELECT COUNT(*) FROM shop.stolen;").unwrap();
+        );
+        if stolen_table == "1" {
             assert_eq!(
-                stolen.trim(),
+                value("SELECT COUNT(*) FROM shop.stolen;"),
                 "0",
                 "{version}: LOAD DATA LOCAL read the file"
             );
+            run_sql(paths, &instance, "DROP TABLE shop.stolen;").unwrap();
         }
+        assert_eq!(value("SELECT COUNT(*) FROM other.secrets;"), "0");
+        assert_eq!(
+            value("SELECT COUNT(*) FROM mysql.user WHERE user = 'evil';"),
+            "0"
+        );
+        assert_eq!(value("SELECT @@general_log;"), "0");
+        let grants = value("SHOW GRANTS FOR 'shop_user'@'127.0.0.1';");
+        assert!(
+            !grants.contains("GRANT ALL PRIVILEGES ON *.*"),
+            "{version}: {grants}"
+        );
+
+        // Views, triggers and routines made by root elsewhere import with the import's user
+        // as definer, in the forms mysqldump, MariaDB and phpMyAdmin write.
+        std::fs::write(
+            &dump,
+            "SET @MYSQLDUMP_TEMP_LOG_BIN = @@SESSION.SQL_LOG_BIN;\n\
+             SET @@SESSION.SQL_LOG_BIN= 0;\n\
+             SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5,\n\
+             4f22ab58-71ca-11e1-9e33-c80aa9429562:1-9';\n\
+             CREATE TABLE items (id INT PRIMARY KEY, name VARCHAR(20), touched INT DEFAULT 0);\n\
+             INSERT INTO items VALUES (1, 'tea', 0);\n\
+             /*!50001 CREATE ALGORITHM=UNDEFINED */\n\
+             /*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */\n\
+             /*!50001 VIEW `item_names` AS select `name` from `items` */;\n\
+             CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`localhost` SQL SECURITY DEFINER VIEW `item_ids` AS SELECT `id` FROM `items`;\n\
+             DELIMITER ;;\n\
+             /*!50003 CREATE*/ /*!50017 DEFINER=`root`@`localhost`*/ /*!50003 TRIGGER `items_touch` BEFORE UPDATE ON `items` FOR EACH ROW SET NEW.touched = 1 */;;\n\
+             CREATE DEFINER=`root`@`localhost` PROCEDURE `rename_item`(IN new_name VARCHAR(20))\n\
+             BEGIN\n\
+             UPDATE items SET name = new_name WHERE id = 1;\n\
+             END ;;\n\
+             CREATE DEFINER=`root`@`localhost` FUNCTION `item_count`() RETURNS int\n\
+             READS SQL DATA\n\
+             RETURN (SELECT COUNT(*) FROM items) ;;\n\
+             CREATE DEFINER=`root`@`localhost` FUNCTION `item_twice`(x INT) RETURNS int\n\
+             RETURN x * 2 ;;\n\
+             DELIMITER ;\n\
+             SET @@SESSION.SQL_LOG_BIN = @MYSQLDUMP_TEMP_LOG_BIN;\n",
+        )
+        .unwrap();
+        import(&dump, "shop", &shop_user).unwrap();
+        let definers = value(
+            "SELECT GROUP_CONCAT(DISTINCT definer) FROM (\
+             SELECT DEFINER AS definer FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'shop' \
+             UNION ALL SELECT DEFINER FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'shop' \
+             UNION ALL SELECT DEFINER FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'shop') AS every_definer;",
+        );
+        assert!(
+            definers.starts_with("shop_user@") && !definers.contains(','),
+            "{version}: {definers}"
+        );
+        assert_eq!(
+            value(
+                "SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = 'shop';"
+            ),
+            "3"
+        );
+        // No binary log, so a function without DETERMINISTIC or READS SQL DATA is made too.
+        assert_eq!(value("SELECT shop.item_twice(21);"), "42");
+        assert_eq!(
+            value("SELECT COUNT(*) FROM information_schema.VIEWS WHERE TABLE_SCHEMA = 'shop';"),
+            "2"
+        );
+
+        // PenDevo's own backup (mysqldump with routines and triggers) imports as a user of
+        // another database.
+        let backup = folder.join("shop-backup.sql");
+        dump_database(
+            paths,
+            &instance,
+            "shop",
+            &backup,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let copy_user = create_copy_user(paths, &instance);
+        import(&backup, "shop_copy", &copy_user).unwrap();
+        assert_eq!(value("SELECT name FROM shop_copy.item_names;"), "tea");
+        let copied = value(
+            "SELECT GROUP_CONCAT(DISTINCT DEFINER) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = 'shop_copy';",
+        );
+        assert!(copied.starts_with("copy_user@"), "{version}: {copied}");
+        // A user of another database cannot import into shop.
+        std::fs::write(&dump, "CREATE TABLE intruder (a INT);\n").unwrap();
+        let refused = import(&dump, "shop", &copy_user).unwrap_err().to_string();
+        assert!(
+            refused.contains("outside its database"),
+            "{version}: {refused}"
+        );
 
         server.stop();
         assert!(ports::is_free(instance.port));

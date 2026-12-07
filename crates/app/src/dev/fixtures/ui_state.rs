@@ -356,7 +356,7 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.2" | "2.3" | "2.4" | "2.5" | "2.6" | "2.6r" | "2.8" | "2.8d" | "2.9" => {
             mysql_dialog(screen, state)
         }
-        "2.7" | "2.7b" | "2.7c" | "2.7d" => import_dialog(screen, state),
+        "2.7" | "2.7b" | "2.7c" | "2.7d" | "2.7e" | "2.7f" => import_dialog(screen, state),
         "2.1bk" | "2.1bkf" => {
             backups_card(screen, state);
             None
@@ -481,7 +481,8 @@ fn mysql_dialog(screen: &str, state: &mut UiState) -> Option<Dialog> {
 }
 
 /// Opens Import database into shop of MySQL 8.4: a restore from the Backups card (2.7b),
-/// the Drop all tables question (2.7c, 2.7d) or an import running (2.7).
+/// the Drop all tables question (2.7c, 2.7d), Import as with users (2.7e) and without (2.7f),
+/// or an import running (2.7).
 ///
 /// * `screen` - the screen number.
 /// * `state` - the UI state.
@@ -502,6 +503,16 @@ fn import_dialog(screen: &str, state: &mut UiState) -> Option<Dialog> {
             form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
             form.backup_first = screen == "2.7c";
             form.confirm_drop = true;
+            form
+        }
+        "2.7e" | "2.7f" => {
+            // Import as (design updates BE): two users can open shop (2.7e), or none (2.7f).
+            let mut form = import_database::Form::new(MYSQL, Some("shop"));
+            form.path = r"C:\Users\you\Downloads\shop-live-2026-11-28.sql.gz".to_owned();
+            form.drop_tables = false;
+            if screen == "2.7e" {
+                form.user = "shop_user".to_owned();
+            }
             form
         }
         "2.7" => {

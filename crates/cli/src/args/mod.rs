@@ -281,6 +281,8 @@ pub enum DbCommand {
         drop_tables: bool,
         /// Skip the trial load of an import with `drop_tables`.
         quick: bool,
+        /// The user the dump runs as (`--user`); `None` takes the only user of the database.
+        user: Option<String>,
     },
     /// List the backups of an instance, or of one database; or delete one backup file.
     Backups {
@@ -297,6 +299,8 @@ pub enum DbCommand {
         instance: Option<String>,
         /// Skip the trial load.
         quick: bool,
+        /// The user the backup runs as (`--user`); `None` takes the only user of the database.
+        user: Option<String>,
     },
     /// Back a database up and copy the backup to a file.
     Export {

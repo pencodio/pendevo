@@ -1689,6 +1689,62 @@ fn screen_2_7d_import_database_confirm_drop_no_backup() {
     check("2.7d");
 }
 
+#[test]
+fn screen_2_7e_import_database_import_as() {
+    check("2.7e");
+}
+
+#[test]
+fn screen_2_7f_import_database_no_user() {
+    check("2.7f");
+}
+
+/// Import runs as the user picked in Import as (2.7e); with no user, Import sends nothing and
+/// + Create user opens Create user with the database ticked (2.7f, design updates BE).
+#[test]
+fn import_runs_as_the_picked_user_or_asks_for_one() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let (mut harness, receiver) = harness_with_commands("2.7e", fixtures::snapshot("2.7e"));
+    harness.run_steps(2);
+    click_import(&mut harness);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands.iter().any(|command| matches!(
+            command,
+            Command::ImportDatabase { database, user: Some(user), .. }
+                if database == "shop" && user == "shop_user"
+        )),
+        "{commands:?}"
+    );
+
+    let (mut harness, receiver) = harness_with_commands("2.7f", fixtures::snapshot("2.7f"));
+    harness.run_steps(2);
+    harness.get_by_label("Import").click();
+    harness.run_steps(2);
+    assert!(
+        !receiver
+            .try_iter()
+            .any(|command| matches!(command, Command::ImportDatabase { .. }))
+    );
+    // The Users card behind the dialog has one too; the dialog's is drawn last.
+    harness
+        .get_all_by_label("+ Create user")
+        .last()
+        .unwrap()
+        .click();
+    harness.run_steps(2);
+    let state = &harness.state().state;
+    let create = state
+        .dialogs
+        .create_user
+        .as_ref()
+        .expect("Create user opened");
+    assert_eq!(create.ticks.databases, ["shop"]);
+    assert!(state.dialogs.import_database.is_some(), "Import was kept");
+}
+
 /// Builds a harness for a screen from a given snapshot and returns it with the commands the
 /// screen sends.
 ///
@@ -1721,7 +1777,8 @@ fn click_import(harness: &mut Harness<'static, PenDevoApp>) {
     use egui_kittest::kittest::Queryable;
 
     harness.get_by_label("Import").click();
-    harness.run_steps(2);
+    // The red box grows the dialog; let it settle before the confirm button is clicked.
+    harness.run_steps(4);
     if let Some(confirm) = harness.query_by_label("Drop tables and import") {
         confirm.click();
         harness.run_steps(2);

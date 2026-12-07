@@ -1580,6 +1580,27 @@ fn restore_keeps_the_database_safe(
     let ran = cli.run(&["db", "restore", "clidb", manual_name], folder);
     assert_eq!(ran.code, 2, "{}", ran.output);
 
+    // A restore runs as a user of clidb (roadmap 34.5): root and unknown users are refused
+    // before anything is changed, and the users that can are named.
+    for user in ["root", "nobody"] {
+        let ran = cli.run(
+            &[
+                "db",
+                "restore",
+                "clidb",
+                manual_name,
+                "--yes",
+                "--user",
+                user,
+            ],
+            folder,
+        );
+        assert_ne!(ran.code, 0, "{user}: {}", ran.output);
+        assert!(ran.output.contains("cliuser"), "{user}: {}", ran.output);
+        println!("--user {user}:\n{}", ran.output);
+    }
+    assert_eq!(item_ids(client, password), "42,43");
+
     // By file name: the rows of the manual backup come back; the backup made first and the
     // undo command are named.
     let ran = cli.run(

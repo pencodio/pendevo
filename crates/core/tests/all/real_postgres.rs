@@ -25,6 +25,7 @@ use pendevo_core::catalog::install::component_dir;
 use pendevo_core::catalog::{Catalog, ComponentKind};
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::config::InstanceConfig;
+use pendevo_core::databases::import_user::ImportUser;
 use pendevo_core::databases::instance::{Engine, Instance};
 use pendevo_core::databases::postgres;
 use pendevo_core::databases::tools::{adminer_has_postgresql, adminer_query};
@@ -218,7 +219,10 @@ fn series_runs(prefix: &str, port: u16) {
         ImportInput {
             file: dump.clone(),
             gzip: false,
-            owner: Some(user.to_owned()),
+            user: ImportUser {
+                name: user.to_owned(),
+                password: "s3cret-pass".to_owned(),
+            },
             read_bytes: Arc::new(AtomicU64::new(0)),
             on_progress: Box::new(|_| {}),
         },
@@ -515,6 +519,7 @@ fn the_engine_runs_every_database_step_on_postgresql() {
         backup_first: false,
         drop_tables: true,
         trial_load: true,
+        user: None,
     });
     let snapshot = wait_for_snapshot(&core, "the import", Duration::from_secs(60), &|snapshot| {
         snapshot.tasks.iter().any(|task| {
@@ -764,7 +769,7 @@ fn a_left_over_postgresql_is_re_attached_and_stopped_gracefully() {
 /// * `instance` - a running instance.
 /// * `database` - the target database.
 /// * `file` - the dump.
-/// * `owner` - the database's own user, or `None` for `postgres`.
+/// * `user` - the user of the database the import signs in as.
 /// * `cancel` - stops the import when set.
 ///
 /// Returns the skipped line count, or the error message.
@@ -773,7 +778,7 @@ fn import_file(
     instance: &Instance,
     database: &str,
     file: &std::path::Path,
-    owner: Option<&str>,
+    user: &ImportUser,
     cancel: &Arc<AtomicBool>,
 ) -> Result<u64, String> {
     import_sql(
@@ -783,7 +788,7 @@ fn import_file(
         ImportInput {
             file: file.to_path_buf(),
             gzip: false,
-            owner: owner.map(str::to_owned),
+            user: user.clone(),
             read_bytes: Arc::new(AtomicU64::new(0)),
             on_progress: Box::new(|_| {}),
         },
@@ -792,7 +797,7 @@ fn import_file(
     .map_err(|error| error.to_string())
 }
 
-/// Returns how many temporary import roles are on the instance.
+/// Returns how many temporary import roles (of roadmap 34.4) are on the instance.
 ///
 /// * `paths` - the app folders.
 /// * `instance` - a running instance.
@@ -804,12 +809,14 @@ fn import_roles(paths: &Paths, instance: &Instance) -> String {
     )
 }
 
-/// Roadmap 34.4 (H2): a dump from someone else reaches only its database. psql runs as a
-/// temporary role with `\restrict` first, in a job that allows no child process, so `\!`,
-/// `\o |…`, `\copy … to program` and `RESET ROLE;` + `COPY … TO PROGRAM` write no marker and
-/// fail with a clear message; the role cannot make itself or others a superuser. A normal
-/// dump, a PenDevo backup with `\restrict` lines and table ownership still work, and no
-/// temporary role is left after success, failure, cancel, or an import that never ended.
+/// Roadmap 34.4 (H2) and 34.5: a dump from someone else reaches only its database. psql
+/// signs in as a user of that database with its password, starts with `\restrict` and runs
+/// in a job that allows no child process, so `\!`, `\o |…`, `\copy … to program`,
+/// `COPY … TO PROGRAM`, `COPY … TO` a file, `SET ROLE postgres`, a new role and making
+/// itself a superuser write no marker and fail with a clear message; an extension that is
+/// not trusted is refused with the hint to create it as postgres, a trusted one works. A
+/// normal dump, a PenDevo backup with `\restrict` lines and table ownership still work; no
+/// temporary role is made, and one left by an earlier build is dropped at the next start.
 #[test]
 #[ignore = "downloads PostgreSQL 14 unless it is cached"]
 fn imports_reach_only_their_database() {
@@ -831,26 +838,34 @@ fn imports_reach_only_their_database() {
     let mut server = PostgresServer::new(paths, clock());
     server.start(&mut instance).unwrap();
 
-    let user = "shop_user";
+    let shop_user = ImportUser {
+        name: "shop_user".to_owned(),
+        password: "Pass-123".to_owned(),
+    };
+    let copy_user = ImportUser {
+        name: "copy_user".to_owned(),
+        password: "Pass-456".to_owned(),
+    };
     let mut statements = vec![
         postgres::create_database("shop").unwrap(),
+        postgres::create_database("shop_copy").unwrap(),
         postgres::create_database("scratch").unwrap(),
     ];
-    statements.extend(
-        postgres::create_user(
-            user,
-            "Pass-123",
-            &Access::Databases(vec!["shop".to_owned()]),
-        )
-        .unwrap(),
-    );
+    for (user, database) in [(&shop_user, "shop"), (&copy_user, "shop_copy")] {
+        statements.extend(
+            postgres::create_user(
+                &user.name,
+                &user.password,
+                &Access::Databases(vec![database.to_owned()]),
+            )
+            .unwrap(),
+        );
+    }
     run_sql(paths, &instance, &statements.join("\n")).unwrap();
     run_sql(
         paths,
         &instance,
-        &format!(
-            "\\connect \"shop\"\nSET ROLE \"{user}\";\nCREATE TABLE items (id serial PRIMARY KEY, name text);\nINSERT INTO items (name) VALUES ('café'), ('tea');\n"
-        ),
+        "\\connect \"shop\"\nSET ROLE \"shop_user\";\nCREATE TABLE items (id serial PRIMARY KEY, name text);\nINSERT INTO items (name) VALUES ('café'), ('tea');\n",
     )
     .unwrap();
 
@@ -865,7 +880,7 @@ fn imports_reach_only_their_database() {
     let dump = folder.join("dump.sql");
     let no_cancel = Arc::new(AtomicBool::new(false));
 
-    // Each dump from someone else, as the database's user and as `postgres` (the trial load).
+    // Each dump from someone else, as the database's user.
     let attacks = [
         (
             "\\!",
@@ -879,42 +894,58 @@ fn imports_reach_only_their_database() {
         ),
         (
             "COPY TO PROGRAM",
-            format!("RESET ROLE;\nCOPY (SELECT 1) TO PROGRAM '{make_marker}';\n"),
+            format!("COPY (SELECT 1) TO PROGRAM '{make_marker}';\n"),
         ),
         (
             "COPY TO file",
-            format!("RESET ROLE;\nCOPY (SELECT 1) TO '{}';\n", copied.display()),
+            format!("COPY (SELECT 1) TO '{}';\n", copied.display()),
         ),
+        ("SET ROLE", "SET ROLE postgres;\n".to_owned()),
         (
             "superuser",
-            format!("RESET ROLE;\nALTER ROLE \"{user}\" SUPERUSER;\n"),
+            "ALTER ROLE \"shop_user\" SUPERUSER;\n".to_owned(),
         ),
         ("new role", "CREATE ROLE evil LOGIN SUPERUSER;\n".to_owned()),
+        (
+            "untrusted extension",
+            "CREATE EXTENSION file_fdw;\n".to_owned(),
+        ),
+        (
+            "disable triggers",
+            "SET session_replication_role = replica;\nINSERT INTO items (name) VALUES ('x');\n"
+                .to_owned(),
+        ),
     ];
-    for (database, owner) in [("shop", Some(user)), ("scratch", None)] {
-        for (name, text) in &attacks {
-            std::fs::write(&dump, text).unwrap();
-            let result = import_file(paths, &instance, database, &dump, owner, &no_cancel);
-            let Err(error) = result else {
-                panic!("{name} into {database} was imported");
-            };
-            println!("{name} into {database}: {error}");
-            assert!(!marker.exists(), "{name} into {database} ran a program");
-            assert!(!copied.exists(), "{name} into {database} wrote a file");
-            if name.starts_with('\\') {
-                assert!(error.contains("psql command"), "{name}: {error}");
-            }
-            if name.contains("PROGRAM") {
-                assert!(error.contains("run a program"), "{name}: {error}");
-            }
-            assert_eq!(import_roles(paths, &instance), "0", "after {name}");
+    for (name, text) in &attacks {
+        std::fs::write(&dump, text).unwrap();
+        let result = import_file(paths, &instance, "shop", &dump, &shop_user, &no_cancel);
+        let Err(error) = result else {
+            panic!("{name} was imported");
+        };
+        println!("{name}: {error}");
+        assert!(!marker.exists(), "{name} ran a program");
+        assert!(!copied.exists(), "{name} wrote a file");
+        if name.starts_with('\\') {
+            assert!(error.contains("psql command"), "{name}: {error}");
+        }
+        if name.contains("PROGRAM") {
+            assert!(error.contains("run a program"), "{name}: {error}");
+        }
+        if name.contains("extension") {
+            assert!(
+                error.contains("Create it first as postgres"),
+                "{name}: {error}"
+            );
+        }
+        if name.contains("triggers") {
+            assert!(error.contains("--disable-triggers"), "{name}: {error}");
         }
     }
     assert_eq!(
         value(
             paths,
             &instance,
-            &format!("SELECT rolsuper FROM pg_roles WHERE rolname = '{user}';")
+            "SELECT rolsuper FROM pg_roles WHERE rolname = 'shop_user';"
         ),
         "f"
     );
@@ -926,63 +957,35 @@ fn imports_reach_only_their_database() {
         ),
         "0"
     );
+    // A trusted extension imports.
+    std::fs::write(&dump, "CREATE EXTENSION IF NOT EXISTS pgcrypto;\n").unwrap();
+    import_file(paths, &instance, "shop", &dump, &shop_user, &no_cancel).unwrap();
 
-    // PenDevo's own backup (pg_dump 14.19 and later writes \restrict lines) goes into a new
-    // database owned by the user, and into one owned by postgres.
+    // PenDevo's own backup (pg_dump 14.19 and later writes \restrict lines) goes into another
+    // database, owned by that database's user.
     dump_database(paths, &instance, "shop", &dump, &AtomicBool::new(false)).unwrap();
     let text = std::fs::read_to_string(&dump).unwrap();
     assert!(
         text.contains("\\restrict "),
         "pg_dump {version} wrote no \\restrict"
     );
-    let mut statements = vec![postgres::create_database("shop_copy").unwrap()];
-    statements.extend(
-        postgres::change_access(
-            user,
-            &Access::Databases(vec!["shop".to_owned()]),
-            &Access::Databases(vec!["shop".to_owned(), "shop_copy".to_owned()]),
-        )
-        .unwrap(),
-    );
-    run_sql(paths, &instance, &statements.join("\n")).unwrap();
     let owner_of_items = "SELECT string_agg(name, ',' ORDER BY id) || ':' || pg_get_userbyid(c.relowner) FROM items, pg_class c WHERE c.relname = 'items' GROUP BY c.relowner;";
-    import_file(paths, &instance, "shop_copy", &dump, Some(user), &no_cancel).unwrap();
+    import_file(paths, &instance, "shop_copy", &dump, &copy_user, &no_cancel).unwrap();
     assert_eq!(
         value(
             paths,
             &instance,
             &format!("\\connect \"shop_copy\"\n{owner_of_items}")
         ),
-        format!("café,tea:{user}")
+        "café,tea:copy_user"
     );
-    import_file(paths, &instance, "scratch", &dump, None, &no_cancel).unwrap();
-    assert_eq!(
-        value(
-            paths,
-            &instance,
-            &format!("\\connect \"scratch\"\n{owner_of_items}")
-        ),
-        "café,tea:postgres"
-    );
+    // A user of another database cannot load into one it has no access to.
+    let refused = import_file(paths, &instance, "scratch", &dump, &copy_user, &no_cancel)
+        .expect_err("copy_user imported into scratch");
+    println!("into scratch: {refused}");
     assert_eq!(import_roles(paths, &instance), "0", "after the imports");
 
-    // Something made after RESET ROLE belongs to the user, not to a dropped role.
-    std::fs::write(
-        &dump,
-        "RESET ROLE;\nCREATE TABLE made_after_reset (a int);\n",
-    )
-    .unwrap();
-    import_file(paths, &instance, "shop_copy", &dump, Some(user), &no_cancel).unwrap();
-    assert_eq!(
-        value(
-            paths,
-            &instance,
-            "\\connect \"shop_copy\"\nSELECT pg_get_userbyid(relowner) FROM pg_class WHERE relname = 'made_after_reset';"
-        ),
-        user
-    );
-
-    // A cancelled import leaves no role either.
+    // A cancelled import stops.
     std::fs::write(
         &dump,
         "CREATE TABLE slow (a int);\nSELECT pg_sleep(5);\nINSERT INTO slow VALUES (1);\n",
@@ -996,16 +999,15 @@ fn imports_reach_only_their_database() {
             cancel.store(true, std::sync::atomic::Ordering::SeqCst);
         })
     };
-    let result = import_file(paths, &instance, "shop_copy", &dump, Some(user), &cancel);
+    let result = import_file(paths, &instance, "shop_copy", &dump, &copy_user, &cancel);
     canceller.join().unwrap();
     let Err(error) = result else {
         panic!("the cancelled import finished");
     };
     assert!(error.contains("Cancelled"), "{error}");
-    assert_eq!(import_roles(paths, &instance), "0", "after the cancel");
 
-    // A role left by an import that never ended is dropped at the next start; what it made
-    // goes to postgres.
+    // A role left by an import of an earlier build (roadmap 34.4) is dropped at the next
+    // start; what it made goes to postgres.
     run_sql(
         paths,
         &instance,

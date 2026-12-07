@@ -11,7 +11,7 @@ use crate::catalog::ComponentKind;
 use crate::catalog::download::Downloader;
 use crate::catalog::install::{InstallError, Step, install, is_installed};
 use crate::catalog::{Catalog, Release};
-use crate::databases::tools::ADMINER_DOMAIN;
+use crate::databases::tools::{ADMINER_DOMAIN, adminer_domain};
 use crate::paths::Paths;
 use crate::ports;
 use crate::project::{
@@ -278,10 +278,18 @@ impl Core {
         if let Some(port) = self.adminer.port_if_up() {
             adminer_ports.push(port);
         }
+        // Adminer answers on the domain suffix and on its .localhost twin.
+        let mut adminer_domains = vec![adminer_domain(&self.settings.proxy.domain_suffix)];
+        if !adminer_domains
+            .iter()
+            .any(|domain| domain == ADMINER_DOMAIN)
+        {
+            adminer_domains.push(ADMINER_DOMAIN.to_owned());
+        }
         list.push(Reservation {
             owner: "Adminer".to_owned(),
             name: Some("adminer".to_owned()),
-            domains: vec![ADMINER_DOMAIN.to_owned()],
+            domains: adminer_domains,
             ports: adminer_ports,
         });
         list
@@ -933,6 +941,29 @@ mod tests {
             &ended.state,
             TaskState::Failed { message } if message.contains("9.9.9")
         ));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Adminer keeps both its names: the one on the domain suffix and the .localhost twin.
+    #[test]
+    fn adminer_reserves_its_name_on_the_suffix_and_on_localhost() {
+        let root = test_root("adminer-names");
+        let mut core = test_core(&root);
+        core.settings.proxy.domain_suffix = "test".to_owned();
+        let adminer = core
+            .reservations(None)
+            .into_iter()
+            .find(|reservation| reservation.owner == "Adminer")
+            .expect("Adminer reserves nothing");
+        assert_eq!(adminer.domains, ["adminer.test", "adminer.localhost"]);
+        core.settings.proxy.domain_suffix = "localhost".to_owned();
+        let adminer = core
+            .reservations(None)
+            .into_iter()
+            .find(|reservation| reservation.owner == "Adminer")
+            .expect("Adminer reserves nothing");
+        assert_eq!(adminer.domains, ["adminer.localhost"]);
+        drop(core);
         let _ = std::fs::remove_dir_all(&root);
     }
 

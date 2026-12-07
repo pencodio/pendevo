@@ -17,6 +17,7 @@ use crate::api::{
 };
 use crate::databases::admin::{self, Access};
 use crate::databases::import::{SourceKind, unzip_single_sql};
+use crate::databases::import_user::{ImportUser, choose_import_user, import_user_with_password};
 use crate::databases::instance::{Engine, Instance};
 use crate::databases::mongodb;
 use crate::databases::postgres;
@@ -47,40 +48,56 @@ impl Core {
     }
 }
 
+/// What an import was asked for besides its database and file (Command::ImportDatabase).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::engine) struct ImportOptions {
+    /// Back the database up before the import.
+    pub backup_first: bool,
+    /// Empty the database before the import.
+    pub drop_tables: bool,
+    /// Load the file into a temporary database first.
+    pub trial_load: bool,
+    /// The user the file runs as on MySQL, MariaDB and PostgreSQL; `None` takes the only
+    /// user of the database (roadmap 34.5).
+    pub user: Option<String>,
+}
+
 impl Core {
     /// Imports a dump or one of PenDevo's backups into a database, as a task (dialog 2.7).
     /// A restore (one of PenDevo's backups, or `pendevo db restore`) and an import that drops
     /// all tables first get the safety layers of roadmap 22.7a: the free space and the file
     /// are checked, a backup is made first and read back whole (a restore always makes one),
     /// the file is loaded into a temporary database first when `trial_load` is set, and a
-    /// failed load puts the backup back.
+    /// failed load puts the backup back. On MySQL, MariaDB and PostgreSQL every load runs as
+    /// a user of the database (roadmap 34.5), never as an administrator.
     ///
     /// * `name` - the instance.
     /// * `database` - the target database.
     /// * `source` - the file or backup.
-    /// * `backup_first` - back the database up before the import.
-    /// * `drop_tables` - empty the database before the import.
-    /// * `trial_load` - load the file into a temporary database first.
+    /// * `options` - backup first, drop tables, trial load and the user.
     pub(in crate::engine) fn import_database(
         &mut self,
         name: &str,
         database: &str,
         source: ImportSource,
-        backup_first: bool,
-        drop_tables: bool,
-        trial_load: bool,
+        options: ImportOptions,
     ) {
         let restore = matches!(source, ImportSource::Backup(_));
         let plan = ImportPlan {
-            backup_first: backup_first || restore,
-            drop_tables,
+            backup_first: options.backup_first || restore,
+            drop_tables: options.drop_tables,
             restore,
-            trial_load,
+            trial_load: options.trial_load,
         };
         let path = match source {
             ImportSource::File(path) | ImportSource::Backup(path) => path,
         };
-        let checked = self.check_import(name, database, &path, drop_tables);
+        let checked = self
+            .check_import(name, database, &path, options.drop_tables)
+            .and_then(|(instance, format)| {
+                let user = import_user_of(&instance, database, options.user.as_deref())?;
+                Ok((instance, format, user))
+            });
         let tools = self.tools_source();
         let database_bytes = self.database_size(name, database);
         let file = path
@@ -103,7 +120,7 @@ impl Core {
         // The task is made even for a refused import, so the dialog that sent the command
         // always finds it and shows why.
         let (id, cancel) = self.add_task(task_kind, first_step);
-        let (instance, format) = match checked {
+        let (instance, format, user) = match checked {
             Ok(checked) => checked,
             Err(message) => {
                 self.finish_task_quietly(id, TaskState::Failed { message });
@@ -122,6 +139,7 @@ impl Core {
             tools,
             restore,
             database_bytes,
+            user,
         };
         std::thread::spawn(move || {
             let events = job.events.clone();
@@ -268,6 +286,29 @@ struct ImportJob {
     restore: bool,
     /// The database's size as last read, for the free space check.
     database_bytes: u64,
+    /// The user every load signs in as on MySQL, MariaDB and PostgreSQL; `None` on MongoDB.
+    user: Option<ImportUser>,
+}
+
+/// Chooses the user an import runs as and reads its password (roadmap 34.5). MongoDB imports
+/// run as before and need none.
+///
+/// * `instance` - the instance with its users.
+/// * `database` - the target database.
+/// * `requested` - the user named in the dialog or with `--user`, if any.
+///
+/// Returns the user (`None` on MongoDB), or why the import is refused.
+fn import_user_of(
+    instance: &Instance,
+    database: &str,
+    requested: Option<&str>,
+) -> Result<Option<ImportUser>, String> {
+    if instance.engine == Engine::Mongodb {
+        return Ok(None);
+    }
+    let name = choose_import_user(instance, database, requested)
+        .map_err(|refused| refused.message(database, "Say which one the import runs as."))?;
+    import_user_with_password(instance, &name).map(Some)
 }
 
 /// What an import was asked to do.
@@ -749,8 +790,12 @@ impl ImportSteps for ImportJob {
             run_sql(&self.paths, &self.instance, &statement)
                 .map_err(|error| failed(error.to_string()))?;
         }
+        // The trial load runs as the import's user too, so it needs the same rights on the
+        // temporary database as on the real one.
         let cancel = Arc::clone(&self.cancel);
-        let loaded = self.load(&check, prepared, false, &cancel, TRIAL_STEP);
+        let loaded = self
+            .change_trial_access(&check, true)
+            .and_then(|()| self.load(&check, prepared, &cancel, TRIAL_STEP));
         let dropped = drop_statement(engine, &check)
             .map_err(|error| error.0)
             .and_then(|statement| {
@@ -758,6 +803,12 @@ impl ImportSteps for ImportJob {
             });
         if let Err(error) = dropped {
             tracing::warn!("Cannot drop the trial database {check}: {error}");
+        }
+        // PostgreSQL drops the rights with the database; MySQL and MariaDB keep them by name.
+        if engine.is_mysql_family()
+            && let Err(error) = self.change_trial_access(&check, false)
+        {
+            tracing::warn!("Cannot take back the rights on the trial database {check}: {error}");
         }
         match loaded {
             Ok(_) => Ok(()),
@@ -782,7 +833,7 @@ impl ImportSteps for ImportJob {
     fn feed(&mut self, prepared: &Prepared) -> Result<String, String> {
         let database = self.database.clone();
         let cancel = Arc::clone(&self.cancel);
-        self.load(&database, prepared, true, &cancel, "Importing")
+        self.load(&database, prepared, &cancel, "Importing")
     }
 
     fn put_back(&mut self, backup: &str) -> Result<(), String> {
@@ -814,7 +865,7 @@ impl ImportSteps for ImportJob {
         // The put back cannot be cancelled: it runs with a flag of its own.
         let never = Arc::new(AtomicBool::new(false));
         let database = self.database.clone();
-        self.load(&database, &prepared, true, &never, PUTTING_BACK_STEP)
+        self.load(&database, &prepared, &never, PUTTING_BACK_STEP)
             .map(|_| ())
     }
 }
@@ -862,13 +913,50 @@ impl ImportJob {
         }
     }
 
+    /// Returns the user the loads sign in as, or why there is none (never on MySQL, MariaDB
+    /// or PostgreSQL: the import was refused before its job was made).
+    fn sql_user(&self) -> Result<ImportUser, String> {
+        self.user.clone().ok_or_else(|| {
+            format!(
+                "No user of {} was chosen for the import, so nothing was loaded.",
+                self.database
+            )
+        })
+    }
+
+    /// Gives the import's user every right on the trial load's temporary database, or takes
+    /// them back. Nothing to do on MongoDB.
+    ///
+    /// * `check` - the temporary database.
+    /// * `grant` - give the rights (`true`) or take them back.
+    fn change_trial_access(&self, check: &str, grant: bool) -> Result<(), String> {
+        if self.instance.engine == Engine::Mongodb {
+            return Ok(());
+        }
+        let user = self.sql_user()?;
+        let none = Access::Databases(Vec::new());
+        let only_check = Access::Databases(vec![check.to_owned()]);
+        let (old, new) = if grant {
+            (&none, &only_check)
+        } else {
+            (&only_check, &none)
+        };
+        let statements = if self.instance.engine == Engine::Postgresql {
+            postgres::change_access(&user.name, old, new)
+        } else {
+            admin::change_access(&user.name, old, new)
+        }
+        .map_err(|error| error.0)?;
+        run_sql(&self.paths, &self.instance, &statements.join("\n"))
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
     /// Streams a source into a database: the import's database, or the trial load's
-    /// temporary one.
+    /// temporary one. On MySQL, MariaDB and PostgreSQL it runs as the import's user.
     ///
     /// * `database` - the database to load into.
     /// * `prepared` - the source.
-    /// * `as_owner` - PostgreSQL: run as the database's user, who then owns the tables
-    ///   (`false` for the temporary database, loaded as `postgres`).
     /// * `cancel` - stops the load when `true`.
     /// * `step` - the step shown while it runs.
     ///
@@ -877,7 +965,6 @@ impl ImportJob {
         &self,
         database: &str,
         prepared: &Prepared,
-        as_owner: bool,
         cancel: &Arc<AtomicBool>,
         step: &str,
     ) -> Result<String, String> {
@@ -888,14 +975,10 @@ impl ImportJob {
                 .import_mongodb(database, prepared.file.clone(), kind, cancel, step)
                 .map_err(|error| error.to_string());
         }
+        let user = self.sql_user()?;
         if self.instance.engine == Engine::Postgresql {
-            let owner = if as_owner {
-                self.users_of_database().into_iter().next()
-            } else {
-                None
-            };
             return self
-                .import_postgres(database, prepared, owner, cancel, step)
+                .import_postgres(database, prepared, user, cancel, step)
                 .map_err(|error| error.to_string());
         }
         let changes_events = self.events.clone();
@@ -906,6 +989,7 @@ impl ImportJob {
             file: prepared.file.clone(),
             gzip: prepared.gzip,
             known_collations: prepared.known_collations.clone(),
+            user,
             read_bytes: Arc::new(AtomicU64::new(0)),
             on_changes: Box::new(move |changes| {
                 let _ = changes_events.send(Event::ImportChanges { id, changes });
@@ -968,12 +1052,12 @@ impl ImportJob {
         Ok(format!("Imported into {database}."))
     }
 
-    /// Streams a dump into a PostgreSQL database, as `owner` when one is given, so that user
-    /// owns the tables it creates.
+    /// Streams a dump into a PostgreSQL database as the import's user, who then owns the
+    /// tables it creates.
     ///
     /// * `database` - the database to load into.
     /// * `prepared` - the `.sql` or `.sql.gz` file.
-    /// * `owner` - the user to run as, or `None` for `postgres`.
+    /// * `user` - the user to sign in as.
     /// * `cancel` - stops the load when `true`.
     /// * `step` - the step shown while it runs.
     ///
@@ -982,7 +1066,7 @@ impl ImportJob {
         &self,
         database: &str,
         prepared: &Prepared,
-        owner: Option<String>,
+        user: ImportUser,
         cancel: &Arc<AtomicBool>,
         step: &str,
     ) -> Result<String, RunError> {
@@ -990,10 +1074,11 @@ impl ImportJob {
         let progress_events = self.events.clone();
         let id = self.id;
         let progress_step = step.to_owned();
+        let owner = user.name.clone();
         let input = crate::runtime::postgres::ImportInput {
             file: prepared.file.clone(),
             gzip: prepared.gzip,
-            owner: owner.clone(),
+            user,
             read_bytes: Arc::new(AtomicU64::new(0)),
             on_progress: Box::new(move |done| {
                 let _ = progress_events.send(Event::TaskProgress {
@@ -1011,10 +1096,7 @@ impl ImportJob {
             input,
             cancel,
         )?;
-        let mut text = format!("Imported into {database}.");
-        if let Some(owner) = owner {
-            text.push_str(&format!(" {owner} owns the imported tables."));
-        }
+        let mut text = format!("Imported into {database}. {owner} owns the imported tables.");
         if skipped > 0 {
             text.push_str(&format!(
                 " Skipped {skipped} line(s) that switch databases or set owners and grants."
@@ -1048,9 +1130,12 @@ mod tests {
             "nowhere",
             "shop",
             ImportSource::File(root.join("dump.sql")),
-            true,
-            true,
-            true,
+            ImportOptions {
+                backup_first: true,
+                drop_tables: true,
+                trial_load: true,
+                user: None,
+            },
         );
         let (id, _) = core.add_task(
             TaskKind::Import {

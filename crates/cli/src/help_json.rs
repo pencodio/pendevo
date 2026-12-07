@@ -965,6 +965,21 @@ mod tests {
             .find(|option| option.name == "--drop-tables")
             .expect("--drop-tables");
         assert!(drop_tables.needs_yes);
+        // Import and restore run as a user of the database (roadmap 34.5).
+        for topic in ["db import", "db restore"] {
+            let doc = command_doc(topic);
+            let user = doc
+                .options
+                .iter()
+                .find(|option| option.name == "--user")
+                .unwrap_or_else(|| panic!("{topic} has no --user"));
+            assert_eq!(user.value.as_deref(), Some("U"));
+            assert!(
+                user.meaning.contains("access to all databases"),
+                "{topic}: {}",
+                user.meaning
+            );
+        }
         for topic in ["delete", "share", "db drop"] {
             assert!(command_doc(topic).needs_yes, "{topic}");
         }

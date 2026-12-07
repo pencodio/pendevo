@@ -242,7 +242,9 @@ pub enum Command {
     /// Imports a file, or restores one of PenDevo's backups (`ImportSource::Backup`, which
     /// always backs the database up first). A restore and an import with `drop_tables` get
     /// the safety layers of roadmap 22.7a; `trial_load` loads the file into a temporary
-    /// database first (`pendevo db restore --quick` turns it off).
+    /// database first (`pendevo db restore --quick` turns it off). On MySQL, MariaDB and
+    /// PostgreSQL the file runs as `user`, a user of the database (roadmap 34.5); `None`
+    /// takes the only such user. MongoDB ignores it.
     ImportDatabase {
         instance: String,
         database: String,
@@ -250,6 +252,7 @@ pub enum Command {
         backup_first: bool,
         drop_tables: bool,
         trial_load: bool,
+        user: Option<String>,
     },
     CreateUser {
         instance: String,

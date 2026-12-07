@@ -422,6 +422,7 @@ pub(super) fn answer_with_progress(
             backup_first,
             drop_tables,
             quick,
+            user,
             timeout_secs,
         } => database_task(
             core,
@@ -432,6 +433,7 @@ pub(super) fn answer_with_progress(
                 backup_first,
                 drop_tables,
                 quick,
+                user,
             },
             Duration::from_secs(timeout_secs),
         )
@@ -440,6 +442,7 @@ pub(super) fn answer_with_progress(
             target,
             source,
             quick,
+            user,
             timeout_secs,
         } => restore_database(
             core,
@@ -447,6 +450,7 @@ pub(super) fn answer_with_progress(
             &target,
             &source,
             quick,
+            user,
             Duration::from_secs(timeout_secs),
         )
         .map(Answer::DatabaseTask),

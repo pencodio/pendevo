@@ -22,6 +22,7 @@ use crate::databases::admin::{DEFAULT_CHARSET, DEFAULT_COLLATION, validate_passw
 use crate::databases::backup::{backup_suffix, backup_time, list_backups};
 use crate::databases::connection::{Login, env_lines, login_for, url};
 use crate::databases::create::{check_new_database, offers_user, pick_charset, takes_charset};
+use crate::databases::import_user::{NoImportUser, choose_import_user};
 use crate::databases::instance::Engine;
 use crate::databases::safety::restore_command;
 use crate::databases::secret::generate_password;
@@ -49,6 +50,8 @@ pub(super) enum TaskRequest {
         drop_tables: bool,
         /// Skip the trial load.
         quick: bool,
+        /// The user the file runs as (`--user`); `None` takes the only user of the database.
+        user: Option<String>,
     },
     Export {
         file: PathBuf,
@@ -58,6 +61,8 @@ pub(super) enum TaskRequest {
         file: PathBuf,
         /// Skip the trial load.
         quick: bool,
+        /// The user the file runs as (`--user`); `None` takes the only user of the database.
+        user: Option<String>,
     },
 }
 
@@ -668,6 +673,7 @@ pub(super) fn database_task(
         }
         _ => {}
     }
+    let import_user = import_user_of_request(view, &database, request)?;
     let warnings = if request.replaces() {
         running_projects_warnings(snapshot, &instance, &database)
     } else {
@@ -692,6 +698,7 @@ pub(super) fn database_task(
             backup_first,
             drop_tables,
             quick,
+            user: _,
         } => Command::ImportDatabase {
             instance: instance.clone(),
             database: database.clone(),
@@ -699,14 +706,16 @@ pub(super) fn database_task(
             backup_first: *backup_first,
             drop_tables: *drop_tables,
             trial_load: !*quick,
+            user: import_user,
         },
-        TaskRequest::Restore { file, quick } => Command::ImportDatabase {
+        TaskRequest::Restore { file, quick, .. } => Command::ImportDatabase {
             instance: instance.clone(),
             database: database.clone(),
             source: ImportSource::Backup(file.clone()),
             backup_first: true,
             drop_tables: true,
             trial_load: !*quick,
+            user: import_user,
         },
     };
     core.send(command);
@@ -755,7 +764,7 @@ pub(super) fn database_task(
         TaskRequest::Drop => format!(
             "Dropped {database} from {instance}. PenDevo backed it up first: {backup_text}."
         ),
-        TaskRequest::Restore { file, quick } => {
+        TaskRequest::Restore { file, quick, .. } => {
             outcome.file = Some(file.clone());
             let checks = if *quick {
                 "The file was checked first"
@@ -835,6 +844,41 @@ fn running_projects_warnings(snapshot: &Snapshot, instance: &str, database: &str
         .collect()
 }
 
+/// Chooses the user an import or a restore runs as (roadmap 34.5): the one named with
+/// `--user`, or the only user of the database. It is chosen here, so the command fails at
+/// once with the choices instead of as a task.
+///
+/// * `view` - the instance with its users.
+/// * `database` - the target database.
+/// * `request` - the task asked for.
+///
+/// Returns the user (`None` for other tasks and on MongoDB), or a refusal that names the
+/// users to pick from or says to create one.
+fn import_user_of_request(
+    view: &InstanceView,
+    database: &str,
+    request: &TaskRequest,
+) -> Result<Option<String>, Failure> {
+    let requested = match request {
+        TaskRequest::Import { user, .. } | TaskRequest::Restore { user, .. } => user.as_deref(),
+        _ => return Ok(None),
+    };
+    if view.instance.engine == Engine::Mongodb {
+        return Ok(None);
+    }
+    choose_import_user(&view.instance, database, requested)
+        .map(Some)
+        .map_err(|refused_user| {
+            let pick = match &refused_user {
+                NoImportUser::Several(names) => {
+                    format!("Pick one with --user, for example `--user {}`.", names[0])
+                }
+                _ => String::new(),
+            };
+            refused(refused_user.message(database, &pick))
+        })
+}
+
 /// Restores a backup into a database with the safety layers (roadmap 22.7a), as Restore on
 /// the Backups card does, and waits for the end.
 ///
@@ -843,6 +887,7 @@ fn running_projects_warnings(snapshot: &Snapshot, instance: &str, database: &str
 /// * `target` - the database and its instance.
 /// * `source` - the newest backup, or a file name of `pendevo db backups` or a path.
 /// * `quick` - skip the trial load.
+/// * `user` - the user the file runs as (`--user`), or `None` for the only one.
 /// * `timeout` - how long to wait.
 ///
 /// Returns what was done, with the backup made first and the undo command.
@@ -852,6 +897,7 @@ pub(super) fn restore_database(
     target: &DatabaseTarget,
     source: &RestoreSource,
     quick: bool,
+    user: Option<String>,
     timeout: Duration,
 ) -> Result<DatabaseTaskOutcome, Failure> {
     let view = choose_instance(snapshot, target)?;
@@ -860,7 +906,7 @@ pub(super) fn restore_database(
         core,
         snapshot,
         target,
-        &TaskRequest::Restore { file, quick },
+        &TaskRequest::Restore { file, quick, user },
         timeout,
     )
 }
@@ -1478,8 +1524,86 @@ mod tests {
             backup_first: true,
             drop_tables: false,
             quick: false,
+            user: None,
         };
         assert!(!plain.replaces());
+    }
+
+    /// `pendevo db import` and `db restore` run as the user named with `--user`, or the only
+    /// user of the database; none or several fail at once and say what to do (roadmap 34.5).
+    #[test]
+    fn an_import_runs_as_the_user_named_or_the_only_one() {
+        use crate::databases::admin::Access;
+        use crate::databases::instance::DbUser;
+        let user = |name: &str, access: Access| DbUser {
+            name: name.to_owned(),
+            password: crate::databases::secret::Secret::protect("Pass-123").unwrap(),
+            access,
+        };
+        let shop = || Access::Databases(vec!["shop".to_owned()]);
+        let import = |user: Option<&str>| TaskRequest::Import {
+            file: PathBuf::from("C:\\dumps\\shop.sql"),
+            backup_first: true,
+            drop_tables: false,
+            quick: false,
+            user: user.map(str::to_owned),
+        };
+        let restore = |user: Option<&str>| TaskRequest::Restore {
+            file: PathBuf::from("C:\\dumps\\shop.sql.gz"),
+            quick: false,
+            user: user.map(str::to_owned),
+        };
+        let mut view = instance("mysql-8.4", Engine::Mysql, InstanceStatus::Running);
+        view.instance.users = vec![user("admin_all", Access::All)];
+        let nobody = import_user_of_request(&view, "shop", &import(None)).unwrap_err();
+        assert_eq!(nobody.kind, FailureKind::Refused);
+        assert!(
+            nobody
+                .message
+                .contains("Create a user with access to shop first"),
+            "{}",
+            nobody.message
+        );
+        let all = import_user_of_request(&view, "shop", &restore(Some("admin_all"))).unwrap_err();
+        assert!(
+            all.message.contains("has access to all databases"),
+            "{}",
+            all.message
+        );
+
+        view.instance.users.push(user("shop_user", shop()));
+        assert_eq!(
+            import_user_of_request(&view, "shop", &import(None)).unwrap(),
+            Some("shop_user".to_owned())
+        );
+        assert_eq!(
+            import_user_of_request(&view, "shop", &restore(None)).unwrap(),
+            Some("shop_user".to_owned())
+        );
+
+        view.instance.users.push(user("shop_reader", shop()));
+        let several = import_user_of_request(&view, "shop", &restore(None)).unwrap_err();
+        assert_eq!(
+            several.message,
+            "Several users can open shop: shop_reader, shop_user. Pick one with --user, for example `--user shop_reader`."
+        );
+        assert_eq!(
+            import_user_of_request(&view, "shop", &import(Some("shop_user"))).unwrap(),
+            Some("shop_user".to_owned())
+        );
+        let root = import_user_of_request(&view, "shop", &import(Some("root"))).unwrap_err();
+        assert!(root.message.starts_with("root has access to all databases"));
+        // Other tasks and MongoDB need no user.
+        assert_eq!(
+            import_user_of_request(&view, "shop", &TaskRequest::Backup).unwrap(),
+            None
+        );
+        view.instance.engine = Engine::Mongodb;
+        view.instance.users.clear();
+        assert_eq!(
+            import_user_of_request(&view, "shop", &import(None)).unwrap(),
+            None
+        );
     }
 
     #[test]

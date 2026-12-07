@@ -8,6 +8,7 @@
 mod backups;
 mod drop;
 mod import;
+pub(super) use self::import::ImportOptions;
 #[cfg(test)]
 mod test_support;
 mod users;
