@@ -1009,12 +1009,13 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
 1. **What it is.** PenDevo reads a project's folder and tells what needs a look and where (the
    checks of roadmap 37.1: the folder gone or empty, a folder that now looks like another kind
    of project, the web root or index file, PHP or Node.js not fitting `composer.json`,
-   `engines.node` or `.nvmrc`, a config file pointing at a port, database or user PenDevo does
-   not have, `vendor/` or `node_modules/` missing, `package.json`, the framework or the start
+   `engines.node` or `.nvmrc`, a config file pointing at a port or database PenDevo does not
+   have, `vendor/` or `node_modules/` missing, `package.json`, the framework or the start
    script gone, another package manager's lockfile, and the port a timed-out app listens on).
    PenDevo only **reports**: there are no fix buttons and nothing is changed in the folder or
    the project. A hint may name a command the user can run ("Run pendevo composer install").
-   A problem never blocks Start, Stop or any other action.
+   A problem never blocks Start, Stop or any other action. The database user named in a
+   config file is not checked: PenDevo does not read the users of a database server.
 2. **When it is checked.** When PenDevo opens, on Start, when a watched file changes or the
    folder goes away (`package.json`, `composer.json`, the lockfiles, `.htaccess`, `.env`,
    `wp-config.php`, `configuration.php`, `.nvmrc`, `artisan`; folders such as `vendor/` are
@@ -1031,7 +1032,7 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    warning triangle icon (14 pt, outline), "This project needs a look" (12 SemiBold), " · ",
    the first problem's line, and " (+N more)" when there are more problems (N counts the other
    problems; notes are not counted): "This project needs a look · The web root has no index
-   file (+4 more)". A line too long for the band is cut with "…". On the right, 4 pt from the
+   file (+3 more)". A line too long for the band is cut with "…". On the right, 4 pt from the
    band's edge, a small **Details** button (24 pt high, 12 regular, like the share bar's
    buttons) opens the dialog (item 4). The band has no close button: it goes away when the
    next check no longer finds a problem.
@@ -1047,8 +1048,8 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
      "→ Run `pendevo composer install`". Other hints are plain text.
    Lines wrap; nothing is cut. **The list has a height limit:** the body (with its 16 pt top
    and bottom padding) is at most 260 pt high; a longer list scrolls inside it with the usual
-   scroll bar, while the title bar and the footer stay (1.3p shows five problems over the
-   limit). When the window is too low even for that, the shared frame's rule applies and the
+   scroll bar, while the title bar and the footer stay (1.3p shows four problems over the
+   limit: the database problem's found line wraps to two lines). When the window is too low even for that, the shared frame's rule applies and the
    body gets smaller. The footer has a short `muted` line on the left, "PenDevo checks again
    when these files change.", and **Close** on the right; Close, ✕ and Esc close the dialog.
    There are no fix buttons. The dialog follows the checks while it is open: a fixed problem
@@ -1071,7 +1072,7 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    with a white "!", on an 18 pt `warn_box` square (radius 4). It shows in every status. Its
    tooltip is "Needs a look: <the first problem's line> (+N more)", where N counts the other
    problems (notes are not counted) and "(+N more)" is left out when there is one problem:
-   "Needs a look: The web root has no index file (+4 more)". Clicking the mark opens the
+   "Needs a look: The web root has no index file (+3 more)". Clicking the mark opens the
    project page **with the dialog open** (1.3p); clicking the name opens the page as before,
    with the band only. A project with problems does not open its row by itself, and the row's
    own warnings (crashed, waiting, stale `public/hot`, no HTTP answer) stay as they are. The
