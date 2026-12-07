@@ -167,6 +167,22 @@ pub enum Request {
     /// Delete a project as Delete in the app does (stopped first when it runs) and wait until
     /// it is gone.
     DeleteProject { project: String, timeout_secs: u64 },
+    /// The parked folders, the projects each gives and the subfolders skipped
+    /// (`pendevo parked`, roadmap 39.2).
+    Parked,
+    /// Park a folder as Settings › Parked folders does, and wait until its subfolders were
+    /// looked at (`pendevo park`).
+    Park {
+        /// The folder, an absolute path.
+        folder: PathBuf,
+        timeout_secs: u64,
+    },
+    /// Stop parking a folder; its projects stay (`pendevo unpark`).
+    Unpark {
+        /// The folder, an absolute path.
+        folder: PathBuf,
+        timeout_secs: u64,
+    },
     /// The installed builds and the versions to download, of one component or of all
     /// (`pendevo components list`).
     ComponentList { kind: Option<ComponentKind> },
@@ -431,6 +447,8 @@ pub enum Answer {
         /// What was done and what was kept.
         message: String,
     },
+    /// The parked folders, after `pendevo parked`, `park` or `unpark`.
+    Parked(ParkedList),
     /// The installed builds and the versions to download.
     Components(ComponentList),
     /// A build that was installed, or was installed already.
@@ -1129,6 +1147,9 @@ pub struct ProjectDetails {
     #[serde(default)]
     pub problems: Vec<ProjectProblem>,
     pub folder: PathBuf,
+    /// The parked folder the project folder is in (roadmap 39.2); `None` when it is in none.
+    #[serde(default)]
+    pub parked: Option<ParkedUse>,
     /// The folder the web server serves (`public` for Laravel).
     pub web_root: PathBuf,
     /// How the project's web server answers a URL that is not a file (roadmap 37.7); `None`
@@ -1160,6 +1181,62 @@ pub struct ProjectDetails {
     /// `<data>\\logs\\<project>`.
     pub log_folder: PathBuf,
     pub logs: Vec<LogPath>,
+}
+
+/// The parked folders (roadmap 39.2), for `pendevo parked`, `park` and `unpark`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedList {
+    /// Every parked folder, the projects folder first when it is parked.
+    pub folders: Vec<ParkedFolder>,
+    /// `park` or `unpark` changed the setting; `false` when it was so already, and for
+    /// `parked`.
+    pub changed: bool,
+    /// What was done, or what the list shows.
+    pub message: String,
+}
+
+/// One parked folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedFolder {
+    pub folder: PathBuf,
+    /// It is the projects folder (Settings › General).
+    pub projects_folder: bool,
+    /// The folder can be read now; a drive that is not plugged in is not.
+    pub reachable: bool,
+    /// The projects whose folder is a subfolder of it.
+    pub projects: Vec<ParkedProject>,
+    /// The subfolders that did not become a project, and why.
+    pub skipped: Vec<SkippedSubfolder>,
+}
+
+/// A project in a parked folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedProject {
+    pub name: String,
+    /// PenDevo added it from the folder and its page was not opened yet (the row's New tag).
+    pub new: bool,
+}
+
+/// A subfolder of a parked folder that did not become a project.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedSubfolder {
+    pub folder: PathBuf,
+    pub reason: String,
+}
+
+/// How a project stands to the parked folders, as `pendevo describe` gives it (roadmap 39.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParkedUse {
+    /// The parked folder the project folder is a subfolder of.
+    pub folder: PathBuf,
+    /// PenDevo added the project from the folder by itself; `false` for a project made with
+    /// create or New project in a parked folder.
+    pub found: bool,
+    /// Its page was not opened yet (the row's New tag).
+    pub new: bool,
+    /// The owner changed it since PenDevo added it (a setting, the start command, a linked
+    /// database), so it stays when its folder is deleted.
+    pub changed: bool,
 }
 
 /// The URL rewriting of a PHP project, as `pendevo describe` gives it (roadmap 37.7).

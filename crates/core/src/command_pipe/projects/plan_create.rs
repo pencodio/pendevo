@@ -111,11 +111,27 @@ pub(super) fn plan_create(
     snapshot: &Snapshot,
     request: &CreateRequest,
 ) -> Result<CreateWork, Failure> {
+    plan_create_for(snapshot, request, false)
+}
+
+/// Works out a new project as [`plan_create`] does.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `request` - what the command asked for.
+/// * `not_set_up_ok` - a `package.json` without a dev or start script is planned with no
+///   start command (Not set up, as Existing folder in the app makes it) instead of refused.
+///
+/// Returns the plan and the New project command, or why the project cannot be made.
+fn plan_create_for(
+    snapshot: &Snapshot,
+    request: &CreateRequest,
+    not_set_up_ok: bool,
+) -> Result<CreateWork, Failure> {
     let (template, template_from) = read_template(request)?;
     let existing = template == Template::Existing;
     let place = plan_place(snapshot, request, template)?;
     let mut warnings: Vec<String> = Vec::new();
-    let contents = examine_contents(&place.folder, request, existing)?;
+    let contents = examine_contents(&place.folder, request, existing, not_set_up_ok)?;
     let needs = read_needs(&place.folder, request, existing, &mut warnings)?;
     let (runtime, runtime_from) = pick_runtime(request, template, contents.examined.as_ref())?;
     let planned = match runtime {
@@ -241,10 +257,12 @@ pub(super) fn plan_create(
     })
 }
 
-/// Works out a project for a folder found in a parked folder (roadmap 39) exactly as
-/// `pendevo create` in that folder would: the same defaults, folder reading and repo needs.
-/// Only the New project command is kept: the caller registers the project without
-/// downloads, databases, PHP extension changes or a start.
+/// Works out a project for a folder found in a parked folder (roadmap 39) as `pendevo create`
+/// in that folder would: the same defaults, folder reading and repo needs. Two differences
+/// (roadmap 39.2): a `package.json` without a dev or start script gives a Not set up project
+/// (as Existing folder in the app does) instead of a refusal, and a folder of static files
+/// only is a Blank PHP project. Only the New project command is kept: the caller registers
+/// the project without downloads, databases, PHP extension changes or a start.
 ///
 /// * `snapshot` - the engine's state as a snapshot.
 /// * `folder` - the subfolder of the parked folder.
@@ -261,8 +279,14 @@ pub(crate) fn plan_parked(
         name: Some(name.to_owned()),
         ..CreateRequest::default()
     };
-    match plan_create(snapshot, &request) {
-        Ok(work) => Ok(work.create),
+    match plan_create_for(snapshot, &request, true) {
+        Ok(work) => {
+            let mut create = work.create;
+            if work.plan.folder_kind == "static" {
+                create.template = Template::Blank;
+            }
+            Ok(create)
+        }
         Err(failure) => Err(failure.message),
     }
 }
@@ -447,12 +471,14 @@ fn new_folder_and_name(
 /// * `request` - what the command asked for (`--command` lets a package.json without a
 ///   dev or start script through).
 /// * `existing` - whether the project is made from an existing folder.
+/// * `not_set_up_ok` - let a package.json without a dev or start script through, too.
 ///
 /// Returns what the folder holds, or a refusal for a folder PenDevo cannot run.
 fn examine_contents(
     folder: &Path,
     request: &CreateRequest,
     existing: bool,
+    not_set_up_ok: bool,
 ) -> Result<FolderContents, Failure> {
     if !existing {
         return Ok(FolderContents {
@@ -482,7 +508,7 @@ fn examine_contents(
         }
         FolderKind::Js {
             suggestion: None, ..
-        } if request.command.is_none() => {
+        } if request.command.is_none() && !not_set_up_ok => {
             return Err(refused(format!(
                 "{} has a package.json without a dev or start script, so PenDevo does not \
                  know how to start the app. Give its start command with --command, such as \

@@ -4,8 +4,9 @@
 use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
     DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
-    NewDatabase, PlannedService, ProjectConfig, ProjectDetails, ProjectProblem, RescanOutcome,
-    ShareOutcome, TargetKind, UpdateOffer, UpdateStatus, UrlRewritingUse,
+    NewDatabase, ParkedList, ParkedUse, PlannedService, ProjectConfig, ProjectDetails,
+    ProjectProblem, RescanOutcome, ShareOutcome, TargetKind, UpdateOffer, UpdateStatus,
+    UrlRewritingUse,
 };
 use pendevo_core::databases::safety::size_text;
 use pendevo_core::update::age::BuildAge;
@@ -163,6 +164,67 @@ pub fn list(list: &List) -> String {
     text
 }
 
+/// Returns the Parked line of `pendevo describe` (roadmap 39.2): the parked folder, and for a
+/// project PenDevo added from it whether it is new and whether the owner changed it.
+///
+/// * `parked` - how the project stands to the parked folders.
+fn parked_text(parked: &ParkedUse) -> String {
+    let mut text = format!("in {}", parked.folder.display());
+    if parked.found {
+        text.push_str(", added by PenDevo from the folder");
+        if parked.new {
+            text.push_str(" (new)");
+        }
+        if !parked.changed {
+            text.push_str("; never changed, so it goes away when its folder is deleted");
+        }
+    }
+    text
+}
+
+/// Returns what `pendevo parked`, `park` and `unpark` print (roadmap 39.2): the message, then
+/// each parked folder with its projects and the subfolders skipped.
+///
+/// * `list` - the parked folders.
+pub fn parked(list: &ParkedList) -> String {
+    let mut text = format!("{}\n", list.message);
+    for folder in &list.folders {
+        let mut title = folder.folder.display().to_string();
+        if folder.projects_folder {
+            title.push_str("  (projects folder)");
+        }
+        if !folder.reachable {
+            title.push_str("  (cannot be reached now)");
+        }
+        text.push_str(&format!("\n{title}\n"));
+        if folder.projects.is_empty() {
+            text.push_str("  No projects.\n");
+        } else {
+            let names: Vec<String> = folder
+                .projects
+                .iter()
+                .map(|project| {
+                    if project.new {
+                        format!("{} (new)", project.name)
+                    } else {
+                        project.name.clone()
+                    }
+                })
+                .collect();
+            text.push_str(&format!("  Projects: {}\n", names.join(", ")));
+        }
+        for skipped in &folder.skipped {
+            let name = skipped
+                .folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| skipped.folder.display().to_string());
+            text.push_str(&format!("  Skipped {name}: {}\n", skipped.reason));
+        }
+    }
+    text
+}
+
 /// Returns the URL rewriting line of `pendevo describe`: "Send to index.php (Auto: Laravel
 /// detected)", "Files only (set for this project)" or "Apache reads .htaccess".
 ///
@@ -205,6 +267,9 @@ pub fn describe(details: &ProjectDetails) -> String {
         overview.push(("Shared at", share.clone()));
     }
     overview.push(("Folder", details.folder.display().to_string()));
+    if let Some(parked) = &details.parked {
+        overview.push(("Parked", parked_text(parked)));
+    }
     overview.push(("Web root", details.web_root.display().to_string()));
     if let Some(rewriting) = &details.url_rewriting {
         overview.push(("URL rewriting", url_rewriting_text(rewriting)));
@@ -1208,8 +1273,8 @@ mod tests {
     use std::path::PathBuf;
 
     use pendevo_core::command_pipe::protocol::{
-        BuildUse, InstanceSummary, LinkedDatabase, LogPath, PortUse, ProjectSummary,
-        ServiceSummary, TargetOutcome,
+        BuildUse, InstanceSummary, LinkedDatabase, LogPath, ParkedFolder, ParkedProject, PortUse,
+        ProjectSummary, ServiceSummary, SkippedSubfolder, TargetOutcome,
     };
 
     use super::*;
@@ -1462,6 +1527,7 @@ mod tests {
                 },
             ],
             folder: PathBuf::from("D:\\www\\shop"),
+            parked: None,
             web_root: PathBuf::from("D:\\www\\shop\\public"),
             url_rewriting: Some(UrlRewritingUse {
                 setting: "auto".to_owned(),
@@ -1629,6 +1695,92 @@ mod tests {
         let text = describe(&clean);
         assert!(!text.contains("Needs a look"), "{text}");
         assert!(!text.contains("Good to know"), "{text}");
+        assert!(!text.contains("Parked"), "{text}");
+        assert_eq!(
+            serde_json::to_value(&clean).unwrap()["parked"],
+            serde_json::Value::Null
+        );
+
+        // A project PenDevo added from a parked folder (roadmap 39.2).
+        let parked = ProjectDetails {
+            parked: Some(ParkedUse {
+                folder: PathBuf::from("D:\\www"),
+                found: true,
+                new: true,
+                changed: false,
+            }),
+            ..clean
+        };
+        let text = describe(&parked);
+        assert!(
+            text.contains(
+                "Parked         in D:\\www, added by PenDevo from the folder (new); never \
+                 changed, so it goes away when its folder is deleted\n"
+            ),
+            "{text}"
+        );
+        assert_eq!(
+            serde_json::to_value(&parked).unwrap()["parked"],
+            serde_json::json!({
+                "folder": "D:\\www",
+                "found": true,
+                "new": true,
+                "changed": false
+            })
+        );
+    }
+
+    #[test]
+    fn parked_folders_list_their_projects_and_skipped_subfolders() {
+        let list = ParkedList {
+            folders: vec![
+                ParkedFolder {
+                    folder: PathBuf::from("D:\\PenDevo\\www"),
+                    projects_folder: true,
+                    reachable: true,
+                    projects: vec![
+                        ParkedProject {
+                            name: "blog".to_owned(),
+                            new: true,
+                        },
+                        ParkedProject {
+                            name: "shop".to_owned(),
+                            new: false,
+                        },
+                    ],
+                    skipped: vec![SkippedSubfolder {
+                        folder: PathBuf::from("D:\\PenDevo\\www\\py"),
+                        reason: "PenDevo does not run this kind of project: Python \
+                                 (requirements.txt)."
+                            .to_owned(),
+                    }],
+                },
+                ParkedFolder {
+                    folder: PathBuf::from("E:\\clients"),
+                    projects_folder: false,
+                    reachable: false,
+                    projects: Vec::new(),
+                    skipped: Vec::new(),
+                },
+            ],
+            changed: false,
+            message: "2 folders are parked: each of their subfolders is a project.".to_owned(),
+        };
+        assert_eq!(
+            parked(&list),
+            "2 folders are parked: each of their subfolders is a project.\n\
+             \n\
+             D:\\PenDevo\\www  (projects folder)\n\
+             \x20 Projects: blog (new), shop\n\
+             \x20 Skipped py: PenDevo does not run this kind of project: Python \
+             (requirements.txt).\n\
+             \n\
+             E:\\clients  (cannot be reached now)\n\
+             \x20 No projects.\n"
+        );
+        let json = serde_json::to_value(&list).unwrap();
+        assert_eq!(json["folders"][0]["projects"][0]["new"], true);
+        assert_eq!(json["folders"][1]["reachable"], false);
     }
 
     #[test]

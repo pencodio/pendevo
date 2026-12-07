@@ -33,6 +33,9 @@ Commands:
                         Bun, web server, domain, port, Start with or command
   delete [project]      Delete a project from PenDevo (--yes); its code folder and
                         databases are kept
+  parked                The parked folders: each of their subfolders is a project
+  park [folder]         Park a folder (its subfolders become projects by themselves)
+  unpark [folder]       Stop parking a folder; its projects stay
   share [project]       Share a running project on the internet and print its public
                         URL (--yes; only when the user asked); share --stop ends it
   exec -- <command>     Run a command in the project's environment, as in its terminal
@@ -151,7 +154,7 @@ Examples (in a project folder):
 
 /// Every help topic, in the order `pendevo help --json` lists them: each command, each db and
 /// components command, and `ai`.
-pub const TOPICS: [&str; 39] = [
+pub const TOPICS: [&str; 42] = [
     "list",
     "describe",
     "start",
@@ -163,6 +166,9 @@ pub const TOPICS: [&str; 39] = [
     "create",
     "config",
     "delete",
+    "parked",
+    "park",
+    "unpark",
     "share",
     "exec",
     "php",
@@ -220,6 +226,9 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "create" | "new" => "create",
         "config" => "config",
         "delete" => "delete",
+        "parked" => "parked",
+        "park" => "park",
+        "unpark" => "unpark",
         "share" => "share",
         "version" => "version",
         "update" | "upgrade" => "update",

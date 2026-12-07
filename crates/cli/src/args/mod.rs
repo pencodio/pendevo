@@ -170,6 +170,13 @@ pub enum Command {
         project: Option<String>,
         changes: ConfigChanges,
     },
+    /// The parked folders, with the projects each gives (roadmap 39.2).
+    Parked,
+    /// Park a folder: each of its subfolders becomes a project; `None` is the current
+    /// folder.
+    Park { folder: Option<String> },
+    /// Stop parking a folder; `None` is the current folder.
+    Unpark { folder: Option<String> },
     /// Delete a project from PenDevo (its code folder and databases stay).
     Delete { project: Option<String> },
     /// Share a running project on the internet (read only with `--yes`); `project: None` is
@@ -220,6 +227,9 @@ impl Command {
             Command::Create(_) => "create",
             Command::Config { .. } => "config",
             Command::Delete { .. } => "delete",
+            Command::Parked => "parked",
+            Command::Park { .. } => "park",
+            Command::Unpark { .. } => "unpark",
             Command::Share { .. } => "share",
             Command::StopShare { .. } => "share --stop",
             Command::Version => "version",
@@ -565,6 +575,9 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             tail: tail.unwrap_or(DEFAULT_TAIL),
         },
         "version" => no_name(Command::Version)?,
+        "parked" => no_name(Command::Parked)?,
+        "park" => Command::Park { folder: name },
+        "unpark" => Command::Unpark { folder: name },
         _ => return Err(usage(format!("Unknown command \"{first}\"."))),
     };
     if matches!(command, Command::Help { .. }) {

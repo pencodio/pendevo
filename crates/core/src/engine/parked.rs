@@ -529,14 +529,8 @@ fn read_contents(folder: &Path) -> Contents {
             "PenDevo does not run this kind of project: {}.",
             found.join(", ")
         )),
-        FolderKind::Js {
-            suggestion: None, ..
-        } => Contents::Unusable(
-            "Its package.json has no dev or start script, so PenDevo does not know how to \
-             start it. Add the project with New project › Existing folder and give its start \
-             command."
-                .to_owned(),
-        ),
+        // A package.json without a dev or start script becomes a Not set up project, and
+        // static files a Blank PHP project (roadmap 39.2).
         FolderKind::Php { .. } | FolderKind::Js { .. } | FolderKind::Static => Contents::Ready,
     }
 }
@@ -832,6 +826,37 @@ mod tests {
         std::fs::remove_dir_all(&unplugged).unwrap();
         core.scan_parked();
         assert!(find(&core, "site").is_some());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_package_json_without_scripts_and_static_files_are_registered() {
+        let root = test_root("kinds");
+        let www = root.join("www");
+        write(
+            &www.join("tool"),
+            "package.json",
+            r#"{"name":"tool","dependencies":{"express":"^5.0.0"}}"#,
+        );
+        write(&www.join("landing"), "index.html", "<h1>landing</h1>");
+        let mut core = test_core(&root);
+
+        let tool = find(&core, "tool").expect("a package.json without scripts is registered");
+        assert!(matches!(tool.runtime, Runtime::Js(_)));
+        assert!(tool.commands.processes.is_empty());
+        let index = core
+            .project_index(&ProjectId::new("tool").unwrap())
+            .unwrap();
+        assert_eq!(
+            core.project_view(index).status,
+            crate::api::ProjectStatus::NotSetUp
+        );
+        assert_eq!(note(&core, "tool"), None);
+
+        let landing = find(&core, "landing").expect("static files are registered");
+        assert_eq!(landing.template, Template::Blank);
+        assert!(matches!(landing.runtime, Runtime::Php(_)));
+        assert!(landing.web_root.is_empty());
         let _ = std::fs::remove_dir_all(&root);
     }
 

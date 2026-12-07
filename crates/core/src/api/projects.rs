@@ -1,6 +1,6 @@
 //! Views of projects: status, processes, sharing, folders and logs.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::{LogHandle, MissingBuild};
@@ -265,6 +265,27 @@ pub struct ParkedView {
     pub folders: Vec<PathBuf>,
     /// The subfolders that did not become a project, and why.
     pub skipped: Vec<SkippedFolder>,
+}
+
+impl ParkedView {
+    /// Returns the parked folder a project folder is in: the folder is a direct subfolder of
+    /// a parked folder and its name does not start with `.` or `_` (the subfolders a look at
+    /// the parked folder reads). Such a folder is the project (roadmap 39).
+    ///
+    /// * `folder` - the project folder.
+    ///
+    /// Returns the parked folder, or `None` when the project folder is not in one.
+    pub fn holder_of(&self, folder: &Path) -> Option<&Path> {
+        let name = folder.file_name()?.to_string_lossy();
+        if name.starts_with('.') || name.starts_with('_') {
+            return None;
+        }
+        let parent = folder.parent()?;
+        self.folders
+            .iter()
+            .find(|parked| crate::single_instance::same_folder(parked, parent))
+            .map(PathBuf::as_path)
+    }
 }
 
 /// A subfolder of a parked folder that did not become a project (roadmap 39).

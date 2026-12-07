@@ -23,6 +23,7 @@ use crate::command_pipe::databases::{
     NewDatabaseRequest, TaskRequest, create_database, database_backups, database_list,
     database_task, delete_backup, restore_database, write_database_env,
 };
+use crate::command_pipe::parked::{park, parked_list, unpark};
 use crate::command_pipe::projects::{
     create_choices, create_project, delete_project, project_config,
 };
@@ -509,6 +510,17 @@ pub(super) fn answer_with_progress(
             timeout_secs,
         } => delete_project(core, &snapshot, &project, Duration::from_secs(timeout_secs))
             .map(|(project, message)| Answer::ProjectDeleted { project, message }),
+        Request::Parked => Ok(Answer::Parked(parked_list(&snapshot, false, String::new()))),
+        Request::Park {
+            folder,
+            timeout_secs,
+        } => park(core, &snapshot, &folder, Duration::from_secs(timeout_secs)).map(Answer::Parked),
+        Request::Unpark {
+            folder,
+            timeout_secs,
+        } => {
+            unpark(core, &snapshot, &folder, Duration::from_secs(timeout_secs)).map(Answer::Parked)
+        }
         Request::ComponentList { kind } => Ok(Answer::Components(component_list(&snapshot, kind))),
         Request::InstallComponent {
             kind,

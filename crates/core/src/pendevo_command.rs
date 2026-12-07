@@ -63,6 +63,10 @@ Node.js by other means.
 - A repo that is not a PenDevo project yet: run `pendevo create --dry-run --json`
   first, then `pendevo create`. Use the choices it reads from the repo without
   asking; tell the user which ones are defaults and how to change them.
+- Parked folders (`pendevo parked --json`): each subfolder of one is a project,
+  added by itself. A clone into a parked folder needs no `pendevo create`: wait
+  a few seconds, then `pendevo describe --json` in it. Park or unpark folders
+  (`pendevo park`, `pendevo unpark`) only when the user asked.
 - Tell the user every entry of \"warnings\" in a result.
 - Never run `pendevo share` unless the user asked to share the project: it puts
   the project on the internet. End it with `pendevo share --stop`.

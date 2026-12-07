@@ -9,7 +9,7 @@ use crate::api::{
 };
 use crate::command_pipe::protocol::{
     BuildUse, Failure, FailureKind, InstanceSummary, LinkedDatabase, List, LogEntry, LogPath,
-    PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary, TargetKind,
+    ParkedUse, PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary, TargetKind,
     UrlRewritingUse,
 };
 use crate::databases::instance::Engine;
@@ -364,6 +364,7 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         error: view.error.clone(),
         problems: project_problems(view),
         folder: project.folder.clone(),
+        parked: parked_use(snapshot, view),
         web_root: project.web_root_path(),
         url_rewriting: url_rewriting_use(view),
         runtime: runtime_word(&project.runtime).to_owned(),
@@ -378,6 +379,25 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         databases,
         log_folder: view.log_folder.clone(),
         logs,
+    })
+}
+
+/// Returns how a project stands to the parked folders, as `pendevo describe` gives it
+/// (roadmap 39.2): the parked folder its folder is in, and what PenDevo knows of a project it
+/// added from there.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `view` - the project's view.
+///
+/// Returns `None` when the project folder is in no parked folder.
+pub fn parked_use(snapshot: &Snapshot, view: &ProjectView) -> Option<ParkedUse> {
+    let folder = snapshot.parked.holder_of(&view.project.folder)?;
+    let origin = view.project.parked.as_ref();
+    Some(ParkedUse {
+        folder: folder.to_path_buf(),
+        found: origin.is_some(),
+        new: view.project.is_new(),
+        changed: origin.is_some_and(|origin| origin.changed),
     })
 }
 

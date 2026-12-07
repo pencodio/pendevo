@@ -1089,3 +1089,93 @@ fn components_list_rescan_and_an_offline_refresh() {
     let document = ran.json();
     assert_eq!(document["error"]["kind"], "offline", "{document}");
 }
+
+#[test]
+fn parked_park_and_unpark_with_text_and_json() {
+    let engine = start("parked");
+    let www = engine.root.join("www");
+    // The projects folder is parked by default, and shop's folder is in it.
+    let ran = engine.run_in("parked --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["command"], "parked");
+    let folders = document["result"]["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0]["folder"], www.to_string_lossy().as_ref());
+    assert_eq!(folders[0]["projects_folder"], true);
+    assert_eq!(
+        folders[0]["projects"],
+        serde_json::json!([{ "name": "shop", "new": false }])
+    );
+    let ran = engine.run_in("describe shop --json", engine.root.clone());
+    let parked = &ran.json()["result"]["parked"];
+    assert_eq!(parked["folder"], www.to_string_lossy().as_ref());
+    assert_eq!(parked["found"], false, "shop was made by the owner");
+
+    // A folder of sites, parked by a path from the current folder.
+    let sites = engine.root.join("sites");
+    std::fs::create_dir_all(sites.join("blog")).unwrap();
+    std::fs::write(sites.join("blog").join("index.html"), "<h1>blog</h1>").unwrap();
+    let ran = engine.run_in("park sites --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    let document = ran.json();
+    assert_eq!(document["command"], "park");
+    assert_eq!(document["result"]["changed"], true);
+    let folders = document["result"]["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 2);
+    assert_eq!(folders[1]["folder"], sites.to_string_lossy().as_ref());
+    assert_eq!(
+        folders[1]["projects"],
+        serde_json::json!([{ "name": "blog", "new": true }])
+    );
+    let ran = engine.run_in("describe blog", engine.root.clone());
+    assert!(
+        ran.out
+            .contains("added by PenDevo from the folder (new); never changed"),
+        "{}",
+        ran.out
+    );
+
+    // Parked already: nothing changes. The text lists each folder.
+    let ran = engine.run_in("park", sites.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert!(ran.out.contains("is parked already"), "{}", ran.out);
+    assert!(ran.out.contains("  Projects: blog (new)\n"), "{}", ran.out);
+    assert!(ran.out.contains("(projects folder)"), "{}", ran.out);
+
+    // Unparked: the folder goes, its project stays.
+    let ran = engine.run_in("unpark sites --json", engine.root.clone());
+    assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["result"]["changed"], true);
+    assert_eq!(
+        ran.json()["result"]["folders"].as_array().map(Vec::len),
+        Some(1)
+    );
+    let list = engine.run_in("list --json", engine.root.clone());
+    let names: Vec<String> = list.json()["result"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|project| project["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(names.contains(&"blog".to_owned()), "{names:?}");
+    let ran = engine.run_in("unpark sites --json", engine.root.clone());
+    assert_eq!(ran.code, exit::NOT_FOUND, "{}{}", ran.out, ran.err);
+    assert_eq!(ran.json()["error"]["kind"], "not_found");
+
+    // Folders whose subfolders are not projects are refused.
+    let ran = engine.run_in("park --json", engine.shop());
+    assert_eq!(ran.code, exit::FAILED, "{}{}", ran.out, ran.err);
+    assert!(
+        ran.json()["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("project shop"),
+        "{}",
+        ran.out
+    );
+    let ran = engine.run_in("park missing", engine.root.clone());
+    assert_eq!(ran.code, exit::NOT_FOUND, "{}{}", ran.out, ran.err);
+    let ran = engine.run_in("parked shop", engine.root.clone());
+    assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
+}

@@ -38,7 +38,8 @@ Usage: pendevo describe [project] [--json]
 
 --json result: {\"name\", \"status\", \"error\",
   \"problems\": [{\"code\", \"severity\" (problem, note), \"text\", \"found\", \"hint\"}],
-  \"folder\", \"web_root\", \"url_rewriting\": {\"setting\", \"mode\", \"reason\"},
+  \"folder\", \"parked\": {\"folder\", \"found\", \"new\", \"changed\"},
+  \"web_root\", \"url_rewriting\": {\"setting\", \"mode\", \"reason\"},
   \"runtime\", \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
   \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
@@ -59,6 +60,10 @@ detected\", \".htaccess sends to index.php\", \"Laravel template\", \"no front
 controller found\", \"set for this project\"). setting is auto, front-controller
 or files-only; change it with pendevo config --url-rewriting. Pretty URLs that
 give 404 on Nginx: set front-controller.
+parked (null when the folder is in no parked folder) names the parked folder
+the project folder is in; found is true when PenDevo added the project from the
+folder by itself, new until its page is opened, and changed once the owner
+changed it (one never changed goes away when its folder is deleted).
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
 crashed; fix what problems lists; the databases' user and password go into the
@@ -313,6 +318,58 @@ Example:
   pendevo delete shop --yes
 "
         .to_owned(),
+        "parked" => format!(
+            "\
+pendevo parked: the parked folders, the projects each gives and the subfolders
+that did not become a project, with why.
+
+Usage: pendevo parked [--json]
+
+{PARKED_ABOUT}
+{PARKED_RESULT}
+Next: pendevo park FOLDER to add a folder, pendevo unpark FOLDER to stop.
+
+Examples:
+  pendevo parked
+  pendevo parked --json
+"
+        ),
+        "park" => format!(
+            "\
+pendevo park: park a folder as Settings > Parked folders does: each of its
+subfolders becomes a project, now and whenever one is added.
+
+Usage: pendevo park [folder] [--json]
+  Without a folder: the current folder.
+
+{PARKED_ABOUT}
+A drive root, PenDevo's own folder and a folder inside a project are refused.
+Parking the projects folder again turns its parking back on.
+
+{PARKED_RESULT}
+Next: pendevo list to see the new projects, pendevo start NAME to start one.
+
+Examples:
+  pendevo park D:\\sites
+  pendevo park --json
+"
+        ),
+        "unpark" => format!(
+            "\
+pendevo unpark: stop parking a folder. The projects found in it stay; new
+subfolders are no longer added.
+
+Usage: pendevo unpark [folder] [--json]
+  Without a folder: the current folder.
+
+{PARKED_RESULT}
+Exit code 4 when the folder is not parked.
+
+Examples:
+  pendevo unpark D:\\sites
+  pendevo unpark --json
+"
+        ),
         "share" => "\
 pendevo share: share a running project on the internet through a Cloudflare
 tunnel, as Share in PenDevo does, and print its public URL once it answers.
@@ -413,6 +470,25 @@ Exit code 1 when a target did not get there: its message says why and what to do
 log_lines holds the last lines of a crash or of a project that gave no HTTP
 answer in time, and problems what needs a look in a project that did not start
 (as in pendevo describe; empty otherwise).
+";
+
+/// What parked folders are, for the help of parked and park (roadmap 39).
+const PARKED_ABOUT: &str = "\
+In a parked folder every subfolder is a project: one made by hand or by
+git clone is added by itself, named after the folder, with the defaults and
+what the folder holds (as pendevo create would choose). Nothing is started or
+downloaded. Subfolders whose name starts with . or _ are left out, an empty one
+waits until it has files, and a name another project has is skipped. The
+projects folder is parked by default.
+";
+
+/// The --json result of parked, park and unpark.
+const PARKED_RESULT: &str = "\
+--json result: {\"folders\": [{\"folder\", \"projects_folder\", \"reachable\",
+  \"projects\": [{\"name\", \"new\"}], \"skipped\": [{\"folder\", \"reason\"}]}],
+  \"changed\", \"message\"}
+new is true until the project's page is opened in PenDevo; changed is false
+when the folder was parked (or not) already.
 ";
 
 /// Returns the template words `--template` takes, for the create help.

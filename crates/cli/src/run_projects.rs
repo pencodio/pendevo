@@ -295,6 +295,65 @@ pub(crate) fn run_delete(
     })
 }
 
+/// Carries out `pendevo parked`: the parked folders, the projects each gives and the
+/// subfolders skipped (roadmap 39.2).
+///
+/// * `invocation` - the command line.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+pub(crate) fn run_parked(
+    invocation: &Invocation,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    ensure_app(setup, invocation.json, err)?;
+    let Answer::Parked(list) = ask(setup, &Request::Parked)? else {
+        return Err(unexpected());
+    };
+    Ok(Done {
+        text: output::parked(&list),
+        result: to_json(&list),
+    })
+}
+
+/// Carries out `pendevo park` and `pendevo unpark` (roadmap 39.2).
+///
+/// * `invocation` - the command line.
+/// * `park` - park the folder; `false` stops parking it.
+/// * `folder` - the folder as typed, or `None` for the current folder.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+pub(crate) fn run_park(
+    invocation: &Invocation,
+    park: bool,
+    folder: Option<&str>,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    ensure_app(setup, invocation.json, err)?;
+    let folder = full_path(setup, std::path::Path::new(folder.unwrap_or(".")))?;
+    // `.` and `..` are read here, so the app gets the folder as the user means it.
+    let folder = std::path::absolute(&folder).unwrap_or(folder);
+    let request = if park {
+        Request::Park {
+            folder,
+            timeout_secs: invocation.timeout_secs,
+        }
+    } else {
+        Request::Unpark {
+            folder,
+            timeout_secs: invocation.timeout_secs,
+        }
+    };
+    let Answer::Parked(list) = ask(setup, &request)? else {
+        return Err(unexpected());
+    };
+    Ok(Done {
+        text: output::parked(&list),
+        result: to_json(&list),
+    })
+}
+
 /// Carries out `pendevo share`: shares a running project on the internet and waits for
 /// its public address.
 ///
