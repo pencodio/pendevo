@@ -1732,6 +1732,12 @@ Each step with a UI change gets a design for the owner first.
 - **34.8 PostgreSQL "All databases" without SUPERUSER (M11).** Such users get `CREATEDB`,
   `pg_read_all_data` and `pg_write_all_data` instead; existing ones change at the next start. A
   migration that alters a table owned by another user fails with a message naming the owner.
+  Done in 30ee278. Such users get ALL on each database (as "These databases" users do), and
+  switching a user to "All databases" drops its old per-table grants. The roles are checked at
+  every real start. Left over: a PostgreSQL re-attached after the update keeps an old superuser
+  until its next real start (to fold into 34.10 or 34.11: run the check on re-attach too); the
+  Create user and Edit access dialogs show MySQL SQL text on PostgreSQL (older than this step;
+  owner to decide).
 - **34.9 Local CA (M6, L1, L4, L3).** Design 4.1m, 4.1n and design updates BH approved by the
   owner (2026-12-08). Critical name constraints (`localhost`, the suffix; both
   twins), validity 3 years with a renew warning ahead, `ca.pem` checked against the key, one-time
