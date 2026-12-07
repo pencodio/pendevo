@@ -1610,9 +1610,8 @@ Expected results: a written report of findings (severity, how to reproduce, fix)
 tests, signed releases ready for milestone 27, and a `SECURITY.md` (what PenDevo does and does not
 do, how to report a problem).
 
-**Proposed plan (Claude, 2026-12-07), waiting for the owner.** The owner stopped before approving;
-nothing has started. Open questions for the owner: approve the plan; 6 review agents (one per
-area, deeper) or 3 (two areas each, cheaper); may `cargo-audit` and `cargo-deny` be installed
+**Plan (Claude, 2026-12-07), approved by the owner on 2026-12-07.** 6 review agents, one per area
+(Claude's choice; the owner left it open). `cargo-audit` and `cargo-deny` may be installed
 (`cargo install`, dev tools only, not shipped).
 - 34.1 Tool check: `cargo audit` (RustSec advisories), `cargo deny` (licenses, duplicates,
   unmaintained crates), and a list of every `unsafe` block and Windows API call for 34.2.
