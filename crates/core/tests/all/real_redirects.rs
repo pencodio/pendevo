@@ -41,7 +41,7 @@ const HTTP_PORT: Port = Port(18020);
 const HTTPS_PORT: Port = Port(18463);
 
 /// The end of a quick share's public name; the test puts the project name in front.
-const QUICK_HOST: &str = "calm-river-1234.trycloudflare.com";
+pub(crate) const QUICK_HOST: &str = "calm-river-1234.trycloudflare.com";
 
 /// The folders opened without their last slash.
 const FOLDERS: [&str; 3] = ["/administrator", "/wp-admin", "/plain"];
@@ -84,7 +84,7 @@ fn php_project(
 }
 
 /// Returns the `Location` header of a response with its headers, if any.
-fn location(response: &str) -> Option<String> {
+pub(crate) fn location(response: &str) -> Option<String> {
     for line in response.lines() {
         if line.is_empty() {
             break;
