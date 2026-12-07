@@ -1736,8 +1736,8 @@ Each step with a UI change gets a design for the owner first.
   switching a user to "All databases" drops its old per-table grants. The roles are checked at
   every real start. Left over: a PostgreSQL re-attached after the update keeps an old superuser
   until its next real start (to fold into 34.10 or 34.11: run the check on re-attach too); the
-  Create user and Edit access dialogs show MySQL SQL text on PostgreSQL (older than this step;
-  owner to decide).
+  Create user and Edit access dialogs show MySQL SQL text on PostgreSQL (older than this step);
+  the owner wants the PostgreSQL statements shown there (2026-12-08), as a later small step.
 - **34.9 Local CA (M6, L1, L4, L3).** Design 4.1m, 4.1n and design updates BH approved by the
   owner (2026-12-08). Critical name constraints (`localhost`, the suffix; both
   twins), validity 3 years with a renew warning ahead, `ca.pem` checked against the key, one-time
