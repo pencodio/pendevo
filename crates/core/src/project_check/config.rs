@@ -234,7 +234,8 @@ fn compare(connection: &Connection, instances: &[InstanceFacts], problems: &mut 
         );
     }
     if let Some(user) = &connection.user
-        && !contains(&lists.users, user)
+        && let Some(users) = &lists.users
+        && !contains(users, user)
     {
         problems.push(Problem::new(
             ProblemCode::ConfigUser,
@@ -243,7 +244,7 @@ fn compare(connection: &Connection, instances: &[InstanceFacts], problems: &mut 
                 "{}={user}; {} has {}",
                 connection.user_key,
                 instance.name,
-                names_or_none(&lists.users, "no users")
+                names_or_none(users, "no users")
             ),
         ));
     }

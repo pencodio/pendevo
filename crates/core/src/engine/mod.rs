@@ -18,6 +18,7 @@ mod links;
 mod meilisearch;
 mod open;
 mod pecl;
+mod project_check;
 mod project_edits;
 mod projects;
 mod reattach;
@@ -932,6 +933,10 @@ impl Core {
         core.sync_folder_watch();
         times.add(Stage::Projects, mark.elapsed());
         core.scan_at_start(&mut times, reporter);
+        // After the builds are read, so pins resolve to their versions.
+        let mark = Instant::now();
+        core.check_all_projects();
+        times.add(Stage::Projects, mark.elapsed());
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
@@ -1201,10 +1206,12 @@ impl Core {
             Command::RenewHttps => self.renew_https(),
             Command::Open(target) => self.open(target),
             Command::ClearLog(buffer) => lock(&buffer).clear(),
+            Command::CheckProject(name) => self.on_check_project(&name),
             Command::WindowFocused => {
                 for entry in &mut self.projects {
                     entry.read_folder();
                 }
+                self.check_all_projects();
                 self.rescan_heidisql();
                 self.rescan_compass();
                 self.refresh_dns_rule();
@@ -1283,6 +1290,7 @@ impl Core {
             Event::FolderSizes { sizes } => self.on_folder_sizes(&sizes),
             Event::DatabasesRead { instance, result } => {
                 self.on_databases_read(&instance, result);
+                self.check_projects_after_databases_read();
             }
             Event::IndexesRead { instance, result } => self.on_indexes_read(&instance, result),
             Event::RestoreDone(outcome) => self.on_restore_done(outcome),

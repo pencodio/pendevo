@@ -135,6 +135,8 @@ pub(super) struct InstanceEntry {
     disk_bytes: Option<u64>,
     /// The databases, read from the running server after each change.
     pub databases: Vec<DatabaseSize>,
+    /// `databases` was read from the server since it last started (roadmap 37.2).
+    pub databases_read: bool,
     /// Meilisearch: the indexes and their document counts, read from the running server.
     pub indexes: Vec<IndexInfo>,
     /// Databases whose create job runs or waits.
@@ -206,6 +208,7 @@ impl InstanceEntry {
             disk_bytes,
             databases: Vec::new(),
             indexes: Vec::new(),
+            databases_read: false,
             creating: Vec::new(),
             dropping: Vec::new(),
             backups: Vec::new(),
@@ -863,6 +866,7 @@ impl Core {
             self.read_indexes(name);
         } else {
             self.instances[index].databases.clear();
+            self.instances[index].databases_read = false;
             self.instances[index].indexes.clear();
         }
     }

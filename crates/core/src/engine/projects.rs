@@ -89,6 +89,12 @@ pub(super) struct ProjectEntry {
     pub hot: super::vite_hot::HotCheck,
     /// The wait for the first HTTP answer after a start (roadmap 22.13).
     pub http: super::http_wait::HttpWatch,
+    /// What the last project check found (roadmap 37.2).
+    pub problems: Vec<crate::project_check::Problem>,
+    /// The timeout port problem of the last start; cleared by the next start or stop.
+    pub start_port: Option<crate::project_check::Problem>,
+    /// Where the app's log ended when the last start began.
+    pub start_log_offset: u64,
 }
 
 impl ProjectEntry {
@@ -120,6 +126,9 @@ impl ProjectEntry {
             failed_link: None,
             hot: Default::default(),
             http: Default::default(),
+            problems: Vec::new(),
+            start_port: None,
+            start_log_offset: 0,
         }
     }
 
@@ -231,6 +240,23 @@ impl ProjectEntry {
             matches!(
                 status.state.kind(),
                 StateKind::Starting | StateKind::Running
+            )
+        })
+    }
+
+    /// Returns whether the dev server of a Node.js or Bun project ran past its start timeout
+    /// without opening the app port.
+    pub(super) fn app_port_timed_out(&self) -> bool {
+        let Runtime::Js(js) = &self.project.runtime else {
+            return false;
+        };
+        self.statuses().iter().any(|status| {
+            matches!(
+                &status.state,
+                ServiceState::Crashed {
+                    reason: crate::process::state::CrashReason::DidNotOpenPort { port },
+                    ..
+                } if *port == js.app_port
             )
         })
     }
@@ -550,6 +576,9 @@ impl Core {
         if self.projects[index].phase != Phase::Idle || self.projects[index].is_up() {
             return;
         }
+        // The project check runs before the start sequence and never stops it (roadmap 37.2).
+        self.projects[index].start_port = None;
+        self.check_project_at(index);
         // A project with Xdebug on whose PHP build lost or never had the DLL gets it now; it
         // restarts with Xdebug once the download is done.
         self.ensure_xdebug_dll(name);
@@ -605,6 +634,7 @@ impl Core {
         for (path, kind) in runner.watched_logs() {
             self.log_watcher.watch(path, runner.rotation_for(kind));
         }
+        self.mark_start_log(index);
         let cancel = Arc::new(AtomicBool::new(false));
         let entry = &mut self.projects[index];
         entry.runner = Some(Arc::clone(&runner));
@@ -658,6 +688,7 @@ impl Core {
         entry.cancel.store(true, Ordering::SeqCst);
         entry.error = None;
         entry.failed_link = None;
+        entry.start_port = None;
         entry.http.end();
         if entry.phase == Phase::WaitingForLinks {
             // Nothing of the project runs yet; the linked instances keep running or starting.
@@ -1042,6 +1073,8 @@ impl Core {
         }
         if begin_http_wait {
             self.begin_http_wait(index);
+        } else if !stop_was_asked && self.projects[index].app_port_timed_out() {
+            self.find_start_port(index);
         }
         self.save_running();
         self.apply_pending_xdebug(name);
@@ -1276,6 +1309,10 @@ impl Core {
             waiting_for,
             failed_link: entry.failed_link.clone(),
             http,
+            problems: super::project_check::view_problems(
+                &entry.problems,
+                entry.start_port.as_ref(),
+            ),
         }
     }
 

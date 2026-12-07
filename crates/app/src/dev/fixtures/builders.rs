@@ -146,6 +146,7 @@ pub(super) fn view(project: Project, status: ProjectStatus) -> ProjectView {
         waiting_for: None,
         failed_link: None,
         http: Default::default(),
+        problems: Vec::new(),
         project,
         status,
         processes: Vec::new(),

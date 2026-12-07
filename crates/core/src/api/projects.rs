@@ -99,6 +99,9 @@ pub struct ProjectView {
     pub failed_link: Option<String>,
     /// Whether the started project's address answers HTTP yet (roadmap 22.13, 1.1o).
     pub http: HttpCheck,
+    /// What needs a look in the project (roadmap 37), problems before notes: what the last
+    /// project check found and the timeout port of the last start. Never blocks an action.
+    pub problems: Vec<crate::project_check::Problem>,
 }
 
 /// Where the check for a started project's first HTTP answer stands (roadmap 22.13). After

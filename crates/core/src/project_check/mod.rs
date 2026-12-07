@@ -10,6 +10,7 @@
 mod config;
 mod node;
 mod php;
+pub mod start_port;
 
 #[cfg(test)]
 mod tests;
@@ -73,6 +74,10 @@ pub enum ProblemCode {
     OtherLockfile,
     /// `node_modules/` is missing (a note: packages are installed on start).
     NodeModulesMissing,
+    /// A start timed out and the app's log shows it listening on another port than the one
+    /// PenDevo gave it through `PORT`. Found by the engine after the start, not by
+    /// [`check_project`].
+    StartPort,
 }
 
 impl ProblemCode {
@@ -96,6 +101,7 @@ impl ProblemCode {
             ProblemCode::NodeVersion => "node_version",
             ProblemCode::OtherLockfile => "other_lockfile",
             ProblemCode::NodeModulesMissing => "node_modules_missing",
+            ProblemCode::StartPort => "start_port",
         }
     }
 }
@@ -170,9 +176,10 @@ pub struct InstanceFacts {
 pub struct InstanceLists {
     /// The database names, as read from the running server.
     pub databases: Vec<String>,
-    /// The users PenDevo knows on the instance: its default user (`root`, `postgres`),
-    /// `pendevo_admin` and the users PenDevo created.
-    pub users: Vec<String>,
+    /// The user names, as read from the running server; `None` when PenDevo has not read
+    /// them, and then the user is not compared. A list guessed from what PenDevo created
+    /// would report users made outside PenDevo as missing.
+    pub users: Option<Vec<String>>,
 }
 
 /// What the check needs besides the project and its folder.

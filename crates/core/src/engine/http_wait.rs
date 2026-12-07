@@ -206,6 +206,11 @@ impl Core {
         let Some(step) = entry.http.apply(generation, answered, after_secs) else {
             return;
         };
+        if matches!(step, HttpStep::NoAnswer { .. }) {
+            // The log may show the app listening on another port than PORT (roadmap 37.2).
+            self.find_start_port(index);
+        }
+        let entry = &self.projects[index];
         let Some(log) = log else {
             return;
         };
@@ -464,6 +469,63 @@ mod tests {
         assert!(core.projects[index].http.stop.load(Ordering::SeqCst));
         core.on_http_answered_elsewhere(&name);
         assert_eq!(core.projects[index].http.state, HttpCheck::Done);
+        core.projects[index].http.end();
+        drop(core);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_node_start_without_an_answer_reads_the_port_its_log_shows() {
+        use crate::api::Snapshot;
+        use crate::paths::Paths;
+        use crate::project::{JsEngine, JsRuntime};
+        use std::sync::RwLock;
+
+        let root = std::env::temp_dir().join(format!("pendevo-http-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root);
+        paths.create_folders().unwrap();
+        let slot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
+        let (mut core, _) = Core::load(paths, slot, Arc::new(|| {}));
+        let free = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut project = crate::project::tests::php_project("api", free, free + 1);
+        project.folder = root.join("api");
+        project.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "node-a1b2c3d4".to_owned(),
+            app_port: crate::ports::Port(free),
+        });
+        project.commands.processes = vec![crate::project::ProcessCommand {
+            name: "app".to_owned(),
+            command: "npm start".to_owned(),
+            auto_restart: false,
+        }];
+        let name = project.name.clone();
+        core.projects
+            .push(super::super::projects::ProjectEntry::new(project));
+        let index = core.project_index(&name).unwrap();
+        let log = core.own_line_log(index).unwrap();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        core.mark_start_log(index);
+        std::fs::write(
+            &log,
+            "\n> api@1.0.0 start\n> node index.js\n\nExample app listening on port 3000\n",
+        )
+        .unwrap();
+
+        core.begin_http_wait(index);
+        let generation = core.projects[index].http.generation;
+        core.on_http_checked(&name, generation, false);
+        let problem = core.projects[index].start_port.clone().unwrap();
+        assert_eq!(
+            problem.text,
+            format!("The app listens on 3000; PenDevo gave it {free} through PORT")
+        );
+        assert_eq!(problem.found, "Example app listening on port 3000");
         core.projects[index].http.end();
         drop(core);
         let _ = std::fs::remove_dir_all(root);

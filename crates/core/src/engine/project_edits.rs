@@ -448,6 +448,7 @@ impl Core {
                 let mut entry = ProjectEntry::new(*project);
                 entry.read_folder();
                 self.projects.push(entry);
+                self.check_project_at(self.projects.len() - 1);
                 self.sync_folder_watch();
                 self.finish_task_quietly(id, TaskState::Done);
                 self.notify(
@@ -539,6 +540,7 @@ impl Core {
             let result =
                 crate::wordpress::add_site_address(&self.paths, name.as_str(), &web_root, &stamp);
             self.projects[index].read_folder();
+            self.check_project_at(index);
             match result {
                 Ok(true) => self.notify(
                     NoticeLevel::Success,
@@ -598,6 +600,7 @@ impl Core {
         let name = changed.name.clone();
         self.projects[index].project = changed;
         self.projects[index].read_folder();
+        self.check_project_at(index);
         self.sync_folder_watch();
         self.rescan_installed();
         if restart {
@@ -655,6 +658,7 @@ impl Core {
         let mut entry = ProjectEntry::new(copy);
         entry.read_folder();
         self.projects.push(entry);
+        self.check_project_at(self.projects.len() - 1);
         self.sync_folder_watch();
         self.rescan_installed();
         self.notify(
@@ -754,6 +758,7 @@ impl Core {
         }
         self.projects[index].project = project;
         self.projects[index].read_folder();
+        self.check_project_at(index);
         self.notify(
             NoticeLevel::Success,
             format!("New ports for {name}: {}.", lines.join(", ")),
@@ -861,6 +866,7 @@ impl Core {
         }
         self.projects[index].project = project;
         self.projects[index].read_folder();
+        self.check_project_at(index);
         self.notify(
             NoticeLevel::Success,
             format!("{name} has its start command. Press Start to run it."),

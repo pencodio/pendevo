@@ -422,6 +422,8 @@ pub enum Command {
     RemoveFromSystemPath(PathBuf),
     /// The window got focus: re-check folders and terminal processes now.
     WindowFocused,
+    /// The project page opened: check the project again (roadmap 37.2).
+    CheckProject(ProjectId),
     /// The PC is going to sleep or woke up.
     PowerSuspend,
     PowerResume,

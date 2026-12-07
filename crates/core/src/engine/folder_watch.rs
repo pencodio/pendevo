@@ -1,7 +1,9 @@
 //! The project folder watch (spec: "Suggested start command"): when `package.json`, a
 //! lockfile or `composer.json` appears or changes in a project folder, the folder is read
 //! again, so the suggestion bar and the On start commands dialog follow without a restart.
-//! The window getting focus reads every folder too, for folders the watch cannot see.
+//! The window getting focus reads every folder too, for folders the watch cannot see. The
+//! files the project check reads (`.env`, `wp-config.php`, …) and the folder going away make
+//! the project be checked again (roadmap 37.2).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -10,8 +12,10 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use super::{Core, Event};
 
-/// Files whose change makes a project folder be read again.
-const WATCHED_FILES: [&str; 8] = [
+/// Files whose change makes a project folder be read and checked again: the manifests and
+/// lockfiles the start command comes from, and the files the project check reads (roadmap
+/// 37.2).
+const WATCHED_FILES: [&str; 13] = [
     "package.json",
     "package-lock.json",
     "pnpm-lock.yaml",
@@ -20,6 +24,11 @@ const WATCHED_FILES: [&str; 8] = [
     "bun.lockb",
     "composer.json",
     ".htaccess",
+    ".env",
+    "wp-config.php",
+    "configuration.php",
+    ".nvmrc",
+    "artisan",
 ];
 
 /// Watches the code folders of all projects, without subfolders.
@@ -39,7 +48,18 @@ impl FolderWatch {
             let Ok(event) = result else {
                 return;
             };
+            // A watched folder that is deleted reports itself as removed; the project whose
+            // folder it is gets checked (other removed paths match no project).
+            let removed_folder = matches!(
+                event.kind,
+                notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+            );
             for path in event.paths {
+                if removed_folder {
+                    let _ = events.send(Event::FolderChanged {
+                        folder: path.clone(),
+                    });
+                }
                 if is_watched_file(&path)
                     && let Some(folder) = path.parent()
                 {
@@ -127,11 +147,18 @@ impl Core {
     ///
     /// * `folder` - the folder where a watched file changed.
     pub(super) fn on_folder_changed(&mut self, folder: &Path) {
-        for entry in &mut self.projects {
-            if same_folder(&entry.project.folder, folder) {
-                entry.read_folder();
+        let mut gone = false;
+        for index in 0..self.projects.len() {
+            if same_folder(&self.projects[index].project.folder, folder) {
+                self.projects[index].read_folder();
+                self.check_project_at(index);
+                gone |= !folder.is_dir();
                 self.dirty = true;
             }
+        }
+        if gone {
+            // The watch of a folder that went away ends; it starts again once it is back.
+            self.sync_folder_watch();
         }
     }
 }

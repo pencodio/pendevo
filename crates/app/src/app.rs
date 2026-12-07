@@ -202,6 +202,9 @@ pub struct UiState {
     /// The close button of the old build notice (1.1q) was clicked; it stays away until
     /// PenDevo starts again.
     pub old_notice_hidden: bool,
+    /// A project page has just opened: it asks the core to check the project once (roadmap
+    /// 37.2).
+    pub check_opened_project: bool,
 }
 
 impl Default for UiState {
@@ -232,6 +235,7 @@ impl Default for UiState {
             mailpit_build_open: false,
             rollback_answered: false,
             old_notice_hidden: false,
+            check_opened_project: false,
         }
     }
 }
@@ -243,6 +247,10 @@ impl UiState {
     pub fn navigate(&mut self, page: Page) {
         if let Page::Project(id, _) = &page {
             self.project.open(id, None);
+            let same_project = matches!(&self.page, Page::Project(open, _) if open == id);
+            if !same_project {
+                self.check_opened_project = true;
+            }
         }
         self.page = page;
     }
@@ -344,6 +352,9 @@ pub struct PenDevoApp {
     /// PenDevo was opened in the tray (`--tray`): the first frame hides the window, which
     /// eframe always shows once it has drawn it.
     hide_at_start: bool,
+    /// Whether the window had focus at the last frame; getting it back re-checks the
+    /// project folders and terminal processes (Command::WindowFocused).
+    had_focus: bool,
 }
 
 impl PenDevoApp {
@@ -371,6 +382,7 @@ impl PenDevoApp {
             start_log: None,
             closed_anyway: Arc::new(AtomicBool::new(false)),
             hide_at_start: false,
+            had_focus: true,
         }
     }
 
@@ -661,6 +673,13 @@ impl eframe::App for PenDevoApp {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
+        let focused = ui
+            .ctx()
+            .input(|input| input.viewport().focused.unwrap_or(true));
+        if focused && !self.had_focus {
+            self.core.send(Command::WindowFocused);
+        }
+        self.had_focus = focused;
         let snapshot = self.core.snapshot();
         if let Some(clipboard) = &snapshot.clipboard
             && clipboard.id != self.copied_clipboard

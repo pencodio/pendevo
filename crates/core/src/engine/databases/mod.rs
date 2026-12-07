@@ -419,6 +419,7 @@ impl Core {
         };
         if let Ok(list) = result {
             self.instances[index].databases = list;
+            self.instances[index].databases_read = true;
         }
     }
 

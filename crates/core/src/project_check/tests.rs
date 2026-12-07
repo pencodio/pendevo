@@ -90,7 +90,7 @@ fn mysql(name: &str, port: u16, lists: Option<(&[&str], &[&str])>) -> InstanceFa
         port: Port(port),
         lists: lists.map(|(databases, users)| InstanceLists {
             databases: databases.iter().map(|name| (*name).to_owned()).collect(),
-            users: users.iter().map(|name| (*name).to_owned()).collect(),
+            users: Some(users.iter().map(|name| (*name).to_owned()).collect()),
         }),
     }
 }
@@ -555,6 +555,15 @@ fn the_database_and_user_are_checked_only_while_the_instance_runs() {
     let mut stopped = inputs();
     stopped.instances = vec![mysql("mysql-8.4", 3306, None)];
     assert_eq!(check_project(&project, &stopped), Vec::new());
+    // Users not read from the server: only the database is compared.
+    let mut users_unknown = inputs();
+    if let Some(lists) = users_unknown.instances[0].lists.as_mut() {
+        lists.users = None;
+    }
+    assert_eq!(
+        codes(&check_project(&project, &users_unknown)),
+        ["config_database"]
+    );
 }
 
 #[test]

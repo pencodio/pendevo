@@ -748,6 +748,7 @@ mod tests {
             waiting_for: None,
             failed_link: None,
             http: Default::default(),
+            problems: Vec::new(),
             project: php_project(name, 8080, 9100),
             status,
             processes: Vec::new(),

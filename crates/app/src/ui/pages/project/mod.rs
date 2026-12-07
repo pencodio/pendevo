@@ -438,6 +438,9 @@ pub fn show(
         return;
     };
     state.project.sync(view, &snapshot.components);
+    if std::mem::take(&mut state.check_opened_project) {
+        core.send(Command::CheckProject(id.clone()));
+    }
     let settings_tab = tab != ProjectTab::Logs;
     if settings_tab {
         footer(ui, state, view, snapshot, core);
