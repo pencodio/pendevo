@@ -17,7 +17,6 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 
 | Id | Severity | Finding | Checked |
 |----|----------|---------|---------|
-| H1 | High | PenDevo's folder can be changed by every local account | live (icacls) |
 | H2 | High | Importing a PostgreSQL dump runs commands hidden in it | live (psql 14.25) |
 | H3 | High | PostgreSQL superuser signs in without a password from any local account | code |
 | M1 | Medium | `.env`, `.git`, `vendor/` and other files are served, also through shares | code |
@@ -30,24 +29,9 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 | M8 | Medium | The release workflow uses third-party actions pinned by tag | code |
 | M9 | Medium | MySQL/MariaDB imports run with every right on every database | live (MySQL 8.4) |
 | M10 | Medium | The `pendevo` command does not check who serves the pipe | code |
-| L1-L20 | Low | see below | |
+| L1-L21 | Low | see below (L21, folder permissions, was high; lowered by the owner) | |
 
 ## High
-
-### H1. PenDevo's folder can be changed by every local account
-- **Where:** `crates/core/src/paths.rs:21-60` uses the exe's folder when it is writable; no code
-  sets a folder ACL.
-- **Why:** a folder made at the root of a non-system drive inherits
-  `Authenticated Users:(OI)(CI)(M)`. Checked: `icacls E:\pendevo` and
-  `...\data\bin\mysql\mysql-8.4.13-winx64\bin\mysqld.exe` both show `Authenticated Users:(I)(M)`.
-- **What another account gains:** it replaces `pendevo.exe`, a service exe or the `pendevo` copy
-  on the user PATH, and its code runs as the user on the next start; it swaps the `.reg` file
-  before an elevated import (M2) and gets admin; it swaps `ca.pem` before the user trusts it (L1);
-  it reads backups, database files, project TLS keys, `redis.conf` (`requirepass` in clear), the
-  Cloudflare `cert.pem` (API token) and temp SQL/YAML files left in `data\run`.
-- **Fix:** at every start, set a protected DACL on `<root>` (user, SYSTEM, Administrators; no
-  inherited entries) with `SetNamedSecurityInfoW`. If it fails, warn the user. Existing folders get
-  it on the next start.
 
 ### H2. Importing a PostgreSQL dump runs commands hidden in it
 - **Where:** `crates/core/src/runtime/postgres.rs:553-640` streams the dump into `psql` as
@@ -103,7 +87,7 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
   `platform/windows/registry.rs:283-330`.
 - **How:** PenDevo writes `<data>\etc\...\*.reg` and runs `reg import` elevated through `cmd.exe`.
   The UAC prompt shows only "Windows Command Processor"; while it waits, another program rewrites the
-  file and gets any HKLM write. With H1 another account can do it (high); a same-user program
+  file and gets any HKLM write. With L21 another account can do it; a same-user program
   gains only a UAC bypass, which Microsoft does not treat as a boundary.
 - **Also:** `cmd.exe` (`nrpt.rs:146`) and `explorer.exe` (`engine/open.rs:24`) are bare names.
 - **Fix:** put the data on the elevated command line (`reg.exe add` calls with full System32
@@ -183,7 +167,7 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 ## Low
 
 - **L1** `ca.pem` is not checked against the key in `ca.json` (`certs.rs:410-436`,
-  `engine/https.rs:336-349`); with H1 another account swaps it before the user trusts it. Fix:
+  `engine/https.rs:336-349`); with L21 another account swaps it before the user trusts it. Fix:
   check that the public keys match on load.
 - **L2** Deleting the PenDevo folder (no uninstaller) leaves the root CA trusted until 2036; roots
   from other data folders are never cleaned. Fix: list other "PenDevo Local CA" roots and offer to
@@ -237,6 +221,17 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
   overflow on deep JSON; the pipe and downloaded lists are parsed with it), fixed in 1.0.157;
   `sha2` 0.11.2 (download hashes) and `pin-project-lite` 0.2.18 are yanked. Fix: `cargo update`;
   add `cargo audit` and a `deny.toml` to CI.
+- **L21** (was high; lowered by the owner on 2026-12-07) PenDevo's folder can be changed by every
+  local account. `crates/core/src/paths.rs:21-60` uses the exe's folder and sets no ACL; a folder at
+  the root of a drive inherits `Authenticated Users:(OI)(CI)(M)` (checked with `icacls` on
+  `E:\pendevo` and a service exe). Another Windows account could replace `pendevo.exe` or a service
+  exe (code runs as the user), swap the `.reg` file before an elevated import (M2) or `ca.pem` (L1),
+  and read backups, database files, TLS keys and the Cloudflare `cert.pem`. Only matters on a PC
+  shared with accounts the user does not trust. XAMPP (`C:\xampp`) and Laragon (`C:\laragon`) have
+  the same inherited ACL (`C:\` gives Authenticated Users the same Modify right) and do nothing
+  about it. Decision: no code change; `SECURITY.md` advises a folder only the user can write on a
+  shared PC. Possible later fix: a protected DACL (user, SYSTEM, Administrators) on `<root>` with
+  `SetNamedSecurityInfoW`.
 
 ## Information only
 
