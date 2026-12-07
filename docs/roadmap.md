@@ -1732,7 +1732,8 @@ Each step with a UI change gets a design for the owner first.
 - **34.8 PostgreSQL "All databases" without SUPERUSER (M11).** Such users get `CREATEDB`,
   `pg_read_all_data` and `pg_write_all_data` instead; existing ones change at the next start. A
   migration that alters a table owned by another user fails with a message naming the owner.
-- **34.9 Local CA (M6, L1, L4, L3).** Critical name constraints (`localhost`, the suffix; both
+- **34.9 Local CA (M6, L1, L4, L3).** Design 4.1m, 4.1n and design updates BH approved by the
+  owner (2026-12-08). Critical name constraints (`localhost`, the suffix; both
   twins), validity 3 years with a renew warning ahead, `ca.pem` checked against the key, one-time
   re-creation of the existing CA (two Windows prompts), suffix change makes a new CA. Suffixes
   limited to reserved ones (`test`, `localhost`, `example`, `invalid`, `internal`, `local`,
