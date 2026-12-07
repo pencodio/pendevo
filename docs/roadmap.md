@@ -1723,6 +1723,10 @@ Each step with a UI change gets a design for the owner first.
   it on at the first start after the update, with a one-time notice ("Meilisearch 1.59 now needs a
   key. Copy .env again for projects that use it."). **Copy search key** next to Copy key: the
   default search API key Meilisearch makes, for front-end code. Design first.
+  Done in 8af78ea (flag `master_key_update_done` in instances.json; the search key is read from
+  `GET /keys` when the menu opens, never stored). New texts: Add instance "The master key is on:
+  projects and the dashboard need it; copy it from the instance page."; Config starts with "On by
+  default.". The design HTML of 2.2s and 2.8s still has the old texts; this note wins.
 - **34.8 PostgreSQL "All databases" without SUPERUSER (M11).** Such users get `CREATEDB`,
   `pg_read_all_data` and `pg_write_all_data` instead; existing ones change at the next start. A
   migration that alters a table owned by another user fails with a message naming the owner.
