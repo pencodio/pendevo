@@ -44,6 +44,7 @@ mod real_tray;
 mod real_update;
 mod real_update_check;
 mod real_url_rewriting;
+mod real_wake;
 mod real_web_root_lock;
 mod release_contract;
 mod release_manifest;

@@ -1584,4 +1584,17 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
     it under about 20 points it is hidden, with no link. In the project page header the name ends
     in an ellipsis, the domain in the status line ends in an ellipsis at 280 points at most, and
     the folder is cut in the middle to fit what is left (`D:\Clients\…portal-staging`), with
-    the full path as its tooltip; the status line never runs under the header buttons.
+    the full path as its tooltip; the status line never runs under the header buttons.12. **Shared instances on the start page** (6.1d; owner). A linked instance row always shows
+    the instance's real state, whoever started it: another project, the start order (BK) or
+    the user. The page's states come from the engine's snapshot, not from who began the start,
+    so two tabs of two projects that share `mysql84` show the same `mysql84` row and time.
+    - Running: a green tick at once; a project whose instance already runs goes straight to its
+      own parts.
+    - Starting: a spinner, with the time since that instance's start began, not since the page
+      opened. The project waits for that same start and asks for no second one.
+    - Stopping: the state reads "Stopping, then starts"; the row then goes on to Starting.
+    - Failed or out of time: a red cross and Failed with the instance's last log lines in the log
+      box; the project's own parts show "Not started", and every project that waited on it ends
+      Crashed with "mysql84 did not start". The subtitle then reads "Its database `<instance>`
+      did not start. Fix the cause, then try again. PenDevo shows the full log on the Databases
+      page." (6.1d).

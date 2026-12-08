@@ -375,6 +375,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        server.set_wake_port(self.wake_port);
         server.set_share_routes(self.share_routes());
         self.prepare_https(&server);
         self.proxy.busy = true;
@@ -464,6 +465,7 @@ impl Core {
             projects.push(entry.project.clone());
         }
         server.set_extra_routes(self.extra_routes());
+        server.set_wake_port(self.wake_port);
         server.set_share_routes(self.share_routes());
         self.prepare_https(&server);
         let ticket = server.update(projects);

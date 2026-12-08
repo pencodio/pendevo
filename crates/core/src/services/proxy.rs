@@ -24,6 +24,10 @@ pub struct Listen {
     pub https: Option<Port>,
     /// Also listen on [::1], for programs that try it before 127.0.0.1 (Node 18).
     pub ipv6: bool,
+    /// The port of PenDevo's wake listener ([`crate::wake::WakeListener`]), which every
+    /// project route sends `/__pendevo/` to, so a page load of a stopped project gets the
+    /// start page (roadmap 40.3). `None` leaves the start page out: a plain 502.
+    pub wake: Option<Port>,
 }
 
 impl Listen {
@@ -36,6 +40,7 @@ impl Listen {
             http,
             https: None,
             ipv6,
+            wake: None,
         }
     }
 }
@@ -73,7 +78,7 @@ impl ProxyFolders {
         self.config.join("sites")
     }
 
-    /// The built-in pages: the project list and the "project stopped" page.
+    /// The built-in pages: the project list and the start page of a stopped project.
     pub fn html(&self) -> PathBuf {
         self.config.join("html")
     }
@@ -306,7 +311,55 @@ pub fn site_conf(
     values.insert("share_header", String::new());
     values.insert("share_guard", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
+    values.insert("wake", wake_lines(folders, project, listen, backend_key));
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// Returns the lines of a project route for a stopped project (roadmap 40.3, design updates
+/// BL): `/__pendevo/` goes to PenDevo's wake listener with the proxy key and the project's
+/// name, and a page load that gets 502 (the project's port does not answer) gets the start
+/// page. Every other request keeps a plain 502. Empty when no wake listener runs.
+///
+/// * `folders` - the proxy folders.
+/// * `project` - the project.
+/// * `listen` - the ports, with the wake listener's.
+/// * `key` - the proxy key, from [`backend_key`].
+///
+/// Returns the lines, each ending in a new line.
+fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &str) -> String {
+    let Some(wake) = listen.wake else {
+        return String::new();
+    };
+    format!(
+        "
+    # A stopped project: a page load gets PenDevo's start page, which starts it through
+    # PenDevo; every other request keeps a plain 502.
+    location ^~ {prefix} {{
+        proxy_pass http://127.0.0.1:{wake};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection \"\";
+        proxy_set_header {key_header} \"{key}\";
+        proxy_set_header {project_header} \"{name}\";
+        proxy_read_timeout 30s;
+    }}
+    error_page 502 @pendevo_start;
+    location @pendevo_start {{
+        if ($pendevo_page_load = 0) {{
+            return 502;
+        }}
+        root \"{html}\";
+        add_header Cache-Control \"no-store\" always;
+        try_files /{page} =502;
+    }}
+",
+        prefix = crate::wake::PATH_PREFIX,
+        key_header = BACKEND_KEY_HEADER,
+        project_header = crate::wake::PROJECT_HEADER,
+        name = project.name,
+        html = slashed(&folders.html()),
+        page = crate::wake::START_PAGE_FILE,
+    )
 }
 
 /// Returns the `.localhost` twins of a route's names, without repeats: the names a Node route
@@ -488,6 +541,7 @@ pub fn extra_route_conf(
     values.insert("share_header", String::new());
     values.insert("share_guard", String::new());
     values.insert("backend_key", String::new());
+    values.insert("wake", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -580,6 +634,8 @@ pub fn share_route_conf(
         ),
     );
     values.insert("share_guard", SHARE_GUARD.to_owned());
+    // A share never starts a project (roadmap 40.3): a stopped one gives a plain 502.
+    values.insert("wake", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     match project.runtime {
         Runtime::Js(_) => {
@@ -671,9 +727,6 @@ fn ipv6_listen(port: Port, ipv6: bool, flags: &str) -> String {
     }
 }
 
-/// The page the proxy shows for a stopped project (`error_page 502`).
-const STOPPED_PAGE: &str = "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Project stopped</title></head>\n<body style=\"font-family: sans-serif; margin: 4em auto; max-width: 36em; color: #222\">\n<h1>This project is not running</h1>\n<p>Press <strong>Start</strong> on the project in PenDevo, then reload this page.</p>\n</body></html>\n";
-
 /// Writes every proxy file: `nginx.conf`, one route per project, the built-in pages, and the
 /// `logs` and `temp` folders Nginx needs. Route files of projects that no longer exist are
 /// deleted. The caller runs `nginx -t` and `nginx -s reload` afterwards.
@@ -755,7 +808,12 @@ pub fn write_proxy_files(
             }
         }
     }
-    write_file(&folders.html().join("pendevo-stopped.html"), STOPPED_PAGE)?;
+    write_file(
+        &folders.html().join(crate::wake::START_PAGE_FILE),
+        crate::wake::START_PAGE,
+    )?;
+    // The page of PenDevo before roadmap 40.3, replaced by the start page.
+    let _ = std::fs::remove_file(folders.html().join("pendevo-stopped.html"));
     write_file(
         &folders.html().join("index.html"),
         &index_page(projects, listen),
@@ -835,7 +893,16 @@ mod tests {
         php.aliases.push("www.joomla-demo.localhost".to_owned());
         insta::assert_snapshot!(
             "proxy_site_php",
-            site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap()
+            site_conf(
+                &folders,
+                &php,
+                &Listen {
+                    wake: Some(Port(49200)),
+                    ..Listen::http(Port(80), true)
+                },
+                "test-key"
+            )
+            .unwrap()
         );
 
         let mut node = php_project("shop-next", 1, 2);
@@ -1081,7 +1148,7 @@ mod tests {
         assert!(folders.site_file("shop").is_file());
         assert!(folders.site_file("blog").is_file());
         assert!(!folders.site_file("deleted-project").exists());
-        assert!(folders.html().join("pendevo-stopped.html").is_file());
+        assert!(folders.html().join("pendevo-start.html").is_file());
         let index = std::fs::read_to_string(folders.html().join("index.html")).unwrap();
         assert!(index.contains("http://shop.localhost/"), "{index}");
         assert!(index.contains("blog.localhost"));
@@ -1102,6 +1169,7 @@ mod tests {
             http: Port(80),
             https: Some(Port(443)),
             ipv6: true,
+            wake: None,
         };
         let shop = php_project("shop", 8080, 9100);
 

@@ -798,6 +798,27 @@ impl Core {
         }
     }
 
+    /// Starts a project whose page was loaded through the Web proxy's start page (roadmap
+    /// 40.3, design updates BL 5, 9): a Crashed project starts again as Restart does; any
+    /// other goes through Start, which starts a Stopped or waiting one at once and leaves a
+    /// Starting or Running one alone. Linked instances that run or start already are shared,
+    /// never started twice (BL 12). Nothing opens the browser here.
+    ///
+    /// * `name` - the project.
+    pub(super) fn start_from_browser(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = &self.projects[index];
+        let crashed = entry.phase == Phase::Idle
+            && entry.status(&entry.statuses()) == crate::api::ProjectStatus::Crashed;
+        if crashed {
+            self.restart_project(name);
+        } else {
+            self.start_project(name);
+        }
+    }
+
     /// Restarts what a saved change affects: only the changed processes when the project
     /// runs and can keep the others, or else the whole project.
     ///

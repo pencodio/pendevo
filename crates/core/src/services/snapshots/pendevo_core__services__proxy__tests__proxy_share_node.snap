@@ -47,11 +47,4 @@ server {
         proxy_set_header Connection $connection_upgrade;
         proxy_read_timeout 300s;
     }
-
-    # The project is stopped: show how to start it.
-    error_page 502 /pendevo-stopped.html;
-    location = /pendevo-stopped.html {
-        root "D:/PenDevo/data/proxy/html";
-        internal;
-    }
 }

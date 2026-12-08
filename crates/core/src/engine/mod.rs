@@ -36,6 +36,8 @@ mod tools;
 mod updates;
 mod url_rewriting;
 mod vite_hot;
+#[cfg(test)]
+mod wake_tests;
 mod xdebug;
 
 pub(crate) use components::task_title;
@@ -420,6 +422,7 @@ pub fn start_with_recycle_bin(
         app: std::env::current_exe().ok(),
         update_checks: false,
         recycle_bin: Some(recycle_bin),
+        wake_port: None,
     };
     spawn_engine(paths, repaint, run)
 }
@@ -442,6 +445,7 @@ fn start_engine(
         app,
         update_checks,
         recycle_bin: None,
+        wake_port: None,
     };
     spawn_engine(paths, repaint, run)
 }
@@ -453,7 +457,7 @@ fn start_engine(
 /// * `run` - how the engine runs.
 ///
 /// Returns the handle, or the error when the thread could not be started.
-fn spawn_engine(paths: Paths, repaint: Repaint, run: EngineRun) -> std::io::Result<CoreHandle> {
+fn spawn_engine(paths: Paths, repaint: Repaint, mut run: EngineRun) -> std::io::Result<CoreHandle> {
     let (sender, receiver) = mpsc::channel();
     watch_power(sender.clone());
     watch_session_end(sender.clone());
@@ -462,15 +466,31 @@ fn spawn_engine(paths: Paths, repaint: Repaint, run: EngineRun) -> std::io::Resu
         ..Snapshot::default()
     })));
     let gate = Arc::new(LoadGate::loading());
+    let handle = CoreHandle::with_gate(sender, Arc::clone(&slot), Arc::clone(&gate));
+    // The start page's requests come through the Web proxy to this listener (roadmap 40.3).
+    let key_paths = paths.clone();
+    let key: crate::wake::KeySource = Box::new(move || {
+        let folders = crate::services::proxy::ProxyFolders::of(&key_paths);
+        crate::services::proxy::backend_key(&folders).ok()
+    });
+    let wake = match crate::wake::WakeListener::start(handle.clone(), key) {
+        Ok(listener) => Some(listener),
+        Err(error) => {
+            tracing::warn!("cannot start the listener of the start page: {error}");
+            None
+        }
+    };
+    run.wake_port = wake.as_ref().map(crate::wake::WakeListener::port);
     let engine_slot = Arc::clone(&slot);
     let engine_gate = Arc::clone(&gate);
     std::thread::Builder::new()
         .name("pendevo-engine".to_owned())
         .spawn(move || {
             load_and_run(paths, run, engine_slot, repaint, &engine_gate, &receiver);
+            drop(wake);
             engine_gate.end();
         })?;
-    Ok(CoreHandle::with_gate(sender, slot, gate))
+    Ok(handle)
 }
 
 /// Returns the Recycle Bin an engine starts with: Windows'. The core's own unit tests get one
@@ -512,6 +532,8 @@ struct EngineRun {
     update_checks: bool,
     /// Another Recycle Bin than Windows' (tests, roadmap 39.6).
     recycle_bin: Option<Arc<dyn crate::recycle_bin::RecycleBin>>,
+    /// The wake listener's port, set by [`spawn_engine`].
+    wake_port: Option<crate::ports::Port>,
 }
 
 /// The engine thread: loads, then runs until the window is gone. When the window closed
@@ -567,6 +589,7 @@ fn load_and_run(
     if let Some(bin) = run.recycle_bin {
         core.recycle_bin = bin;
     }
+    core.wake_port = run.wake_port;
     if !gate.finish_load() {
         tracing::info!(
             "{}; the window closed during the start, so nothing was started",
@@ -751,6 +774,9 @@ struct Core {
     folder_watch: folder_watch::FolderWatch,
     /// Where Delete moves the code folder of a project in a parked folder (roadmap 39.6).
     recycle_bin: Arc<dyn crate::recycle_bin::RecycleBin>,
+    /// The port of the wake listener the Web proxy sends `/__pendevo/` to (roadmap 40.3);
+    /// `None` when it could not start, which leaves the start page out.
+    wake_port: Option<crate::ports::Port>,
     /// What the last look at the parked folders found (roadmap 39).
     parked: parked::ParkedState,
     /// The latest text for the clipboard, and the id the next one gets.
@@ -992,6 +1018,7 @@ impl Core {
             last_hot_scan: Instant::now(),
             folder_watch,
             recycle_bin: default_recycle_bin(),
+            wake_port: None,
             parked: parked::ParkedState::default(),
             clipboard: None,
             clipboard_id: 0,
@@ -1179,6 +1206,7 @@ impl Core {
                 self.mark_opened(&name);
                 self.start_project(&name);
             }
+            Command::StartFromBrowser(name) => self.start_from_browser(&name),
             Command::StopProject(name) => self.stop_project(&name, false),
             Command::RestartProject(name) => self.restart_project(&name),
             Command::HttpAnswered(name) => self.on_http_answered_elsewhere(&name),
@@ -1871,6 +1899,7 @@ mod tests {
             app: None,
             update_checks: false,
             recycle_bin: None,
+            wake_port: None,
         };
         load_and_run(paths, run, Arc::clone(&slot), repaint, &gate, &receiver);
 

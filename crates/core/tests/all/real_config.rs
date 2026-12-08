@@ -237,6 +237,7 @@ fn the_servers_accept_the_generated_config() {
         http: Port(18000),
         https: Some(Port(18443)),
         ipv6: true,
+        wake: Some(Port(18999)),
     };
     write_proxy_files(
         &proxy,

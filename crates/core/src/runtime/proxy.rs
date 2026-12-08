@@ -74,6 +74,8 @@ struct Shared {
     https: Mutex<Option<Port>>,
     /// Why the last start left out [::1], until the engine shows it.
     ipv6_warning: Mutex<Option<String>>,
+    /// The wake listener's port, written into every project route (roadmap 40.3).
+    wake: Mutex<Option<Port>>,
 }
 
 /// The Web proxy: one shared Nginx with a route per project.
@@ -136,6 +138,7 @@ impl ProxyServer {
             ipv6: Mutex::new(false),
             https: Mutex::new(None),
             ipv6_warning: Mutex::new(None),
+            wake: Mutex::new(None),
         });
         let (sender, receiver) = mpsc::channel::<Change>();
         let worker = Arc::clone(&shared);
@@ -235,6 +238,14 @@ impl ProxyServer {
         *lock(&self.shared.extra) = routes;
     }
 
+    /// Sets the port of the wake listener that every project route sends `/__pendevo/` to
+    /// (roadmap 40.3). It is written with the next start or [`ProxyServer::update`].
+    ///
+    /// * `port` - the listener's port, or `None` for no start page.
+    pub fn set_wake_port(&self, port: Option<Port>) {
+        *lock(&self.shared.wake) = port;
+    }
+
     /// Sets the public hostnames of shared projects. They are written with the next start or
     /// [`ProxyServer::update`].
     ///
@@ -298,6 +309,7 @@ impl Shared {
             http: self.port,
             https: *lock(&self.https),
             ipv6,
+            wake: *lock(&self.wake),
         };
         let written = write_proxy_files(
             &self.folders,

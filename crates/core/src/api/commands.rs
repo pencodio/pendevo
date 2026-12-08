@@ -96,6 +96,11 @@ impl std::fmt::Debug for PasswordChange {
 #[derive(Debug, Clone)]
 pub enum Command {
     StartProject(ProjectId),
+    /// A page load of the project reached the Web proxy's start page (roadmap 40.3, design
+    /// updates BL): a Stopped project starts as Start does, a Crashed one starts again as
+    /// Restart does, one waiting in the start order starts at once, and a Starting or Running
+    /// one is left as it is. Only the wake listener sends it.
+    StartFromBrowser(ProjectId),
     StopProject(ProjectId),
     /// Shares a running project on the internet through a Cloudflare tunnel.
     StartShare {

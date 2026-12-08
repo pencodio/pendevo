@@ -61,4 +61,5 @@ pub mod templates;
 pub mod terminal_path;
 pub mod tray;
 pub mod update;
+pub mod wake;
 pub mod wordpress;
