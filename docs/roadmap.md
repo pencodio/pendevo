@@ -1812,9 +1812,10 @@ override (36.12).
 Full suite at the end (2026-12-08): core 942 (3 ignored), app 308 with snapshots, core
 integration 61 (110 real tests ignored), cli 54 + 21, catalog tool 34, fakesvc 25 + 13; 0 failed.
 Real tests: real_update 2/2, real_https 2/2 (the mixed-content test needs `npm_config_cache` set
-to `E:\npm-cache` on this PC: the junction from `%LOCALAPPDATA%\npm-cache` loses new folders, so
-npm fails with ENOENT on `_cacache\tmp`; a machine problem, not PenDevo's), real_mysql_listeners
-3/3.
+to `E:\npm-cache` when run from Claude Code's shell: there, new folders made through the
+`%LOCALAPPDATA%\npm-cache` junction are lost, so npm fails with ENOENT on `_cacache\tmp`; the
+owner's own terminal installs normally, so it is not a PenDevo or machine problem),
+real_mysql_listeners 3/3.
 Left: the owner's hand checks (HTTPS in Chrome, Edge and Firefox for 34.9; normal use for 34.10);
 the PHP and Node trust files still read `ca.pem` when the CA files do not match, and the core check
 that every domain ends in the suffix (L3) is not built; no unpack limit for PECL builds and the two
