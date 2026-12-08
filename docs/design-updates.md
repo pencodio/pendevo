@@ -1504,3 +1504,16 @@ Security review M2, M10, L5, L6. Only the items below change what the user sees;
 4. **AI rules** (`pendevo help ai`, Copy AI rules) gain one item: secrets are hidden, `.env`
    logins go in with `db create --write-env`, and `--show-secrets` is only for when the tool
    really needs a password itself, which it must not repeat in its answer.
+
+## BK. Start order on a slow disk (no screen change; roadmap 40.1)
+
+1. **Order.** When PenDevo opens (and after an update) the Web proxy and Mailpit start first;
+   the database and other instances then start one at a time; the projects start together once
+   the last instance runs, failed or ran out of time. An instance or project that waits for its
+   turn shows as **Starting**, with the same row, chip and Stop button as a real start; no new
+   text.
+2. **Start and Stop while waiting.** Start of a waiting item starts it now; Stop takes it out
+   of the order and it shows Stopped. Closing PenDevo clears the order.
+3. **Longer waits.** The proxy, Mailpit and a project's php-cgi and web server stay Starting
+   while their process is alive, up to 5 minutes, instead of failing after 10 to 15 s. A process
+   that exits still fails at once. Stop of the proxy or Mailpit during a start now ends it.

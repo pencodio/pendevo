@@ -1916,3 +1916,12 @@ release ships with current builds. If other work lands between 34 and the releas
 | Step | What | Status |
 |---|---|---|
 | 38.1 | Run `scripts/update-catalog.ps1` (or the Catalog workflow by hand, then merge its pull request): the 14 refreshed components, the pinned ones (Apache, Nginx, MySQL, PostgreSQL, CA bundle), older PHP, PECL, end-of-life dates and template Node.js ranges, then the link check. Review `git diff assets` and the summary: new versions added with their SHA-256, dead links dropped, nothing removed without a reason. New lines on the download pages (a new major series) are listed for the owner to decide, never added by themselves. Then the catalog tests, a release build, and one real install of each component whose version changed (download, SHA-256 check, unpack, version check); commit the data files. After that, the release (`scripts/make-release.ps1`, which also checks every catalog link) | Planned |
+
+## Milestone 40: Start order on a slow disk
+Asked by the owner on 2026-12-08 after a real failure: PenDevo opened from an HDD and started
+everything at once; MySQL needed 90 s to start, and meanwhile the Web proxy (10 s limit),
+Mailpit (15 s) and a Next.js project failed. Started again one by one, all came up.
+
+| Step | What | Status |
+|---|---|---|
+| 40.1 | **Start order.** When PenDevo opens and after an update, the Web proxy and Mailpit start first, together; then the database and other instances one at a time, each once the one before runs, failed or ran out of time; when the last instance has settled, every project starts together. A failure never holds up the rest. The queue lives in the engine and moves on each tick (`engine/start_queue.rs`); a waiting instance or project shows as Starting. A Start of a waiting item starts it at once, a Stop takes it out; closing, Windows ending the session or exit clears the queue; a waiting project counts as running for "Restart projects that were running". **Longer waits.** The proxy, Mailpit, php-cgi and the project web servers wait for their port while their process is alive, up to 5 minutes (`SERVER_START_LIMIT`); a process that exits still fails at once with its log lines. Stop of the proxy or Mailpit during such a start ends it. The Node dev server keeps its own start timeout (Node tab, 120 s by default); Adminer keeps 15 s. Unit tests for the order, a failure not blocking, Start and Stop while waiting, clearing at exit, and the wait while alive | Done (1dfef76) |
