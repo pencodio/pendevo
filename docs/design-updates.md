@@ -1556,9 +1556,9 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
    its row or the project page header, starts it and opens `https://<domain>` in the browser at
    once, where the start page (6.1) shows the progress and then the project. Start's tooltip:
    "Starts the project and opens https://<domain>". No new button.
-   - It opens the browser only for that click: Start with PenDevo, the start order (BK),
-     Restart, a restart after saving settings, Restart on crash and the `pendevo` command never
-     open it.
+   - It opens the browser only for that click (and Restart on a Crashed project, item 14):
+     Start with PenDevo, the start order (BK), Restart on a running project, a restart after
+     saving settings, Restart on crash and the `pendevo` command never open it.
    - It does not open it when the Web proxy does not run or is not installed (the tooltip is then
      "Starts the project"), nor for a project that runs in a terminal window.
    - Every project has a domain through the Web proxy, Custom process ones too, so nothing else
@@ -1566,7 +1566,7 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
      Stop it or open the project another way.
    - No option for it (owner): Start on a Stopped project always opens the browser when the
      Web proxy runs.
-   - Starting, Running and Crashed keep their buttons; a project started from the browser goes
+   - Running keeps its buttons; Starting and Crashed change in item 14. A project started from the browser goes
      Stopped → Starting → Running in the app as with Start, with no mark of how it started.
      Opening the link of a Starting project shows the start page with the progress so far and
      starts nothing more; a Crashed one starts again, as Restart does.
@@ -1603,3 +1603,19 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
     headers: there a GET that accepts HTML and is no websocket counts as a page load, and the
     page's requests must carry an `Origin` equal to the project's own address (only the status
     may come without one). Requests that do carry `Sec-Fetch-*` headers keep the rules of item 1.
+14. **Open while Starting, Restart opens the browser** (1.1x, 1.1y, 1.3u; owner, roadmap 40.5).
+    A user who closed the browser during a start had no button to open it again.
+    - A Starting project's row has the buttons of a Running one: **Open · Stop · ···** (was
+      View log · Stop · ···), so nothing moves when it turns Running. Open opens
+      `https://<domain>`, where the start page (6.1) shows the progress so far and starts
+      nothing more; its tooltip reads "Open https://<domain> to follow the start". The row's
+      View log goes: the expanded row keeps a View log per process, and the project page's
+      Logs tab has the full log. The project page header of a Starting project already has
+      Open · Stop · ··· (1.3l), unchanged.
+    - **Restart on a Crashed project**, in its row (1.1y) and the project page header (1.3u),
+      starts it again and opens `https://<domain>` at once, as Start does (item 9); tooltip
+      "Restarts the project and opens https://<domain>". The Crashed row keeps View log ·
+      Restart · ···.
+    - Both follow item 9's limits: only while the Web proxy runs (otherwise Open is hidden on
+      a Starting row, which keeps Stop · ···, and Restart's tooltip is "Restarts the project"),
+      never for a project that runs in a terminal window, and no option for it.
