@@ -1770,6 +1770,16 @@ Each step with a UI change gets a design for the owner first.
   unpack size limits; `cargo update` (serde_json, sha2, pin-project-lite), `deny.toml` and
   `cargo audit` in CI; release build in a read-only job, publish in a separate job, no cache
   shared with `catalog.yml`.
+  Done in 55bea7b (design updates BJ). `describe` and `db create` hide passwords, passwords in
+  URLs and secret `.env` values with the app's `••••••` mask; JSON keeps its field names and adds
+  `secrets_hidden`. Download caps: catalog size + 5% + 1 MiB, the manifest size for self-update,
+  64 MiB for Xdebug, 4 GiB otherwise; unpacked zip and tar.bz2 at most 50× the archive (1 to
+  16 GiB). serde_json 1.0.157, sha2 0.11.3, pin-project-lite 0.2.19; `deny.toml`; `checks.yml`
+  runs `cargo audit` and `cargo deny`; `release.yml` is checks, a read-only build without
+  rust-cache, and a tag-only publish job with `gh` (softprops dropped). Left over: no unpack
+  limit for PECL builds (pinned hashes) and for the two exes taken out of the update zip;
+  PenDevo's own crates declare no licence; the next release run is the first real check of the
+  new workflow (watch the draft's file names, and delete a draft before re-running publish).
 - **34.12 Signed update manifest (M7).** Owner first, no code: immutable releases, a `v*` tag
   ruleset, the release environment needs the owner's approval, a narrow token. Then CI signs
   `pendevo-manifest.json` with an Ed25519 key held only in that environment and PenDevo checks it
