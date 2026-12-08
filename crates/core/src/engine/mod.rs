@@ -1061,6 +1061,7 @@ impl Core {
         for problem in problems {
             core.notify(NoticeLevel::Error, problem);
         }
+        core.notice_ca_without_limits();
         (core, times)
     }
 
@@ -1584,7 +1585,10 @@ impl Core {
     /// * `settings` - the new settings.
     fn save_settings(&mut self, settings: Settings) {
         let mut settings = settings;
-        match crate::domains::normalize_suffix(&settings.proxy.domain_suffix) {
+        match crate::domains::check_suffix(
+            &settings.proxy.domain_suffix,
+            &self.settings.proxy.domain_suffix,
+        ) {
             Ok(suffix) => settings.proxy.domain_suffix = suffix,
             Err(message) => {
                 self.notify(NoticeLevel::Error, message);

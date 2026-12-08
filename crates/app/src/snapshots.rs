@@ -2307,6 +2307,131 @@ fn screen_4_3_renew_https_confirm() {
     check("4.3");
 }
 
+#[test]
+fn screen_4_1m_settings_https_renew_once() {
+    check("4.1m");
+}
+
+#[test]
+fn screen_4_1n_settings_suffix_refused() {
+    check("4.1n");
+}
+
+/// A refused suffix greys out Save and says why under the field (design updates BH.5).
+#[test]
+fn a_refused_suffix_greys_out_save() {
+    use egui_kittest::kittest::Queryable;
+
+    let snapshot = fixtures::snapshot("4.1n");
+    let (mut harness, receiver) = harness_with_commands("4.1n", snapshot.clone());
+    harness.run_steps(3);
+    // The line is painted in place of the hint (see the 4.1n snapshot).
+    let form = harness.state().state.settings.form.clone().unwrap();
+    let (line, refused) = form.suffix_line(&snapshot).unwrap();
+    assert!(refused && line.starts_with(".dev is a real top-level domain"));
+    harness.get_by_label("Save").click();
+    harness.run_steps(3);
+    assert!(receiver.try_iter().next().is_none(), "nothing is saved");
+    assert_eq!(harness.state().state.dialog, None);
+}
+
+/// Change suffix while local HTTPS is on says that a new CA is made, then saves and runs the
+/// Renew flow after the move (design updates BH.4); with HTTPS off it only saves.
+#[test]
+fn change_suffix_with_https_on_renews_the_ca_after_the_move() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let mut snapshot = fixtures::snapshot("suffix");
+    snapshot.https = fixtures::snapshot("4.1j").https;
+    let (mut harness, receiver) = harness_with_commands("suffix", snapshot);
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Local HTTPS: PenDevo makes a new CA for .test.")
+            .is_some()
+    );
+    harness.get_by_label("Change suffix").click();
+    harness.run_steps(3);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    let save = commands
+        .iter()
+        .position(|command| matches!(command, Command::SaveSettings(_)))
+        .unwrap();
+    let renew = commands
+        .iter()
+        .position(|command| matches!(command, Command::RenewHttps))
+        .unwrap();
+    assert!(save < renew, "the move comes first");
+
+    let (mut harness, receiver) = harness_with_commands("suffix", fixtures::snapshot("suffix"));
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("Local HTTPS: PenDevo makes")
+            .is_none()
+    );
+    harness.get_by_label("Change suffix").click();
+    harness.run_steps(3);
+    let commands: Vec<Command> = receiver.try_iter().collect();
+    assert!(
+        commands
+            .iter()
+            .any(|command| matches!(command, Command::SaveSettings(_)))
+    );
+    assert!(
+        !commands
+            .iter()
+            .any(|command| matches!(command, Command::RenewHttps))
+    );
+}
+
+/// Renew on the amber line of a CA made before the name limits (4.1m) opens dialog 4.3.
+#[test]
+fn renew_once_opens_the_renew_dialog() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, _receiver) = harness_with_commands("4.1m", fixtures::snapshot("4.1m"));
+    harness.run_steps(3);
+    assert!(
+        harness
+            .query_by_label_contains("This CA can sign the name of any website.")
+            .is_some()
+    );
+    harness.get_by_label("Renew").click();
+    harness.run_steps(3);
+    assert_eq!(
+        harness.state().state.dialog,
+        Some(crate::app::Dialog::RenewHttps)
+    );
+}
+
+/// Open Settings on the renew-once toast opens Settings › Web and domains (design updates
+/// BH.2).
+#[test]
+fn open_settings_of_the_renew_once_toast() {
+    use crate::app::UiState;
+    use crate::ui::notifications::{ToastAction, act};
+    use crate::ui::pages::settings::SettingsTab;
+    use pendevo_core::api::NoticeAction;
+
+    let (sender, _receiver) = std::sync::mpsc::channel();
+    let core = CoreHandle::new(
+        sender,
+        Arc::new(RwLock::new(
+            Arc::new(pendevo_core::api::Snapshot::default()),
+        )),
+    );
+    let mut state = UiState::default();
+    act(
+        ToastAction::ViewLog(NoticeAction::OpenHttpsSettings),
+        &mut state,
+        &core,
+    );
+    assert_eq!(state.page, crate::app::Page::Settings);
+    assert_eq!(state.settings.tab, SettingsTab::WebAndDomains);
+}
+
 /// Renew in Settings opens its confirmation, and Renew there reaches the core.
 #[test]
 fn renew_asks_first_then_reaches_the_core() {

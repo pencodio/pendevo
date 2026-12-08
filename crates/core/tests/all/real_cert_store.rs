@@ -19,7 +19,7 @@ fn a_throwaway_ca_is_trusted_and_removed() {
     let paths = Paths::at(&root);
     assert_eq!(trust_state(&paths).unwrap(), TrustState::None);
 
-    let authority = Authority::create(OffsetDateTime::now_utc()).unwrap();
+    let authority = Authority::create(OffsetDateTime::now_utc(), "localhost").unwrap();
     authority.save(&paths).unwrap();
     assert_eq!(trust_state(&paths).unwrap(), TrustState::Made);
 

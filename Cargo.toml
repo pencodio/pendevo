@@ -100,7 +100,8 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 pem = "4.0.0"
 # Certificate dates; already built for rcgen.
 time = { version = "0.3.55", default-features = false, features = ["std"] }
-# Tests check the made certificates the way a TLS client does; already built for rustls.
+# The core reads the CA certificate back (its public key and name limits), and tests check the
+# made certificates the way a TLS client does; already built for rustls.
 rustls-webpki = { version = "0.103.17", default-features = false, features = ["std", "ring"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
 

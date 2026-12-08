@@ -51,7 +51,8 @@ fn notice_log(
         Some(
             NoticeAction::StopLeftover(_)
             | NoticeAction::ShowInFolder(_)
-            | NoticeAction::CopyMeilisearchEnv(_),
+            | NoticeAction::CopyMeilisearchEnv(_)
+            | NoticeAction::OpenHttpsSettings,
         )
         | None => None,
     };

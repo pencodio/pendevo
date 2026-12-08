@@ -1,4 +1,4 @@
-// 4.1, 4.1b, 4.1c, 4.1d: the groups and rows every Settings tab is built from.
+// 4.1, 4.1b, 4.1c, 4.1d, 4.1n: the groups and rows every Settings tab is built from.
 
 //! The parts of the Settings tabs: a group (a white box with a heading), the setting row with
 //! its label, field and grey hint, fields side by side, and the build dropdown row.
@@ -78,6 +78,24 @@ type Hint<'a> = &'a [(&'a str, bool)];
 /// * `hint` - the hint; empty for none.
 /// * `field` - draws the field, at most [`FIELD_WIDTH`] wide and [`FIELD_HEIGHT`] tall.
 pub(super) fn setting_row(ui: &mut Ui, label: &str, hint: Hint<'_>, field: impl FnOnce(&mut Ui)) {
+    setting_row_with_colour(ui, label, hint, theme().muted, field);
+}
+
+/// Draws one setting row whose hint has its own colour, such as the red or amber line of the
+/// Domain suffix (design updates BH.5, BH.6).
+///
+/// * `ui` - the group.
+/// * `label` - the label.
+/// * `hint` - the hint; empty for none.
+/// * `colour` - the hint's colour.
+/// * `field` - draws the field, at most [`FIELD_WIDTH`] wide and [`FIELD_HEIGHT`] tall.
+pub(super) fn setting_row_with_colour(
+    ui: &mut Ui,
+    label: &str,
+    hint: Hint<'_>,
+    colour: egui::Color32,
+    field: impl FnOnce(&mut Ui),
+) {
     let theme = theme();
     let width = ui.available_width();
     let field_left = LABEL_WIDTH + COLUMN_GAP;
@@ -93,7 +111,7 @@ pub(super) fn setting_row(ui: &mut Ui, label: &str, hint: Hint<'_>, field: impl 
             } else {
                 theme.body(12.0)
             };
-            job.append(text, 0.0, egui::TextFormat::simple(font, theme.muted));
+            job.append(text, 0.0, egui::TextFormat::simple(font, colour));
         }
         job.wrap.max_width = hint_width;
         Some(ui.fonts_mut(|fonts| fonts.layout_job(job)))
@@ -122,7 +140,7 @@ pub(super) fn setting_row(ui: &mut Ui, label: &str, hint: Hint<'_>, field: impl 
         ui.painter().galley(
             Pos2::new(rect.left() + hint_left, middle - galley.size().y / 2.0),
             galley,
-            theme.muted,
+            colour,
         );
     }
     let field_rect = Rect::from_min_size(
@@ -201,6 +219,24 @@ pub(super) fn field_row(ui: &mut Ui, columns: usize, fields: Vec<Field<'_>>) {
 /// * `mono` - whether it holds a path or a value.
 pub(super) fn text_field(ui: &mut Ui, name: &str, text: &mut String, width: f32, mono: bool) {
     form::text_field(ui, name, text, width, mono, false);
+}
+
+/// Draws a text field with a red border, for a value that is refused (design updates BH.5).
+///
+/// * `ui` - the field's column.
+/// * `name` - its name for screen readers.
+/// * `text` - its text.
+/// * `width` - its width.
+pub(super) fn refused_text_field(ui: &mut Ui, name: &str, text: &mut String, width: f32) {
+    let response = form::text_field(ui, name, text, width, false, false);
+    // The field's frame is 10 points wider on each side and 1 taller than its text edit.
+    let frame = response.rect.expand2(Vec2::new(10.0, 1.0));
+    ui.painter().rect_stroke(
+        frame,
+        egui::CornerRadius::same(6),
+        theme().line_stroke_of(theme().error_dot),
+        egui::StrokeKind::Inside,
+    );
 }
 
 /// The choices of a build dropdown (design updates T): "Newest" first, then each usable build by

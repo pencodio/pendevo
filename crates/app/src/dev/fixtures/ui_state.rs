@@ -271,9 +271,19 @@ fn set_up_settings(screen: &str, state: &mut UiState) {
             state.settings.form = Some(form);
             state.settings.baseline = Some(opened);
         }
-        "4.1c" | "4.1j" | "4.1k" | "https" | "sharing" | "dns" => {
+        "4.1c" | "4.1j" | "4.1k" | "4.1m" | "https" | "sharing" | "dns" => {
             state.navigate(Page::Settings);
             state.settings.tab = SettingsTab::WebAndDomains;
+        }
+        "4.1n" => {
+            // A real top-level domain typed in the Domain suffix (design updates BH.5).
+            state.navigate(Page::Settings);
+            state.settings.tab = SettingsTab::WebAndDomains;
+            let snapshot = snapshot("4.1n");
+            let mut form = settings::Form::from_settings(&snapshot.settings, &snapshot);
+            form.domain_suffix = ".dev".to_owned();
+            state.settings.form = Some(form);
+            state.settings.baseline = Some(snapshot.settings);
         }
         "4.3" => {
             state.navigate(Page::Settings);

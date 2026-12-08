@@ -154,6 +154,9 @@ pub enum NoticeAction {
     /// BG.2), by name: the toast has a Copy .env button only, which copies the instance's
     /// lines as the strip's Copy .env does.
     CopyMeilisearchEnv(String),
+    /// The "renew it once" notice of a CA made before the name limits (design updates BH.2):
+    /// the toast has an Open Settings button only, which opens Settings › Web and domains.
+    OpenHttpsSettings,
 }
 
 /// How a [`Notice`] is shown.

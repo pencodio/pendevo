@@ -208,9 +208,24 @@ pub struct HttpsView {
     pub ca_file: PathBuf,
     /// The last moment the CA is valid, Unix seconds; `None` without a CA.
     pub valid_until: Option<i64>,
+    /// The names the CA may sign (with their subdomains), such as `localhost` and `test`;
+    /// `None` without a CA or for a CA made before the name limits, which Settings asks to
+    /// renew once (design updates BH).
+    pub limits: Option<Vec<String>>,
 }
 
 impl HttpsView {
+    /// Tells whether the CA signs names under a domain suffix: a CA without limits signs any
+    /// name.
+    ///
+    /// * `suffix` - the domain suffix, without its dot.
+    pub fn covers(&self, suffix: &str) -> bool {
+        match &self.limits {
+            Some(limits) => limits.iter().any(|limit| limit == suffix),
+            None => true,
+        }
+    }
+
     /// Returns whether the proxy serves HTTPS: the CA exists and Windows trusts it. A CA that
     /// is not trusted is unfinished (Set up HTTPS asks Windows again) and is not served.
     pub fn is_on(&self) -> bool {

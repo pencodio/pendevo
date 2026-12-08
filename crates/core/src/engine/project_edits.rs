@@ -1185,6 +1185,19 @@ mod tests {
         settings.proxy.domain_suffix = "dev".to_owned();
         core.save_settings(settings);
         assert_eq!(core.settings.proxy.domain_suffix, "localhost");
+        // Only reserved suffixes are taken now (design updates BH.5), with the same words as
+        // Settings.
+        let mut settings = core.settings.clone();
+        settings.proxy.domain_suffix = "pendevo".to_owned();
+        core.save_settings(settings);
+        assert_eq!(core.settings.proxy.domain_suffix, "localhost");
+        assert!(
+            core.notices
+                .last()
+                .unwrap()
+                .text
+                .starts_with(".pendevo is not kept for local use.")
+        );
 
         let mut settings = core.settings.clone();
         settings.proxy.domain_suffix = ".Test".to_owned();

@@ -146,7 +146,7 @@ fn projects_answer_over_https_and_trust_the_ca() {
     let paths = setup.paths.clone();
     let _cleanup = CaCleanup(paths.clone());
     let now = time::OffsetDateTime::now_utc();
-    let authority = Authority::create(now).unwrap();
+    let authority = Authority::create(now, "localhost").unwrap();
     authority.save(&paths).unwrap();
 
     let apache = php_project(&setup, "tls-apache", WebServerKind::Apache, 18180, 19180);
@@ -336,7 +336,7 @@ fn pages_over_https_have_no_mixed_content() {
     let paths = setup.paths.clone();
     let _cleanup = CaCleanup(paths.clone());
     let now = time::OffsetDateTime::now_utc();
-    let authority = Authority::create(now).unwrap();
+    let authority = Authority::create(now, "localhost").unwrap();
     authority.save(&paths).unwrap();
     let catalog = Catalog::built_in().unwrap();
     let node_version = release(&catalog, ComponentKind::Node, "24.").version;

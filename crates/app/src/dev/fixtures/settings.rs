@@ -396,18 +396,29 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 renewing: false,
                 ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
                 valid_until: None,
+                limits: Some(vec!["localhost".to_owned()]),
             };
         }
-        "4.1j" | "4.1k" | "4.3" => {
+        "4.1j" | "4.1k" | "4.3" | "4.1m" | "4.1n" => {
             // Local HTTPS on with the CA's last day and Renew (design updates AX). The fixtures'
-            // clock is 30 Nov 2026 12:00, so 4.1k's CA has 76 days left.
+            // clock is 30 Nov 2026 12:00, so 4.1k's CA has 76 days left. 4.1m: a CA made
+            // before the name limits on .test (design updates BH.2); 4.1n: a three-year CA,
+            // with ".dev" typed in the Domain suffix (set up in the UI state).
             connect_cloudflare(snapshot);
-            let valid_until = if screen == "4.1k" {
+            let valid_until = match screen {
                 // 14 Feb 2027 12:00 UTC.
-                1_802_606_400
-            } else {
+                "4.1k" => 1_802_606_400,
+                // 6 Dec 2029 12:00 UTC.
+                "4.1n" => 1_891_252_800,
                 // 6 Dec 2036 12:00 UTC.
-                2_112_177_600
+                _ => 2_112_177_600,
+            };
+            let limits = if screen == "4.1m" {
+                custom_suffix(snapshot);
+                snapshot.dns.rule = pendevo_core::nrpt::RuleState::Active;
+                None
+            } else {
+                Some(vec!["localhost".to_owned()])
             };
             snapshot.https = pendevo_core::api::HttpsView {
                 state: pendevo_core::certs::TrustState::Trusted,
@@ -416,6 +427,7 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 renewing: false,
                 ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
                 valid_until: Some(valid_until),
+                limits,
             };
         }
         "dns" => custom_suffix(snapshot),

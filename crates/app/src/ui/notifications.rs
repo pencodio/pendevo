@@ -5,7 +5,8 @@
 //! warning toasts fade after a few seconds; error toasts stay until dismissed. When an error
 //! arrives while the window is not in front, its taskbar button flashes. A crash toast has
 //! View log and Restart buttons; Restart also closes it. A backup's toast has Show in folder
-//! (design updates AJ); the one-time Meilisearch key-on toast has Copy .env (BG.2). Other
+//! (design updates AJ); the one-time Meilisearch key-on toast has Copy .env (BG.2), and the
+//! one-time "renew the CA once" toast has Open Settings (BH.2). Other
 //! warning and error toasts have a Copy button that puts the message, the end of the related
 //! log and the diagnostics on the clipboard, for a bug report.
 
@@ -245,7 +246,9 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
                 NoticeAction::Mailpit => Command::RestartMailpit,
                 NoticeAction::StopLeftover(pid) => Command::StopLeftoverProcess(pid),
                 // These toasts have no Restart button.
-                NoticeAction::ShowInFolder(_) | NoticeAction::CopyMeilisearchEnv(_) => return,
+                NoticeAction::ShowInFolder(_)
+                | NoticeAction::CopyMeilisearchEnv(_)
+                | NoticeAction::OpenHttpsSettings => return,
             };
             core.send(command);
         }
@@ -270,6 +273,11 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
             }
             // Copy .env was carried out where the toast is drawn, which has the snapshot.
             NoticeAction::CopyMeilisearchEnv(_) => {}
+            // Open Settings takes the place of View log: Settings › Web and domains.
+            NoticeAction::OpenHttpsSettings => {
+                state.navigate(crate::app::Page::Settings);
+                state.settings.tab = crate::ui::pages::settings::SettingsTab::WebAndDomains;
+            }
         },
     }
 }
@@ -313,9 +321,13 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
         NoticeLevel::Error => (theme.error_dot, theme.error_row),
     };
     let text = shown_text(notice);
-    // The key-on notice is no problem to report: it has Copy .env instead (design 2.1cu).
+    // The key-on and renew-once notices are no problem to report: they have Copy .env
+    // (design 2.1cu) and Open Settings instead.
     let copyable = matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error)
-        && !matches!(notice.action, Some(NoticeAction::CopyMeilisearchEnv(_)));
+        && !matches!(
+            notice.action,
+            Some(NoticeAction::CopyMeilisearchEnv(_) | NoticeAction::OpenHttpsSettings)
+        );
     let mut click = ToastClick::Nothing;
     pen::popup_frame(Margin::symmetric(14, 11))
         .fill(fill)
@@ -351,6 +363,15 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
                                 // The key-on notice: Copy .env takes the place of View log.
                                 let copy = PenButton::new("Copy .env").size(ButtonSize::Small);
                                 if ui.add(copy).clicked() {
+                                    click = ToastClick::ViewLog;
+                                }
+                                return;
+                            }
+                            if let NoticeAction::OpenHttpsSettings = action {
+                                // The renew-once notice: Open Settings takes the place of
+                                // View log.
+                                let open = PenButton::new("Open Settings").size(ButtonSize::Small);
+                                if ui.add(open).clicked() {
                                     click = ToastClick::ViewLog;
                                 }
                                 return;

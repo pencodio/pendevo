@@ -492,7 +492,7 @@ fn laravel_over_https_with_vite_hot_reload() {
     println!("PHP {}, Node.js {}", php.version, node.version);
     let _cleanup = CaCleanup(paths.clone());
     let now = time::OffsetDateTime::now_utc();
-    let authority = Authority::create(now).unwrap();
+    let authority = Authority::create(now, "test").unwrap();
     authority.save(&paths).unwrap();
 
     // 1. Create: public/build exists and no Vite process is added.

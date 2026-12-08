@@ -345,7 +345,7 @@ impl Settings {
         let path = data_dir.join(SETTINGS_FILE);
         let mut settings: Settings = read_json(&path)?.unwrap_or_default();
         // A suffix edited by hand into something unsafe falls back to .localhost.
-        match crate::domains::normalize_suffix(&settings.proxy.domain_suffix) {
+        match crate::domains::check_saved_suffix(&settings.proxy.domain_suffix) {
             Ok(suffix) => settings.proxy.domain_suffix = suffix,
             Err(_) => settings.proxy.domain_suffix = crate::domains::DEFAULT_SUFFIX.to_owned(),
         }

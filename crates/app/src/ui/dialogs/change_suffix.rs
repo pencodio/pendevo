@@ -1,4 +1,4 @@
-// 4.1: Settings, the confirmation of a new domain suffix (milestone 10, no design screen).
+// 4.1: Settings, the confirmation of a new domain suffix (milestone 10, no design screen; the local HTTPS line of design updates BH.4).
 
 //! Change the domain suffix: lists the project domains and aliases that move to the new
 //! suffix before Settings are saved (spec: "Custom domain suffix").
@@ -38,6 +38,7 @@ pub fn show(
     let new = settings.proxy.domain_suffix.clone();
     let moves = renames(snapshot, &old, &new);
     let wordpress = wordpress_projects(snapshot, &old, &new);
+    let new_ca = needs_new_ca(snapshot, &new);
     let mut add_address = !state.settings.keep_wordpress_address;
     let mut confirm = false;
     let mut cancel = false;
@@ -52,6 +53,9 @@ pub fn show(
             body(ui, &old, &new, &moves);
             if !wordpress.is_empty() {
                 wordpress_choice(ui, &wordpress, add_address);
+            }
+            if new_ca {
+                new_ca_line(ui, &new);
             }
         },
         |ui, _| {
@@ -71,6 +75,11 @@ pub fn show(
             let names = wordpress.iter().map(|(name, _)| name.clone()).collect();
             core.send(Command::AddWordPressSiteAddress(names));
         }
+        if new_ca {
+            // After the move: the Renew flow makes a CA for the new suffix (two Windows
+            // prompts); a No keeps HTTPS on the old CA (design updates BH.4).
+            core.send(Command::RenewHttps);
+        }
         // The draft starts from what was just saved; the snapshot catches up a moment later.
         let now = ctx.input(|input| input.time);
         state.settings.saved_by_page(settings, snapshot, now);
@@ -78,6 +87,34 @@ pub fn show(
     if confirm || cancel || closed {
         dialogs::close(state);
     }
+}
+
+/// Tells whether the suffix change makes a new CA: local HTTPS is on and its CA does not sign
+/// names under the new suffix only (a CA made before the name limits signs any name, and is
+/// renewed too, so it gets them; design updates BH.4).
+///
+/// * `snapshot` - the HTTPS state.
+/// * `new` - the new suffix, without its dot.
+pub fn needs_new_ca(snapshot: &Snapshot, new: &str) -> bool {
+    let https = &snapshot.https;
+    https.is_on() && (https.limits.is_none() || !https.covers(new))
+}
+
+/// Draws the line above the buttons that says local HTTPS gets a new CA (design updates BH.4).
+///
+/// * `ui` - the dialog body.
+/// * `new` - the new suffix, without its dot.
+fn new_ca_line(ui: &mut Ui, new: &str) {
+    let theme = theme();
+    ui.add_space(12.0);
+    pen::wrapped(
+        ui,
+        format!(
+            "Local HTTPS: PenDevo makes a new CA for .{new}. Windows asks twice: to add it and to remove the old one."
+        ),
+        theme.body(12.0),
+        theme.ink2,
+    );
 }
 
 /// Returns the WordPress projects whose domain moves and that take their address from the

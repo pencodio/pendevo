@@ -174,8 +174,8 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
         "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.1j"
-        | "4.1k" | "4.2" | "4.2b" | "4.2c" | "4.2d" | "4.3" | "sharing" | "https" | "dns"
-        | "suffix" | "orphans" => {
+        | "4.1m" | "4.1n" | "4.1k" | "4.2" | "4.2b" | "4.2c" | "4.2d" | "4.3" | "sharing"
+        | "https" | "dns" | "suffix" | "orphans" => {
             settings_screens(snapshot, screen, now);
         }
         _ => {}

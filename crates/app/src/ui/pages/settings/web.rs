@@ -1,4 +1,4 @@
-// 4.1c, 4.1j, 4.1k: the Web and domains tab of Settings: Web proxy and domains with the DNS rule, and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k).
+// 4.1c, 4.1j, 4.1k, 4.1m, 4.1n: the Web and domains tab of Settings: Web proxy and domains with the DNS rule (a refused suffix, 4.1n), and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k; a CA without name limits to renew once, 4.1m).
 
 //! The Web and domains tab of the Settings page (spec: 4.1c): the Web proxy and the domain
 //! suffix, the DNS server and Windows rule of a custom suffix, local HTTPS, and the Sharing
@@ -16,7 +16,9 @@ use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
 use super::form::Form;
-use super::layout::{build_row, group, rows, setting_row, text_field};
+use super::layout::{
+    build_row, group, refused_text_field, rows, setting_row, setting_row_with_colour, text_field,
+};
 use super::network::{SharingGroup, sharing};
 
 /// Draws Web and domains (4.1c): group Web proxy and domains (with the DNS part under the
@@ -50,14 +52,7 @@ pub(super) fn web_and_domains_tab(
                 snapshot,
                 ComponentKind::Nginx,
             );
-            let suffix_hint = [(
-                "Changing it moves every project to the new suffix. A suffix other than .localhost also shows its DNS rule here.",
-                false,
-            )];
-            let domain_suffix = &mut form.domain_suffix;
-            setting_row(ui, "Domain suffix", &suffix_hint, |ui| {
-                text_field(ui, "Domain suffix", domain_suffix, 160.0, false);
-            });
+            suffix_row(ui, form, snapshot);
         });
         if snapshot.settings.proxy.domain_suffix != pendevo_core::domains::DEFAULT_SUFFIX {
             ui.add_space(14.0);
@@ -69,6 +64,36 @@ pub(super) fn web_and_domains_tab(
     });
     group(ui, "Sharing", |ui| {
         sharing(ui, snapshot, core, sharing_state);
+    });
+}
+
+/// Draws the Domain suffix row: the grey hint, or in its place the red line of a refused
+/// suffix with a red border (4.1n), or the amber line of a suffix saved before the reserved
+/// list (design updates BH.5, BH.6).
+///
+/// * `ui` - the group's rows.
+/// * `form` - the draft.
+/// * `snapshot` - the saved suffix.
+fn suffix_row(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
+    let theme = theme();
+    let line = form.suffix_line(snapshot);
+    let (hint, colour, refused) = match &line {
+        Some((text, true)) => (text.as_str(), theme.error_text, true),
+        Some((text, false)) => (text.as_str(), theme.warn_text, false),
+        None => (
+            "Changing it moves every project to the new suffix. A suffix other than .localhost also shows its DNS rule here.",
+            theme.muted,
+            false,
+        ),
+    };
+    let hint_parts = [(hint, false)];
+    let domain_suffix = &mut form.domain_suffix;
+    setting_row_with_colour(ui, "Domain suffix", &hint_parts, colour, |ui| {
+        if refused {
+            refused_text_field(ui, "Domain suffix", domain_suffix, 160.0);
+        } else {
+            text_field(ui, "Domain suffix", domain_suffix, 160.0, false);
+        }
     });
 }
 
@@ -108,13 +133,17 @@ fn local_https(
             ),
             theme.ok,
         ),
+        TrustState::Mismatch => (
+            pendevo_core::certs::MISMATCH_TEXT.to_owned(),
+            theme.error_text,
+        ),
     };
     pen::wrapped(ui, &text, theme.body(12.0), colour);
     if https.is_on()
         && let Some(valid_until) = https.valid_until
     {
         ui.add_space(8.0);
-        authority_row(ui, https, valid_until, dialog);
+        authority_row(ui, https, suffix, valid_until, dialog);
     }
     ui.add_space(8.0);
     let https_port = &mut form.https_port;
@@ -124,14 +153,15 @@ fn local_https(
         pen::text(ui, "HTTPS port", theme.body(12.0), theme.ink2);
         text_field(ui, "HTTPS port", https_port, 64.0, false);
         let busy = https.busy;
-        let needs_setup = https.state != TrustState::Trusted;
+        // CA files that do not match are removed first (design updates BH.7).
+        let can_set_up = https.state != TrustState::Trusted && https.state != TrustState::Mismatch;
         let setup = PenButton::new("Set up HTTPS")
-            .kind(if needs_setup {
+            .kind(if can_set_up {
                 ButtonKind::Primary
             } else {
                 ButtonKind::Secondary
             })
-            .enabled(!busy && needs_setup);
+            .enabled(!busy && can_set_up);
         if ui.add(setup).clicked() {
             core.send(Command::SetUpHttps);
         }
@@ -154,31 +184,39 @@ fn local_https(
 }
 
 /// Draws the CA's last day with Renew (4.1j); under 90 days left the line is a warning (4.1k).
+/// A CA that does not sign names under the suffix, or one made before the name limits (4.1m),
+/// gets an amber line in its place (design updates BH.2, BH.4).
 ///
 /// * `ui` - the group.
 /// * `https` - the HTTPS state.
+/// * `suffix` - the saved domain suffix, without its dot.
 /// * `valid_until` - the CA's last moment, Unix seconds.
 /// * `dialog` - set to Renew the PenDevo CA when Renew is clicked.
 fn authority_row(
     ui: &mut Ui,
     https: &pendevo_core::api::HttpsView,
+    suffix: &str,
     valid_until: i64,
     dialog: &mut Option<Dialog>,
 ) {
     let theme = theme();
     let now = i64::try_from(format::now_ms() / 1000).unwrap_or(i64::MAX);
-    let ends_soon = https.ends_soon(now);
     let day = pendevo_core::certs::day_text(valid_until);
-    let (text, colour) = if ends_soon {
+    let (text, warning) = if !https.covers(suffix) {
+        (pendevo_core::certs::suffix_not_covered_text(suffix), true)
+    } else if https.limits.is_none() {
+        (pendevo_core::certs::renew_once_text(suffix), true)
+    } else if https.ends_soon(now) {
         (
             authority_warning(&day, https.days_left(now).unwrap_or(0)),
-            theme.warn_text,
+            true,
         )
     } else {
-        (format!("Valid until {day}"), theme.ink2)
+        (format!("Valid until {day}"), false)
     };
+    let colour = if warning { theme.warn_text } else { theme.ink2 };
     let renew = PenButton::new("Renew")
-        .kind(if ends_soon {
+        .kind(if warning {
             ButtonKind::Primary
         } else {
             ButtonKind::Secondary

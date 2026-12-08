@@ -23,6 +23,9 @@ pem.workspace = true
 rcgen.workspace = true
 time.workspace = true
 regex.workspace = true
+# Read the CA certificate back: its public key and its name limits (roadmap 34.9).
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
 saphyr.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
@@ -38,8 +41,6 @@ zip.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
-rustls-webpki.workspace = true
-rustls-pki-types.workspace = true
 time.workspace = true
 
 [target.'cfg(windows)'.dependencies]

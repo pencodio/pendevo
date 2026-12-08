@@ -63,18 +63,152 @@ const SPECIAL: [(&str, &str); 4] = [
     ("arpa", ".arpa is used for reverse DNS."),
 ];
 
-/// Checks and tidies a suffix typed by the user: `.Test`, `test` and ` .test ` all become
-/// `test`.
+/// The suffixes kept for local use (RFC 2606, RFC 6761, RFC 6762, RFC 8375 and ICANN's
+/// `.internal`): the only ones a new suffix may be (design updates BH.5).
+pub const RESERVED_SUFFIXES: [&str; 7] = [
+    "test",
+    "localhost",
+    "example",
+    "invalid",
+    "internal",
+    "local",
+    "home.arpa",
+];
+
+/// The one reserved suffix with a dot inside.
+const HOME_ARPA: &str = "home.arpa";
+
+/// Top-level domains that are on the internet, so the refusal of a new suffix can say so: the
+/// country codes, the old generic ones and many common new ones. A real one missing here is
+/// still refused, only with the "not kept for local use" words.
+#[rustfmt::skip]
+const REAL_TLDS: &[&str] = &[
+    // Country codes.
+    "ac", "ad", "ae", "af", "ag", "ai", "al", "am", "ao", "aq", "ar", "as", "at", "au", "aw", "ax",
+    "az", "ba", "bb", "bd", "be", "bf", "bg", "bh", "bi", "bj", "bm", "bn", "bo", "br", "bs", "bt",
+    "bw", "by", "bz", "ca", "cc", "cd", "cf", "cg", "ch", "ci", "ck", "cl", "cm", "cn", "co", "cr",
+    "cu", "cv", "cw", "cx", "cy", "cz", "de", "dj", "dk", "dm", "do", "dz", "ec", "ee", "eg", "er",
+    "es", "et", "eu", "fi", "fj", "fk", "fm", "fo", "fr", "ga", "gd", "ge", "gf", "gg", "gh", "gi",
+    "gl", "gm", "gn", "gp", "gq", "gr", "gs", "gt", "gu", "gw", "gy", "hk", "hm", "hn", "hr", "ht",
+    "hu", "id", "ie", "il", "im", "in", "io", "iq", "ir", "is", "it", "je", "jm", "jo", "jp", "ke",
+    "kg", "kh", "ki", "km", "kn", "kp", "kr", "kw", "ky", "kz", "la", "lb", "lc", "li", "lk", "lr",
+    "ls", "lt", "lu", "lv", "ly", "ma", "mc", "md", "me", "mg", "mh", "mk", "ml", "mm", "mn", "mo",
+    "mp", "mq", "mr", "ms", "mt", "mu", "mv", "mw", "mx", "my", "mz", "na", "nc", "ne", "nf", "ng",
+    "ni", "nl", "no", "np", "nr", "nu", "nz", "om", "pa", "pe", "pf", "pg", "ph", "pk", "pl", "pm",
+    "pn", "pr", "ps", "pt", "pw", "py", "qa", "re", "ro", "rs", "ru", "rw", "sa", "sb", "sc", "sd",
+    "se", "sg", "sh", "si", "sk", "sl", "sm", "sn", "so", "sr", "ss", "st", "su", "sv", "sx", "sy",
+    "sz", "tc", "td", "tf", "tg", "th", "tj", "tk", "tl", "tm", "tn", "to", "tr", "tt", "tv", "tw",
+    "tz", "ua", "ug", "uk", "us", "uy", "uz", "va", "vc", "ve", "vg", "vi", "vn", "vu", "wf", "ws",
+    "ye", "yt", "za", "zm", "zw",
+    // Generic ones.
+    "com", "net", "org", "edu", "gov", "mil", "int", "arpa", "info", "biz", "name", "pro", "aero",
+    "asia", "cat", "coop", "jobs", "mobi", "museum", "post", "tel", "travel", "xxx",
+    // Common new ones.
+    "academy", "adult", "agency", "amazon", "apple", "app", "art", "auto", "autos", "baby", "bank",
+    "bar", "beer", "bet", "bike", "bing", "bingo", "black", "blog", "blue", "boo", "car", "care",
+    "cars", "casino", "cafe", "channel", "chat", "chrome", "city", "click", "clinic", "cloud",
+    "club", "coffee", "college", "company", "computer", "cooking", "courses", "credit", "cruises",
+    "dad", "dating", "day", "dental", "design", "dev", "digital", "doctor", "dog", "domains",
+    "eat", "education", "email", "esq", "estate", "events", "expert", "family", "farm", "fashion",
+    "film", "finance", "fish", "fit", "fitness", "flights", "flowers", "fly", "foo", "food",
+    "football", "fun", "games", "garden", "gay", "gle", "global", "gmail", "gold", "golf",
+    "google", "green", "group", "guru", "hangout", "health", "hockey", "holiday", "homes", "host",
+    "hosting", "hospital", "hotel", "house", "how", "icu", "ing", "insurance", "kids", "kim",
+    "land", "law", "lawyer", "legal", "life", "link", "live", "loans", "lotto", "love", "media",
+    "meme", "men", "microsoft", "mov", "money", "music", "network", "new", "news", "nexus", "one",
+    "online", "page", "party", "pet", "phd", "photography", "pink", "pizza", "poker", "porn",
+    "prof", "realty", "recipes", "red", "restaurant", "rsvp", "rugby", "school", "science",
+    "search", "sex", "sexy", "shop", "site", "ski", "soccer", "social", "software", "solutions",
+    "space", "store", "studio", "surf", "systems", "taxi", "tech", "technology", "tennis",
+    "tickets", "tips", "today", "top", "tours", "training", "university", "vacations", "vet",
+    "video", "vip", "vodka", "website", "wedding", "win", "wine", "work", "world", "xyz", "yoga",
+    "youtube", "zip", "zone",
+];
+
+/// Returns whether a suffix is one of [`RESERVED_SUFFIXES`].
+///
+/// * `suffix` - the suffix without its dot.
+pub fn is_reserved_suffix(suffix: &str) -> bool {
+    RESERVED_SUFFIXES.contains(&suffix)
+}
+
+/// Returns the words of a suffix outside [`RESERVED_SUFFIXES`]: red under the field when it is
+/// typed (and from the `pendevo` command), amber when it was saved before the list existed
+/// (design updates BH.5, BH.6).
+///
+/// * `suffix` - the suffix without its dot.
+pub fn suffix_refusal(suffix: &str) -> String {
+    let what = if REAL_TLDS.contains(&suffix) {
+        "is a real top-level domain: browsers would go to the internet for it."
+    } else {
+        "is not kept for local use."
+    };
+    format!(
+        ".{suffix} {what} Use .test, .localhost, .example, .invalid, .internal, .local or .home.arpa."
+    )
+}
+
+/// Returns the amber line of a saved suffix outside [`RESERVED_SUFFIXES`], which keeps working
+/// (design updates BH.6).
+///
+/// * `suffix` - the saved suffix without its dot.
+///
+/// Returns the line, or `None` for a reserved suffix.
+pub fn suffix_warning(suffix: &str) -> Option<String> {
+    if is_reserved_suffix(suffix) {
+        None
+    } else {
+        Some(suffix_refusal(suffix))
+    }
+}
+
+/// Checks and tidies a new suffix: `.Test`, `test` and ` .test ` all become `test`. Only a
+/// reserved suffix is taken, or the suffix saved now (one saved before the list existed keeps
+/// working).
+///
+/// * `typed` - what the user typed, with or without the leading dot.
+/// * `saved` - the suffix saved now, without its dot.
+///
+/// Returns the suffix without its dot, or a message for the user.
+pub fn check_suffix(typed: &str, saved: &str) -> Result<String, String> {
+    let suffix = tidy_suffix(typed)?;
+    if is_reserved_suffix(&suffix) || suffix == saved {
+        Ok(suffix)
+    } else {
+        Err(suffix_refusal(&suffix))
+    }
+}
+
+/// Checks a saved suffix (settings.json, project domains): a reserved one, or one the rules
+/// before the reserved list allowed (design updates BH.6).
+///
+/// * `suffix` - the suffix, without its dot.
+///
+/// Returns the suffix tidied, or a message.
+pub fn check_saved_suffix(suffix: &str) -> Result<String, String> {
+    let tidy = tidy_suffix(suffix)?;
+    if is_reserved_suffix(&tidy) {
+        return Ok(tidy);
+    }
+    older_rules(&tidy)?;
+    Ok(tidy)
+}
+
+/// Tidies a typed suffix and checks its form: letters, digits and `-`, one word (or
+/// `home.arpa`).
 ///
 /// * `typed` - what the user typed, with or without the leading dot.
 ///
 /// Returns the suffix without its dot, or a message for the user.
-pub fn normalize_suffix(typed: &str) -> Result<String, String> {
+fn tidy_suffix(typed: &str) -> Result<String, String> {
     let trimmed = typed.trim();
     let without_dot = trimmed.strip_prefix('.').unwrap_or(trimmed);
     let suffix = without_dot.to_ascii_lowercase();
     if suffix.is_empty() {
         return Err("Type a domain suffix, for example .test.".to_owned());
+    }
+    if suffix == HOME_ARPA {
+        return Ok(suffix);
     }
     if suffix.contains('.') {
         return Err("Use one word as the suffix, for example .test (no dots inside).".to_owned());
@@ -91,12 +225,23 @@ pub fn normalize_suffix(typed: &str) -> Result<String, String> {
     if suffix.chars().all(|character| character.is_ascii_digit()) {
         return Err("The suffix cannot be only digits.".to_owned());
     }
-    if HTTPS_ONLY.contains(&suffix.as_str()) {
+    Ok(suffix)
+}
+
+/// The rules a suffix met before the reserved list (roadmap 34.9): no suffix a browser opens
+/// only over HTTPS, no common real domain, none with a special meaning. A saved suffix that
+/// met them keeps working.
+///
+/// * `suffix` - the tidied suffix.
+///
+/// Returns a message when the suffix breaks one.
+fn older_rules(suffix: &str) -> Result<(), String> {
+    if HTTPS_ONLY.contains(&suffix) {
         return Err(format!(
             ".{suffix} opens only over HTTPS in every browser. Pick another suffix, such as .test."
         ));
     }
-    if REAL_DOMAINS.contains(&suffix.as_str()) {
+    if REAL_DOMAINS.contains(&suffix) {
         return Err(format!(
             ".{suffix} is a real internet domain; using it would hide real websites. Pick another suffix, such as .test."
         ));
@@ -106,14 +251,29 @@ pub fn normalize_suffix(typed: &str) -> Result<String, String> {
             return Err(format!("{reason} Pick another suffix, such as .test."));
         }
     }
-    Ok(suffix)
+    Ok(())
 }
 
-/// Returns the last label of a domain (`test` for `shop.test`).
+/// Splits a domain into its host part and its suffix: `shop.test` gives `shop` and `test`,
+/// `shop.home.arpa` gives `shop` and `home.arpa`.
+///
+/// * `domain` - the domain.
+///
+/// Returns `None` when the domain has no dot.
+pub fn split_suffix(domain: &str) -> Option<(&str, &str)> {
+    if let Some(host) = domain.strip_suffix(HOME_ARPA)
+        && let Some(host) = host.strip_suffix('.')
+    {
+        return Some((host, &domain[domain.len() - HOME_ARPA.len()..]));
+    }
+    domain.rsplit_once('.')
+}
+
+/// Returns the suffix of a domain (`test` for `shop.test`, `home.arpa` for `shop.home.arpa`).
 ///
 /// * `domain` - the domain.
 pub fn suffix_of(domain: &str) -> &str {
-    match domain.rsplit_once('.') {
+    match split_suffix(domain) {
         Some((_, last)) => last,
         None => domain,
     }
@@ -126,7 +286,7 @@ pub fn suffix_of(domain: &str) -> &str {
 ///
 /// Returns `None` for a name that already ends in `.localhost` or has no suffix.
 pub fn localhost_twin(domain: &str) -> Option<String> {
-    let (host, last) = domain.rsplit_once('.')?;
+    let (host, last) = split_suffix(domain)?;
     if last == DEFAULT_SUFFIX || host.is_empty() {
         return None;
     }
@@ -200,26 +360,82 @@ mod tests {
 
     #[test]
     fn typed_suffixes_are_tidied() {
-        assert_eq!(normalize_suffix(".test").unwrap(), "test");
-        assert_eq!(normalize_suffix(" Test ").unwrap(), "test");
-        assert_eq!(normalize_suffix("pendevo").unwrap(), "pendevo");
-        assert_eq!(normalize_suffix("localhost").unwrap(), "localhost");
-        assert_eq!(normalize_suffix("my-lab").unwrap(), "my-lab");
+        assert_eq!(check_suffix(".test", "localhost").unwrap(), "test");
+        assert_eq!(check_suffix(" Test ", "localhost").unwrap(), "test");
+        assert_eq!(check_suffix("localhost", "test").unwrap(), "localhost");
+        assert_eq!(
+            check_suffix(".Home.Arpa", "localhost").unwrap(),
+            "home.arpa"
+        );
+        for reserved in RESERVED_SUFFIXES {
+            assert_eq!(check_suffix(reserved, "localhost").unwrap(), reserved);
+        }
     }
 
     #[test]
-    fn unsafe_suffixes_are_refused() {
-        for bad in [
-            "", ".", "dev", ".app", "page", "com", "vn", "local", "onion", "a", "123", "-x", "x-",
-            "a.b", "te st", "tést",
-        ] {
-            assert!(normalize_suffix(bad).is_err(), "{bad:?} should be refused");
+    fn only_reserved_suffixes_are_taken() {
+        let real = check_suffix(".dev", "localhost").unwrap_err();
+        assert_eq!(
+            real,
+            ".dev is a real top-level domain: browsers would go to the internet for it. Use .test, .localhost, .example, .invalid, .internal, .local or .home.arpa."
+        );
+        for country in ["be", "ly", "ch", "vn", "com", "arpa"] {
+            let message = check_suffix(country, "localhost").unwrap_err();
+            assert!(message.contains("real top-level domain"), "{message}");
         }
-        assert!(normalize_suffix("dev").unwrap_err().contains("HTTPS"));
+        let made_up = check_suffix("pendevo", "localhost").unwrap_err();
+        assert_eq!(
+            made_up,
+            ".pendevo is not kept for local use. Use .test, .localhost, .example, .invalid, .internal, .local or .home.arpa."
+        );
+        for bad in [
+            "", ".", "a", "123", "-x", "x-", "a.b", "te st", "tést", "my-lab", "onion",
+        ] {
+            assert!(
+                check_suffix(bad, "localhost").is_err(),
+                "{bad:?} should be refused"
+            );
+        }
         assert!(
-            normalize_suffix("com")
+            check_suffix("a.b", "localhost")
                 .unwrap_err()
-                .contains("real internet domain")
+                .contains("no dots")
+        );
+    }
+
+    #[test]
+    fn a_suffix_saved_before_the_list_keeps_working_with_a_warning() {
+        // Saved by an older PenDevo: kept when Settings are saved again, with the amber line.
+        assert_eq!(check_suffix("pendevo", "pendevo").unwrap(), "pendevo");
+        assert_eq!(check_saved_suffix("pendevo").unwrap(), "pendevo");
+        assert!(
+            suffix_warning("pendevo")
+                .unwrap()
+                .contains("not kept for local use")
+        );
+        assert_eq!(suffix_warning("test"), None);
+        assert_eq!(suffix_warning("home.arpa"), None);
+        // One the older rules refused (edited by hand) is still refused.
+        for bad in ["dev", "com", "onion", "a.b"] {
+            assert!(check_saved_suffix(bad).is_err(), "{bad:?}");
+        }
+        // Reserved names the older rules refused are fine now.
+        assert_eq!(check_saved_suffix("local").unwrap(), "local");
+        assert_eq!(check_saved_suffix("invalid").unwrap(), "invalid");
+    }
+
+    #[test]
+    fn home_arpa_names_split_on_the_whole_suffix() {
+        assert_eq!(split_suffix("shop.home.arpa"), Some(("shop", "home.arpa")));
+        assert_eq!(suffix_of("api.shop.home.arpa"), "home.arpa");
+        assert_eq!(
+            localhost_twin("shop.home.arpa").as_deref(),
+            Some("shop.localhost")
+        );
+        assert_eq!(split_suffix("home.arpa"), Some(("home", "arpa")));
+        assert_eq!(
+            change_suffix("shop.home.arpa", "home.arpa", "test").as_deref(),
+            Some("shop.test")
         );
     }
 

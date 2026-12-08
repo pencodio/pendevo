@@ -129,13 +129,13 @@ impl fmt::Display for ProjectId {
 }
 
 /// Checks a domain or alias: one or more labels of `a-z`, `0-9` and `-`, then a suffix that
-/// [`domains::normalize_suffix`] allows (`.localhost`, `.test` and the like).
+/// [`domains::check_saved_suffix`] allows (`.localhost`, `.test` and the like).
 ///
 /// * `domain` - the domain to check.
 ///
 /// Returns a message for the user when the domain is not allowed.
 pub fn validate_domain(domain: &str) -> Result<(), String> {
-    let Some((host, suffix)) = domain.rsplit_once('.') else {
+    let Some((host, suffix)) = domains::split_suffix(domain) else {
         return Err(format!(
             "{domain} needs a suffix, for example {domain}.{}.",
             domains::DEFAULT_SUFFIX
@@ -144,7 +144,7 @@ pub fn validate_domain(domain: &str) -> Result<(), String> {
     if host.is_empty() {
         return Err(format!("Add a name in front of .{suffix}."));
     }
-    match domains::normalize_suffix(suffix) {
+    match domains::check_saved_suffix(suffix) {
         Ok(tidy) if tidy == suffix => {}
         Ok(_) => {
             return Err(format!(
@@ -1269,6 +1269,10 @@ pub(crate) mod tests {
         assert!(validate_domain("shop.localhost").is_ok());
         assert!(validate_domain("api.shop.localhost").is_ok());
         assert!(validate_domain("shop.test").is_ok());
+        assert!(validate_domain("shop.home.arpa").is_ok());
+        assert!(validate_domain("shop.local").is_ok());
+        // A suffix saved before the reserved list (design updates BH.6) keeps working.
+        assert!(validate_domain("shop.pendevo").is_ok());
         for bad in [
             "shop.dev",
             "shop.com",

@@ -557,7 +557,7 @@ fn node_frameworks_keep_the_visitors_address() {
     let paths = setup.paths.clone();
     let _cleanup = CaCleanup(paths.clone());
     let now = time::OffsetDateTime::now_utc();
-    let authority = Authority::create(now).unwrap();
+    let authority = Authority::create(now, "test").unwrap();
     authority.save(&paths).unwrap();
 
     let only = std::env::var("PENDEVO_NF_ONLY").ok();

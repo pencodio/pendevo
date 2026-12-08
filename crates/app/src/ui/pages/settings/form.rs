@@ -1,4 +1,4 @@
-// 4.1, 4.1b, 4.1c, 4.1d, 4.1e: the Settings draft, its checks and the tab marks.
+// 4.1, 4.1b, 4.1c, 4.1d, 4.1e, 4.1n: the Settings draft, its checks and the tab marks.
 
 //! The draft of the Settings page (spec: 4.1; design updates V): the settings with the typed
 //! fields kept as text, the checks that turn it into settings, the dot each tab shows, and how
@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 
 use pendevo_core::api::Snapshot;
+use pendevo_core::domains::check_suffix;
 use pendevo_core::ports::Port;
 use pendevo_core::setting_changes::settings_changes;
 use pendevo_core::settings::Settings;
@@ -20,6 +21,9 @@ use super::{SettingsTab, TabMark};
 pub struct FieldError {
     pub tab: SettingsTab,
     pub message: String,
+    /// The field shows the message itself, in red under it (the Domain suffix, design
+    /// updates BH.5), so the message beside Reset leaves it out while its tab is open.
+    pub beside_field: bool,
 }
 
 impl FieldError {
@@ -203,18 +207,47 @@ impl Form {
                 self.apply_new_projects(&mut settings),
             ),
             (
-                SettingsTab::WebAndDomains,
-                self.apply_web_and_domains(&mut settings),
-            ),
-            (
                 SettingsTab::PortsAndNetwork,
                 self.apply_ports_and_network(&mut settings),
             ),
         ];
-        let errors: Vec<FieldError> = results
-            .into_iter()
-            .filter_map(|(tab, result)| result.err().map(|message| FieldError { tab, message }))
-            .collect();
+        let mut errors: Vec<FieldError> = Vec::new();
+        for (tab, result) in results {
+            if let Err(message) = result {
+                errors.push(FieldError {
+                    tab,
+                    message,
+                    beside_field: false,
+                });
+            }
+        }
+        let saved_suffix = &snapshot.settings.proxy.domain_suffix;
+        let web = match self.apply_web_and_domains(&mut settings) {
+            Err(message) => Some(FieldError {
+                tab: SettingsTab::WebAndDomains,
+                message,
+                beside_field: false,
+            }),
+            Ok(()) => match check_suffix(&self.domain_suffix, saved_suffix) {
+                Ok(suffix) => {
+                    settings.proxy.domain_suffix = suffix;
+                    None
+                }
+                Err(message) => Some(FieldError {
+                    tab: SettingsTab::WebAndDomains,
+                    message,
+                    beside_field: true,
+                }),
+            },
+        };
+        if let Some(error) = web {
+            // In the order of the tab row: after General and New projects.
+            let at = errors
+                .iter()
+                .position(|error| error.tab == SettingsTab::PortsAndNetwork)
+                .unwrap_or(errors.len());
+            errors.insert(at, error);
+        }
         if errors.is_empty() {
             Ok(settings)
         } else {
@@ -279,9 +312,21 @@ impl Form {
         if settings.proxy.https_port == settings.proxy.port {
             return Err("the HTTPS port must differ from the Web proxy port.".to_owned());
         }
-        settings.proxy.domain_suffix =
-            pendevo_core::domains::normalize_suffix(&self.domain_suffix)?;
         Ok(())
+    }
+
+    /// Returns the line that takes the place of the Domain suffix's grey hint (design updates
+    /// BH.5, BH.6): red when the typed suffix is refused, amber when it is a suffix saved
+    /// before the reserved list, which keeps working.
+    ///
+    /// * `snapshot` - the saved suffix.
+    ///
+    /// Returns the line and whether it is a refusal, or `None` for a reserved suffix.
+    pub fn suffix_line(&self, snapshot: &Snapshot) -> Option<(String, bool)> {
+        match check_suffix(&self.domain_suffix, &snapshot.settings.proxy.domain_suffix) {
+            Ok(suffix) => pendevo_core::domains::suffix_warning(&suffix).map(|line| (line, false)),
+            Err(message) => Some((message, true)),
+        }
     }
 
     /// Puts the typed fields of Ports and network into the settings.
@@ -400,11 +445,18 @@ pub fn tab_mark(form: &Form, saved: &Form, errors: &[FieldError], tab: SettingsT
 /// * `errors` - the fields typed wrong.
 /// * `open` - the open tab.
 pub fn error_message(errors: &[FieldError], open: SettingsTab) -> Option<String> {
-    errors
+    let mut shown = Vec::new();
+    for error in errors {
+        // The open tab draws this one under its field.
+        if !(error.beside_field && error.tab == open) {
+            shown.push(error);
+        }
+    }
+    shown
         .iter()
         .find(|error| error.tab == open)
-        .or_else(|| errors.first())
-        .map(FieldError::text)
+        .or_else(|| shown.first())
+        .map(|error| error.text())
 }
 
 /// Reads a port field.
@@ -536,6 +588,52 @@ mod tests {
         assert_eq!(
             error_message(&errors, SettingsTab::WebAndDomains).as_deref(),
             Some("Web and domains: the HTTPS port must differ from the Web proxy port.")
+        );
+    }
+
+    #[test]
+    fn a_suffix_outside_the_reserved_list_is_refused_under_its_field() {
+        let (mut form, saved, mut snapshot) = drafts();
+        assert_eq!(form.suffix_line(&snapshot), None);
+        form.domain_suffix = ".dev".to_owned();
+        let (line, refused) = form.suffix_line(&snapshot).unwrap();
+        assert!(refused);
+        assert!(
+            line.starts_with(".dev is a real top-level domain"),
+            "{line}"
+        );
+        let errors = form.build(&snapshot).unwrap_err();
+        assert_eq!(marks(&form, &saved, &snapshot)[2], TabMark::Wrong);
+        // The line under the field says it; the message beside Reset only on other tabs.
+        assert_eq!(error_message(&errors, SettingsTab::WebAndDomains), None);
+        assert!(
+            error_message(&errors, SettingsTab::General)
+                .unwrap()
+                .starts_with("Web and domains: .dev is a real")
+        );
+        form.domain_suffix = ".pendevo".to_owned();
+        assert!(
+            form.suffix_line(&snapshot)
+                .unwrap()
+                .0
+                .starts_with(".pendevo is not kept for local use.")
+        );
+        form.domain_suffix = ".home.arpa".to_owned();
+        assert_eq!(form.suffix_line(&snapshot), None);
+        assert_eq!(
+            form.build(&snapshot).unwrap().proxy.domain_suffix,
+            "home.arpa"
+        );
+
+        // A suffix saved before the list keeps working: amber line, Save allowed.
+        snapshot.settings.proxy.domain_suffix = "pendevo".to_owned();
+        form.domain_suffix = ".pendevo".to_owned();
+        let (line, refused) = form.suffix_line(&snapshot).unwrap();
+        assert!(!refused);
+        assert!(line.contains("not kept for local use"), "{line}");
+        assert_eq!(
+            form.build(&snapshot).unwrap().proxy.domain_suffix,
+            "pendevo"
         );
     }
 

@@ -224,7 +224,7 @@ fn the_servers_accept_the_generated_config() {
     assert!(output.contains("test is successful"), "{output}");
 
     // The Web proxy with local HTTPS: real certificates, nginx -t again.
-    let authority = Authority::create(time::OffsetDateTime::now_utc()).unwrap();
+    let authority = Authority::create(time::OffsetDateTime::now_utc(), "test").unwrap();
     let now = time::OffsetDateTime::now_utc();
     for project in &projects {
         let names = vec![project.domain.clone()];

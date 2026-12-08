@@ -920,7 +920,7 @@ Roadmap milestone 27, decisions 2 to 4. The check (items 1 to 7) is built in 27.
    the new CA. If you answer No, the old CA keeps working." Buttons Cancel and **Renew**.
 4. **Renew runs like Set up HTTPS.** The buttons grey out and the grey line "Waiting for the
    Windows Security Warning dialog…" shows; closing PenDevo waits for it as for Set up
-   ("Renewing the HTTPS CA: waiting for Windows…"). PenDevo makes a new CA (ten years) and
+   ("Renewing the HTTPS CA: waiting for Windows…"). PenDevo makes a new CA (three years since BH) and
    saves it beside the old one, Windows asks to add it, then to remove the old one; only then
    does the new CA replace the old files, and the proxy reload makes every project certificate
    again (they were signed by the old CA). A No or a failure at any step keeps the old CA in
@@ -1397,3 +1397,28 @@ could then fake a bank or a mail site on this PC.
    that `ca.pem` holds the public key of the protected key in `ca.json`. When they differ, HTTPS
    is not served and the state line reads, in red: "The CA files do not match. Remove local
    HTTPS and set it up again." Nothing is added to Windows.
+8. **As built (roadmap 34.9).** Where BH left a detail open:
+   - Dialog 4.3 never named a number of years, so its text is unchanged; the new CA's three
+     years show in the success toast (section AX's "ten years" is now three).
+   - The amber line of a CA that does not cover the suffix (item 4) reads: "This CA does not
+     sign .example names, so browsers warn on them; .localhost names still work. Renew it for
+     .example. Windows asks twice." with the blue Renew. Project certificates hold only the
+     names the CA signs, so the `.localhost` twins keep working over HTTPS meanwhile.
+   - Change suffix runs Renew only when HTTPS is on and the CA does not already sign names
+     under the new suffix (going back to `.localhost`, which every CA covers, needs no new CA); a CA
+     without limits is renewed too.
+   - Set up HTTPS with a saved CA that Windows does not trust yet makes a new CA in its place
+     when that CA has no limits or does not cover the suffix (no extra Windows prompt).
+   - The once-only toast of item 2 is a warning that fades like the others; `ca.json` notes
+     that it was shown. The amber Settings line stays until Renew.
+   - With CA files that do not match, Set up HTTPS is greyed and Remove deletes the files
+     (Windows asks only if the certificate in `ca.pem` is in its store).
+   - A refused suffix also marks the Web and domains tab with the red dot; the message beside
+     Reset leaves it out while that tab is open (the red line says it) and names it on the
+     other tabs. Any other wrong form of the suffix (dots, characters) shows the same way.
+   - The `pendevo` command has no command that changes the suffix; the core refuses a Save
+     with the same words. The "real top-level domain" words come from a built-in list of the
+     country codes and common generic domains; a real one missing there gets the "not kept
+     for local use" words, and is refused all the same.
+   - `.home.arpa` names split on the whole suffix (`shop.home.arpa` has the twin
+     `shop.localhost`).
