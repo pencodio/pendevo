@@ -1475,3 +1475,8 @@ Security review M2, M10, L5, L6. Only the items below change what the user sees;
    PenDevo's folders, so a `npm.cmd` or `composer.bat` in the project folder never runs in its
    place. A **Custom process** the user typed runs as before: cmd still looks in the project
    folder first, so `start-worker.bat` by its bare name keeps working. No screen change.
+6. **As built (roadmap 34.10, 1630c76).** 4.1o keeps the existing rule state line ("Windows
+   rule: missing. *.test does not resolve until it is set up." in `error_text`) instead of the
+   amber line drawn in the design. A PenDevo of the same user started as administrator counts
+   as another account (5.1p), since its pipe is not one the user's own programs can trust. The
+   CLI's `--json` error kind for a foreign pipe is `unreachable`.

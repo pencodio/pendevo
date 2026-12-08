@@ -1759,6 +1759,12 @@ Each step with a UI change gets a design for the owner first.
   Design 4.1o, 5.1p, 5.1q and design updates BI. Added by the owner (2026-12-08): after the
   PenDevo folder is moved, the user PATH entries of the old place are replaced at start (BI
   item 4), with a real test that moves a data folder.
+  Done in 1630c76 (differences in design updates BI item 6). The DNS rule runs one elevated
+  System32 `cmd.exe` with a chain of full-path `reg.exe add` calls (fixed values, the suffix
+  limited to letters, digits, dots and dashes); Remove from system PATH runs System32 `reg.exe`
+  elevated with quoted arguments and no `cmd` (`%`, quotes, `&` and `^` pass unchanged). The
+  34.8 role check also runs when a PostgreSQL is re-attached. Real tests: the moved-folder PATH
+  test and the DNS rule test (one UAC prompt) pass. Left over: the owner's hand checks.
 - **34.11 CLI secrets, downloads, dependencies, CI (L10, L19, L20, M8 rest).** `describe` and
   `db create` mask passwords unless `--show-secrets`; Xdebug file names checked, download and
   unpack size limits; `cargo update` (serde_json, sha2, pin-project-lite), `deny.toml` and
