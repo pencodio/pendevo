@@ -1517,3 +1517,33 @@ Security review M2, M10, L5, L6. Only the items below change what the user sees;
 3. **Longer waits.** The proxy, Mailpit and a project's php-cgi and web server stay Starting
    while their process is alive, up to 5 minutes, instead of failing after 10 to 15 s. A process
    that exits still fails at once. Stop of the proxy or Mailpit during a start now ends it.
+
+## BL. Start a stopped project on its first visit (6.1, 6.1b, 6.1c; roadmap 40.3)
+
+The owner asked for this on 2026-12-08: opening the link of a stopped project in the browser
+starts it, so a project does not have to start when PenDevo opens. Start with PenDevo stays.
+
+1. **What starts it.** Only a page load through the Web proxy: a GET whose `Sec-Fetch-Mode` is
+   `navigate` (a typed URL, a link, a reload). Images, `fetch`, websockets (dev servers that
+   keep reconnecting their hot reload after Stop) and requests through a share tunnel never start
+   a project; they get the plain 502 as today. Projects reached on their port only
+   (`127.0.0.1:3001`) are not started either.
+2. **The start page** (6.1) replaces `pendevo-stopped.html`. It shows the PenDevo logo, whose
+   pen rocks while an ink line draws under it (CSS only, no script library), the title
+   "Starting <domain>", and one row per part the project needs, in start order: linked
+   database instances, PHP, the web server, the Node or Bun dev server, and last "Open
+   https://<domain>". Each row has its state: Running (green tick), Starting with its time
+   (spinner), Waiting (grey ring). The footer has the PenDevo mark and the time since the start.
+   The page asks PenDevo for the states about once a second.
+3. **Ready** (6.1c): every row ticked, "<domain> is ready", "Opening it now…"; the page loads
+   the original URL straight away.
+4. **Failed** (6.1b): the failed row gets a red cross and Failed, the rows after it "Not
+   started", the pen stops, and the last log lines of the failed part show in a dark log box
+   with **Try again**, which starts the project again. Nothing is tried again by itself.
+5. **A project in the start order** (BK) that is opened by its link starts at once, as Start
+   does.
+6. **Who can start.** Only the Web proxy asks PenDevo to start a project, with the proxy key of
+   roadmap 34.6; a page cannot ask PenDevo directly. The start page itself only shows states and
+   holds no secret.
+7. **Stopped PenDevo or proxy.** When the Web proxy does not run, nothing answers the link; the
+   user guide says so. When PenDevo closes, the proxy stops with it, as today.

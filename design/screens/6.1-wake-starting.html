@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="pendevo-screen" content="6.1">
+<meta name="pendevo-size" content="1280x800">
+<title>6.1 Browser · a stopped project starts on its first visit</title>
+<!-- PenDevo design screen 6.1: the page the Web proxy shows in the browser when a stopped project is opened by its link (roadmap 40.3, design updates BL). It starts the project and lists each part with its state; the page opens the project by itself when it answers. Size 1280x800 (a browser window). docs/design-updates.md section BL wins over this file. -->
+<style>
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}
+@font-face{font-family:'Noto Sans Mono';src:url('../../assets/fonts/NotoSansMono-Regular.ttf') format('truetype')}
+html,body{margin:0;width:1280px;height:800px;overflow:hidden}
+body{background:#FCFBF8;color:#2B2B28;font:400 14px 'Noto Sans','Segoe UI',sans-serif;display:flex;align-items:center;justify-content:center}
+.mono{font-family:'Noto Sans Mono',Consolas,monospace}
+.card{width:440px;background:#FFFFFF;border:1px solid #E7E6E0;border-radius:12px;padding:36px 40px 28px;box-sizing:border-box;box-shadow:0 1px 2px rgba(43,43,40,.04),0 8px 24px rgba(43,43,40,.06)}
+.logo{display:block;margin:0 auto 4px;width:84px;height:84px}
+/* The pen writes: it rocks a little and the ink line under the logo draws again and again. */
+.pen{transform-origin:100px 100px;animation:write 1.6s ease-in-out infinite}
+@keyframes write{0%,100%{transform:translateX(-4px) rotate(-3deg)}50%{transform:translateX(4px) rotate(3deg)}}
+.ink{display:block;margin:0 auto 22px;width:120px;height:10px}
+.ink path{stroke:#2E54B8;stroke-width:2.5;fill:none;stroke-linecap:round;stroke-dasharray:140;stroke-dashoffset:140;animation:ink 2.4s ease-in-out -1s infinite}
+@keyframes ink{0%{stroke-dashoffset:140;opacity:1}55%{stroke-dashoffset:0;opacity:1}85%{stroke-dashoffset:0;opacity:0}100%{stroke-dashoffset:140;opacity:0}}
+h1{margin:0;text-align:center;font-size:20px;font-weight:600;line-height:1.3}
+.sub{margin:6px 0 24px;text-align:center;color:#6B6B66;font-size:13px;line-height:1.5}
+.steps{list-style:none;margin:0;padding:0;border-top:1px solid #EFEEE8}
+.steps li{display:flex;align-items:center;gap:12px;height:40px;border-bottom:1px solid #EFEEE8;font-size:13px}
+.steps .name{flex:1}
+.steps .state{color:#6B6B66;font-size:12px}
+.icon{width:16px;height:16px;flex:none;box-sizing:border-box;border-radius:50%}
+.done{background:#267A4A;position:relative}
+.done::after{content:"";position:absolute;left:5px;top:2.5px;width:4px;height:8px;border:solid #FFFFFF;border-width:0 2px 2px 0;transform:rotate(45deg)}
+.spin{border:2px solid #E8EEFB;border-top-color:#2E54B8;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.wait{border:2px solid #D9D8D1}
+.pending{color:#A3A39D}
+.foot{display:flex;justify-content:space-between;align-items:center;margin-top:20px;font-size:12px;color:#6B6B66}
+.brand{display:flex;align-items:center;gap:6px;font-weight:600;color:#4E4E4A}
+.brand svg{width:16px;height:16px}
+</style>
+</head>
+<body>
+<div class="card">
+  <svg class="logo" viewBox="0 0 200 200" aria-hidden="true">
+    <rect x="14" y="14" width="172" height="172" rx="40" fill="#FBF5E6" stroke="#2B2B28" stroke-width="5"/>
+    <path d="M70 56Q52 56 52 74V86Q52 100 38 100Q52 100 52 114V126Q52 144 70 144 M 130 56 Q 148 56 148 74 V 86 Q 148 100 162 100 Q 148 100 148 114 V 126 Q 148 144 130 144" fill="none" stroke="#2B2B28" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    <g class="pen"><g transform="translate(100 100) rotate(90) scale(0.68) translate(12 0)" stroke="#2B2B28" stroke-width="5.88" stroke-linejoin="round"><rect x="-64" y="-21" width="26" height="42" rx="12" fill="#D8574A"/><rect x="-44" y="-22" width="12" height="44" rx="3" fill="#DAD8D0"/><rect x="-34" y="-22" width="50" height="44" rx="3" fill="#F0C75E"/><path d="M16 -22Q21 -16.5 16 -11Q21 -5.5 16 0Q21 5.5 16 11Q21 16.5 16 22L35 6Q39 0 35 -6Z" fill="#F6E1BE"/><path d="M30 -10.2L35 -6Q39 0 35 6L30 10.2Z" fill="#2B2B28"/><path d="M-38 -22v44" stroke-width="2.94"/><path d="M-32 -7.5H14M-32 7.5H14" stroke="#C98F1C" stroke-width="2.65"/></g></g>
+  </svg>
+  <svg class="ink" viewBox="0 0 120 10" aria-hidden="true"><path d="M4 6 Q 20 1 36 5 T 68 5 T 100 4 T 116 5"/></svg>
+
+  <h1>Starting <span class="mono" style="font-size:18px">shop.test</span></h1>
+  <p class="sub">PenDevo is starting this project. The page opens by itself when it is ready.</p>
+
+  <ul class="steps">
+    <li><span class="icon done"></span><span class="name">MySQL 8.4 <span class="mono state">mysql84</span></span><span class="state">Running</span></li>
+    <li><span class="icon done"></span><span class="name">PHP 8.4</span><span class="state">Running</span></li>
+    <li><span class="icon spin"></span><span class="name">Nginx</span><span class="state">Starting · 0:04</span></li>
+    <li class="pending"><span class="icon wait"></span><span class="name">Vite dev server</span><span class="state" style="color:#A3A39D">Waiting</span></li>
+    <li class="pending"><span class="icon wait"></span><span class="name">Open <span class="mono">https://shop.test</span></span><span class="state" style="color:#A3A39D">Waiting</span></li>
+  </ul>
+
+  <div class="foot">
+    <span class="brand"><svg viewBox="0 0 200 200" aria-hidden="true"><rect x="14" y="14" width="172" height="172" rx="40" fill="#FBF5E6" stroke="#2B2B28" stroke-width="12"/><path d="M70 56Q52 56 52 74V86Q52 100 38 100Q52 100 52 114V126Q52 144 70 144 M 130 56 Q 148 56 148 74 V 86 Q 148 100 162 100 Q 148 100 148 114 V 126 Q 148 144 130 144" fill="none" stroke="#2B2B28" stroke-width="16" stroke-linecap="round"/></svg>PenDevo</span>
+    <span>0:12</span>
+  </div>
+</div>
+</body>
+</html>

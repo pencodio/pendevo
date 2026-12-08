@@ -161,3 +161,5 @@ The milestone 39 screens 1.1u, 1.6b, 1.6c, 1.6d and 4.1l (parked folders) are no
 The preview variant `5.1n` (the PenDevo command row without `pendevo-cli.exe`) has no design file; see design updates AQ.3.
 
 The preview variant `1.3js` (the project page with a linked Meilisearch instance, its master key on) has no design file; it is 1.3j with design updates AO.10, drawn by the same files. `1.4ds` (Start with open with a Meilisearch group) got a design file in milestone 32 for the list's height limit (design updates AP.6).
+
+The milestone 40 screens 6.1, 6.1b and 6.1c (the start page in the browser for a stopped project) are not in the spec: read `docs/design-updates.md` section BL for them. They are drawn at 1280×800, a browser window, and are served by the Web proxy, not drawn by the app.
