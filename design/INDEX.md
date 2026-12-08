@@ -125,6 +125,7 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.1l | Settings · General with the Parked folders group: the projects folder parked, one more folder, a numbered subfolder and skipped subfolders with their notes (design updates BC) | [`screens/4.1l-settings-parked-folders.html`](screens/4.1l-settings-parked-folders.html) | 1100×1080 | `crates/app/src/ui/pages/settings/general.rs` |
 | 4.1m | Settings · Web and domains, a CA made before the name limits must be renewed once (design updates BH) | [`screens/4.1m-settings-https-renew-once.html`](screens/4.1m-settings-https-renew-once.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
 | 4.1n | Settings · Web and domains, the Domain suffix field refuses a real top-level domain (design updates BH) | [`screens/4.1n-settings-suffix-refused.html`](screens/4.1n-settings-suffix-refused.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
+| 4.1o | Settings · Web and domains, DNS for .test not set up: the by-hand command as reg.exe add lines (design updates BI) | [`screens/4.1o-settings-dns-rule-by-hand.html`](screens/4.1o-settings-dns-rule-by-hand.html) | 1100×640 | `crates/app/src/ui/pages/settings/web.rs` |
 | 4.2 | Update to PenDevo 0.3.0 · what is stopped and started again | [`screens/4.2-update-confirm.html`](screens/4.2-update-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2b | Updating to PenDevo 0.3.0 · downloading | [`screens/4.2b-update-downloading.html`](screens/4.2b-update-downloading.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
 | 4.2c | PenDevo 0.3.0 was not installed · the download does not match the manifest | [`screens/4.2c-update-hash-mismatch.html`](screens/4.2c-update-hash-mismatch.html) | 1100×640 | `crates/app/src/ui/dialogs/update.rs` |
@@ -133,6 +134,8 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 4.3 | Renew the PenDevo CA · Windows asks twice | [`screens/4.3-renew-https-confirm.html`](screens/4.3-renew-https-confirm.html) | 1100×640 | `crates/app/src/ui/dialogs/renew_https.rs` |
 | 5.1 | Terminal PATH · the PenDevo command off, XAMPP's PHP wins on the system PATH | [`screens/5.1-terminal-path.html`](screens/5.1-terminal-path.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 | 5.1h | Terminal PATH · the PenDevo command on, with Copy AI rules (design updates AQ, AV) | [`screens/5.1h-terminal-path-command.html`](screens/5.1h-terminal-path-command.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
+| 5.1p | Terminal PATH · another Windows account holds the pendevo pipe: red box with Try again (design updates BI) | [`screens/5.1p-terminal-path-pipe-taken.html`](screens/5.1p-terminal-path-pipe-taken.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
+| 5.1q | Terminal PATH · another PenDevo of the same user answers the pendevo command: amber box (design updates BI) | [`screens/5.1q-terminal-path-other-pendevo.html`](screens/5.1q-terminal-path-other-pendevo.html) | 1100×640 | `crates/app/src/ui/pages/terminal_path.rs` |
 
 Every screen also uses `ui/sidebar.rs`, `ui/theme.rs` and `ui/pen.rs`; the Projects screens use `widgets/services_strip.rs`.
 

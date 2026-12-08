@@ -1756,6 +1756,9 @@ Each step with a UI change gets a design for the owner first.
   `/DEPENDENTLOADFLAG:0x800` and `SetDefaultDllDirectories` for both exes; project tool commands
   with full paths or `NoDefaultCurrentDirectoryInExePath=1`; the CLI checks the pipe server's user
   and the app warns when it cannot create the pipe. Design first for the warning.
+  Design 4.1o, 5.1p, 5.1q and design updates BI. Added by the owner (2026-12-08): after the
+  PenDevo folder is moved, the user PATH entries of the old place are replaced at start (BI
+  item 4), with a real test that moves a data folder.
 - **34.11 CLI secrets, downloads, dependencies, CI (L10, L19, L20, M8 rest).** `describe` and
   `db create` mask passwords unless `--show-secrets`; Xdebug file names checked, download and
   unpack size limits; `cargo update` (serde_json, sha2, pin-project-lite), `deny.toml` and

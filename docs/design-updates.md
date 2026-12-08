@@ -1422,3 +1422,56 @@ could then fake a bank or a mail site on this PC.
      for local use" words, and is refused all the same.
    - `.home.arpa` names split on the whole suffix (`shop.home.arpa` has the twin
      `shop.localhost`).
+
+## BI. Windows hardening: the pendevo pipe and the DNS rule by hand (4.1o, 5.1p, 5.1q; roadmap 34.10)
+
+Security review M2, M10, L5, L6. Only the items below change what the user sees; the rest of
+34.10 (full System32 paths, DLL search limits, project tools by full path) has no screen.
+
+1. **The pendevo command checks who answers.** Before it sends anything, `pendevo` checks that
+   the program serving its pipe runs as the same Windows user. When it does not, nothing is sent
+   and the command stops with: "Another Windows account (<account>) serves the pipe the pendevo
+   command uses, not your PenDevo. Nothing was sent. Sign that account out or restart Windows,
+   then start PenDevo again." (`<account>` reads "an unknown account" when Windows does not
+   say.) It does not start PenDevo in that case. `--json` gives the same text with the usual
+   "cannot reach PenDevo" exit code.
+2. **The app says when it cannot serve the pipe (5.1p, 5.1q).** On the Terminal PATH page the
+   PenDevo command row shows why, whether its switch is on or off (the command in PenDevo's own
+   folder uses the same pipe), in place of the Copy AI rules box:
+   - **Another Windows account holds the pipe (5.1p):** the New terminals run column shows a red
+     **Cannot reach PenDevo** chip above the path, and under the row a red box (as the
+     "System PATH wins" box): "Another Windows account (<account>) opened the pipe the
+     `pendevo` command talks to before PenDevo started. The command refuses to talk to it, so it
+     cannot reach this PenDevo. Sign that account out or restart Windows, then click Try
+     again." with a 28 px **Try again** button. At start the same case also shows one error
+     toast: "Another Windows account holds the pipe of the pendevo command, so the command
+     cannot reach PenDevo." with an **Open Terminal PATH** button.
+   - **Another PenDevo of the same user answers (5.1q):** an amber **Reaches another PenDevo**
+     chip and an amber box (`warn_box`, `warn_text`): "Another PenDevo of yours answers the
+     `pendevo` command: <its pendevo.exe>. The command works on that one, not on this one. Close
+     it, then click Try again." with **Try again**. No toast: the user started that copy.
+   - **Try again** tries to open the pipe again; when it works the row goes back to 5.1h, and
+     when it does not the box stays with its text read again. The app also tries again by itself
+     each time the Terminal PATH page opens.
+3. **The DNS rule by hand (4.1o).** PenDevo no longer writes a `.reg` file: Set up runs
+   `reg.exe add` (by its System32 path) for each value under one Windows prompt. The by-hand
+   text under the buttons becomes "Or paste these lines into Command Prompt (cmd) opened as
+   administrator; each line runs in turn:" and the command shows one line per step in a grey
+   inset (`subtle`, radius 6, 8 x 10 padding, 11 px mono, wraps): `set K=<the rule's key>`, one
+   `reg.exe add "%K%" /v <value> ...` line per value, then `sc.exe control Dnscache paramchange`.
+   **Copy** copies the lines with a line break after the last one, so a paste runs them all.
+   The rule's values do not change. Remove from system PATH also uses `reg.exe add` and shows
+   no new text.
+4. **A moved PenDevo folder (owner, 2026-12-08).** At start, when the user PATH holds PenDevo
+   entries of another place (`<old root>\data\path\...` folders that no longer exist, found by
+   PenDevo's own folder names under `data\path`) and a slot is set or the PenDevo command is on,
+   PenDevo puts the entries of the current folder in their place, keeps the rest of PATH as it
+   is, and shows one info toast: "Terminal PATH now points to the new PenDevo folder. Reopen
+   terminals and editors." Entries of a PenDevo folder that still exists (another copy) are
+   left alone. No screen change.
+5. **Project commands (L6; owner, 2026-12-08: the lighter choice).** The commands PenDevo
+   writes itself (install steps such as `composer install` and `npm install`, ticked
+   `package.json` scripts run as `npm run` / `bun run`) call the tool by its full path in
+   PenDevo's folders, so a `npm.cmd` or `composer.bat` in the project folder never runs in its
+   place. A **Custom process** the user typed runs as before: cmd still looks in the project
+   folder first, so `start-worker.bat` by its bare name keeps working. No screen change.
