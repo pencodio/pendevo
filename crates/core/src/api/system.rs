@@ -219,10 +219,6 @@ pub struct DnsView {
     pub rule: crate::nrpt::RuleState,
     /// Set up or Remove waits for its elevated command.
     pub rule_busy: bool,
-    /// The command Set up runs, for the user to read or run by hand as administrator.
-    pub setup_command: String,
-    /// The command Remove runs.
-    pub remove_command: String,
 }
 
 /// Local HTTPS (Settings › Web and domains).

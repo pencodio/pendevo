@@ -52,8 +52,6 @@ pub(super) fn custom_suffix(snapshot: &mut Snapshot) {
         error: None,
         rule: pendevo_core::nrpt::RuleState::Missing,
         rule_busy: false,
-        setup_command: pendevo_core::nrpt::by_hand_lines("test"),
-        remove_command: pendevo_core::nrpt::remove_command(),
     };
 }
 
@@ -430,7 +428,7 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 snapshot.dns.rule = pendevo_core::nrpt::RuleState::Active;
                 None
             } else if screen == "4.1o" {
-                // DNS for .test not set up: the by-hand lines (design updates BI.3).
+                // DNS for .test not set up: Set up and Remove only (design updates BI.3).
                 custom_suffix(snapshot);
                 Some(vec!["localhost".to_owned(), "test".to_owned()])
             } else {

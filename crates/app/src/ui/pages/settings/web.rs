@@ -1,10 +1,10 @@
-// 4.1c, 4.1j, 4.1k, 4.1m, 4.1n, 4.1o: the Web and domains tab of Settings: Web proxy and domains with the DNS rule (a refused suffix, 4.1n; the by-hand reg.exe lines, 4.1o), and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k; a CA without name limits to renew once, 4.1m).
+// 4.1c, 4.1j, 4.1k, 4.1m, 4.1n, 4.1o: the Web and domains tab of Settings: Web proxy and domains with the DNS rule (a refused suffix, 4.1n; the rule not set up yet, 4.1o), and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k; a CA without name limits to renew once, 4.1m).
 
 //! The Web and domains tab of the Settings page (spec: 4.1c): the Web proxy and the domain
 //! suffix, the DNS server and Windows rule of a custom suffix, local HTTPS, and the Sharing
 //! group (drawn by [`super::network`]).
 
-use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, Ui, Vec2};
+use eframe::egui::{Align, Color32, Layout, Ui, Vec2};
 use pendevo_core::api::{Command, CoreHandle, DnsView, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
@@ -250,8 +250,8 @@ fn authority_warning(day: &str, days: i64) -> String {
     format!("{when}. Renew it before then, or browsers warn on every project.")
 }
 
-/// Draws the custom suffix's DNS server and Windows rule: their state, Set up / Remove, and the
-/// command for running it by hand (spec: "Custom domain suffix").
+/// Draws the custom suffix's DNS server and Windows rule: their state and Set up / Remove
+/// (spec: "Custom domain suffix").
 ///
 /// * `ui` - the group.
 /// * `snapshot` - the DNS state.
@@ -274,8 +274,6 @@ fn dns_rule(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle) {
     pen::text(ui, &rule_text, theme.body(12.0), rule_colour);
     ui.add_space(8.0);
     dns_buttons(ui, dns, rule_there, core);
-    ui.add_space(8.0);
-    dns_command(ui, dns);
 }
 
 /// Returns the line about PenDevo's DNS server, and its colour.
@@ -363,56 +361,6 @@ fn dns_buttons(ui: &mut Ui, dns: &DnsView, rule_there: bool, core: &CoreHandle) 
             "One Windows prompt."
         };
         pen::text(ui, note, theme.body(12.0), theme.muted);
-    });
-}
-
-/// Draws the command for setting the rule up by hand, with Copy.
-///
-/// * `ui` - the group.
-/// * `dns` - the DNS state, with the command.
-fn dns_command(ui: &mut Ui, dns: &DnsView) {
-    let theme = theme();
-    pen::text(
-        ui,
-        "Or paste these lines into Command Prompt (cmd) opened as administrator; each line runs in turn:",
-        theme.body(12.0),
-        theme.ink2,
-    );
-    ui.add_space(6.0);
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let copy_width = 64.0;
-        let text_width = ui.available_width() - copy_width - 8.0;
-        ui.allocate_ui_with_layout(
-            Vec2::new(text_width, 0.0),
-            Layout::top_down(Align::Min),
-            |ui| {
-                ui.set_width(text_width);
-                // Design updates BI.3: one line per step in a grey inset.
-                Frame::new()
-                    .fill(theme.subtle)
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        // Long registry keys break anywhere, as in the design.
-                        let mut job = egui::text::LayoutJob::single_section(
-                            dns.setup_command.clone(),
-                            egui::TextFormat::simple(theme.mono(11.0), theme.ink),
-                        );
-                        job.wrap.break_anywhere = true;
-                        ui.add(egui::Label::new(job).wrap());
-                    });
-            },
-        );
-        if ui
-            .add(PenButton::new("Copy").min_width(copy_width))
-            .clicked()
-        {
-            // A line break after the last line, so a paste runs them all.
-            ui.ctx()
-                .copy_text(pendevo_core::nrpt::by_hand_copy(&dns.setup_command));
-        }
     });
 }
 

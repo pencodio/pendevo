@@ -58,18 +58,13 @@ impl Core {
     }
 
     /// Reads the NRPT rule's state again (after a change, or when the window gets focus, as the
-    /// user may have run the command by hand).
+    /// user may have changed the rule outside PenDevo).
     pub(super) fn refresh_dns_rule(&mut self) {
         let state = read_rule_state(&self.settings.proxy.domain_suffix);
         if state != self.dns_rule {
             self.dns_rule = state;
             self.dirty = true;
         }
-    }
-
-    /// The lines the user can paste to set the rule up by hand (design updates BI.3).
-    pub(super) fn dns_setup_command(&self) -> String {
-        nrpt::by_hand_lines(&self.settings.proxy.domain_suffix)
     }
 
     /// Deletes the `.reg` files earlier builds wrote for the DNS rule and Remove from system

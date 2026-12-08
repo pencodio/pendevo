@@ -4,7 +4,7 @@
 //! needs administrator rights, and PenDevo never runs elevated: Set up and Remove start one
 //! elevated `cmd.exe` (one UAC prompt) that runs `reg.exe add` for each value by its System32
 //! path, so no file that another program could swap is read (security review M2, design
-//! updates BI.3). The user can also paste the same lines into an administrator prompt.
+//! updates BI.3).
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -145,32 +145,6 @@ fn add_tail(value: &RuleValue) -> String {
 /// next policy refresh.
 const RELOAD_ARGUMENTS: &str = "control Dnscache paramchange";
 
-/// The lines a user pastes into Command Prompt opened as administrator to set the rule up by
-/// hand (design updates BI.3): `set K=<key>`, one `reg.exe add "%K%" ...` line per value, then
-/// `sc.exe control Dnscache paramchange`.
-///
-/// * `suffix` - the suffix without its dot.
-///
-/// Returns the lines joined by `\n`, without a line break after the last one.
-pub fn by_hand_lines(suffix: &str) -> String {
-    let mut lines = vec![format!("set K=HKLM\\{RULE_KEY}")];
-    for value in rule_values(suffix) {
-        lines.push(format!("reg.exe add \"%K%\" {}", add_tail(&value)));
-    }
-    lines.push(format!("sc.exe {RELOAD_ARGUMENTS}"));
-    lines.join("\n")
-}
-
-/// The text Copy puts on the clipboard: the by-hand lines with Windows line breaks and one
-/// after the last line, so a paste into Command Prompt runs them all.
-///
-/// * `lines` - from [`by_hand_lines`].
-pub fn by_hand_copy(lines: &str) -> String {
-    let mut text = lines.replace('\n', "\r\n");
-    text.push_str("\r\n");
-    text
-}
-
 /// The parameters of the one elevated `cmd.exe` that Set up runs: `reg.exe add` for each
 /// value of the rule, then the DNS Client reload, each program by its System32 path. Every
 /// value is a plain word (see [`is_plain`]), so `cmd.exe` passes it to `reg.exe` unchanged.
@@ -212,11 +186,6 @@ pub fn remove_parameters() -> String {
         system_program("reg.exe").display(),
         system_program("sc.exe").display()
     ))
-}
-
-/// The command that removes the rule, as the user would type it in an administrator prompt.
-pub fn remove_command() -> String {
-    format!("reg.exe delete \"HKLM\\{RULE_KEY}\" /f && sc.exe {RELOAD_ARGUMENTS}")
 }
 
 /// The parameters for `cmd.exe` that run one line: `/d` skips AutoRun scripts, `/s /c` keeps
@@ -284,28 +253,6 @@ mod tests {
                 ("Comment", ValueKind::Text, "Added by PenDevo".to_owned()),
             ]
         );
-    }
-
-    #[test]
-    fn the_by_hand_lines_match_the_design() {
-        let lines = by_hand_lines("test");
-        assert_eq!(
-            lines,
-            "set K=HKLM\\SYSTEM\\CurrentControlSet\\Services\\Dnscache\\Parameters\\DnsPolicyConfig\\{6A5E1F3C-2B7D-4C19-9E84-50454E44564F}\n\
-             reg.exe add \"%K%\" /v Version /t REG_DWORD /d 2 /f\n\
-             reg.exe add \"%K%\" /v Name /t REG_MULTI_SZ /d .test /f\n\
-             reg.exe add \"%K%\" /v ConfigOptions /t REG_DWORD /d 8 /f\n\
-             reg.exe add \"%K%\" /v GenericDNSServers /d 127.0.0.1 /f\n\
-             reg.exe add \"%K%\" /v IPSECCARestriction /d \"\" /f\n\
-             reg.exe add \"%K%\" /v DisplayName /d \"PenDevo .test\" /f\n\
-             reg.exe add \"%K%\" /v Comment /d \"Added by PenDevo\" /f\n\
-             sc.exe control Dnscache paramchange"
-        );
-        let copied = by_hand_copy(&lines);
-        assert!(copied.ends_with("sc.exe control Dnscache paramchange\r\n"));
-        // Nine lines, each ending in a line break.
-        assert_eq!(copied.matches("\r\n").count(), 9);
-        assert!(!copied.contains("\r\n\r\n"));
     }
 
     #[test]
@@ -395,8 +342,7 @@ mod tests {
     }
 
     #[test]
-    fn the_remove_command_is_readable() {
-        assert!(remove_command().starts_with("reg.exe delete \"HKLM\\SYSTEM\\"));
+    fn the_cmd_parameters_keep_inner_quotes() {
         assert_eq!(cmd_parameters("a \"b\""), "/d /s /c \"a \"b\"\"");
     }
 }

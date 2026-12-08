@@ -1780,8 +1780,6 @@ impl Core {
                 error: self.dns_error.clone(),
                 rule: self.dns_rule.clone(),
                 rule_busy: self.dns_rule_busy,
-                setup_command: self.dns_setup_command(),
-                remove_command: crate::nrpt::remove_command(),
             },
             https: self.https_view(),
             cloudflare: self.cloudflare_view(),
