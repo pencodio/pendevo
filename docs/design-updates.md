@@ -1551,3 +1551,11 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
 7. **Stopped PenDevo or proxy.** When the Web proxy does not run, nothing answers the link; the
    user guide says so. When PenDevo closes, the proxy stops with it, as today.
 8. **Fonts.** The page uses the system fonts, not the app's Noto fonts: Segoe UI and Consolas on Windows, San Francisco and SF Mono or Menlo on macOS (for a later macOS build; the page itself has nothing Windows-only), so nothing but the HTML (about 10 KB) goes into the exe. Rows update in place (no redraw of the list), so a spinner keeps turning.
+9. **Open on a stopped project** (1.1v, 1.3r). A Stopped project gets **Open** after **Start**,
+   in its row and in the project page header, when the Web proxy runs and the project has a
+   domain. Its tooltip: "Opens https://<domain> and starts the project". Open opens the domain in
+   the browser and the start page (6.1) starts it. Starting, Running and Crashed keep their
+   buttons; a project started from the browser goes Stopped → Starting → Running in the app as
+   with Start, with no mark of how it was started. Opening the link of a Starting project shows
+   the start page with the progress so far and starts nothing more; a Crashed one starts again,
+   as Restart does.
