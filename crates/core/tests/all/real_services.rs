@@ -1616,7 +1616,10 @@ fn nextjs_installs_serves_and_hot_reloads_through_the_domain() {
     };
     let runner = ProjectRunner::prepare(&setup.paths, &setup.settings, &project, clock()).unwrap();
     assert_eq!(runner.planned_installs().len(), 1);
-    assert_eq!(runner.planned_installs()[0].line, "npm install");
+    assert_eq!(runner.planned_installs()[0].label, "npm install");
+    // It runs PenDevo's npm by its full path (security review L6).
+    let line = &runner.planned_installs()[0].line;
+    assert!(line.ends_with(r#"\npm.cmd" install"#), "{line}");
     start(&runner);
     assert!(folder.join("node_modules").join("next").is_dir());
     println!("dev server says: {:?}", runner.local_url());

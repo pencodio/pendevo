@@ -163,9 +163,15 @@ fn old_node_builds_resolve_localhost_install_once_and_report_corepack() {
         let installs: Vec<&str> = first
             .planned_installs()
             .iter()
-            .map(|install| install.line.as_str())
+            .map(|install| install.label.as_str())
             .collect();
         assert_eq!(installs, ["npm install"], "Node {version}");
+        // It runs this Node's own npm by its full path (security review L6).
+        let line = &first.planned_installs()[0].line;
+        assert!(
+            line.ends_with(r#"\npm.cmd" install"#) && line.contains(&format!("node-v{version}")),
+            "Node {version}: {line}"
+        );
         start(&first);
         first.stop();
         let node_modules = folder.join("node_modules");

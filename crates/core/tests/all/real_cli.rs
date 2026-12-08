@@ -1357,13 +1357,23 @@ fn the_db_commands_create_back_up_export_import_and_drop_a_database() {
     assert_eq!(ran.code, 0, "{}", ran.output);
 
     // create in the project folder: its only database instance, a user with a password
-    // made for it, and the .env lines of Copy .env.
+    // made for it, and the .env lines of Copy .env. The password is
+    // masked unless --show-secrets is given (security review L10).
     let ran = cli.run(
-        &["db", "create", "clidb", "--user", "cliuser", "--json"],
+        &[
+            "db",
+            "create",
+            "clidb",
+            "--user",
+            "cliuser",
+            "--show-secrets",
+            "--json",
+        ],
         &folder,
     );
     assert_eq!(ran.code, 0, "{}", ran.output);
     let created = ran.json()["result"].clone();
+    assert_eq!(created["secrets_hidden"], false, "{created}");
     assert_eq!(created["instance"], MARIADB, "{created}");
     assert_eq!(created["port"], MARIADB_PORT, "{created}");
     assert_eq!(created["database"], "clidb", "{created}");
