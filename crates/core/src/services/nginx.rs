@@ -61,11 +61,22 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
     values.insert("document_root", slashed(&input.project.web_root_path()));
     values.insert("try_files", try_files(input.rewrite).to_owned());
     values.insert("backend_key", input.backend_key.to_owned());
+    let host_names = crate::services::backend_host_names(input.project);
     let mut known_hosts = String::new();
-    for name in crate::services::backend_host_names(input.project) {
+    for name in &host_names {
         known_hosts.push_str(&format!("        \"{name}\" 1;\n"));
     }
     values.insert("known_hosts", known_hosts);
+    let longest_key = host_names
+        .iter()
+        .map(String::len)
+        .chain([input.backend_key.len()])
+        .max()
+        .unwrap_or(0);
+    values.insert(
+        "map_hash_bucket_size",
+        map_hash_bucket_size(longest_key).to_string(),
+    );
     let ports = worker_ports(input.runtime, &installed.php_version);
     let (fastcgi_pass, fastcgi_upstream) = fastcgi_target(&ports, &installed.php_version);
     values.insert("fastcgi_pass", fastcgi_pass);
@@ -79,6 +90,22 @@ pub fn nginx_conf(input: &NginxInput) -> Result<String, ConfigError> {
         template_for(&installed.web_server_version),
         &values,
     )
+}
+
+/// Returns a `map_hash_bucket_size` that holds a `map` key of the given length.
+///
+/// Nginx keeps each key in a bucket as a pointer plus the key padded to 8 bytes, and the
+/// bucket needs room for one more pointer. The default bucket (32 on Windows builds) fails
+/// with "could not build map_hash" as soon as a name is longer than about 20 characters.
+///
+/// * `longest_key` - the length in bytes of the longest key in the config's maps.
+///
+/// Returns a power of two, at least 128.
+pub fn map_hash_bucket_size(longest_key: usize) -> usize {
+    let pointer = 8;
+    let padded_key = (longest_key + 2).div_ceil(8) * 8;
+    let needed = pointer + padded_key + pointer;
+    needed.next_power_of_two().max(128)
 }
 
 /// Returns where Nginx sends PHP requests and the `upstream` block that goes with it.
@@ -201,6 +228,22 @@ mod tests {
         assert!(text.contains("try_files $uri $uri/ =404;"));
         assert!(text.contains("client_max_body_size 134217728;"));
         assert!(text.contains("fastcgi_read_timeout 300s;"));
+    }
+
+    /// A long project name or alias gets a map bucket big enough for it, so Nginx does not
+    /// stop with "could not build map_hash".
+    #[test]
+    fn the_map_bucket_fits_the_longest_name() {
+        assert_eq!(map_hash_bucket_size(0), 128);
+        assert_eq!(map_hash_bucket_size(31), 128);
+        assert_eq!(map_hash_bucket_size(110), 128);
+        assert_eq!(map_hash_bucket_size(111), 256);
+        assert_eq!(map_hash_bucket_size(253), 512);
+
+        let mut project = php_project("blank", 8083, 9112);
+        project.aliases = vec![format!("{}.localhost", "a".repeat(200))];
+        let text = generate(&project);
+        assert!(text.contains("map_hash_bucket_size 256;"), "{text}");
     }
 
     /// Roadmap 37.7: each URL rewriting mode gives its own `try_files`; Auto follows the

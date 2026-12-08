@@ -19,6 +19,8 @@ http {
     # builds as soon as one name is longer than about 24 characters).
     server_names_hash_bucket_size 128;
     server_names_hash_max_size 1024;
+    # Room for the longest name in the maps below, however long the project's names are.
+    map_hash_bucket_size 128;
     default_type application/octet-stream;
     access_log "D:/PenDevo/data/logs/projects/shop-api/access.log";
 
