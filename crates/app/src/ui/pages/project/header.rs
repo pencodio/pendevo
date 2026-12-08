@@ -1,4 +1,4 @@
-// 1.3 to 1.3i, 1.3n, 1.3r, 1.3s, 1.3t: the header of the project page.
+// 1.3 to 1.3i, 1.3n, 1.3r, 1.3s, 1.3t, 1.3u: the header of the project page.
 
 //! The project page header: back button, name, status line and the main actions
 //! (spec: Project menu and Project settings → project page).
@@ -163,11 +163,13 @@ fn actions(
             }
         }
         ProjectStatus::Crashed => {
-            if ui
-                .add(PenButton::primary("Restart").enabled(enabled))
-                .clicked()
-            {
-                core.send(Command::RestartProject(id));
+            // Restart also opens the project's address, as Start does (design updates BL 14).
+            let preview = state.projects.preview_start_tip.as_ref() == Some(&id);
+            let restart = PenButton::primary("Restart").enabled(enabled);
+            let tip = open_link::restart_tooltip(view, snapshot);
+            let response = open_link::button_tip(ui.add(restart), tip, preview);
+            if response.clicked() {
+                open_link::restart(view, snapshot, core);
             }
         }
         ProjectStatus::Stopped => {

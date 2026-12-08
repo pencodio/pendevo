@@ -53,8 +53,9 @@ pub struct ProjectsState {
     pub preview_problem_tip: Option<ProjectId>,
     /// The row whose New tag shows its tooltip without a pointer (design preview only).
     pub preview_new_tip: Option<ProjectId>,
-    /// The project whose Start shows as hovered with its tooltip, in its row or its page
-    /// header (design preview only, 1.1v, 1.3r).
+    /// The project whose Start, Restart (Crashed) or Open (Starting row) shows as hovered with
+    /// its tooltip, in its row or its page header (design preview only, 1.1v, 1.1x, 1.1y,
+    /// 1.3r, 1.3u).
     pub preview_start_tip: Option<ProjectId>,
     /// The project whose domain shows as a hovered link with its tooltip, in its row or its
     /// page header (design preview only, 1.1w, 1.3s, 1.3t).

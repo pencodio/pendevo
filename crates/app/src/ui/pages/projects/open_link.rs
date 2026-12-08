@@ -1,8 +1,10 @@
-// 1.1v, 1.1w, 1.3r, 1.3s, 1.3t: Start that opens the browser, and the domain as a link.
+// 1.1v, 1.1w, 1.1x, 1.1y, 1.3r, 1.3s, 1.3t, 1.3u: Start and Restart that open the browser,
+// Open while Starting, and the domain as a link.
 
-//! Start on a Stopped project also opens its address in the browser, where the Web proxy's
-//! start page shows the progress (design updates BL 9); the domain next to a project's name
-//! opens the address on a click (BL 10). Both only while the Web proxy runs. Used by the
+//! Start on a Stopped project and Restart on a Crashed one also open its address in the
+//! browser, where the Web proxy's start page shows the progress (design updates BL 9, 14); a
+//! Starting project's row has Open to follow the start (BL 14); the domain next to a project's
+//! name opens the address on a click (BL 10). All only while the Web proxy runs. Used by the
 //! project row and the project page header.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, text::LayoutJob};
@@ -28,6 +30,15 @@ pub fn proxy_runs(snapshot: &Snapshot) -> bool {
 /// * `snapshot` - the core's snapshot.
 pub fn start_opens_browser(project: &ProjectView, snapshot: &Snapshot) -> bool {
     proxy_runs(snapshot) && project.project.behaviour.run_in != RunIn::TerminalWindow
+}
+
+/// Returns whether a Starting project's row shows Open (BL 14): under the same limits as
+/// Start opening the browser. Without it the row has Stop and the menu only.
+///
+/// * `project` - the project.
+/// * `snapshot` - the core's snapshot.
+pub fn starting_row_has_open(project: &ProjectView, snapshot: &Snapshot) -> bool {
+    start_opens_browser(project, snapshot)
 }
 
 /// Returns the address shown in tooltips: Open's URL without its last slash.
@@ -92,6 +103,55 @@ pub fn start(project: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
     }
 }
 
+/// Returns the tooltip of Restart on a Crashed project (BL 14).
+///
+/// * `project` - the project.
+/// * `snapshot` - the core's snapshot.
+pub fn restart_tooltip(project: &ProjectView, snapshot: &Snapshot) -> LayoutJob {
+    if start_opens_browser(project, snapshot) {
+        tip_with_url(
+            "Restarts the project and opens ",
+            &shown_url(project, snapshot),
+            "",
+        )
+    } else {
+        let theme = theme();
+        LayoutJob::simple_singleline(
+            "Restarts the project".to_owned(),
+            theme.body(12.0),
+            Color32::PLACEHOLDER,
+        )
+    }
+}
+
+/// Handles a click of Restart on a Crashed project: restarts it and, when the Web proxy runs,
+/// opens its address at once, as Start does (BL 14). Restart on a running project, a restart
+/// after saving settings, Restart on crash and the CLI do not come here.
+///
+/// * `project` - the project.
+/// * `snapshot` - the core's snapshot.
+/// * `core` - for sending commands.
+pub fn restart(project: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
+    core.send(Command::RestartProject(project.project.name.clone()));
+    if start_opens_browser(project, snapshot) {
+        core.send(Command::Open(OpenTarget::Url(project_url(
+            project, snapshot,
+        ))));
+    }
+}
+
+/// Returns the tooltip of Open on a Starting project's row (BL 14).
+///
+/// * `project` - the project.
+/// * `snapshot` - the core's snapshot.
+pub fn starting_open_tooltip(project: &ProjectView, snapshot: &Snapshot) -> LayoutJob {
+    tip_with_url(
+        "Open ",
+        &shown_url(project, snapshot),
+        " to follow the start",
+    )
+}
+
 /// Shows Start's tooltip on its button, also without a pointer in a design preview.
 ///
 /// * `response` - the Start button.
@@ -106,7 +166,17 @@ pub fn start_tip(
     snapshot: &Snapshot,
     preview: bool,
 ) -> egui::Response {
-    let tip = start_tooltip(project, snapshot);
+    button_tip(response, start_tooltip(project, snapshot), preview)
+}
+
+/// Shows a tooltip on a button, also without a pointer in a design preview.
+///
+/// * `response` - the button.
+/// * `tip` - the tooltip.
+/// * `preview` - show the tooltip without a pointer (design preview only).
+///
+/// Returns the button's response.
+pub fn button_tip(response: egui::Response, tip: LayoutJob, preview: bool) -> egui::Response {
     if preview {
         response.show_tooltip_ui(|ui| {
             ui.label(tip.clone());
@@ -300,6 +370,50 @@ mod tests {
         );
         snapshot.proxy = Default::default();
         assert!(!start_opens_browser(&project, &snapshot), "not installed");
+    }
+
+    #[test]
+    fn a_starting_row_has_open_only_while_the_proxy_runs_and_not_in_a_terminal_window() {
+        let mut snapshot = crate::dev::fixtures::snapshot("1.1x");
+        let mut project = view(&snapshot, "shop-next");
+        assert_eq!(project.status, ProjectStatus::Starting);
+        assert!(starting_row_has_open(&project, &snapshot));
+        assert_eq!(
+            starting_open_tooltip(&project, &snapshot).text,
+            "Open https://shop-next.localhost to follow the start"
+        );
+        project.project.behaviour.run_in = RunIn::TerminalWindow;
+        assert!(!starting_row_has_open(&project, &snapshot));
+        project.project.behaviour.run_in = RunIn::Logs;
+        snapshot.proxy.state = ProcessState::Stopped;
+        assert!(!starting_row_has_open(&project, &snapshot));
+        snapshot.proxy = Default::default();
+        assert!(!starting_row_has_open(&project, &snapshot), "not installed");
+    }
+
+    #[test]
+    fn restart_on_a_crashed_project_opens_the_browser_only_while_the_proxy_runs() {
+        let mut snapshot = crate::dev::fixtures::snapshot("1.1y");
+        let mut project = view(&snapshot, "shop-next");
+        assert_eq!(project.status, ProjectStatus::Crashed);
+        assert!(start_opens_browser(&project, &snapshot));
+        assert_eq!(
+            restart_tooltip(&project, &snapshot).text,
+            "Restarts the project and opens https://shop-next.localhost"
+        );
+        project.project.behaviour.run_in = RunIn::TerminalWindow;
+        assert!(!start_opens_browser(&project, &snapshot));
+        assert_eq!(
+            restart_tooltip(&project, &snapshot).text,
+            "Restarts the project"
+        );
+        project.project.behaviour.run_in = RunIn::Logs;
+        snapshot.proxy.state = ProcessState::Stopped;
+        assert!(!start_opens_browser(&project, &snapshot));
+        assert_eq!(
+            restart_tooltip(&project, &snapshot).text,
+            "Restarts the project"
+        );
     }
 
     #[test]

@@ -880,6 +880,21 @@ fn screen_1_1w_projects_domain_link() {
 }
 
 #[test]
+fn screen_1_1x_projects_starting_open() {
+    check("1.1x");
+}
+
+#[test]
+fn screen_1_1y_projects_restart_opens() {
+    check("1.1y");
+}
+
+#[test]
+fn screen_1_3u_project_restart_opens() {
+    check("1.3u");
+}
+
+#[test]
 fn screen_1_3r_project_start_opens_page() {
     check("1.3r");
 }

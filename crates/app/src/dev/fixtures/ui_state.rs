@@ -125,6 +125,13 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
         "1.1v" => state.projects.preview_start_tip = Some(id("wp-test")),
         // The pointer rests on the domain of wp-test, a link (1.1w).
         "1.1w" => state.projects.preview_domain_tip = Some(id("wp-test")),
+        // The pointer rests on Open of the starting shop-next (1.1x) or on Restart of the
+        // crashed one (1.1y).
+        "1.1x" => {
+            view.sort = ProjectSort::LastStarted;
+            state.projects.preview_start_tip = Some(id("shop-next"));
+        }
+        "1.1y" => state.projects.preview_start_tip = Some(id("shop-next")),
         "1.1i" | "1.1r" | "1.1s" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
@@ -730,7 +737,7 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3l" | "1.3m" => ("shop-next", ProjectTab::Logs),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
-        "1.3d" => ("shop-next", ProjectTab::Logs),
+        "1.3d" | "1.3u" => ("shop-next", ProjectTab::Logs),
         "1.3e" | "1.3n" => ("shop-api", ProjectTab::Logs),
         "1.3f" => ("docs-vite", ProjectTab::Behaviour),
         "1.3i" => ("legacy-site", ProjectTab::Runtime),
@@ -745,8 +752,8 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
     };
     state.navigate(Page::Project(id(name), tab));
     match screen {
-        // The pointer rests on Start (1.3r) or on the domain (1.3s, 1.3t).
-        "1.3r" => state.projects.preview_start_tip = Some(id(name)),
+        // The pointer rests on Start (1.3r), Restart (1.3u) or the domain (1.3s, 1.3t).
+        "1.3r" | "1.3u" => state.projects.preview_start_tip = Some(id(name)),
         "1.3s" | "1.3t" => state.projects.preview_domain_tip = Some(id(name)),
         _ => {}
     }

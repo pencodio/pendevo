@@ -58,7 +58,10 @@ pub fn snapshot(screen: &str) -> Snapshot {
     let now = now_ms();
     let mut snapshot = base_snapshot(now);
     fill_screen(&mut snapshot, screen, now);
-    if matches!(screen, "1.1v" | "1.1w" | "1.3r" | "1.3s" | "1.3t") {
+    if matches!(
+        screen,
+        "1.1v" | "1.1w" | "1.1x" | "1.1y" | "1.3r" | "1.3s" | "1.3t" | "1.3u"
+    ) {
         https_on(&mut snapshot);
     }
     needs_a_look(&mut snapshot, screen);
@@ -66,7 +69,7 @@ pub fn snapshot(screen: &str) -> Snapshot {
     snapshot
 }
 
-/// 1.1v, 1.1w and 1.3r to 1.3t (design updates BL): local HTTPS on, so the project addresses
+/// 1.1v to 1.1y and 1.3r to 1.3u (design updates BL): local HTTPS on, so the project addresses
 /// start with https.
 ///
 /// * `snapshot` - the snapshot to change.
@@ -153,7 +156,7 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
         "strip-starting" => strip_starting(snapshot, now),
         "quit-long" => quit_long(snapshot),
         _ if screen.starts_with("closing") => closing_screens(snapshot, screen),
-        "1.1b" => node_starting(snapshot, now),
+        "1.1b" | "1.1x" => node_starting(snapshot, now),
         "1.1o" => http_wait(snapshot, "1.1o", now),
         "1.1l" => missing_builds(snapshot, screen),
         "1.1g" => blank_states(snapshot, now),
@@ -229,7 +232,7 @@ const SCREEN_SIZES: &[(&[&str], [f32; 2])] = &[
     (&["1.3js"], [1100.0, 1140.0]),
     (&["1.1m"], [1100.0, 720.0]),
     // Tall enough to show wp-test, the last row, with its tooltip.
-    (&["1.1v", "1.1w"], [1100.0, 800.0]),
+    (&["1.1v", "1.1w", "1.1y"], [1100.0, 800.0]),
     // 1.1i in a taller window, so the Copy link popup fits under its button.
     (&["1.1r"], [1100.0, 840.0]),
     // Settings › General down to the Updates group with the release notes.

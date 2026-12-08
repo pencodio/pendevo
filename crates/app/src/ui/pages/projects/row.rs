@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t, 1.1u, 1.1v, 1.1w: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t, 1.1u, 1.1v, 1.1w, 1.1x, 1.1y: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -520,21 +520,40 @@ fn row_actions(
             }
         }
         ProjectStatus::Crashed => {
-            if ui.add(row("Restart")).clicked() {
-                core.send(Command::RestartProject(id.clone()));
+            // Restart also opens the project's address, as Start does (design updates BL 14).
+            let preview = state.projects.preview_start_tip.as_ref() == Some(&id);
+            let restart = row("Restart").selected(preview);
+            let tip = open_link::restart_tooltip(project, snapshot);
+            let response = open_link::button_tip(ui.add(restart), tip, preview);
+            if response.clicked() {
+                open_link::restart(project, snapshot, core);
             }
             if ui.add(row("View log")).clicked() {
                 state.navigate(Page::Project(id, ProjectTab::Logs));
             }
         }
-        ProjectStatus::Starting | ProjectStatus::Stopping => {
-            let stop_enabled = enabled && project.status == ProjectStatus::Starting;
-            let stop = row("Stop")
-                .kind(ButtonKind::DangerOutline)
-                .enabled(stop_enabled);
+        ProjectStatus::Starting => {
+            // The buttons of a Running row, so nothing moves when it turns Running; Open
+            // shows the start page with the progress (design updates BL 14).
+            let stop = row("Stop").kind(ButtonKind::DangerOutline);
             if ui.add(stop).clicked() {
                 core.send(Command::StopProject(id.clone()));
             }
+            if open_link::starting_row_has_open(project, snapshot) {
+                let preview = state.projects.preview_start_tip.as_ref() == Some(&id);
+                let open = row("Open").selected(preview);
+                let tip = open_link::starting_open_tooltip(project, snapshot);
+                let response = open_link::button_tip(ui.add(open), tip, preview);
+                if response.clicked() {
+                    core.send(Command::Open(OpenTarget::Url(project_url(
+                        project, snapshot,
+                    ))));
+                }
+            }
+        }
+        ProjectStatus::Stopping => {
+            let stop = row("Stop").kind(ButtonKind::DangerOutline).enabled(false);
+            ui.add(stop);
             if ui.add(row("View log")).clicked() {
                 state.navigate(Page::Project(id, ProjectTab::Logs));
             }
