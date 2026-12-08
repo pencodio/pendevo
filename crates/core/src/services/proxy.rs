@@ -341,6 +341,7 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         proxy_set_header Connection \"\";
         proxy_set_header {key_header} \"{key}\";
         proxy_set_header {project_header} \"{name}\";
+        proxy_set_header {scheme_header} $scheme;
         proxy_read_timeout 30s;
     }}
     error_page 502 @pendevo_start;
@@ -356,6 +357,7 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         prefix = crate::wake::PATH_PREFIX,
         key_header = BACKEND_KEY_HEADER,
         project_header = crate::wake::PROJECT_HEADER,
+        scheme_header = crate::wake::SCHEME_HEADER,
         name = project.name,
         html = slashed(&folders.html()),
         page = crate::wake::START_PAGE_FILE,

@@ -6,7 +6,10 @@
 //! sends `/__pendevo/` to this module's [`WakeListener`] on 127.0.0.1, adding the proxy key
 //! (roadmap 34.6) and the project's name, so a web page can never ask PenDevo directly: the
 //! listener refuses every request without the key. It also refuses requests that are not
-//! same-origin (`Sec-Fetch-Site`) and requests that came through a Cloudflare tunnel.
+//! same-origin and requests that came through a Cloudflare tunnel. Same-origin is
+//! `Sec-Fetch-Site`; a request with no Fetch metadata at all (plain http on a suffix other than
+//! localhost, design updates BL 13) needs an `Origin` equal to its own address instead, and only
+//! the status may be asked without one.
 //!
 //! The listener only reads the engine's snapshot and sends [`Command::StartFromBrowser`]; the
 //! engine starts the project as Start does.
@@ -36,6 +39,9 @@ pub const PATH_PREFIX: &str = "/__pendevo/";
 
 /// The header in which the Web proxy names the project of a request.
 pub const PROJECT_HEADER: &str = "X-PenDevo-Project";
+
+/// The header in which the Web proxy names the scheme the browser used (`http` or `https`).
+pub const SCHEME_HEADER: &str = "X-PenDevo-Scheme";
 
 /// How long a start request waits for the engine to take the start, so the first answer
 /// already shows it.
@@ -279,9 +285,6 @@ pub fn answer(
     {
         return Reply::error(403, "not through a share");
     }
-    if request.header("sec-fetch-site") != Some("same-origin") {
-        return Reply::error(403, "same-origin only");
-    }
     let Some(name) = request
         .header(PROJECT_HEADER)
         .and_then(|name| ProjectId::new(name).ok())
@@ -289,6 +292,9 @@ pub fn answer(
         return Reply::error(404, "no project");
     };
     let action = request.path.strip_prefix(PATH_PREFIX).unwrap_or_default();
+    if !is_same_origin(request, core, name.as_str(), action) {
+        return Reply::error(403, "same-origin only");
+    }
     match (request.method.as_str(), action) {
         ("POST", "start") => {
             if wake_status(&core.snapshot(), name.as_str()).is_none() {
@@ -302,6 +308,66 @@ pub fn answer(
         (_, "start" | "status") => Reply::error(405, "method not allowed"),
         _ => Reply::error(404, "not found"),
     }
+}
+
+/// Tells whether a request came from the project's own page.
+///
+/// A request with Fetch metadata must say `Sec-Fetch-Site: same-origin`. Browsers send no Fetch
+/// metadata to plain http on a suffix other than localhost (design updates BL 13); such a
+/// request must name one of the project's domains as `Host`, and its `Origin` must be its own
+/// scheme and host. Browsers send `Origin` on every POST, so only a GET of the status may come
+/// without one.
+///
+/// * `request` - the request.
+/// * `core` - the engine's handle, for the project's domains.
+/// * `name` - the project the proxy named.
+/// * `action` - the path after [`PATH_PREFIX`].
+///
+/// Returns `true` when the request may be answered.
+fn is_same_origin(request: &Request, core: &CoreHandle, name: &str, action: &str) -> bool {
+    let has_fetch_metadata = request
+        .headers
+        .iter()
+        .any(|(header, _)| header.starts_with("sec-fetch-"));
+    if has_fetch_metadata {
+        return request.header("sec-fetch-site") == Some("same-origin");
+    }
+    let Some(host) = request.header("host") else {
+        return false;
+    };
+    if !is_project_host(&core.snapshot(), name, host) {
+        return false;
+    }
+    match request.header("origin") {
+        Some(origin) => {
+            let Some(scheme) = request.header(SCHEME_HEADER) else {
+                return false;
+            };
+            origin.eq_ignore_ascii_case(&format!("{scheme}://{host}"))
+        }
+        None => request.method == "GET" && action == "status",
+    }
+}
+
+/// Tells whether a `Host` header names one of a project's domains: its domain, an alias, or
+/// their `.localhost` twins, with or without a port.
+///
+/// * `snapshot` - the engine's snapshot.
+/// * `name` - the project.
+/// * `host` - the `Host` header.
+fn is_project_host(snapshot: &crate::api::Snapshot, name: &str, host: &str) -> bool {
+    let Some(view) = snapshot.projects.iter().find(|view| view.name() == name) else {
+        return false;
+    };
+    let host_name = match host.rsplit_once(':') {
+        Some((before, port)) if port.chars().all(|digit| digit.is_ascii_digit()) => before,
+        _ => host,
+    };
+    let mut names = vec![view.project.domain.clone()];
+    names.extend(view.project.aliases.iter().cloned());
+    crate::domains::names_with_twins(&names)
+        .iter()
+        .any(|domain| domain.eq_ignore_ascii_case(host_name))
 }
 
 /// Returns the status of a project as an answer.

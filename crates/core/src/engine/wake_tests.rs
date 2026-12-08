@@ -192,3 +192,109 @@ fn the_listener_sends_start_from_browser_and_answers_the_status() {
     );
     finish(core);
 }
+
+#[test]
+fn plain_http_without_fetch_metadata_needs_its_own_origin() {
+    // Browsers send no Sec-Fetch headers to plain http on a suffix other than localhost
+    // (design updates BL 13).
+    let (mut core, _build) = engine("wake-plain-http");
+    let shop = add_project(&mut core, "shop", &[], 18_093);
+    let index = project_index(&core, &shop);
+    core.projects[index].project.domain = "shop.test".to_owned();
+    let published = snapshot(&mut core);
+    let (sender, commands) = std::sync::mpsc::channel();
+    let handle = CoreHandle::new(sender, Arc::new(RwLock::new(published)));
+    let key = Some("secret-key-123456");
+    let wait = Duration::from_millis(20);
+    let ask = |method: &str, path: &str, extra: &str| {
+        let request = crate::wake::Request::parse(
+            format!(
+                "{method} {path} HTTP/1.1\r\nX-PenDevo-Proxy: secret-key-123456\r\n\
+                 X-PenDevo-Project: shop\r\nX-PenDevo-Scheme: http\r\n{extra}\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        crate::wake::answer(&request, key, &handle, wait).status
+    };
+
+    // Refused: another site's Origin, a host that is not the project's, a start without
+    // Origin, and no Host at all.
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: shop.test\r\nOrigin: http://evil.test\r\n"
+        ),
+        403
+    );
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: shop.test\r\nOrigin: https://shop.test\r\n"
+        ),
+        403,
+        "another scheme is another origin"
+    );
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: blog.test\r\nOrigin: http://blog.test\r\n"
+        ),
+        403
+    );
+    assert_eq!(ask("POST", "/__pendevo/start", "Host: shop.test\r\n"), 403);
+    assert_eq!(ask("GET", "/__pendevo/status", ""), 403);
+    assert_eq!(ask("GET", "/__pendevo/status", "Host: blog.test\r\n"), 403);
+    // A request with Fetch metadata keeps the strict rule, whatever its Origin.
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: shop.test\r\nOrigin: http://shop.test\r\nSec-Fetch-Site: cross-site\r\n"
+        ),
+        403
+    );
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: shop.test\r\nOrigin: http://shop.test\r\nSec-Fetch-Mode: cors\r\n"
+        ),
+        403,
+        "Sec-Fetch-Mode without Sec-Fetch-Site is not the fallback"
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "a refused request sent a command"
+    );
+
+    // Answered: the status without Origin, and with the port in Host.
+    assert_eq!(ask("GET", "/__pendevo/status", "Host: shop.test\r\n"), 200);
+    assert_eq!(
+        ask(
+            "GET",
+            "/__pendevo/status",
+            "Host: shop.test:8080\r\nOrigin: http://shop.test:8080\r\n"
+        ),
+        200
+    );
+    assert!(commands.try_recv().is_err(), "status started the project");
+    // The start with the page's own Origin.
+    assert_eq!(
+        ask(
+            "POST",
+            "/__pendevo/start",
+            "Host: shop.test\r\nOrigin: http://shop.test\r\n"
+        ),
+        200
+    );
+    let sent: Vec<Command> = commands.try_iter().collect();
+    assert!(
+        matches!(sent.as_slice(), [Command::StartFromBrowser(id)] if *id == shop),
+        "{sent:?}"
+    );
+    finish(core);
+}

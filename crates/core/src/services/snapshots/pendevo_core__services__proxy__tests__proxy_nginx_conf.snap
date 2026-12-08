@@ -39,10 +39,13 @@ http {
     }
 
     # A page load (a typed URL, a link, a reload) of a stopped project gets PenDevo's start
-    # page; images, fetch and websockets keep a plain 502 (roadmap 40.3).
-    map "$request_method:$http_sec_fetch_mode" $pendevo_page_load {
+    # page; images, fetch and websockets keep a plain 502 (roadmap 40.3). Browsers send no
+    # Sec-Fetch-Mode to plain http on a suffix other than localhost: there a GET that accepts
+    # HTML and asks for no websocket counts as a page load.
+    map "$request_method:$http_sec_fetch_mode:$http_upgrade:$http_accept" $pendevo_page_load {
         default 0;
-        "GET:navigate" 1;
+        "~^GET:navigate:" 1;
+        "~^GET:::.*text/html" 1;
     }
 
     # Unknown domains and plain localhost: the page listing every project.

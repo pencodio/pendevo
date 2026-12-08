@@ -96,6 +96,39 @@ fn a_stopped_project_starts_when_its_page_is_loaded() {
         !post_load.contains("__pendevo"),
         "a form post got the start page"
     );
+    // Plain http on another suffix sends no Sec-Fetch headers (design updates BL 13): a GET
+    // that accepts HTML and is no websocket is a page load.
+    let html_accept = "Accept: text/html,application/xhtml+xml,*/*;q=0.8\r\n";
+    let plain_page = ask("GET", "/", html_accept);
+    assert!(plain_page.contains("/__pendevo/"), "{plain_page}");
+    let plain_socket = ask(
+        "GET",
+        "/",
+        &format!("{html_accept}Upgrade: websocket\r\nConnection: Upgrade\r\n"),
+    );
+    assert!(!plain_socket.contains("__pendevo"), "{plain_socket}");
+    let plain_image = ask("GET", "/logo.png", "Accept: image/avif,image/*\r\n");
+    assert!(!plain_image.contains("__pendevo"), "{plain_image}");
+    let fetch_html = ask(
+        "GET",
+        "/",
+        &format!("{html_accept}Sec-Fetch-Mode: cors\r\n"),
+    );
+    assert!(
+        !fetch_html.contains("__pendevo"),
+        "a fetch with Fetch metadata got the start page"
+    );
+    // Without Fetch metadata the status needs the project's host, a start its own Origin.
+    let plain_status = ask("GET", "/__pendevo/status", "");
+    assert_eq!(status_of(&plain_status), 200, "{plain_status}");
+    let other_origin = ask(
+        "POST",
+        "/__pendevo/start",
+        "Origin: http://evil.localhost:18000\r\n",
+    );
+    assert_eq!(status_of(&other_origin), 403, "{other_origin}");
+    let no_origin = ask("POST", "/__pendevo/start", "");
+    assert_eq!(status_of(&no_origin), 403, "{no_origin}");
 
     // Not same-origin, through a tunnel, or a forged key: refused, nothing starts.
     let cross = ask("POST", "/__pendevo/start", "Sec-Fetch-Site: cross-site\r\n");
@@ -157,6 +190,14 @@ fn a_stopped_project_starts_when_its_page_is_loaded() {
         "Sec-Fetch-Site: same-origin\r\n",
     );
     assert!(again.contains("\"state\":\"ready\""), "{again}");
+    // The proxy names the scheme, so the page's own Origin on plain http is accepted. `ask`
+    // sends `Host` without the port, so the Origin has none either.
+    let own_origin = ask(
+        "POST",
+        "/__pendevo/start",
+        "Origin: http://wake-php.localhost\r\n",
+    );
+    assert!(own_origin.contains("\"state\":\"ready\""), "{own_origin}");
 
     core.send(Command::StopProject(id));
     wait_for_snapshot(&core, "the stop", Duration::from_secs(30), &|snapshot| {

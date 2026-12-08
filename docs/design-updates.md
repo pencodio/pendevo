@@ -1598,3 +1598,8 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
       Crashed with "mysql84 did not start". The subtitle then reads "Its database `<instance>`
       did not start. Fix the cause, then try again. PenDevo shows the full log on the Databases
       page." (6.1d).
+13. **Plain http too.** The start page also works on plain http on a suffix other than
+    localhost (`http://shop.test` with local HTTPS off), where browsers send no `Sec-Fetch-*`
+    headers: there a GET that accepts HTML and is no websocket counts as a page load, and the
+    page's requests must carry an `Origin` equal to the project's own address (only the status
+    may come without one). Requests that do carry `Sec-Fetch-*` headers keep the rules of item 1.
