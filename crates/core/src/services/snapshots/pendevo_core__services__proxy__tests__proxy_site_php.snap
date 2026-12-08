@@ -56,12 +56,15 @@ server {
     }
     error_page 502 504 @pendevo_start;
     location @pendevo_start {
-        if ($pendevo_page_load = 0) {
+        if ($pendevo_start_answer = 502) {
             return 502;
+        }
+        if ($pendevo_start_answer = 504) {
+            return 504;
         }
         root "D:/PenDevo/data/proxy/html";
         add_header Cache-Control "no-store" always;
-        add_header X-PenDevo-Fallback "start page" always;
+        add_header X-PenDevo-Fallback $pendevo_start_fallback always;
         try_files /pendevo-start.html =502;
     }
 }

@@ -61,7 +61,9 @@ fn a_stopped_project_starts_when_its_page_is_loaded() {
         (18195, 19196),
         2,
     );
-    let project = blank_project(name, &folder, runtime);
+    let mut project = blank_project(name, &folder, runtime);
+    // Short, so the silent backend below times out quickly.
+    project.proxy_read_timeout_secs = 1;
     pendevo_core::project::save(paths.data(), &project).unwrap();
     let mut settings = pendevo_core::settings::Settings::load(paths.data()).unwrap();
     settings.proxy.port = PROXY_PORT;
@@ -112,6 +114,20 @@ fn a_stopped_project_starts_when_its_page_is_loaded() {
         matches!(backend.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
         "the start page's address connected to the project's port"
     );
+    // A backend that takes the connection and never answers (the listener does not accept,
+    // so the connection waits in its queue) keeps nginx's 504 after the 1 s read timeout: a
+    // page load gets no start page.
+    let asked = Instant::now();
+    let silent = ask("GET", "/", "Sec-Fetch-Mode: navigate\r\n");
+    let silent_time = asked.elapsed();
+    println!(
+        "a page load of a silent backend got {} in {silent_time:?}",
+        status_of(&silent)
+    );
+    assert_eq!(status_of(&silent), 504, "{silent}");
+    assert!(!silent.contains("__pendevo"), "{silent}");
+    assert!(!silent.contains("X-PenDevo-Fallback"), "{silent}");
+    assert!(silent_time >= Duration::from_millis(900), "{silent_time:?}");
     drop(backend);
 
     // Images, fetch and websockets keep a plain 502 and start nothing, also after the 504 of

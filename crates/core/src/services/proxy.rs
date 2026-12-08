@@ -345,6 +345,8 @@ fn wake_connect_timeout(listen: &Listen) -> String {
 /// name, and a page load that gets 502 (the project's port does not answer) gets the start
 /// page. Every other request keeps a plain 502. A backend that does not take the connection
 /// within [`WAKE_CONNECT_TIMEOUT`] gives 504, which is handled the same way (roadmap 40.6).
+/// Only a backend that never took the connection shows the start page; one that took it and
+/// then failed keeps nginx's own 502 or 504 (`$pendevo_start_answer` in `nginx-proxy.conf`).
 /// [`crate::wake::STARTING_PATH`] is the start page's own address, served from the file
 /// without asking the backend, which PenDevo opens to follow a start. Both answers carry
 /// `X-PenDevo-Fallback`, so `pendevo start` never takes the start page as the project's
@@ -383,12 +385,15 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
     }}
     error_page 502 504 @pendevo_start;
     location @pendevo_start {{
-        if ($pendevo_page_load = 0) {{
+        if ($pendevo_start_answer = 502) {{
             return 502;
+        }}
+        if ($pendevo_start_answer = 504) {{
+            return 504;
         }}
         root \"{html}\";
         add_header Cache-Control \"no-store\" always;
-        add_header {fallback_header} \"start page\" always;
+        add_header {fallback_header} $pendevo_start_fallback always;
         try_files /{page} =502;
     }}
 ",
@@ -976,6 +981,52 @@ mod tests {
         );
     }
 
+    /// Returns what the `$pendevo_start_answer` map of the main template gives for a key,
+    /// trying its regular expressions in order, as nginx does.
+    ///
+    /// * `key` - `page_load/upstream_connect_time/upstream_status`.
+    fn start_answer(key: &str) -> String {
+        let start = MAIN_TEMPLATE
+            .find("$pendevo_start_answer {")
+            .expect("the map is in the template");
+        let body = &MAIN_TEMPLATE[start..];
+        let body = &body[..body.find('}').unwrap()];
+        let mut answer = String::new();
+        for line in body.lines().skip(1) {
+            let line = line.trim().trim_end_matches(';');
+            if let Some(value) = line.strip_prefix("default ") {
+                answer = value.to_owned();
+                continue;
+            }
+            let Some((pattern, value)) = line.rsplit_once(' ') else {
+                continue;
+            };
+            let pattern = pattern.trim_matches('"').trim_start_matches('~');
+            if regex::Regex::new(pattern).unwrap().is_match(key) {
+                return value.to_owned();
+            }
+        }
+        answer
+    }
+
+    #[test]
+    fn only_a_page_load_that_never_connected_gets_the_start_page() {
+        // Closed port (502) or the 300 ms connect timeout (504), once or after several tries.
+        assert_eq!(start_answer("1/-/502"), "start");
+        assert_eq!(start_answer("1/-/504"), "start");
+        assert_eq!(start_answer("1/-, -/502, 504"), "start");
+        assert_eq!(start_answer("1/-, - : -/502, 502 : 504"), "start");
+        assert_eq!(start_answer("1//502"), "start");
+        // Not a page load and never connected: the plain 502 of a closed port.
+        assert_eq!(start_answer("0/-/502"), "502");
+        assert_eq!(start_answer("0/-/504"), "502");
+        // Connected, then failed: nginx's own status.
+        assert_eq!(start_answer("1/0.000/504"), "504");
+        assert_eq!(start_answer("0/0.001/504"), "504");
+        assert_eq!(start_answer("1/0.000/502"), "502");
+        assert_eq!(start_answer("1/-, 0.000/502, 504"), "504");
+    }
+
     #[test]
     fn only_routes_with_the_start_page_wait_300_ms_for_the_backend() {
         let paths = fixture_paths();
@@ -991,12 +1042,18 @@ mod tests {
         // The exact location wins over the `^~ /__pendevo/` prefix to the wake listener.
         assert!(route.contains("    location = /__pendevo/starting {\n"));
         assert!(route.contains("    location ^~ /__pendevo/ {\n"));
-        assert_eq!(
-            route
-                .matches("X-PenDevo-Fallback \"start page\" always;")
-                .count(),
-            2
+        assert!(route.contains("        add_header X-PenDevo-Fallback \"start page\" always;\n"));
+        // The 502 or 504 of a backend that took the connection keeps its status and carries
+        // no fallback header.
+        assert!(route.contains(
+            "        if ($pendevo_start_answer = 504) {\n            return 504;\n        }\n"
+        ));
+        assert!(
+            route.contains(
+                "        add_header X-PenDevo-Fallback $pendevo_start_fallback always;\n"
+            )
         );
+        assert!(!route.contains("$pendevo_page_load"));
 
         let without = site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap();
         assert!(!without.contains("proxy_connect_timeout"));

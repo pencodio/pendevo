@@ -48,6 +48,26 @@ http {
         "~^GET:::.*text/html" 1;
     }
 
+    # What a project route's 502 or 504 answers (roadmap 40.6). Only a page load whose
+    # backend never took the connection gets the start page: $upstream_connect_time is "-"
+    # for every try then ("-, -" after several). Any other request that never connected gets
+    # the plain 502 a closed port gives, also after the 300 ms connect timeout's 504. A
+    # backend that took the connection and then failed keeps nginx's own status: 504 after a
+    # read timeout, else 502.
+    map "$pendevo_page_load/$upstream_connect_time/$upstream_status" $pendevo_start_answer {
+        default 502;
+        "~^1/[-,: ]*/" start;
+        "~^0/[-,: ]*/" 502;
+        "~504$" 504;
+    }
+
+    # Only the start page itself carries X-PenDevo-Fallback; nginx sends no header whose
+    # value is empty.
+    map $pendevo_start_answer $pendevo_start_fallback {
+        default "";
+        start "start page";
+    }
+
     # Unknown domains and plain localhost: the page listing every project.
     server {
         listen 127.0.0.1:80 default_server;

@@ -1630,8 +1630,12 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
       (`proxy_connect_timeout 300ms` in its `location /`); a port that listens answers within
       a few milliseconds, so a running project is not affected. The 504 of that timeout gets
       the start page as the 502 does (`error_page 502 504`); a request that is no page load
-      (item 1) gets a plain 502 for both. Share routes and the Adminer route have no start page
-      and keep nginx's default.
+      (item 1) gets a plain 502 for both, as a closed port gives. Share routes and the Adminer
+      route have no start page and keep nginx's default.
+    - Only a page load whose backend never took the connection gets the start page. A backend
+      that took it and then failed keeps nginx's own answer for every request: 504 after its
+      read timeout (a running project's slow page), else 502; neither carries
+      `X-PenDevo-Fallback`.
     - The start page has its own address, `https://<domain>/__pendevo/starting`, which the Web
       proxy serves straight from the page's file, never asking the project's port, so it shows
       at once. Opened there, the page goes to `https://<domain>/` when the project is ready
