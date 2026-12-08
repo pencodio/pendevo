@@ -40,6 +40,10 @@ Done once by the owner on github.com, before the signed manifest of 34.12 is bui
 who can publish something every PenDevo will install. Settings of `pencodio/pendevo` unless said
 otherwise.
 
+**Owner decision (2026-12-08):** only item 2 (immutable releases) is turned on for now; the
+others are not needed yet. A published release can still be deleted, but its tag name can never
+be used again, so a bad release is replaced by the next version.
+
 1. **Two-factor sign-in.** On every account that can write to the repository (Settings ›
    Password and authentication). In the `pencodio` organization: Settings › Authentication
    security › "Require two-factor authentication for everyone".

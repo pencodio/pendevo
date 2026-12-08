@@ -1784,6 +1784,9 @@ Each step with a UI change gets a design for the owner first.
   ruleset, the release environment needs the owner's approval, a narrow token. Then CI signs
   `pendevo-manifest.json` with an Ed25519 key held only in that environment and PenDevo checks it
   with a public key in the exe.
+  Owner (2026-12-08): of the GitHub settings in `docs/releasing.md` only immutable releases is
+  turned on; the tag ruleset, the `release` environment with approval, the Actions defaults and
+  the narrow token are not needed yet.
 - **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
   report), the full suite, the milestone summary.
 
