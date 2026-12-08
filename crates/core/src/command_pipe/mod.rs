@@ -23,6 +23,7 @@ pub mod components;
 mod control;
 mod databases;
 pub mod launcher;
+pub mod owner;
 pub mod parked;
 pub mod projects;
 pub mod protocol;
@@ -30,6 +31,7 @@ mod server;
 pub mod share;
 mod update;
 
+pub use owner::PipeKeeper;
 pub use server::{PipeServer, serve, serve_named};
 
 use crate::api::Snapshot;

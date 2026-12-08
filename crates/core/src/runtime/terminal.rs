@@ -45,11 +45,6 @@ impl Shell {
     }
 }
 
-/// Returns `%SystemRoot%`.
-fn system_root() -> PathBuf {
-    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from("C:\\Windows")))
-}
-
 /// Finds `pwsh.exe` on `PATH`, then in `%ProgramFiles%\PowerShell\7`.
 ///
 /// * `path` - the `PATH` value.
@@ -84,8 +79,7 @@ fn find(kind: ShellKind) -> Option<Shell> {
             find_pwsh(path.as_deref(), program_files.as_deref())?
         }
         ShellKind::WindowsPowershell => {
-            let program = system_root()
-                .join("System32")
+            let program = crate::platform::windows::system_folder()
                 .join("WindowsPowerShell")
                 .join("v1.0")
                 .join("powershell.exe");
@@ -94,7 +88,7 @@ fn find(kind: ShellKind) -> Option<Shell> {
             }
             program
         }
-        ShellKind::Cmd => system_root().join("System32").join("cmd.exe"),
+        ShellKind::Cmd => crate::platform::windows::system_program("cmd.exe"),
     };
     Some(Shell { kind, program })
 }
@@ -108,7 +102,7 @@ pub fn auto_shell() -> Shell {
     }
     Shell {
         kind: ShellKind::Cmd,
-        program: system_root().join("System32").join("cmd.exe"),
+        program: crate::platform::windows::system_program("cmd.exe"),
     }
 }
 
@@ -348,8 +342,12 @@ pub fn window_script(run: &WindowRun) -> String {
         "Set-Location -LiteralPath '{}'\n",
         quote(&run.folder.to_string_lossy())
     ));
-    // --% passes the rest of the line to cmd as written.
-    script.push_str(&format!("cmd.exe --% /D /S /C \"{}\"\n", run.line));
+    // cmd.exe by its System32 path; --% passes the rest of the line to cmd as written.
+    script.push_str(&format!(
+        "& '{}' --% /D /S /C \"{}\"\n",
+        quote(&crate::platform::windows::system_program("cmd.exe").to_string_lossy()),
+        run.line
+    ));
     script.push_str("$pendevoExit = $LASTEXITCODE\n");
     script.push_str(&format!(
         "Set-Content -LiteralPath '{}' -Value $pendevoExit\n",
@@ -471,7 +469,11 @@ mod tests {
         };
         let script = window_script(&run);
         assert!(script.contains("WindowTitle = 'PenDevo · it''s · dev'"));
-        assert!(script.contains("cmd.exe --% /D /S /C \"npm run dev -- --port 3004\""));
+        let cmd = crate::platform::windows::system_program("cmd.exe");
+        assert!(script.contains(&format!(
+            "& '{}' --% /D /S /C \"npm run dev -- --port 3004\"",
+            cmd.display()
+        )));
         assert!(script.contains("Set-Content -LiteralPath 'D:\\data\\run\\shop\\dev.exit'"));
         assert!(script.ends_with("exit $pendevoExit\n"));
         let batch = window_batch(&run);

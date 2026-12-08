@@ -21,7 +21,8 @@ impl Core {
                 let mut parameters = OsString::from("/select,\"");
                 parameters.push(path.as_os_str());
                 parameters.push("\"");
-                shell_open(OsStr::new("explorer.exe"), Some(&parameters))
+                let explorer = crate::platform::windows::windows_program("explorer.exe");
+                shell_open(explorer.as_os_str(), Some(&parameters))
             }
             OpenTarget::InEditor(path) => {
                 let editor = self.settings.editor.trim();

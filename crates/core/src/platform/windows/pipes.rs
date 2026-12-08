@@ -8,20 +8,23 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, LocalFree};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, SDDL_REVISION_1,
 };
 use windows_sys::Win32::Security::{
-    GetTokenInformation, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER,
-    TokenUser,
+    GetTokenInformation, LookupAccountSidW, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
+    SID_NAME_USE, TOKEN_QUERY, TOKEN_USER, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
-    PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeServerProcessId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, PeekNamedPipe,
 };
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use super::{OwnedHandle, size_of_u32, to_wide_null};
 
@@ -32,10 +35,81 @@ const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
 ///
 /// Returns the SID, or the OS error when the process token cannot be read.
 pub fn current_user_sid() -> io::Result<String> {
-    let mut raw_token: HANDLE = null_mut();
     // SAFETY: plain call; the pseudo handle it returns needs no closing.
     let process = unsafe { GetCurrentProcess() };
-    // SAFETY: `process` is this process; `raw_token` is a valid place for the new handle.
+    user_sid_of(process)
+}
+
+/// Returns the security identifier of the user another process runs as.
+///
+/// * `pid` - the process.
+///
+/// Returns the SID as text, or the OS error (access is denied for a process of another
+/// account, or the process ended).
+pub fn process_user_sid(pid: u32) -> io::Result<String> {
+    // SAFETY: plain call; a failure returns null, which `from_raw` turns into an error.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    let process = OwnedHandle::from_raw(raw)?;
+    user_sid_of(process.raw())
+}
+
+/// Returns the account name of a SID, such as `DESKTOP-7Q2\guest`.
+///
+/// * `sid` - the SID as text.
+///
+/// Returns the name, or `None` when Windows does not know it.
+pub fn account_name(sid: &str) -> Option<String> {
+    let wide = to_wide_null(OsStr::new(sid));
+    let mut raw_sid: PSID = null_mut();
+    // SAFETY: `wide` is NUL-terminated; `raw_sid` receives a LocalAlloc'ed SID.
+    let converted = unsafe { ConvertStringSidToSidW(wide.as_ptr(), &raw mut raw_sid) };
+    if converted == 0 || raw_sid.is_null() {
+        return None;
+    }
+    let mut name = vec![0u16; 256];
+    let mut domain = vec![0u16; 256];
+    let mut name_length = u32::try_from(name.len()).unwrap_or(0);
+    let mut domain_length = u32::try_from(domain.len()).unwrap_or(0);
+    let mut use_kind: SID_NAME_USE = 0;
+    // SAFETY: `raw_sid` is a valid SID; both buffers hold the lengths given.
+    let found = unsafe {
+        LookupAccountSidW(
+            std::ptr::null(),
+            raw_sid,
+            name.as_mut_ptr(),
+            &raw mut name_length,
+            domain.as_mut_ptr(),
+            &raw mut domain_length,
+            &raw mut use_kind,
+        )
+    };
+    // SAFETY: `raw_sid` was allocated by ConvertStringSidToSidW and is freed once here.
+    unsafe {
+        LocalFree(raw_sid.cast());
+    }
+    if found == 0 {
+        return None;
+    }
+    name.truncate(usize::try_from(name_length).unwrap_or(0));
+    domain.truncate(usize::try_from(domain_length).unwrap_or(0));
+    let name = String::from_utf16_lossy(&name);
+    let domain = String::from_utf16_lossy(&domain);
+    if domain.is_empty() {
+        Some(name)
+    } else {
+        Some(format!("{domain}\\{name}"))
+    }
+}
+
+/// Returns the security identifier of the user a process token belongs to.
+///
+/// * `process` - an open process handle with query rights.
+///
+/// Returns the SID as text, or the OS error.
+fn user_sid_of(process: HANDLE) -> io::Result<String> {
+    let mut raw_token: HANDLE = null_mut();
+    // SAFETY: `process` is a valid process handle; `raw_token` is a valid place for the new
+    // handle.
     let opened = unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut raw_token) };
     if opened == 0 {
         return Err(io::Error::last_os_error());
@@ -171,7 +245,18 @@ pub struct PipeListener {
 /// Returns the listener, or the OS error (access denied when the pipe exists).
 pub fn listen_pipe(name: &str) -> io::Result<PipeListener> {
     let sid = current_user_sid()?;
-    let descriptor = SecurityDescriptor::only_for(&sid)?;
+    listen_pipe_only_for(name, &sid)
+}
+
+/// Creates the first instance of a pipe that only one user may open. [`listen_pipe`] uses the
+/// current user; tests pass another SID to stand in for a pipe another account holds.
+///
+/// * `name` - the pipe name.
+/// * `sid` - the user who may open it, as text.
+///
+/// Returns the listener, or the OS error.
+pub fn listen_pipe_only_for(name: &str, sid: &str) -> io::Result<PipeListener> {
+    let descriptor = SecurityDescriptor::only_for(sid)?;
     let wide = to_wide_null(OsStr::new(name));
     let first = create_pipe_instance(&wide, &descriptor, true)?;
     Ok(PipeListener {
@@ -259,6 +344,22 @@ pub fn open_pipe(name: &str) -> io::Result<std::fs::File> {
         .write(true)
         .security_qos_flags(SECURITY_IDENTIFICATION)
         .open(name)
+}
+
+/// Returns the process that serves a pipe the caller opened as a client.
+///
+/// * `pipe` - the client end.
+///
+/// Returns the server's process id, or the OS error.
+pub fn pipe_server_process(pipe: &std::fs::File) -> io::Result<u32> {
+    use std::os::windows::io::AsRawHandle;
+    let mut pid: u32 = 0;
+    // SAFETY: `pipe` is an open pipe handle and `pid` is a writable u32.
+    let ok = unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut pid) };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(pid)
 }
 
 /// Returns whether the other end of a pipe connection has gone.

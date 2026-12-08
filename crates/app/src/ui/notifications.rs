@@ -248,7 +248,8 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
                 // These toasts have no Restart button.
                 NoticeAction::ShowInFolder(_)
                 | NoticeAction::CopyMeilisearchEnv(_)
-                | NoticeAction::OpenHttpsSettings => return,
+                | NoticeAction::OpenHttpsSettings
+                | NoticeAction::OpenTerminalPath => return,
             };
             core.send(command);
         }
@@ -278,6 +279,8 @@ pub fn act(clicked: ToastAction, state: &mut UiState, core: &CoreHandle) {
                 state.navigate(crate::app::Page::Settings);
                 state.settings.tab = crate::ui::pages::settings::SettingsTab::WebAndDomains;
             }
+            // Open Terminal PATH takes the place of View log (design updates BI.2).
+            NoticeAction::OpenTerminalPath => state.navigate(crate::app::Page::TerminalPath),
         },
     }
 }
@@ -326,7 +329,11 @@ fn draw_toast(ui: &mut Ui, notice: &Notice) -> ToastClick {
     let copyable = matches!(notice.level, NoticeLevel::Warning | NoticeLevel::Error)
         && !matches!(
             notice.action,
-            Some(NoticeAction::CopyMeilisearchEnv(_) | NoticeAction::OpenHttpsSettings)
+            Some(
+                NoticeAction::CopyMeilisearchEnv(_)
+                    | NoticeAction::OpenHttpsSettings
+                    | NoticeAction::OpenTerminalPath
+            )
         );
     let mut click = ToastClick::Nothing;
     pen::popup_frame(Margin::symmetric(14, 11))

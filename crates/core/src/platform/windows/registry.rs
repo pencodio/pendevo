@@ -50,6 +50,46 @@ pub fn read_machine_strings(key: &str, name: &str, list: bool) -> io::Result<Opt
     Ok(Some(strings))
 }
 
+/// Reads a value below `HKEY_CURRENT_USER` as Windows keeps it, for tests that write test
+/// keys through `reg.exe`: text values unexpanded, a `REG_DWORD` as its number in decimal,
+/// a list with its parts joined by line breaks.
+///
+/// * `key` - the key path below `HKEY_CURRENT_USER`.
+/// * `name` - the value name.
+///
+/// Returns the text and the `REG_*` type, `None` when the value does not exist.
+#[cfg(test)]
+pub(crate) fn read_user_value(key: &str, name: &str) -> io::Result<Option<(String, u32)>> {
+    use windows_sys::Win32::System::Registry::{REG_DWORD, REG_MULTI_SZ};
+    let flags = RRF_RT_REG_SZ
+        | RRF_RT_REG_EXPAND_SZ
+        | RRF_RT_REG_MULTI_SZ
+        | RRF_RT_REG_DWORD
+        | RRF_NOEXPAND;
+    let Some((units, kind)) = read_value(HKEY_CURRENT_USER, key, name, flags, 512)? else {
+        return Ok(None);
+    };
+    let text = if kind == REG_DWORD {
+        let low = u32::from(units.first().copied().unwrap_or(0));
+        let high = u32::from(units.get(1).copied().unwrap_or(0));
+        (low | (high << 16)).to_string()
+    } else if kind == REG_MULTI_SZ {
+        let parts: Vec<String> = units
+            .split(|unit| *unit == 0)
+            .filter(|part| !part.is_empty())
+            .map(String::from_utf16_lossy)
+            .collect();
+        parts.join("\n")
+    } else {
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
+        String::from_utf16_lossy(&units[..end])
+    };
+    Ok(Some((text, kind)))
+}
+
 /// Reads one registry value with `RegGetValueW`, growing the buffer until the value fits.
 ///
 /// * `root` - the root key, such as `HKEY_LOCAL_MACHINE`.

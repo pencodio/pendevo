@@ -47,9 +47,7 @@ pub enum OneShotError {
 
 /// Returns the full path of `cmd.exe`.
 pub fn cmd_exe() -> PathBuf {
-    let system_root =
-        std::env::var_os("SystemRoot").unwrap_or_else(|| OsString::from("C:\\Windows"));
-    PathBuf::from(system_root).join("System32").join("cmd.exe")
+    crate::platform::windows::system_program("cmd.exe")
 }
 
 /// Returns the arguments that run a command line through `cmd.exe /D /S /C` (spec: "Shell

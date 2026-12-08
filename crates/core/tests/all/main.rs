@@ -13,6 +13,7 @@ mod command_pipe;
 mod engine;
 mod forbidden_api;
 mod install;
+mod pipe_owner;
 mod real_cert_store;
 mod real_cli;
 mod real_config;

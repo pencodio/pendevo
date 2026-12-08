@@ -47,13 +47,12 @@ pub(super) fn custom_suffix(snapshot: &mut Snapshot) {
             view.project = moved;
         }
     }
-    let file = r"D:\PenDevo\data\etc\dns\pendevo-dns-rule.reg";
     snapshot.dns = pendevo_core::api::DnsView {
         running: true,
         error: None,
         rule: pendevo_core::nrpt::RuleState::Missing,
         rule_busy: false,
-        setup_command: pendevo_core::nrpt::setup_command(std::path::Path::new(file)),
+        setup_command: pendevo_core::nrpt::by_hand_lines("test"),
         remove_command: pendevo_core::nrpt::remove_command(),
     };
 }
@@ -158,11 +157,11 @@ pub(super) fn connect_cloudflare(snapshot: &mut Snapshot) {
 /// installer. 5.1h has the PenDevo command on; 5.1n has no `pendevo-cli.exe`.
 ///
 /// * `snapshot` - the snapshot to change.
-/// * `screen` - 5.1, 5.1g, 5.1h or 5.1n.
+/// * `screen` - 5.1, 5.1g, 5.1h, 5.1n, 5.1p or 5.1q.
 pub(super) fn terminal_path_page(snapshot: &mut Snapshot, screen: &str) {
     let folder = snapshot.folders.paths().terminal_path();
     let root = snapshot.folders.paths().root().to_path_buf();
-    let command_on = screen == "5.1h";
+    let command_on = matches!(screen, "5.1h" | "5.1p" | "5.1q");
     let command = PendevoCommandView {
         on: command_on,
         cli_found: screen != "5.1n",
@@ -172,6 +171,17 @@ pub(super) fn terminal_path_page(snapshot: &mut Snapshot, screen: &str) {
             folder: folder.join("pendevo"),
             winner: PathWinner::PenDevo,
         }),
+        // 5.1p: another Windows account holds the command's pipe; 5.1q: another PenDevo of
+        // the same user (design updates BI.2).
+        pipe: match screen {
+            "5.1p" => pendevo_core::api::CommandPipeState::OtherAccount {
+                account: Some(r"DESKTOP-7Q2\guest".to_owned()),
+            },
+            "5.1q" => pendevo_core::api::CommandPipeState::OtherPenDevo {
+                program: Some(PathBuf::from(r"E:\Tools\PenDevo\pendevo.exe")),
+            },
+            _ => pendevo_core::api::CommandPipeState::Serving,
+        },
     };
     snapshot.terminal_path = TerminalPathView {
         slots: terminal_path_slots(&folder),
@@ -399,7 +409,7 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 limits: Some(vec!["localhost".to_owned()]),
             };
         }
-        "4.1j" | "4.1k" | "4.3" | "4.1m" | "4.1n" => {
+        "4.1j" | "4.1k" | "4.3" | "4.1m" | "4.1n" | "4.1o" => {
             // Local HTTPS on with the CA's last day and Renew (design updates AX). The fixtures'
             // clock is 30 Nov 2026 12:00, so 4.1k's CA has 76 days left. 4.1m: a CA made
             // before the name limits on .test (design updates BH.2); 4.1n: a three-year CA,
@@ -410,6 +420,8 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 "4.1k" => 1_802_606_400,
                 // 6 Dec 2029 12:00 UTC.
                 "4.1n" => 1_891_252_800,
+                // 8 Dec 2029 12:00 UTC.
+                "4.1o" => 1_891_425_600,
                 // 6 Dec 2036 12:00 UTC.
                 _ => 2_112_177_600,
             };
@@ -417,6 +429,10 @@ pub(super) fn settings_screens(snapshot: &mut Snapshot, screen: &str, now: u64) 
                 custom_suffix(snapshot);
                 snapshot.dns.rule = pendevo_core::nrpt::RuleState::Active;
                 None
+            } else if screen == "4.1o" {
+                // DNS for .test not set up: the by-hand lines (design updates BI.3).
+                custom_suffix(snapshot);
+                Some(vec!["localhost".to_owned(), "test".to_owned()])
             } else {
                 Some(vec!["localhost".to_owned()])
             };

@@ -12,6 +12,11 @@ fn main() -> std::io::Result<()> {
     }
 
     println!("cargo:rerun-if-changed=../app/assets/pendevo.ico");
+    // Security review L5: the DLLs this exe imports load only from System32
+    // (LOAD_LIBRARY_SEARCH_SYSTEM32), never from its own folder or the current one.
+    if std::env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default() == "msvc" {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("../app/assets/pendevo.ico")

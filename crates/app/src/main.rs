@@ -47,6 +47,11 @@ const CLOSING_WAIT: Duration = Duration::from_secs(10);
 const TRAY_ARGUMENT: &str = pendevo_core::command_pipe::launcher::TRAY_ARGUMENT;
 
 fn main() -> eframe::Result {
+    // Security review L5: DLLs load only from System32, before anything else can load one.
+    #[cfg(windows)]
+    if let Err(error) = pendevo_core::platform::windows::limit_dll_search() {
+        eprintln!("PenDevo cannot limit where DLLs load from: {error}");
+    }
     let mut start_log = start_log::StartLog::new();
     #[cfg(windows)]
     pendevo_core::platform::windows::disable_crash_dialog();
@@ -167,17 +172,14 @@ fn main() -> eframe::Result {
     start_log.mark("engine thread");
 
     // The pendevo command talks to this PenDevo over a pipe only this Windows user can open.
-    // Without it the app still runs; only the command cannot reach it.
+    // Without it the app still runs; only the command cannot reach it. The engine gets the
+    // keeper, so the Terminal PATH page can say who holds the pipe and try again.
     #[cfg(windows)]
-    let command_pipe = match pendevo_core::command_pipe::serve(core.clone()) {
-        Ok(server) => Some(server),
-        Err(error) => {
-            pendevo_core::applog::info(&format!(
-                "The pendevo command cannot reach this PenDevo: {error}"
-            ));
-            None
-        }
-    };
+    let command_pipe = pendevo_core::command_pipe::PipeKeeper::start(core.clone());
+    #[cfg(windows)]
+    core.send(pendevo_core::api::Command::AttachCommandPipe(Arc::clone(
+        &command_pipe,
+    )));
 
     // The tray's Quit PenDevo sets this and wakes the window, which then stops everything.
     let tray_quit = Arc::new(AtomicBool::new(false));
@@ -275,7 +277,7 @@ fn main() -> eframe::Result {
         pendevo_core::applog::info(&closed_anyway_line(&exit_handle.snapshot()));
     }
     #[cfg(windows)]
-    drop(command_pipe);
+    command_pipe.stop();
     drop(instance_lock);
     // The last work of the old version: start the new one and go back when it does not load.
     #[cfg(windows)]

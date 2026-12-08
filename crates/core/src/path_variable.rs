@@ -180,47 +180,36 @@ pub fn find_command(
     None
 }
 
-/// Builds the `.reg` file that sets the system PATH to a new value, keeping its type. The
-/// value is written as hex so no character needs escaping. The file is UTF-16 with a byte
-/// order mark, as `reg.exe import` expects.
+/// The `.reg` file earlier builds wrote to `<data>\etc\path`; deleted at start when left over.
+pub const OLD_REG_FILE: &str = "system-path.reg";
+
+/// The parameters of the one elevated `reg.exe` that sets the system PATH to a new value,
+/// keeping its type (security review M2): `add <key> /v Path /t <type> /d <value> /f`. Each
+/// argument is quoted as the C runtime reads it back, and no `cmd.exe` is in between, so `%`,
+/// spaces, quotes and `&` in the value reach the registry unchanged.
 ///
+/// * `key` - the full key, such as `HKLM\SYSTEM\...\Environment`; tests pass a key below
+///   `HKCU`.
 /// * `text` - the new value, with `%VARIABLES%` as written.
 /// * `expandable` - write a `REG_EXPAND_SZ` (the usual type) rather than a `REG_SZ`.
-/// * `removed` - the folder taken out, named in the file's comment.
 ///
-/// Returns the file's bytes.
-pub fn system_path_reg_file(text: &str, expandable: bool, removed: &Path) -> Vec<u8> {
-    let mut hex = String::new();
-    for unit in text.encode_utf16().chain([0u16]) {
-        for byte in unit.to_le_bytes() {
-            if !hex.is_empty() {
-                hex.push(',');
-            }
-            hex.push_str(&format!("{byte:02x}"));
-        }
-    }
-    let kind = if expandable { 2 } else { 1 };
-    let key = crate::platform::windows::SYSTEM_ENVIRONMENT_KEY;
-    let file = format!(
-        "Windows Registry Editor Version 5.00\r\n\r\n\
-         ; PenDevo: the system PATH without {removed}.\r\n\r\n\
-         [HKEY_LOCAL_MACHINE\\{key}]\r\n\
-         \"Path\"=hex({kind}):{hex}\r\n",
-        removed = removed.display()
-    );
-    let mut bytes = vec![0xFF, 0xFE];
-    for unit in file.encode_utf16() {
-        bytes.extend_from_slice(&unit.to_le_bytes());
-    }
-    bytes
-}
-
-/// The command that applies the file of [`system_path_reg_file`], as the user would type it
-/// in an administrator prompt.
-///
-/// * `file` - the `.reg` file.
-pub fn system_path_command(file: &Path) -> String {
-    format!("reg.exe import \"{}\"", file.display())
+/// Returns the parameters for `reg.exe`.
+pub fn system_path_parameters(key: &str, text: &str, expandable: bool) -> String {
+    let kind = if expandable {
+        "REG_EXPAND_SZ"
+    } else {
+        "REG_SZ"
+    };
+    let arguments = ["add", key, "/v", "Path", "/t", kind, "/d", text, "/f"];
+    let quoted: Vec<String> = arguments
+        .iter()
+        .map(|argument| {
+            crate::platform::windows::quote_argument(std::ffi::OsStr::new(argument))
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    quoted.join(" ")
 }
 
 #[cfg(test)]
@@ -314,31 +303,51 @@ mod tests {
     }
 
     #[test]
-    fn the_reg_file_keeps_the_type_and_writes_hex() {
-        let bytes = system_path_reg_file("C:\\a", true, Path::new("C:\\xampp\\php"));
-        assert_eq!(&bytes[0..2], &[0xFF, 0xFE]);
-        let units: Vec<u16> = bytes[2..]
-            .chunks(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        let text = String::from_utf16(&units).expect("utf-16");
-        assert!(text.contains(
-            "[HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Environment]"
-        ));
-        assert!(
-            text.contains("\"Path\"=hex(2):43,00,3a,00,5c,00,61,00,00,00\r\n"),
-            "{text}"
+    fn the_system_path_parameters_keep_the_value_and_its_type() {
+        let key = r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment";
+        assert_eq!(
+            system_path_parameters(key, r"%SystemRoot%\system32;C:\a b", true),
+            r#"add "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment" /v Path /t REG_EXPAND_SZ /d "%SystemRoot%\system32;C:\a b" /f"#
         );
-        assert!(text.contains("without C:\\xampp\\php"));
-        let plain = system_path_reg_file("C:\\a", false, Path::new("C:\\b"));
-        let units: Vec<u16> = plain[2..]
-            .chunks(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        assert!(
-            String::from_utf16(&units)
-                .expect("utf-16")
-                .contains("\"Path\"=hex(1):")
+        assert!(system_path_parameters(key, r"C:\a", false).contains(r"/t REG_SZ /d C:\a /f"));
+        // A quote is escaped, and the backslashes before a quote are doubled.
+        assert_eq!(
+            system_path_parameters("K", r#"C:\"x";D:\"#, true),
+            r#"add K /v Path /t REG_EXPAND_SZ /d "C:\\\"x\";D:\\" /f"#
+        );
+    }
+
+    /// Runs `reg.exe` unelevated with the parameters against a test key below `HKCU` and reads
+    /// the value back: `%`, spaces, quotes, `&`, `^` and a trailing backslash arrive unchanged.
+    #[test]
+    fn reg_exe_writes_the_path_value_unchanged() {
+        use crate::platform::windows::{read_user_value, system_program};
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Registry::{REG_EXPAND_SZ, REG_SZ};
+
+        let sub_key = format!(r"Software\PenDevoTest-path-{}", std::process::id());
+        let key = format!(r"HKCU\{sub_key}");
+        let value = r#"%SystemRoot%\system32;C:\Program Files (x86)\A & B;"C:\quoted dir";%NOT_SET%\x;C:\caret^dir;C:\0dir;D:\end\"#;
+        let mut results = Vec::new();
+        for expandable in [true, false] {
+            let status = std::process::Command::new(system_program("reg.exe"))
+                .raw_arg(system_path_parameters(&key, value, expandable))
+                .stdout(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            results.push((status.success(), read_user_value(&sub_key, "Path").unwrap()));
+        }
+        let _ = std::process::Command::new(system_program("reg.exe"))
+            .args(["delete", key.as_str(), "/f"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        assert_eq!(
+            results,
+            vec![
+                (true, Some((value.to_owned(), REG_EXPAND_SZ))),
+                (true, Some((value.to_owned(), REG_SZ))),
+            ]
         );
     }
 }

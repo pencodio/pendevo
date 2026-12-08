@@ -1129,6 +1129,8 @@ impl Core {
         if !self.session_ended {
             self.rescan_compass();
             self.sync_dns();
+            self.remove_old_reg_files();
+            self.fix_moved_path_entries();
             self.check_pendevo_command();
             self.refresh_terminal_path();
             // Services left from the last session wait for Re-attach or Stop first.
@@ -1338,6 +1340,9 @@ impl Core {
             Command::PutPathFirst => self.put_path_first(),
             Command::SetPendevoCommand(on) => self.set_pendevo_command(on),
             Command::RemoveFromSystemPath(folder) => self.remove_from_system_path(folder),
+            #[cfg(windows)]
+            Command::AttachCommandPipe(keeper) => self.attach_command_pipe(keeper),
+            Command::RetryCommandPipe => self.retry_command_pipe(),
             Command::SetUpDnsRule => self.change_dns_rule(true),
             Command::RemoveDnsRule => self.change_dns_rule(false),
             Command::SetUpHttps => self.set_up_https(),

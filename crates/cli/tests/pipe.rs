@@ -1300,3 +1300,45 @@ fn parked_park_and_unpark_with_text_and_json() {
     let ran = engine.run_in("parked shop", engine.root.clone());
     assert_eq!(ran.code, exit::USAGE, "{}{}", ran.out, ran.err);
 }
+
+/// A pipe of another Windows account (here one only SYSTEM may open): the command sends
+/// nothing, says so, and does not try to open PenDevo (design updates BI.1).
+#[test]
+fn a_pipe_of_another_account_is_refused_and_pendevo_is_not_opened() {
+    let pipe = format!(r"\\.\pipe\PenDevo-test-cli-foreign-{}", std::process::id());
+    let _listener =
+        pendevo_core::platform::windows::listen_pipe_only_for(&pipe, "S-1-5-18").unwrap();
+    let setup = Setup {
+        pipe: Ok(pipe),
+        folder: None,
+        // An exe with no pendevo.exe next to it: opening the app would say so instead.
+        command_exe: Some(
+            std::env::temp_dir()
+                .join("no-app-here")
+                .join("pendevo-cli.exe"),
+        ),
+        ready_wait: Duration::from_secs(1),
+        app_paths: None,
+    };
+    let list = run_with("list", &setup);
+    assert_eq!(list.code, exit::UNREACHABLE);
+    assert!(
+        list.err.contains(
+            "Another Windows account (an unknown account) serves the pipe the pendevo command uses, not your PenDevo. Nothing was sent."
+        ),
+        "{}",
+        list.err
+    );
+    assert!(
+        !list.err.contains("cannot find pendevo.exe"),
+        "{}",
+        list.err
+    );
+    let list = run_with("list --json", &setup);
+    assert_eq!(list.code, exit::UNREACHABLE);
+    let message = list.json()["error"]["message"].as_str().unwrap().to_owned();
+    assert!(
+        message.contains("Sign that account out or restart Windows"),
+        "{message}"
+    );
+}

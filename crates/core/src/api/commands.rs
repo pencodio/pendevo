@@ -443,6 +443,13 @@ pub enum Command {
     SetPendevoCommand(bool),
     /// Removes a folder from the system PATH through one UAC prompt.
     RemoveFromSystemPath(PathBuf),
+    /// Hands the engine the keeper of the `pendevo` command's pipe, which the app made at
+    /// start; another account holding the pipe shows one toast (design updates BI.2).
+    #[cfg(windows)]
+    AttachCommandPipe(std::sync::Arc<crate::command_pipe::PipeKeeper>),
+    /// Try again to serve the `pendevo` command's pipe (Try again on 5.1p and 5.1q, and the
+    /// Terminal PATH page opening). Does nothing while the pipe is served.
+    RetryCommandPipe,
     /// The window got focus: re-check folders and terminal processes now.
     WindowFocused,
     /// The project page opened: check the project again (roadmap 37.2).

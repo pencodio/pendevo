@@ -52,7 +52,8 @@ fn notice_log(
             NoticeAction::StopLeftover(_)
             | NoticeAction::ShowInFolder(_)
             | NoticeAction::CopyMeilisearchEnv(_)
-            | NoticeAction::OpenHttpsSettings,
+            | NoticeAction::OpenHttpsSettings
+            | NoticeAction::OpenTerminalPath,
         )
         | None => None,
     };

@@ -234,6 +234,79 @@ pub fn user_path_change(
     })
 }
 
+/// Works out the user PATH after the PenDevo folder was moved (design updates BI.4): entries
+/// of PenDevo's folders at another place (`<old root>\data\path\<one of PenDevo's names>`)
+/// whose `data\path` folder no longer exists are replaced by the current entries, where the
+/// first of them was. Entries of a PenDevo folder that still exists (another copy) and every
+/// other entry stay as they are.
+///
+/// * `current` - the user PATH now.
+/// * `root` - the current `<data>\path`.
+/// * `entries` - the current entries, from [`path_entries`]; all of them are below `root`.
+/// * `exists` - tells whether a folder exists.
+///
+/// Returns the value to write, or `None` when no entry of a moved folder is on PATH.
+pub fn moved_folder_change(
+    current: &PathValue,
+    root: &Path,
+    entries: &[PathBuf],
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathValue> {
+    // PenDevo's own names below `data\path`, such as `php` and `node\global`.
+    let tails: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.strip_prefix(root).ok())
+        .map(|tail| tail.to_string_lossy().to_ascii_lowercase())
+        .collect();
+    let is_moved = |entry: &str| -> bool {
+        let trimmed = entry.trim_end_matches(['\\', '/']).replace('/', "\\");
+        let lower = trimmed.to_ascii_lowercase();
+        if entries
+            .iter()
+            .any(|own| path_variable::same_folder(&own.to_string_lossy(), &trimmed))
+        {
+            return false;
+        }
+        tails.iter().any(|tail| {
+            let ending = format!("\\data\\path\\{tail}");
+            if !lower.ends_with(&ending) {
+                return false;
+            }
+            // `<old root>\data\path`: the entry without its own name.
+            let cut = trimmed.len() - (tail.len() + 1);
+            !exists(Path::new(&trimmed[..cut]))
+        })
+    };
+    let folders = path_variable::split(&current.text);
+    if !folders.iter().any(|folder| is_moved(folder)) {
+        return None;
+    }
+    let mut result: Vec<String> = Vec::new();
+    let mut placed = false;
+    for folder in &folders {
+        if is_moved(folder) {
+            if !placed {
+                for entry in entries {
+                    let text = entry.display().to_string();
+                    let elsewhere = folders
+                        .iter()
+                        .any(|other| path_variable::same_folder(other, &text));
+                    if !elsewhere {
+                        result.push(text);
+                    }
+                }
+                placed = true;
+            }
+            continue;
+        }
+        result.push(folder.clone());
+    }
+    Some(PathValue {
+        text: result.join(";"),
+        expandable: current.expandable,
+    })
+}
+
 /// Returns the folder where a terminal finds the slot's programs: the junction, or the shims
 /// folder for Composer.
 ///
@@ -474,6 +547,67 @@ mod tests {
         );
         assert_eq!(PathSlot::Node.commands_of(false), ["node", "npm", "npx"]);
         assert_eq!(PathSlot::Bun.commands_of(false), ["bun", "bunx"]);
+    }
+
+    /// The current entries of a PenDevo at `E:\New\data\path`: shims, php and node.
+    fn new_entries() -> (PathBuf, Vec<PathBuf>) {
+        let root = PathBuf::from(r"E:\New\data\path");
+        let entries = vec![
+            root.join("shims"),
+            root.join("php"),
+            root.join(r"node\global"),
+        ];
+        (root, entries)
+    }
+
+    /// Changes a user PATH as at start, with the folders in `existing` present.
+    fn moved(text: &str, existing: &[&str]) -> Option<String> {
+        let (root, entries) = new_entries();
+        let value = PathValue {
+            text: text.to_owned(),
+            expandable: true,
+        };
+        let exists = |folder: &Path| {
+            existing
+                .iter()
+                .any(|known| path_variable::same_folder(known, &folder.to_string_lossy()))
+        };
+        moved_folder_change(&value, &root, &entries, exists).map(|value| value.text)
+    }
+
+    #[test]
+    fn entries_of_a_moved_folder_are_replaced_in_place() {
+        let new = r"E:\New\data\path\shims;E:\New\data\path\php;E:\New\data\path\node\global";
+        assert_eq!(
+            moved(
+                r"D:\Old\data\path\shims;D:\Old\data\path\php;C:\Tools;D:\Old\data\path\node\global;%USERPROFILE%\bin",
+                &[]
+            ),
+            Some(format!(r"{new};C:\Tools;%USERPROFILE%\bin"))
+        );
+        // Further down the PATH, and with another case and a trailing backslash.
+        assert_eq!(
+            moved(r"C:\Tools;d:\old\DATA\path\PHP\", &[]),
+            Some(format!(r"C:\Tools;{new}"))
+        );
+    }
+
+    #[test]
+    fn current_and_other_copies_and_foreign_entries_stay() {
+        // Nothing of another place: nothing to change.
+        assert_eq!(moved(r"E:\New\data\path\php;C:\Tools", &[]), None);
+        // Another PenDevo copy that still exists is left alone.
+        assert_eq!(
+            moved(r"D:\Copy\data\path\php;C:\Tools", &[r"D:\Copy\data\path"]),
+            None
+        );
+        // Not one of PenDevo's names, or not below `data\path`.
+        assert_eq!(moved(r"D:\Old\data\path\other;D:\Old\path\php", &[]), None);
+        // The current entries already on PATH are not added twice.
+        assert_eq!(
+            moved(r"D:\Old\data\path\php;E:\New\data\path\php;C:\Tools", &[]),
+            Some(r"E:\New\data\path\shims;E:\New\data\path\node\global;E:\New\data\path\php;C:\Tools".to_owned())
+        );
     }
 
     /// A fresh app folder in the temp folder.

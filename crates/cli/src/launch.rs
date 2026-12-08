@@ -113,6 +113,10 @@ pub(crate) fn client_failure(error: ClientError) -> Failed {
             ),
         ),
         ClientError::Protocol(message) => Failed::new(exit::UNREACHABLE, "protocol", message),
+        // Design updates BI.1: nothing was sent, and PenDevo is not started either.
+        error @ ClientError::ForeignServer { .. } => {
+            Failed::new(exit::UNREACHABLE, "unreachable", error.to_string())
+        }
         ClientError::Failure(failure) => {
             let (code, kind) = match failure.kind {
                 FailureKind::NotFound => (exit::NOT_FOUND, "not_found"),

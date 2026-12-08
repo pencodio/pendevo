@@ -6,10 +6,11 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Write};
 use std::time::{Duration, Instant};
 
+use crate::command_pipe::owner::server_is_own;
 use crate::command_pipe::protocol::{
     Answer, Failure, LogEntry, PROTOCOL, Progress, Reply, ReplyLine, Request, RequestLine,
 };
-use crate::platform::windows::open_pipe;
+use crate::platform::windows::{current_user_sid, open_pipe};
 
 /// Windows' "all pipe instances are busy": the app is between two clients.
 const ERROR_PIPE_BUSY: i32 = 231;
@@ -28,11 +29,29 @@ pub enum ClientError {
     Protocol(String),
     /// The app refused the request; the failure says why and what to do.
     Failure(Failure),
+    /// A process of another Windows account serves the pipe (design updates BI.1): nothing
+    /// was sent. `account` is `None` when Windows does not say whose it is.
+    ForeignServer { account: Option<String> },
+}
+
+/// The message of [`ClientError::ForeignServer`] (design updates BI.1).
+///
+/// * `account` - the other account's name, when known.
+pub fn foreign_server_message(account: Option<&str>) -> String {
+    let account = account.unwrap_or("an unknown account");
+    format!(
+        "Another Windows account ({account}) serves the pipe the pendevo command uses, not your \
+         PenDevo. Nothing was sent. Sign that account out or restart Windows, then start \
+         PenDevo again."
+    )
 }
 
 impl std::fmt::Display for ClientError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ClientError::ForeignServer { account } => {
+                formatter.write_str(&foreign_server_message(account.as_deref()))
+            }
             ClientError::NotRunning => formatter.write_str("PenDevo is not running."),
             ClientError::Io(error) => write!(formatter, "Cannot talk to PenDevo: {error}."),
             ClientError::Protocol(message) => formatter.write_str(message),
@@ -69,10 +88,26 @@ pub fn connect() -> Result<Connection, ClientError> {
 ///
 /// Returns the connection, or [`ClientError::NotRunning`] when no one serves the pipe.
 pub fn connect_to(name: &str) -> Result<Connection, ClientError> {
+    let own_sid = current_user_sid()?;
+    connect_checked(name, &own_sid)
+}
+
+/// Connects to the PenDevo that serves a pipe after checking that its server runs as a given
+/// user; nothing is sent to a server of another user. [`connect_to`] passes the current
+/// user; tests pass another SID to stand in for a pipe of another account.
+///
+/// * `name` - the pipe name.
+/// * `own_sid` - the SID the server must run as.
+///
+/// Returns the connection, [`ClientError::NotRunning`] when no one serves the pipe, or
+/// [`ClientError::ForeignServer`] when another user serves it.
+pub fn connect_checked(name: &str, own_sid: &str) -> Result<Connection, ClientError> {
     let started = Instant::now();
     loop {
         match open_pipe(name) {
             Ok(pipe) => {
+                server_is_own(&pipe, own_sid)
+                    .map_err(|account| ClientError::ForeignServer { account })?;
                 return Ok(Connection {
                     reader: BufReader::new(pipe.try_clone()?),
                     writer: pipe,
@@ -80,6 +115,11 @@ pub fn connect_to(name: &str) -> Result<Connection, ClientError> {
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Err(ClientError::NotRunning);
+            }
+            // PenDevo's own pipe lets this user in: a pipe that refuses us is another
+            // account's.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                return Err(ClientError::ForeignServer { account: None });
             }
             Err(error)
                 if error.raw_os_error() == Some(ERROR_PIPE_BUSY)

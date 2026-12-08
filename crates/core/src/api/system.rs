@@ -124,6 +124,38 @@ pub struct PendevoCommandView {
     pub cli: PathBuf,
     /// What a new terminal runs for `pendevo`; `None` when nothing answers.
     pub found: Option<FoundCommand>,
+    /// Whether this PenDevo serves the pipe the command talks to (design updates BI.2).
+    pub pipe: CommandPipeState,
+}
+
+/// Whether this PenDevo serves the pipe of the `pendevo` command, and who holds it when not
+/// (design updates BI.2, screens 5.1p and 5.1q).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CommandPipeState {
+    /// Not tried (tests, or the app has not started it yet).
+    #[default]
+    NotStarted,
+    /// This PenDevo serves the pipe.
+    Serving,
+    /// A process of another Windows account holds the pipe (5.1p). `account` is `None` when
+    /// Windows does not say whose it is.
+    OtherAccount { account: Option<String> },
+    /// Another process of the same user holds the pipe, usually another PenDevo (5.1q).
+    /// `program` is that process's exe, when it can be read.
+    OtherPenDevo { program: Option<PathBuf> },
+    /// The pipe could not be made for another reason, logged; no box is shown.
+    Failed(String),
+}
+
+impl CommandPipeState {
+    /// Tells whether the command cannot reach this PenDevo because another process holds the
+    /// pipe, so the Terminal PATH page shows a box with Try again.
+    pub fn is_taken(&self) -> bool {
+        matches!(
+            self,
+            CommandPipeState::OtherAccount { .. } | CommandPipeState::OtherPenDevo { .. }
+        )
+    }
 }
 
 /// One row of the Terminal PATH page.

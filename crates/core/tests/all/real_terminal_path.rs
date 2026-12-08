@@ -402,3 +402,70 @@ fn new_terminals_run_the_pendevo_command() {
     );
     core.send(Command::StopAllForExit);
 }
+
+/// Design updates BI.4: a PenDevo folder moved to another place. The user PATH holds the
+/// entries of the old place (`<old>\data\path\...`, now gone); at start the engine puts the
+/// entries of the new place where they were, keeps the rest of PATH, and shows one info toast.
+/// The user PATH is put back exactly as it was at the end.
+#[test]
+#[ignore = "changes the real user PATH and puts it back"]
+fn a_moved_pendevo_folder_gets_its_path_entries_replaced() {
+    let original = read_path_value(PathScope::User).unwrap();
+    let _restore = RestoreUserPath {
+        original: original.clone(),
+    };
+    let base = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("real-moved-folder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let old_root = base.join("old");
+    let new_root = base.join("new");
+    let old = Paths::at(&old_root);
+    old.create_folders().unwrap();
+    std::fs::create_dir_all(old.terminal_path()).unwrap();
+    let settings = pendevo_core::settings::Settings {
+        pendevo_command: true,
+        ..Default::default()
+    };
+    settings.save(old.data()).unwrap();
+    // The old PenDevo's entries lead the user PATH, as it wrote them.
+    assert!(sync_user_path(&old, true));
+    let rest = original
+        .as_ref()
+        .map(|value| path_variable::split(&value.text))
+        .unwrap_or_default();
+
+    std::fs::rename(&old_root, &new_root).unwrap();
+    let paths = Paths::at(&new_root);
+    let core =
+        pendevo_core::engine::start_as(paths.clone(), std::sync::Arc::new(|| {}), None).unwrap();
+    let text = "Terminal PATH now points to the new PenDevo folder. Reopen terminals and editors.";
+    wait_for_snapshot(
+        &core,
+        "the moved-folder notice",
+        Duration::from_secs(30),
+        &|snapshot| snapshot.notices.iter().any(|notice| notice.text == text),
+    );
+    let after = read_path_value(PathScope::User).unwrap().unwrap();
+    let mut expected = entries(&paths);
+    expected.extend(rest.iter().cloned());
+    assert_eq!(path_variable::split(&after.text), expected);
+    let old_entries = entries(&old);
+    assert!(
+        !path_variable::split(&after.text)
+            .iter()
+            .any(|entry| old_entries
+                .iter()
+                .any(|old| path_variable::same_folder(old, entry))),
+        "no entry of the old place is left"
+    );
+    assert_eq!(
+        after.expandable,
+        original.as_ref().is_none_or(|value| value.expandable)
+    );
+    core.send(pendevo_core::api::Command::StopAllForExit);
+    std::thread::sleep(Duration::from_millis(500));
+    drop(_restore);
+    let restored = read_path_value(PathScope::User).unwrap();
+    assert_eq!(restored, original, "the user PATH is back exactly");
+    let _ = std::fs::remove_dir_all(&base);
+}

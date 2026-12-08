@@ -170,12 +170,12 @@ fn fill_screen(snapshot: &mut Snapshot, screen: &str, now: u64) {
         "1.8" | "1.8b" | "1.1i" | "1.1r" | "1.1s" => share_screens(snapshot, screen),
         // "5.1g" is not a design screen: 5.1 in a taller window, down to the Git row. "5.1n"
         // is not one either: the PenDevo command row without pendevo-cli.exe.
-        "5.1" | "5.1g" | "5.1h" | "5.1n" => terminal_path_page(snapshot, screen),
+        "5.1" | "5.1g" | "5.1h" | "5.1n" | "5.1p" | "5.1q" => terminal_path_page(snapshot, screen),
         // Not a design screen: Share project before cloudflared is installed.
         "share-setup" => {}
         "4.1" | "4.1b" | "4.1c" | "4.1d" | "4.1e" | "4.1f" | "4.1g" | "4.1h" | "4.1i" | "4.1j"
-        | "4.1m" | "4.1n" | "4.1k" | "4.2" | "4.2b" | "4.2c" | "4.2d" | "4.3" | "sharing"
-        | "https" | "dns" | "suffix" | "orphans" => {
+        | "4.1m" | "4.1n" | "4.1o" | "4.1k" | "4.2" | "4.2b" | "4.2c" | "4.2d" | "4.3"
+        | "sharing" | "https" | "dns" | "suffix" | "orphans" => {
             settings_screens(snapshot, screen, now);
         }
         _ => {}

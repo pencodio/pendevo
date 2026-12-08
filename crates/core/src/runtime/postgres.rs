@@ -204,6 +204,12 @@ impl PostgresServer {
                 log_tail: Vec::new(),
             })?;
         self.service = Some(service);
+        // The role check of each start runs after a Re-attach too, so an "All databases"
+        // user of an earlier build loses SUPERUSER now, not at the next real start (roadmap
+        // 34.8 left over). It runs psql, so it goes on its own thread.
+        let paths = self.paths.clone();
+        let adopted = instance.clone();
+        std::thread::spawn(move || tidy_roles_after_start(&paths, &adopted));
         Ok(status)
     }
 
@@ -595,7 +601,8 @@ pub fn import_sql(
     feed_import(paths, instance, database, input, cancel)
 }
 
-/// Looks after the roles of an instance after each start; a failure is only logged.
+/// Looks after the roles of an instance after each start and Re-attach; a failure is only
+/// logged.
 /// - Drops the temporary import roles that imports of earlier builds (roadmap 34.4) left
 ///   when they never ended (PenDevo was closed or the computer stopped).
 /// - Gives each "All databases" user its rights on every database, also ones created outside

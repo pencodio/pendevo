@@ -2471,6 +2471,48 @@ fn screen_5_1h_terminal_path_command_on() {
     check("5.1h");
 }
 
+#[test]
+fn screen_5_1p_terminal_path_pipe_taken() {
+    check("5.1p");
+}
+
+#[test]
+fn screen_5_1q_terminal_path_other_pendevo() {
+    check("5.1q");
+}
+
+/// The page asks the engine to try the pipe again when it opens, and Try again asks again
+/// (design updates BI.2).
+#[test]
+fn try_again_and_opening_the_page_retry_the_pipe() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::Command;
+
+    let count = |receiver: &std::sync::mpsc::Receiver<Command>| {
+        receiver
+            .try_iter()
+            .filter(|command| matches!(command, Command::RetryCommandPipe))
+            .count()
+    };
+    for screen in ["5.1p", "5.1q"] {
+        let (mut harness, receiver) = harness_with_commands(screen, fixtures::snapshot(screen));
+        harness.run_steps(3);
+        assert_eq!(count(&receiver), 1, "{screen}: on opening");
+        harness.get_by_label("Try again").click();
+        harness.run_steps(2);
+        assert_eq!(count(&receiver), 1, "{screen}: Try again");
+    }
+    // While this PenDevo serves the pipe, nothing is retried.
+    let (mut harness, receiver) = harness_with_commands("5.1h", fixtures::snapshot("5.1h"));
+    harness.run_steps(3);
+    assert_eq!(count(&receiver), 0);
+}
+
+#[test]
+fn screen_4_1o_settings_dns_rule_by_hand() {
+    check("4.1o");
+}
+
 /// Not a design screen: the PenDevo command row without `pendevo-cli.exe` (roadmap 22.4).
 #[test]
 fn terminal_path_without_the_cli() {

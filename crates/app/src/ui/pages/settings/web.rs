@@ -1,10 +1,10 @@
-// 4.1c, 4.1j, 4.1k, 4.1m, 4.1n: the Web and domains tab of Settings: Web proxy and domains with the DNS rule (a refused suffix, 4.1n), and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k; a CA without name limits to renew once, 4.1m).
+// 4.1c, 4.1j, 4.1k, 4.1m, 4.1n, 4.1o: the Web and domains tab of Settings: Web proxy and domains with the DNS rule (a refused suffix, 4.1n; the by-hand reg.exe lines, 4.1o), and Local HTTPS (with the CA's last day and Renew, 4.1j; under 90 days a warning, 4.1k; a CA without name limits to renew once, 4.1m).
 
 //! The Web and domains tab of the Settings page (spec: 4.1c): the Web proxy and the domain
 //! suffix, the DNS server and Windows rule of a custom suffix, local HTTPS, and the Sharing
 //! group (drawn by [`super::network`]).
 
-use eframe::egui::{self, Align, Color32, Layout, Ui, Vec2};
+use eframe::egui::{self, Align, Color32, CornerRadius, Frame, Layout, Margin, Ui, Vec2};
 use pendevo_core::api::{Command, CoreHandle, DnsView, Snapshot};
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::certs::TrustState;
@@ -374,11 +374,11 @@ fn dns_command(ui: &mut Ui, dns: &DnsView) {
     let theme = theme();
     pen::text(
         ui,
-        "Or run it in Command Prompt (cmd) opened as administrator:",
+        "Or paste these lines into Command Prompt (cmd) opened as administrator; each line runs in turn:",
         theme.body(12.0),
         theme.ink2,
     );
-    ui.add_space(4.0);
+    ui.add_space(6.0);
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let copy_width = 64.0;
@@ -388,21 +388,30 @@ fn dns_command(ui: &mut Ui, dns: &DnsView) {
             Layout::top_down(Align::Min),
             |ui| {
                 ui.set_width(text_width);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(&dns.setup_command)
-                            .font(theme.mono(11.0))
-                            .color(theme.ink),
-                    )
-                    .wrap(),
-                );
+                // Design updates BI.3: one line per step in a grey inset.
+                Frame::new()
+                    .fill(theme.subtle)
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        // Long registry keys break anywhere, as in the design.
+                        let mut job = egui::text::LayoutJob::single_section(
+                            dns.setup_command.clone(),
+                            egui::TextFormat::simple(theme.mono(11.0), theme.ink),
+                        );
+                        job.wrap.break_anywhere = true;
+                        ui.add(egui::Label::new(job).wrap());
+                    });
             },
         );
         if ui
             .add(PenButton::new("Copy").min_width(copy_width))
             .clicked()
         {
-            ui.ctx().copy_text(dns.setup_command.clone());
+            // A line break after the last line, so a paste runs them all.
+            ui.ctx()
+                .copy_text(pendevo_core::nrpt::by_hand_copy(&dns.setup_command));
         }
     });
 }

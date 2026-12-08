@@ -6,6 +6,11 @@
 
 /// Runs the command with this process's arguments and ends with its exit code.
 fn main() {
+    // Security review L5: DLLs load only from System32, before anything else can load one.
+    #[cfg(windows)]
+    if let Err(error) = pendevo_core::platform::windows::limit_dll_search() {
+        eprintln!("pendevo cannot limit where DLLs load from: {error}");
+    }
     let arguments: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|argument| argument.to_string_lossy().into_owned())

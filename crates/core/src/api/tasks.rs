@@ -157,6 +157,9 @@ pub enum NoticeAction {
     /// The "renew it once" notice of a CA made before the name limits (design updates BH.2):
     /// the toast has an Open Settings button only, which opens Settings › Web and domains.
     OpenHttpsSettings,
+    /// Another Windows account holds the `pendevo` command's pipe (design updates BI.2): the
+    /// toast has an Open Terminal PATH button only, which opens that page.
+    OpenTerminalPath,
 }
 
 /// How a [`Notice`] is shown.

@@ -67,14 +67,28 @@ impl Core {
         }
     }
 
-    /// Returns the `.reg` file of the rule for the current suffix, written to `<data>\etc\dns`.
-    pub(super) fn dns_rule_file(&self) -> std::path::PathBuf {
-        self.paths.etc().join("dns").join(nrpt::REG_FILE)
+    /// The lines the user can paste to set the rule up by hand (design updates BI.3).
+    pub(super) fn dns_setup_command(&self) -> String {
+        nrpt::by_hand_lines(&self.settings.proxy.domain_suffix)
     }
 
-    /// The command Set up runs, as shown to the user.
-    pub(super) fn dns_setup_command(&self) -> String {
-        nrpt::setup_command(&self.dns_rule_file())
+    /// Deletes the `.reg` files earlier builds wrote for the DNS rule and Remove from system
+    /// PATH (security review M2): nothing reads them any more.
+    pub(super) fn remove_old_reg_files(&self) {
+        let files = [
+            self.paths.etc().join("dns").join(nrpt::OLD_REG_FILE),
+            self.paths
+                .etc()
+                .join("path")
+                .join(crate::path_variable::OLD_REG_FILE),
+        ];
+        for file in files {
+            if file.is_file()
+                && let Err(error) = std::fs::remove_file(&file)
+            {
+                tracing::warn!("could not delete {}: {error}", file.display());
+            }
+        }
     }
 
     /// Sets up or removes the NRPT rule through one elevated command (one UAC prompt).
@@ -109,29 +123,26 @@ impl Core {
             );
             return;
         }
-        let command = if set_up {
-            let file = self.dns_rule_file();
-            let written = match file.parent() {
-                Some(folder) => std::fs::create_dir_all(folder)
-                    .and_then(|()| std::fs::write(&file, nrpt::reg_file(&suffix))),
-                None => Ok(()),
-            };
-            if let Err(error) = written {
-                self.notify(
-                    NoticeLevel::Error,
-                    format!("Cannot write {}: {error}", file.display()),
-                );
-                return;
+        let parameters = if set_up {
+            match nrpt::setup_parameters(&format!("HKLM\\{}", nrpt::RULE_KEY), &suffix, true) {
+                Ok(parameters) => parameters,
+                Err(message) => {
+                    self.notify(
+                        NoticeLevel::Error,
+                        format!("The DNS rule was not set up. {message}"),
+                    );
+                    return;
+                }
             }
-            nrpt::setup_command(&file)
         } else {
-            nrpt::remove_command()
+            nrpt::remove_parameters()
         };
         self.dns_rule_busy = true;
         self.dirty = true;
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let result = nrpt::run_elevated_cmd(&command);
+            let cmd = crate::platform::windows::system_program("cmd.exe");
+            let result = nrpt::run_as_admin(&cmd, &parameters);
             let _ = events.send(Event::DnsRuleDone { set_up, result });
         });
     }

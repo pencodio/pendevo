@@ -23,6 +23,7 @@ mod processes;
 mod recycle;
 mod registry;
 mod spawn;
+mod system;
 mod tray_icon;
 
 pub use cert_store::{add_trusted_root, is_trusted_root, remove_trusted_root};
@@ -39,13 +40,18 @@ pub use network::{
     AddressedListener, ListenAddress, Listener, addressed_tcp_listeners, listening_tcp_ports,
     tcp_listeners,
 };
-pub use pipes::{PipeListener, current_user_sid, listen_pipe, open_pipe, pipe_closed};
+pub use pipes::{
+    PipeListener, account_name, current_user_sid, listen_pipe, listen_pipe_only_for, open_pipe,
+    pipe_closed, pipe_server_process, process_user_sid,
+};
 pub use processes::{
     ProcessEntry, ProcessIdentity, handle_count, is_in_a_job, open_process, process_identity,
     process_image_path, process_is_running, process_list, terminate_process,
     time_since_this_process_started,
 };
 pub use recycle::{RecycleOutcome, move_to_recycle_bin, move_without_drive_check};
+#[cfg(test)]
+pub(crate) use registry::read_user_value;
 pub use registry::{
     ElevatedOutcome, PathScope, PathValue, SYSTEM_ENVIRONMENT_KEY, UninstalledProgram,
     broadcast_environment_change, expand_environment, read_machine_strings, read_path_value,
@@ -56,6 +62,7 @@ pub use spawn::{
     build_command_line, build_environment_block, exit_on_ctrl_c, quote_argument, run_in_console,
     spawn, spawn_with_input, start_on_its_own,
 };
+pub use system::{limit_dll_search, system_folder, system_program, windows_program};
 pub use tray_icon::{
     AppWindow, NotificationKind, Tray, TrayEvent, TrayEventHandler, TrayMenuSource, find_app_window,
 };

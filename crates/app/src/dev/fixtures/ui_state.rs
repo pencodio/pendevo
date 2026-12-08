@@ -271,7 +271,7 @@ fn set_up_settings(screen: &str, state: &mut UiState) {
             state.settings.form = Some(form);
             state.settings.baseline = Some(opened);
         }
-        "4.1c" | "4.1j" | "4.1k" | "4.1m" | "https" | "sharing" | "dns" => {
+        "4.1c" | "4.1j" | "4.1k" | "4.1m" | "4.1o" | "https" | "sharing" | "dns" => {
             state.navigate(Page::Settings);
             state.settings.tab = SettingsTab::WebAndDomains;
         }
@@ -336,7 +336,7 @@ fn set_up_other_dialogs(screen: &str, state: &mut UiState) {
             state.navigate(Page::Services);
             state.dialog = Some(Dialog::ServiceLog(ServiceLog::Proxy));
         }
-        "5.1" | "5.1g" | "5.1h" | "5.1n" => state.navigate(Page::TerminalPath),
+        "5.1" | "5.1g" | "5.1h" | "5.1n" | "5.1p" | "5.1q" => state.navigate(Page::TerminalPath),
         "quit" | "quit-long" => {
             state.dialog = Some(Dialog::ConfirmQuit);
             state.tray_available = true;

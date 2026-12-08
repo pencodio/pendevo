@@ -75,6 +75,63 @@ pub struct PlannedInstall {
     /// An npm install: PenDevo writes its own marker in `node_modules` when it succeeds, as
     /// npm 6 (Node 10 to 14) writes no `node_modules/.package-lock.json`.
     pub writes_npm_marker: bool,
+    /// The tool was not found on the commands' PATH, so the line keeps its bare name and
+    /// `cmd.exe` is told not to look in the project folder for it (security review L6).
+    pub tool_not_found: bool,
+}
+
+/// The variable that stops `cmd.exe` from looking in the current folder for a program named
+/// without a path (security review L6).
+const NO_CURRENT_FOLDER: &str = "NoDefaultCurrentDirectoryInExePath";
+
+/// The tools whose `<tool> run <script>` lines are ticked `package.json` scripts.
+const SCRIPT_RUNNERS: [&str; 4] = ["npm", "pnpm", "yarn", "bun"];
+
+/// Returns the names of the `scripts` of a folder's `package.json`.
+///
+/// * `folder` - the project folder.
+fn package_scripts(folder: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(folder.join("package.json")) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    match parsed.get("scripts").and_then(serde_json::Value::as_object) {
+        Some(scripts) => scripts.keys().cloned().collect(),
+        None => Vec::new(),
+    }
+}
+
+/// Tells which tool runs a ticked `package.json` script: a line `<tool> run <script>` (with
+/// flags after it) where the tool is npm, pnpm, yarn or Bun and the script is in
+/// `package.json`, as the On start dialog reads ticked scripts. A Custom process the user
+/// typed is anything else and runs as written (design updates BI.5).
+///
+/// * `line` - the process's command.
+/// * `scripts` - the scripts of `package.json`.
+///
+/// Returns the tool, or `None` for a Custom process.
+pub fn script_runner<'a>(line: &'a str, scripts: &[String]) -> Option<&'a str> {
+    let mut words = line.split(' ');
+    let tool = words.next()?;
+    if !SCRIPT_RUNNERS.contains(&tool) || words.next() != Some("run") {
+        return None;
+    }
+    let script = words.next()?;
+    scripts.iter().any(|name| name == script).then_some(tool)
+}
+
+/// Puts a tool's full path in place of its bare name at the start of a line.
+///
+/// * `line` - such as `npm install`; it starts with `tool` and a space or ends there.
+/// * `tool` - the bare name.
+/// * `program` - the tool's full path.
+///
+/// Returns the line with the path quoted, such as `"D:\...\npm.cmd" install`.
+pub fn with_full_tool(line: &str, tool: &str, program: &Path) -> String {
+    let rest = line.strip_prefix(tool).unwrap_or(line);
+    format!("\"{}\"{rest}", program.display())
 }
 
 /// What a start is doing, for the progress line.
@@ -526,6 +583,7 @@ impl ProjectRunner {
         } else {
             None
         };
+        let scripts = package_scripts(&project.folder);
         for (index, command) in project.commands.processes.iter().enumerate() {
             let is_dev_server = index == 0 && dev_server.is_some();
             let log_name = if is_dev_server {
@@ -533,7 +591,16 @@ impl ProjectRunner {
             } else {
                 safe_file_name(&command.name)
             };
-            let line = command.command.replace("{port}", &port.to_string());
+            let mut line = command.command.replace("{port}", &port.to_string());
+            // A ticked package.json script runs its tool by the full path; a Custom process
+            // runs as the user typed it (design updates BI.5).
+            let mut environment = self.environment.clone();
+            if let Some(tool) = script_runner(&line, &scripts) {
+                match self.find_tool(tool) {
+                    Some(program) => line = with_full_tool(&line, tool, &program),
+                    None => environment.set(NO_CURRENT_FOLDER, "1"),
+                }
+            }
             let (ports, ready_port, start_timeout) = match dev_server {
                 Some((app_port, timeout)) if is_dev_server => {
                     (vec![app_port], Some(app_port), timeout)
@@ -550,7 +617,7 @@ impl ProjectRunner {
                 program: cmd_exe(),
                 command_line: cmd_arguments(&line),
                 working_dir: project.folder.clone(),
-                environment: self.environment.to_list(),
+                environment: environment.to_list(),
                 log_file: self.folders.logs.join(format!("{log_name}.log")),
                 ports,
                 ipv6_optional: false,
@@ -735,6 +802,7 @@ impl ProjectRunner {
                         line: self.composer_line("install --no-interaction")?,
                         remove_node_modules: false,
                         writes_npm_marker: false,
+                        tool_not_found: false,
                     });
                 }
                 InstallStep::Node | InstallStep::Bun => {
@@ -750,12 +818,21 @@ impl ProjectRunner {
                     }
                     let is_bun = *step == InstallStep::Bun
                         || matches!(&project.runtime, Runtime::Js(js) if js.engine == JsEngine::Bun);
-                    let line = install_command(folder, is_bun, reinstall);
+                    let label = install_command(folder, is_bun, reinstall);
+                    // The tool by its full path, so a npm.cmd in the project folder never
+                    // runs in its place (design updates BI.5).
+                    let tool = label.split(' ').next().unwrap_or_default();
+                    let program = self.find_tool(tool);
+                    let line = match &program {
+                        Some(program) => with_full_tool(&label, tool, program),
+                        None => label.clone(),
+                    };
                     installs.push(PlannedInstall {
-                        label: line.clone(),
-                        writes_npm_marker: line.starts_with("npm "),
+                        writes_npm_marker: label.starts_with("npm "),
+                        label,
                         line,
                         remove_node_modules: reinstall,
+                        tool_not_found: program.is_none(),
                     });
                 }
             }
@@ -781,6 +858,28 @@ impl ProjectRunner {
             php_exe.display(),
             self.folders.etc.join("php.ini").display()
         ))
+    }
+
+    /// Finds a tool as the project's commands find it on their PATH, where PenDevo's folders
+    /// come first, but never in the project folder (security review L6).
+    ///
+    /// * `tool` - the bare name, such as `npm`.
+    ///
+    /// Returns the program, such as `<data>\bin\node\...\npm.cmd`, or `None` when no folder on
+    /// PATH has it.
+    pub fn find_tool(&self, tool: &str) -> Option<PathBuf> {
+        let path = self.environment.get("PATH")?.to_string_lossy().into_owned();
+        let folders: Vec<String> = crate::path_variable::split(&path)
+            .into_iter()
+            .filter(|folder| Path::new(folder).is_absolute())
+            .collect();
+        let pathext = self
+            .environment
+            .get("PATHEXT")
+            .map(|value| value.to_string_lossy().into_owned());
+        let extensions = crate::path_variable::extensions(pathext.as_deref());
+        crate::path_variable::find_command(&[], &folders, tool, &extensions, Path::is_file)
+            .map(|found| found.file)
     }
 
     /// Returns a `cmd.exe` line that runs Composer on the project's PHP and `php.ini`.
@@ -928,11 +1027,15 @@ impl ProjectRunner {
                 outcome.reinstalled = true;
             }
             write_heading(&install_log, &install.label);
+            let mut environment = self.environment.clone();
+            if install.tool_not_found {
+                environment.set(NO_CURRENT_FOLDER, "1");
+            }
             let command = OneShot {
                 program: cmd_exe(),
                 command_line: cmd_arguments(&install.line),
                 working_dir: self.project.folder.clone(),
-                environment: self.environment.to_list(),
+                environment: environment.to_list(),
                 log_file: install_log.clone(),
                 timeout: INSTALL_TIMEOUT,
             };
@@ -1492,6 +1595,114 @@ mod tests {
             b"bun 1.4.5 fixed"
         );
         bun_node_shim(&run, &bun_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ticked_scripts_are_told_from_custom_processes() {
+        let scripts = vec!["dev".to_owned(), "build".to_owned()];
+        assert_eq!(script_runner("npm run dev", &scripts), Some("npm"));
+        assert_eq!(
+            script_runner("npm run dev -- --port 3000", &scripts),
+            Some("npm")
+        );
+        assert_eq!(script_runner("bun run build", &scripts), Some("bun"));
+        assert_eq!(script_runner("pnpm run dev", &scripts), Some("pnpm"));
+        // Custom processes: not a script of package.json, another program, or a bare name.
+        assert_eq!(script_runner("npm run worker", &scripts), None);
+        assert_eq!(script_runner("npm install", &scripts), None);
+        assert_eq!(script_runner("start-worker.bat", &scripts), None);
+        assert_eq!(script_runner("node server.js", &scripts), None);
+        assert_eq!(
+            with_full_tool("npm run dev -- -p 3000", "npm", Path::new(r"D:\n\npm.cmd")),
+            r#""D:\n\npm.cmd" run dev -- -p 3000"#
+        );
+        assert_eq!(
+            with_full_tool("bun install", "bun", Path::new(r"D:\b\bun.exe")),
+            r#""D:\b\bun.exe" install"#
+        );
+    }
+
+    /// A Node project whose folder holds its own `npm.cmd`: the install step and the ticked
+    /// script run PenDevo's npm by its full path, a Custom process runs as typed.
+    #[test]
+    fn install_steps_and_ticked_scripts_run_tools_by_full_path() {
+        use crate::project::{ProcessCommand, tests::php_project};
+
+        let root = std::env::temp_dir().join(format!("pendevo-full-tool-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = Paths::at(&root.join("app"));
+        let node = crate::builds::resolve::fake_build(
+            &paths.bin(),
+            ComponentKind::Node,
+            "node-v24.22.3-win-x64",
+            "24.22.3",
+        );
+        std::fs::write(node.folder.join("npm.cmd"), "@rem PenDevo's npm").unwrap();
+        let folder = root.join("site");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(
+            folder.join("package.json"),
+            r#"{"scripts":{"dev":"vite"},"dependencies":{"vite":"^7"}}"#,
+        )
+        .unwrap();
+        std::fs::write(folder.join("npm.cmd"), "@rem planted").unwrap();
+        let mut project = php_project("site", 1, 2);
+        project.folder = folder;
+        project.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        project.commands.install = vec![InstallStep::Node];
+        let process = |name: &str, command: &str| ProcessCommand {
+            name: name.to_owned(),
+            command: command.to_owned(),
+            auto_restart: false,
+        };
+        project.commands.processes = vec![
+            process("app", "npm run dev -- --port {port}"),
+            process("worker", "start-worker.bat"),
+            process("other", "npm run worker"),
+        ];
+        let clock: Arc<dyn Clock> = Arc::new(crate::power::SleepAwareClock::new());
+        let runner = ProjectRunner::prepare(&paths, &Settings::default(), &project, clock).unwrap();
+
+        let npm = node.folder.join("npm.cmd");
+        let installs = runner.planned_installs();
+        assert_eq!(installs.len(), 1);
+        assert_eq!(installs[0].label, "npm install");
+        assert_eq!(installs[0].line, format!("\"{}\" install", npm.display()));
+        assert!(installs[0].writes_npm_marker);
+        assert!(!installs[0].tool_not_found);
+
+        let line_of = |index: usize| -> String {
+            match &runner.services()[index].service.spec().command_line {
+                CommandLine::Raw(raw) => raw.to_string_lossy().into_owned(),
+                CommandLine::Arguments(arguments) => arguments
+                    .iter()
+                    .map(|argument| argument.to_string_lossy().into_owned())
+                    .collect::<Vec<String>>()
+                    .join(" "),
+            }
+        };
+        assert!(
+            line_of(0).contains(&format!("\"{}\" run dev -- --port 3000", npm.display())),
+            "{}",
+            line_of(0)
+        );
+        // Custom processes are unchanged: cmd still finds start-worker.bat in the folder.
+        assert!(
+            line_of(1).contains("\"start-worker.bat\""),
+            "{}",
+            line_of(1)
+        );
+        assert!(line_of(2).contains("\"npm run worker\""), "{}", line_of(2));
+        // npm was found, so no process got an environment of its own.
+        let environment =
+            |index: usize| runner.services()[index].service.spec().environment.clone();
+        assert_eq!(environment(0), environment(1));
+        assert_eq!(environment(1), environment(2));
         let _ = std::fs::remove_dir_all(&root);
     }
 

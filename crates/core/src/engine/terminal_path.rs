@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::{Core, Event};
 use crate::api::{
-    FoundCommand, NoticeLevel, PathChoice, PathSlotView, PathWinner, PendevoCommandView,
-    TerminalPathView,
+    CommandPipeState, FoundCommand, NoticeAction, NoticeLevel, PathChoice, PathSlotView,
+    PathWinner, PendevoCommandView, TerminalPathView,
 };
 use crate::path_variable::{self, Origin};
 use crate::pendevo_command::{self, COMMAND, CopyOutcome};
@@ -17,8 +17,8 @@ use crate::platform::windows::{
     PathScope, broadcast_environment_change, expand_environment, read_path_value, write_user_path,
 };
 use crate::terminal_path::{
-    PHP_INI_MARK, PathSlot, PhpIni, link_target, path_entries, point_slot, slot_folder,
-    user_path_change,
+    PHP_INI_MARK, PathSlot, PhpIni, link_target, moved_folder_change, path_entries, point_slot,
+    slot_folder, user_path_change,
 };
 
 /// What the engine last found on PATH, for the Terminal PATH page.
@@ -36,6 +36,11 @@ pub(super) struct PathState {
     cli_found: bool,
     /// What a new terminal runs for `pendevo`.
     command_found: Option<FoundCommand>,
+    /// The keeper of the `pendevo` command's pipe; only the app hands one over.
+    #[cfg(windows)]
+    pipe: Option<std::sync::Arc<crate::command_pipe::PipeKeeper>>,
+    /// Whether this PenDevo serves that pipe, as last tried.
+    pipe_state: CommandPipeState,
 }
 
 impl Core {
@@ -169,6 +174,40 @@ impl Core {
             return;
         }
         tell_windows_about_the_change();
+    }
+
+    /// At start, after the PenDevo folder was moved: replaces the user PATH entries of the old
+    /// place with the current ones and says so once (design updates BI.4). Only while a slot is
+    /// set or the PenDevo command is on.
+    pub(super) fn fix_moved_path_entries(&mut self) {
+        if self.settings.terminal_path.is_empty() && !self.settings.pendevo_command {
+            return;
+        }
+        let Ok(Some(current)) = read_path_value(PathScope::User) else {
+            return;
+        };
+        let entries = path_entries(&self.paths);
+        let Some(new_value) = moved_folder_change(
+            &current,
+            &self.paths.terminal_path(),
+            &entries,
+            Path::exists,
+        ) else {
+            return;
+        };
+        if let Err(error) = write_user_path(&new_value) {
+            self.notify(
+                NoticeLevel::Error,
+                format!("Cannot change your PATH: {error}"),
+            );
+            return;
+        }
+        tell_windows_about_the_change();
+        self.notify(
+            NoticeLevel::Info,
+            "Terminal PATH now points to the new PenDevo folder. Reopen terminals and editors."
+                .to_owned(),
+        );
     }
 
     /// Reads both PATH values again and finds what a new terminal runs for each slot.
@@ -415,8 +454,8 @@ impl Core {
         }
     }
 
-    /// Removes a folder from the system PATH: writes the new value to a `.reg` file and
-    /// imports it through one UAC prompt.
+    /// Removes a folder from the system PATH: one elevated `reg.exe add` writes the new value
+    /// (one UAC prompt), with no file in between (security review M2).
     ///
     /// * `folder` - the folder, expanded, as the page shows it.
     pub(super) fn remove_from_system_path(&mut self, folder: PathBuf) {
@@ -447,27 +486,14 @@ impl Core {
             self.refresh_terminal_path();
             return;
         }
-        let file = self.paths.etc().join("path").join("system-path.reg");
-        let bytes = path_variable::system_path_reg_file(&text, value.expandable, &folder);
-        let written = match file.parent() {
-            Some(parent) => {
-                std::fs::create_dir_all(parent).and_then(|()| std::fs::write(&file, bytes))
-            }
-            None => Ok(()),
-        };
-        if let Err(error) = written {
-            self.notify(
-                NoticeLevel::Error,
-                format!("Cannot write {}: {error}", file.display()),
-            );
-            return;
-        }
-        let command = path_variable::system_path_command(&file);
+        let key = format!("HKLM\\{}", crate::platform::windows::SYSTEM_ENVIRONMENT_KEY);
+        let parameters = path_variable::system_path_parameters(&key, &text, value.expandable);
         self.path.busy = true;
         self.dirty = true;
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let result = crate::nrpt::run_elevated_cmd(&command);
+            let reg = crate::platform::windows::system_program("reg.exe");
+            let result = crate::nrpt::run_as_admin(&reg, &parameters);
             let _ = events.send(Event::SystemPathDone { folder, result });
         });
     }
@@ -550,7 +576,42 @@ impl Core {
                 cli_found: self.path.cli_found,
                 cli: self.cli_source().unwrap_or_default(),
                 found: self.path.command_found.clone(),
+                pipe: self.path.pipe_state.clone(),
             },
+        }
+    }
+
+    /// Takes the keeper of the `pendevo` command's pipe from the app. When another Windows
+    /// account holds the pipe, one error toast says so (design updates BI.2, 5.1p).
+    ///
+    /// * `keeper` - the keeper, which has tried once already.
+    #[cfg(windows)]
+    pub(super) fn attach_command_pipe(
+        &mut self,
+        keeper: std::sync::Arc<crate::command_pipe::PipeKeeper>,
+    ) {
+        self.path.pipe_state = keeper.state();
+        self.path.pipe = Some(keeper);
+        self.dirty = true;
+        if matches!(self.path.pipe_state, CommandPipeState::OtherAccount { .. }) {
+            self.notify_with_action(
+                NoticeLevel::Error,
+                "Another Windows account holds the pipe of the pendevo command, so the command cannot reach PenDevo.".to_owned(),
+                Some(NoticeAction::OpenTerminalPath),
+            );
+        }
+    }
+
+    /// Tries again to serve the `pendevo` command's pipe (Try again, or the Terminal PATH
+    /// page opening). Nothing happens while it is served.
+    pub(super) fn retry_command_pipe(&mut self) {
+        #[cfg(windows)]
+        if let Some(keeper) = &self.path.pipe {
+            let state = keeper.try_serve();
+            if state != self.path.pipe_state {
+                self.path.pipe_state = state;
+                self.dirty = true;
+            }
         }
     }
 
