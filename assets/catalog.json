@@ -1174,13 +1174,13 @@
     },
     {
       "kind": "meilisearch",
-      "version": "1.59.0",
+      "version": "1.60.0",
       "build": "windows amd64",
       "urls": [
-        "https://github.com/meilisearch/meilisearch/releases/download/v1.59.0/meilisearch-windows-amd64.exe"
+        "https://github.com/meilisearch/meilisearch/releases/download/v1.60.0/meilisearch-windows-amd64.exe"
       ],
-      "sha256": "3cb7767a8bd6cfc83270fe7f01abdbc0159cac5e1ada6446aa2e9d51a3b54868",
-      "size": 353376768,
+      "sha256": "139af6b8dfc88ebf1ba25858fba33d4f08c8e076a38bb45c33244a74d3d5bdd9",
+      "size": 353390592,
       "archive": "file",
       "file_name": "meilisearch.exe",
       "lts": false,
