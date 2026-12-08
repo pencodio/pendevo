@@ -1462,6 +1462,10 @@ Security review M2, M10, L5, L6. Only the items below change what the user sees;
    **Copy** copies the lines with a line break after the last one, so a paste runs them all.
    The rule's values do not change. Remove from system PATH also uses `reg.exe add` and shows
    no new text.
+   **Replaced (owner, 2026-12-08):** the by-hand text and its Copy button are removed. Pasted
+   into PowerShell the lines failed (`set` and `%K%` are cmd only), and the list was hard to
+   follow; Set up and Remove are enough. The DNS block ends with the buttons and "One Windows
+   prompt." (4.1o as redrawn). `DnsView` no longer carries the commands.
 4. **A moved PenDevo folder (owner, 2026-12-08).** At start, when the user PATH holds PenDevo
    entries of another place (`<old root>\data\path\...` folders that no longer exist, found by
    PenDevo's own folder names under `data\path`) and a slot is set or the PenDevo command is on,
