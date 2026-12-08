@@ -2,9 +2,9 @@
 //! `restart` end only once the project's server gives an HTTP answer, and the app shows a
 //! started project as Starting until then. Any status counts as an answer (a 404,
 //! a 500 or a framework's error page still means the server is up); a refused connection, a
-//! closed one, a reply that is not HTTP or the Web proxy's own page for a name it has no route
-//! for yet (its `X-PenDevo-Fallback` header; `nginx -s reload` returns before the new route
-//! is served) does not.
+//! closed one, a reply that is not HTTP, the Web proxy's own page for a name it has no route
+//! for yet (`nginx -s reload` returns before the new route is served) and its start page for a
+//! stopped project (roadmap 40.3, 40.6) do not. Both proxy pages carry `X-PenDevo-Fallback`.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -186,6 +186,21 @@ mod tests {
             None
         );
         server.join().unwrap();
+
+        // The start page of a stopped project, on 502, 504 or its own address.
+        let start_pages: [&'static [u8]; 3] = [
+            b"HTTP/1.1 502 Bad Gateway\r\nServer: nginx\r\nX-PenDevo-Fallback: start page\r\n\r\n<html>",
+            b"HTTP/1.1 504 Gateway Time-out\r\nServer: nginx\r\nX-PenDevo-Fallback: start page\r\n\r\n<html>",
+            b"HTTP/1.1 200 OK\r\nServer: nginx\r\nX-PenDevo-Fallback: start page\r\n\r\n<html>",
+        ];
+        for reply in start_pages {
+            let (address, server) = serve_once(reply);
+            assert_eq!(
+                http_status(address, "shop.test", Duration::from_secs(5)),
+                None
+            );
+            server.join().unwrap();
+        }
 
         let (address, server) =
             serve_once(b"HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Length: 0\r\n\r\n");

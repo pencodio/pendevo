@@ -4,7 +4,8 @@
 //! Start on a Stopped project and Restart on a Crashed one also open its address in the
 //! browser, where the Web proxy's start page shows the progress (design updates BL 9, 14); a
 //! Starting project's row has Open to follow the start (BL 14); the domain next to a project's
-//! name opens the address on a click (BL 10). All only while the Web proxy runs. Used by the
+//! name opens the address on a click (BL 10). All only while the Web proxy runs. What follows
+//! a start opens the start page's own address, so it shows at once (BL 15). Used by the
 //! project row and the project page header.
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, text::LayoutJob};
@@ -39,6 +40,30 @@ pub fn start_opens_browser(project: &ProjectView, snapshot: &Snapshot) -> bool {
 /// * `snapshot` - the core's snapshot.
 pub fn starting_row_has_open(project: &ProjectView, snapshot: &Snapshot) -> bool {
     start_opens_browser(project, snapshot)
+}
+
+/// Returns the address PenDevo opens in the browser for a project (BL 15): for a Stopped,
+/// Crashed or Starting project the start page's own address,
+/// `https://<domain>/__pendevo/starting`, which shows at once instead of after the proxy's
+/// wait for the stopped port; for any other status, or when the proxy's routes have no start
+/// page, the plain `https://<domain>/`. Tooltips keep showing the plain address.
+///
+/// * `project` - the project.
+/// * `snapshot` - the core's snapshot.
+pub fn browser_url(project: &ProjectView, snapshot: &Snapshot) -> String {
+    let url = project_url(project, snapshot);
+    let follows_start = matches!(
+        project.status,
+        ProjectStatus::Stopped | ProjectStatus::Crashed | ProjectStatus::Starting
+    );
+    if !follows_start || !proxy_runs(snapshot) || !snapshot.proxy.start_page {
+        return url;
+    }
+    format!(
+        "{}{}",
+        url.trim_end_matches('/'),
+        pendevo_core::wake::STARTING_PATH
+    )
 }
 
 /// Returns the address shown in tooltips: Open's URL without its last slash.
@@ -97,7 +122,7 @@ pub fn start_tooltip(project: &ProjectView, snapshot: &Snapshot) -> LayoutJob {
 pub fn start(project: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
     core.send(Command::StartProject(project.project.name.clone()));
     if start_opens_browser(project, snapshot) {
-        core.send(Command::Open(OpenTarget::Url(project_url(
+        core.send(Command::Open(OpenTarget::Url(browser_url(
             project, snapshot,
         ))));
     }
@@ -134,7 +159,7 @@ pub fn restart_tooltip(project: &ProjectView, snapshot: &Snapshot) -> LayoutJob 
 pub fn restart(project: &ProjectView, snapshot: &Snapshot, core: &CoreHandle) {
     core.send(Command::RestartProject(project.project.name.clone()));
     if start_opens_browser(project, snapshot) {
-        core.send(Command::Open(OpenTarget::Url(project_url(
+        core.send(Command::Open(OpenTarget::Url(browser_url(
             project, snapshot,
         ))));
     }
@@ -284,7 +309,7 @@ pub fn domain_link(
     if runs {
         response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
         if response.clicked() {
-            core.send(Command::Open(OpenTarget::Url(project_url(
+            core.send(Command::Open(OpenTarget::Url(browser_url(
                 project, snapshot,
             ))));
         }
@@ -438,6 +463,95 @@ mod tests {
         assert_eq!(
             domain_tooltip(&running, &snapshot).text,
             "The Web proxy is stopped"
+        );
+    }
+
+    /// Returns the addresses a handler sent to the browser.
+    ///
+    /// * `snapshot` - the snapshot the handler reads.
+    /// * `click` - the handler, given the snapshot and a core handle.
+    fn opened(snapshot: &Snapshot, click: &dyn Fn(&Snapshot, &CoreHandle)) -> Vec<String> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let core = CoreHandle::new(
+            sender,
+            std::sync::Arc::new(std::sync::RwLock::new(std::sync::Arc::new(
+                snapshot.clone(),
+            ))),
+        );
+        click(snapshot, &core);
+        let mut urls = Vec::new();
+        for command in receiver.try_iter() {
+            if let Command::Open(OpenTarget::Url(url)) = command {
+                urls.push(url);
+            }
+        }
+        urls
+    }
+
+    #[test]
+    fn what_follows_a_start_opens_the_start_page_address_while_the_proxy_has_it() {
+        let mut snapshot = crate::dev::fixtures::snapshot("1.1v");
+        let running = view(&snapshot, "joomla-demo");
+        let stopped = view(&snapshot, "wp-test");
+        let crashed = view(&snapshot, "shop-next");
+        let mut starting = crashed.clone();
+        starting.status = ProjectStatus::Starting;
+        let starting_page = "https://wp-test.localhost/__pendevo/starting";
+        // Start on a Stopped project, Restart on a Crashed one.
+        assert_eq!(
+            opened(&snapshot, &|snapshot, core| start(&stopped, snapshot, core)),
+            vec![starting_page.to_owned()]
+        );
+        assert_eq!(
+            opened(&snapshot, &|snapshot, core| restart(
+                &crashed, snapshot, core
+            )),
+            vec!["https://shop-next.localhost/__pendevo/starting".to_owned()]
+        );
+        // Open on a Starting row and the domain link of Stopped, Crashed or Starting.
+        assert_eq!(browser_url(&stopped, &snapshot), starting_page);
+        assert_eq!(
+            browser_url(&crashed, &snapshot),
+            "https://shop-next.localhost/__pendevo/starting"
+        );
+        assert_eq!(
+            browser_url(&starting, &snapshot),
+            "https://shop-next.localhost/__pendevo/starting"
+        );
+        // A running project keeps its plain address, and so does the tooltip.
+        assert_eq!(
+            browser_url(&running, &snapshot),
+            "https://joomla-demo.localhost/"
+        );
+        assert_eq!(
+            start_tooltip(&stopped, &snapshot).text,
+            "Starts the project and opens https://wp-test.localhost"
+        );
+
+        // Routes without the start page (no wake listener): the plain address.
+        snapshot.proxy.start_page = false;
+        assert_eq!(
+            opened(&snapshot, &|snapshot, core| start(&stopped, snapshot, core)),
+            vec!["https://wp-test.localhost/".to_owned()]
+        );
+        assert_eq!(
+            browser_url(&starting, &snapshot),
+            "https://shop-next.localhost/"
+        );
+
+        // Without the proxy, Start and Restart open nothing.
+        snapshot.proxy.start_page = true;
+        snapshot.proxy.state = ProcessState::Stopped;
+        assert!(opened(&snapshot, &|snapshot, core| start(&stopped, snapshot, core)).is_empty());
+        assert!(
+            opened(&snapshot, &|snapshot, core| restart(
+                &crashed, snapshot, core
+            ))
+            .is_empty()
+        );
+        assert_eq!(
+            browser_url(&stopped, &snapshot),
+            "https://wp-test.localhost/"
         );
     }
 }

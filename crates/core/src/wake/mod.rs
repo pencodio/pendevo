@@ -37,6 +37,11 @@ pub const START_PAGE_FILE: &str = "pendevo-start.html";
 /// The path every project route sends to the listener.
 pub const PATH_PREFIX: &str = "/__pendevo/";
 
+/// The start page's own address on a project's domain (roadmap 40.6). The Web proxy serves
+/// it straight from [`START_PAGE_FILE`], without waiting for the project's port, so PenDevo
+/// opens it to follow a start; on ready the page goes to `/`.
+pub const STARTING_PATH: &str = "/__pendevo/starting";
+
 /// The header in which the Web proxy names the project of a request.
 pub const PROJECT_HEADER: &str = "X-PenDevo-Project";
 

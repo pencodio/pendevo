@@ -119,6 +119,7 @@ fn base_snapshot(now: u64) -> Snapshot {
             version: Some("1.30.8".to_owned()),
             started_ms: Some(now - 3_600_000),
             count: Some(7),
+            start_page: true,
             ..SharedService::default()
         },
         mailpit: SharedService {

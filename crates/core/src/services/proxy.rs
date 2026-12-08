@@ -119,6 +119,10 @@ impl ProxyFolders {
 /// The header that carries [`backend_key`] from the proxy to a PHP project's web server.
 pub const BACKEND_KEY_HEADER: &str = "X-PenDevo-Proxy";
 
+/// The header on the proxy's own pages (the page for unknown names and the start page), so
+/// `pendevo start` never takes them as the project's answer ([`crate::http_check`]).
+pub const FALLBACK_HEADER: &str = "X-PenDevo-Fallback";
+
 /// Returns the key that tells a PHP project's Nginx or Apache a request came through the Web
 /// proxy, creating it the first time.
 ///
@@ -312,13 +316,39 @@ pub fn site_conf(
     values.insert("share_guard", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     values.insert("wake", wake_lines(folders, project, listen, backend_key));
+    values.insert("connect_timeout", wake_connect_timeout(listen));
     render("nginx-site.conf", SITE_TEMPLATE, &values)
+}
+
+/// How long a project route waits for its backend's port before the start page shows
+/// (roadmap 40.6). Windows refuses a connect to a closed 127.0.0.1 port only after about 2 s;
+/// a port that listens answers within a few milliseconds, so a running project never waits
+/// this long.
+const WAKE_CONNECT_TIMEOUT: &str = "300ms";
+
+/// Returns the connect timeout line of a project route's `location /` (roadmap 40.6): only
+/// when the route has the start page ([`wake_lines`]), whose `error_page` also takes the 504
+/// of this timeout. Empty without a wake listener, so the route keeps nginx's default.
+///
+/// * `listen` - the ports, with the wake listener's.
+///
+/// Returns the line, ending in a new line, or an empty text.
+fn wake_connect_timeout(listen: &Listen) -> String {
+    if listen.wake.is_none() {
+        return String::new();
+    }
+    format!("        proxy_connect_timeout {WAKE_CONNECT_TIMEOUT};\n")
 }
 
 /// Returns the lines of a project route for a stopped project (roadmap 40.3, design updates
 /// BL): `/__pendevo/` goes to PenDevo's wake listener with the proxy key and the project's
 /// name, and a page load that gets 502 (the project's port does not answer) gets the start
-/// page. Every other request keeps a plain 502. Empty when no wake listener runs.
+/// page. Every other request keeps a plain 502. A backend that does not take the connection
+/// within [`WAKE_CONNECT_TIMEOUT`] gives 504, which is handled the same way (roadmap 40.6).
+/// [`crate::wake::STARTING_PATH`] is the start page's own address, served from the file
+/// without asking the backend, which PenDevo opens to follow a start. Both answers carry
+/// `X-PenDevo-Fallback`, so `pendevo start` never takes the start page as the project's
+/// answer. Empty when no wake listener runs.
 ///
 /// * `folders` - the proxy folders.
 /// * `project` - the project.
@@ -334,6 +364,13 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         "
     # A stopped project: a page load gets PenDevo's start page, which starts it through
     # PenDevo; every other request keeps a plain 502.
+    location = {starting} {{
+        root \"{html}\";
+        default_type text/html;
+        add_header Cache-Control \"no-store\" always;
+        add_header {fallback_header} \"start page\" always;
+        try_files /{page} =404;
+    }}
     location ^~ {prefix} {{
         proxy_pass http://127.0.0.1:{wake};
         proxy_http_version 1.1;
@@ -344,16 +381,19 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         proxy_set_header {scheme_header} $scheme;
         proxy_read_timeout 30s;
     }}
-    error_page 502 @pendevo_start;
+    error_page 502 504 @pendevo_start;
     location @pendevo_start {{
         if ($pendevo_page_load = 0) {{
             return 502;
         }}
         root \"{html}\";
         add_header Cache-Control \"no-store\" always;
+        add_header {fallback_header} \"start page\" always;
         try_files /{page} =502;
     }}
 ",
+        starting = crate::wake::STARTING_PATH,
+        fallback_header = FALLBACK_HEADER,
         prefix = crate::wake::PATH_PREFIX,
         key_header = BACKEND_KEY_HEADER,
         project_header = crate::wake::PROJECT_HEADER,
@@ -544,6 +584,7 @@ pub fn extra_route_conf(
     values.insert("share_guard", String::new());
     values.insert("backend_key", String::new());
     values.insert("wake", String::new());
+    values.insert("connect_timeout", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -638,6 +679,7 @@ pub fn share_route_conf(
     values.insert("share_guard", SHARE_GUARD.to_owned());
     // A share never starts a project (roadmap 40.3): a stopped one gives a plain 502.
     values.insert("wake", String::new());
+    values.insert("connect_timeout", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     match project.runtime {
         Runtime::Js(_) => {
@@ -932,6 +974,43 @@ mod tests {
                 .join("sites")
                 .join("shop-next.conf")
         );
+    }
+
+    #[test]
+    fn only_routes_with_the_start_page_wait_300_ms_for_the_backend() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let php = php_project("joomla-demo", 8081, 9104);
+        let with_wake = Listen {
+            wake: Some(Port(49200)),
+            ..Listen::http(Port(80), true)
+        };
+        let route = site_conf(&folders, &php, &with_wake, "test-key").unwrap();
+        assert!(route.contains("        proxy_connect_timeout 300ms;\n    }\n"));
+        assert!(route.contains("    error_page 502 504 @pendevo_start;\n"));
+        // The exact location wins over the `^~ /__pendevo/` prefix to the wake listener.
+        assert!(route.contains("    location = /__pendevo/starting {\n"));
+        assert!(route.contains("    location ^~ /__pendevo/ {\n"));
+        assert_eq!(
+            route
+                .matches("X-PenDevo-Fallback \"start page\" always;")
+                .count(),
+            2
+        );
+
+        let without = site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap();
+        assert!(!without.contains("proxy_connect_timeout"));
+        assert!(!without.contains("__pendevo"));
+        let share = share_route_conf(
+            &folders,
+            &php,
+            &["calm-river-1234.trycloudflare.com".to_owned()],
+            &with_wake,
+            "test-key",
+        )
+        .unwrap();
+        assert!(!share.contains("proxy_connect_timeout"));
+        assert!(!share.contains("__pendevo"));
     }
 
     #[test]

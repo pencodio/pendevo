@@ -1,6 +1,7 @@
 //! Real test of roadmap 40.3 (design updates BL): a stopped PHP project opened through the Web
 //! proxy gets the start page, the page's start request starts it through the engine, and the
-//! project then answers on its domain. Uses the test ports (proxy 18000, HTTPS 18443), never
+//! project then answers on its domain; the start page shows in under a second and its own
+//! address answers at once (roadmap 40.6). Uses the test ports (proxy 18000, HTTPS 18443), never
 //! the owner's 80, 443 or 8025.
 
 use std::time::{Duration, Instant};
@@ -82,15 +83,53 @@ fn a_stopped_project_starts_when_its_page_is_loaded() {
     let view = project_view(&snapshot, name).unwrap();
     assert_eq!(view.status, ProjectStatus::Stopped);
 
-    // Images, fetch and websockets keep a plain 502 and start nothing.
+    // The start page's own address (roadmap 40.6) answers at once from the file and never
+    // connects to the project's port: a listener on that port sees no connection.
+    let backend = std::net::TcpListener::bind(("127.0.0.1", view.project.backend_port().0))
+        .expect("the stopped project's port is free");
+    backend.set_nonblocking(true).unwrap();
+    let asked = Instant::now();
+    let starting = ask(
+        "GET",
+        pendevo_core::wake::STARTING_PATH,
+        "Sec-Fetch-Mode: navigate\r\n",
+    );
+    let starting_time = asked.elapsed();
+    println!("/__pendevo/starting answered in {starting_time:?}");
+    assert_eq!(status_of(&starting), 200, "{starting}");
+    assert!(starting.contains("var STARTING_PATH"), "{starting}");
+    assert!(starting.contains("Content-Type: text/html"), "{starting}");
+    assert!(starting.contains("Cache-Control: no-store"), "{starting}");
+    assert!(
+        starting.contains("X-PenDevo-Fallback: start page"),
+        "{starting}"
+    );
+    assert!(
+        starting_time < Duration::from_millis(500),
+        "{starting_time:?}"
+    );
+    assert!(
+        matches!(backend.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "the start page's address connected to the project's port"
+    );
+    drop(backend);
+
+    // Images, fetch and websockets keep a plain 502 and start nothing, also after the 504 of
+    // the 300 ms connect timeout.
     let plain = ask("GET", "/", "Sec-Fetch-Mode: no-cors\r\n");
     assert_eq!(status_of(&plain), 502, "{plain}");
     assert!(!plain.contains("__pendevo"), "{plain}");
-    // A page load gets the start page.
+    // A page load gets the start page, in well under the ~2 s Windows takes to refuse a
+    // connect to a closed port (roadmap 40.6): 502 when refused in time, else 504.
+    let asked = Instant::now();
     let page = ask("GET", "/some/page?x=1", "Sec-Fetch-Mode: navigate\r\n");
-    assert_eq!(status_of(&page), 502, "{page}");
+    let page_time = asked.elapsed();
+    println!("a page load of the stopped project got the start page in {page_time:?}");
+    assert!(matches!(status_of(&page), 502 | 504), "{page}");
     assert!(page.contains("/__pendevo/"), "{page}");
     assert!(page.contains("Cache-Control: no-store"), "{page}");
+    assert!(page.contains("X-PenDevo-Fallback: start page"), "{page}");
+    assert!(page_time < Duration::from_secs(1), "{page_time:?}");
     let post_load = ask("POST", "/", "Sec-Fetch-Mode: navigate\r\n");
     assert!(
         !post_load.contains("__pendevo"),

@@ -157,7 +157,7 @@ fn actions(
                 core.send(Command::StopProject(id));
             }
             if ui.add(PenButton::new("Open")).clicked() {
-                core.send(Command::Open(OpenTarget::Url(row::project_url(
+                core.send(Command::Open(OpenTarget::Url(open_link::browser_url(
                     view, snapshot,
                 ))));
             }

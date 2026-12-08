@@ -169,3 +169,45 @@ fn the_start_page_is_self_contained() {
     // Rows are updated in place, so a spinner keeps turning.
     assert!(START_PAGE.contains("function updateSteps"));
 }
+
+#[test]
+fn the_start_page_address_is_served_by_the_proxy_and_its_requests_stay_same_origin() {
+    let (core, commands) = empty_core();
+    let key = Some("secret-key-123456");
+    let wait = Duration::from_millis(1);
+    // The proxy serves `/__pendevo/starting` from the file (roadmap 40.6); the listener
+    // itself never answers it with a page.
+    assert!(STARTING_PATH.starts_with(PATH_PREFIX));
+    assert_eq!(
+        answer(&request("GET", STARTING_PATH, ""), key, &core, wait).status,
+        404
+    );
+    // The page's own requests from that address are same-origin as from any other path: past
+    // the origin check, the empty snapshot has no project `shop` (404, not 403).
+    let referer = format!("Referer: https://shop.localhost{STARTING_PATH}\r\n");
+    assert_eq!(
+        answer(
+            &request("POST", "/__pendevo/start", &referer),
+            key,
+            &core,
+            wait
+        )
+        .status,
+        404
+    );
+    assert!(
+        commands.try_recv().is_err(),
+        "an unknown project was started"
+    );
+}
+
+#[test]
+fn the_start_page_opened_at_its_own_address_goes_to_the_home_page_when_ready() {
+    assert!(START_PAGE.contains(&format!("var STARTING_PATH = '{STARTING_PATH}';")));
+    assert!(START_PAGE.contains("if (location.pathname === STARTING_PATH) {"));
+    assert!(START_PAGE.contains("location.replace('/');"));
+    // Opened by a page load of the project's own address, it loads that address again, and
+    // the reload loop guard counts both.
+    assert!(START_PAGE.contains("location.reload();"));
+    assert_eq!(START_PAGE.matches("if (!mayReload())").count(), 1);
+}

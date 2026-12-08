@@ -509,6 +509,7 @@ pub(super) fn first_run(snapshot: &mut Snapshot, now: u64) {
         version: Some("1.30.8".to_owned()),
         started_ms: Some(now - 60_000),
         count: Some(0),
+        start_page: true,
         ..SharedService::default()
     };
     snapshot.mailpit = SharedService::default();

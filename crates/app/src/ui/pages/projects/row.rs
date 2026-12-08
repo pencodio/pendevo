@@ -555,7 +555,7 @@ fn row_actions(
                 let tip = open_link::starting_open_tooltip(project, snapshot);
                 let response = open_link::button_tip(ui.add(open), tip, preview);
                 if response.clicked() {
-                    core.send(Command::Open(OpenTarget::Url(project_url(
+                    core.send(Command::Open(OpenTarget::Url(open_link::browser_url(
                         project, snapshot,
                     ))));
                 }

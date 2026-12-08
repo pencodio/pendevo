@@ -683,6 +683,7 @@ impl Core {
             count: Some(self.projects.len() as u64),
             last_reload_ms: self.proxy.last_reload_ms,
             start_on_open: self.settings.proxy.start_on_open,
+            start_page: self.wake_port.is_some(),
             logs,
             busy: self.proxy.busy,
         }
@@ -752,6 +753,7 @@ impl Core {
             count: if up { self.mailpit.count } else { None },
             last_reload_ms: None,
             start_on_open: self.settings.mailpit_start_on_open,
+            start_page: false,
             logs,
             busy: self.mailpit.busy,
         }

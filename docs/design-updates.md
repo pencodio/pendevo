@@ -1623,3 +1623,26 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
       Share is greyed out in the place it has on a Running row, with the tooltip "Share once
       the project runs", so Open, Stop and the terminal icon do not move when the project
       turns Running (owner).
+15. **The start page shows at once** (6.1; owner, roadmap 40.6). Windows refuses a connect to
+    a closed 127.0.0.1 port only after about 2 s, so the start page used to show 2 s after a
+    stopped project's link was opened.
+    - Every project route with the start page waits at most 300 ms for the project's port
+      (`proxy_connect_timeout 300ms` in its `location /`); a port that listens answers within
+      a few milliseconds, so a running project is not affected. The 504 of that timeout gets
+      the start page as the 502 does (`error_page 502 504`); a request that is no page load
+      (item 1) gets a plain 502 for both. Share routes and the Adminer route have no start page
+      and keep nginx's default.
+    - The start page has its own address, `https://<domain>/__pendevo/starting`, which the Web
+      proxy serves straight from the page's file, never asking the project's port, so it shows
+      at once. Opened there, the page goes to `https://<domain>/` when the project is ready
+      (instead of loading itself again); the reload loop guard counts both. Starting the
+      project, the states, the failure and Try again are as in items 2 to 4.
+    - In the app, what follows a start opens that address: Start on a Stopped project (item
+      9), Restart on a Crashed one and Open on a Starting one, in the row and the project page
+      header (item 14), and the domain link of a Stopped, Crashed or Starting project (item
+      10). Open and the domain link of a Running project open the plain address. Tooltips keep
+      showing `https://<domain>`, never the internal path.
+    - Only while the Web proxy runs with the start page (PenDevo's wake listener runs);
+      otherwise the plain address, as before.
+    - Both start page answers carry `X-PenDevo-Fallback: start page`, so `pendevo start`'s
+      HTTP check never takes the start page as the project's own answer.

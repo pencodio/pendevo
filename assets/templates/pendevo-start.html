@@ -88,6 +88,9 @@ h1 .mono{font-size:18px}
    *  check but not the browser never reloads in a loop. */
   var MAX_RELOADS = 3;
   var RELOAD_WINDOW = 20000;
+  /** The start page's own address (roadmap 40.6): PenDevo opens it to follow a start, and
+   *  on ready the page goes to the project's home instead of loading itself again. */
+  var STARTING_PATH = '/__pendevo/starting';
 
   var card = document.getElementById('card');
   var title = document.getElementById('title');
@@ -322,7 +325,11 @@ h1 .mono{font-size:18px}
       phase = 'ready';
       draw(status);
       clearTimeout(pollTimer);
-      location.reload();
+      if (location.pathname === STARTING_PATH) {
+        location.replace('/');
+      } else {
+        location.reload();
+      }
       return;
     }
     if (status.state === 'failed') {

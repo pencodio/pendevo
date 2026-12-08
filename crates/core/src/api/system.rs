@@ -352,6 +352,9 @@ pub struct SharedService {
     /// Proxy: when the config was last reloaded.
     pub last_reload_ms: Option<u64>,
     pub start_on_open: bool,
+    /// Proxy: whether its project routes have the start page and its own address
+    /// `/__pendevo/starting` (roadmap 40.3, 40.6): true when PenDevo's wake listener runs.
+    pub start_page: bool,
     pub logs: Vec<LogFile>,
     pub busy: bool,
 }
@@ -368,6 +371,7 @@ impl Default for SharedService {
             count: None,
             last_reload_ms: None,
             start_on_open: false,
+            start_page: false,
             logs: Vec::new(),
             busy: false,
         }
