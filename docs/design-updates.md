@@ -1528,18 +1528,18 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
    keep reconnecting their hot reload after Stop) and requests through a share tunnel never start
    a project; they get the plain 502 as today. Projects reached on their port only
    (`127.0.0.1:3001`) are not started either.
-2. **The start page** (6.1) replaces `pendevo-stopped.html`. No card and no list, so it stays
-   light: the PenDevo logo (64 px) whose pen rocks as if it writes, the title "Starting
-   <domain>", one line with the part that starts now ("Starting Nginx…"), a thin blue bar with
-   a light running along it, and under it "3 of 5 ready" and the time since the start. The
-   parts, in start order, are: linked database instances, PHP, the web server, the Node or Bun
-   dev server, and the domain answering. CSS only, no script library; the page asks PenDevo for
-   the state about once a second.
-3. **Ready** (6.1c): the bar is full, "<domain> is ready", "Opening it now…"; the page loads
+2. **The start page** (6.1) replaces `pendevo-stopped.html`. It shows the PenDevo logo, whose
+   pen rocks while an ink line draws under it (CSS only, no script library), the title
+   "Starting <domain>", and one row per part the project needs, in start order: linked
+   database instances, PHP, the web server, the Node or Bun dev server, and last "Open
+   https://<domain>". Each row has its state: Running (green tick), Starting with its time
+   (spinner), Waiting (grey ring). The footer has the PenDevo mark and the time since the start.
+   The page asks PenDevo for the states about once a second.
+3. **Ready** (6.1c): every row ticked, "<domain> is ready", "Opening it now…"; the page loads
    the original URL straight away.
-4. **Failed** (6.1b): the pen stops, the title says "<domain> did not start", a red line names
-   the part and the time ("Nginx failed after 0:07"), a dark log box shows its last log lines,
-   and **Try again** starts the project again. Nothing is tried again by itself.
+4. **Failed** (6.1b): the failed row gets a red cross and Failed, the rows after it "Not
+   started", the pen stops, and the last log lines of the failed part show in a dark log box
+   with **Try again**, which starts the project again. Nothing is tried again by itself.
 5. **A project in the start order** (BK) that is opened by its link starts at once, as Start
    does.
 6. **Who can start.** Only the Web proxy asks PenDevo to start a project, with the proxy key of
