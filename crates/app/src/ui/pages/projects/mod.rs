@@ -7,6 +7,7 @@ pub mod filter;
 pub mod first_run;
 pub mod list;
 pub mod loading;
+pub mod open_link;
 pub mod row;
 
 use std::collections::HashMap;
@@ -52,6 +53,12 @@ pub struct ProjectsState {
     pub preview_problem_tip: Option<ProjectId>,
     /// The row whose New tag shows its tooltip without a pointer (design preview only).
     pub preview_new_tip: Option<ProjectId>,
+    /// The project whose Start shows as hovered with its tooltip, in its row or its page
+    /// header (design preview only, 1.1v, 1.3r).
+    pub preview_start_tip: Option<ProjectId>,
+    /// The project whose domain shows as a hovered link with its tooltip, in its row or its
+    /// page header (design preview only, 1.1w, 1.3s, 1.3t).
+    pub preview_domain_tip: Option<ProjectId>,
     /// Components the user ticked in Install the basics.
     pub basics_ticked: Vec<ComponentKind>,
     /// Rows of Install the basics whose download was cancelled (`true`) or failed (`false`)

@@ -121,6 +121,10 @@ fn set_up_projects_list(screen: &str, state: &mut UiState) {
         "1.1t" => state.projects.preview_problem_tip = Some(id("crm-laravel")),
         // The pointer rests on the New tag of api-2: its tooltip shows.
         "1.1u" => state.projects.preview_new_tip = Some(id("api-2")),
+        // The pointer rests on Start of wp-test: Start opens the browser too (1.1v).
+        "1.1v" => state.projects.preview_start_tip = Some(id("wp-test")),
+        // The pointer rests on the domain of wp-test, a link (1.1w).
+        "1.1w" => state.projects.preview_domain_tip = Some(id("wp-test")),
         "1.1i" | "1.1r" | "1.1s" => {
             // Running only, so shop-api's open row is above the fold.
             state.projects.open_rows.insert(id("shop-api"), true);
@@ -719,7 +723,10 @@ fn meilisearch_screen(screen: &str, state: &mut UiState) -> Option<Dialog> {
 /// * `state` - the UI state to change.
 pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
     let (name, tab) = match screen {
-        "1.3" | "1.3k" | "1.3x" | "1.3h" | "1.3h-switch" => ("joomla-demo", ProjectTab::Php),
+        "1.3" | "1.3k" | "1.3x" | "1.3h" | "1.3h-switch" | "1.3r" | "1.3s" => {
+            ("joomla-demo", ProjectTab::Php)
+        }
+        "1.3t" => (super::project_page::LONG_NAME, ProjectTab::Php),
         "1.3l" | "1.3m" => ("shop-next", ProjectTab::Logs),
         "1.3b" => ("joomla-demo", ProjectTab::Runtime),
         "1.3c" => ("shop-next", ProjectTab::Runtime),
@@ -737,6 +744,12 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         _ => ("docs-vite", ProjectTab::Logs),
     };
     state.navigate(Page::Project(id(name), tab));
+    match screen {
+        // The pointer rests on Start (1.3r) or on the domain (1.3s, 1.3t).
+        "1.3r" => state.projects.preview_start_tip = Some(id(name)),
+        "1.3s" | "1.3t" => state.projects.preview_domain_tip = Some(id(name)),
+        _ => {}
+    }
     if matches!(screen, "1.3p" | "1.3pb" | "1.3-good-to-know-dialog") {
         // Details was clicked.
         state.dialog = Some(Dialog::ProjectProblems(id(name)));
@@ -758,7 +771,7 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         return;
     };
     match screen {
-        "1.3" | "1.3k" => {
+        "1.3" | "1.3k" | "1.3r" | "1.3s" | "1.3t" => {
             draft.php.upload_max_filesize = Some("256M".to_owned());
             draft.php.max_input_vars = Some(5000);
             draft.php.date_timezone = Some("Asia/Ho_Chi_Minh".to_owned());

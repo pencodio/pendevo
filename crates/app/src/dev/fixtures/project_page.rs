@@ -89,6 +89,9 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if screen == "1.3l" || screen == "1.3m" {
         http_wait(snapshot, screen, now);
     }
+    if screen == "1.3r" || screen == "1.3t" {
+        long_or_stopped(snapshot, screen);
+    }
     if screen == "1.3n" {
         // shop-api shared on the user's own domain, as in 1.1i.
         for view in &mut snapshot.projects {
@@ -496,4 +499,36 @@ pub(super) fn php_extensions_of(installed: &mut [InstalledComponent], version: &
         },
     ];
     row.id.clone().unwrap_or_default()
+}
+
+/// The name of the project in 1.3t, long enough to be cut in the page header.
+pub(super) const LONG_NAME: &str = "acme-customer-portal-staging";
+
+/// 1.3r and 1.3t (design updates BL): joomla-demo stopped (1.3r), or renamed to a long name
+/// with a long domain and folder (1.3t).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+fn long_or_stopped(snapshot: &mut Snapshot, screen: &str) {
+    for view in &mut snapshot.projects {
+        if view.name() != "joomla-demo" {
+            continue;
+        }
+        if screen == "1.3r" {
+            view.status = ProjectStatus::Stopped;
+            view.last_started_ms = None;
+            for process in &mut view.processes {
+                process.state = ProcessState::Stopped;
+                process.pid = None;
+                process.started_ms = None;
+            }
+        } else {
+            view.project.name = id(LONG_NAME);
+            view.project.domain = "acme-customer-portal-staging-environment.localhost".to_owned();
+            view.project.folder = std::path::PathBuf::from(
+                r"D:\Clients\Acme Holdings\2026\websites\acme-customer-portal-staging",
+            );
+            view.framework = Some("Laravel".to_owned());
+        }
+    }
 }

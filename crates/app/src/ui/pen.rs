@@ -288,7 +288,7 @@ impl Widget for PenButton {
                     (fill, stroke, theme.ink)
                 }
                 ButtonKind::PrimaryOutline => {
-                    let fill = if hovered || pressed {
+                    let fill = if hovered || pressed || self.selected {
                         theme.primary_tint
                     } else {
                         theme.surface

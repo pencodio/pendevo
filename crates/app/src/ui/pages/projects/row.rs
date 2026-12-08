@@ -1,4 +1,4 @@
-// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t, 1.1u: one project row and its detail area.
+// 1.1, 1.1b, 1.1f, 1.1g, 1.1i, 1.1l, 1.1m, 1.1n, 1.1o, 1.1r, 1.1s, 1.1t, 1.1u, 1.1v, 1.1w: one project row and its detail area.
 
 //! A 44-point project row (chevron, status dot, name and domain, runtime and server chips,
 //! status word, actions) and, when open, its details at full width indented to the name:
@@ -27,6 +27,7 @@ use super::{has_details, opens_by_itself};
 use crate::app::{Dialog, Page, ProjectTab, UiState};
 use crate::ui::dialogs::service_log::ServiceLog;
 use crate::ui::format::{self, duration, now_ms};
+use crate::ui::pages::projects::open_link;
 use crate::ui::pen::{self, ButtonKind, ButtonSize, DotStyle, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::list_columns::{Column, ListColumns};
@@ -241,18 +242,23 @@ pub fn show(
     }
     if name_response.clicked() {
         let tab = crate::ui::pages::project::first_tab(project.status);
-        state.navigate(Page::Project(id, tab));
+        state.navigate(Page::Project(id.clone(), tab));
     }
     name_response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    // The domain is a link to the project's address; under about 20 points it is hidden
+    // (design updates BL 10, 11).
     let domain_width = columns.name.right() - domain_left;
     if domain_width > 20.0 {
-        paint_truncated(
-            &painter,
+        let preview = state.projects.preview_domain_tip.as_ref() == Some(&id);
+        open_link::domain_link(
+            ui,
             Pos2::new(domain_left, center_y + 1.0),
-            &project.project.domain,
-            theme.body(12.0),
-            theme.muted,
             domain_width,
+            project,
+            snapshot,
+            core,
+            preview,
+            "row",
         );
     }
 
@@ -534,9 +540,15 @@ fn row_actions(
             }
         }
         ProjectStatus::Stopped => {
-            let start = row("Start").kind(ButtonKind::PrimaryOutline);
-            if ui.add(start).clicked() {
-                core.send(Command::StartProject(id));
+            // Start also opens the project's address, where the start page shows the
+            // progress (design updates BL 9).
+            let preview = state.projects.preview_start_tip.as_ref() == Some(&id);
+            let start = row("Start")
+                .kind(ButtonKind::PrimaryOutline)
+                .selected(preview);
+            let response = open_link::start_tip(ui.add(start), project, snapshot, preview);
+            if response.clicked() {
+                open_link::start(project, snapshot, core);
             }
         }
         ProjectStatus::NotSetUp => {

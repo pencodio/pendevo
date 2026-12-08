@@ -58,9 +58,28 @@ pub fn snapshot(screen: &str) -> Snapshot {
     let now = now_ms();
     let mut snapshot = base_snapshot(now);
     fill_screen(&mut snapshot, screen, now);
+    if matches!(screen, "1.1v" | "1.1w" | "1.3r" | "1.3s" | "1.3t") {
+        https_on(&mut snapshot);
+    }
     needs_a_look(&mut snapshot, screen);
     update_check(&mut snapshot, screen, now);
     snapshot
+}
+
+/// 1.1v, 1.1w and 1.3r to 1.3t (design updates BL): local HTTPS on, so the project addresses
+/// start with https.
+///
+/// * `snapshot` - the snapshot to change.
+fn https_on(snapshot: &mut Snapshot) {
+    snapshot.https = pendevo_core::api::HttpsView {
+        state: pendevo_core::certs::TrustState::Trusted,
+        port: Port(443),
+        busy: false,
+        renewing: false,
+        ca_file: PathBuf::from(r"D:\PenDevo\data\certs\ca.pem"),
+        valid_until: None,
+        limits: Some(vec!["localhost".to_owned()]),
+    };
 }
 
 /// Returns the snapshot every screen starts from: the ten projects, three instances, the Web
@@ -209,6 +228,8 @@ const SCREEN_SIZES: &[(&[&str], [f32; 2])] = &[
     // Its Start with chips take two lines, so the Meilisearch block needs more room.
     (&["1.3js"], [1100.0, 1140.0]),
     (&["1.1m"], [1100.0, 720.0]),
+    // Tall enough to show wp-test, the last row, with its tooltip.
+    (&["1.1v", "1.1w"], [1100.0, 800.0]),
     // 1.1i in a taller window, so the Copy link popup fits under its button.
     (&["1.1r"], [1100.0, 840.0]),
     // Settings › General down to the Updates group with the release notes.

@@ -1,16 +1,14 @@
-// 1.3 to 1.3i, 1.3n: the header of the project page.
+// 1.3 to 1.3i, 1.3n, 1.3r, 1.3s, 1.3t: the header of the project page.
 
 //! The project page header: back button, name, status line and the main actions
 //! (spec: Project menu and Project settings → project page).
 
-use eframe::egui::{
-    self, Align, Align2, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, text::LayoutJob,
-};
+use eframe::egui::{self, Align, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, text::LayoutJob};
 use pendevo_core::api::{Command, CoreHandle, OpenTarget, ProjectStatus, ProjectView, Snapshot};
 
 use crate::app::{Dialog, Page, UiState};
 use crate::ui::format;
-use crate::ui::pages::projects::row;
+use crate::ui::pages::projects::{open_link, row};
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
 use crate::ui::widgets::missing_build;
@@ -80,22 +78,43 @@ pub fn show(
     project_menu::show(&menu, state, view, snapshot, core);
     actions(&mut actions_ui, state, view, snapshot, core);
 
+    // The name and the status line end before the buttons (design updates BL 11).
     let text_left = rect.left() + 44.0;
-    let painter = ui.painter();
-    painter.text(
-        Pos2::new(text_left, rect.top() + 19.0),
-        Align2::LEFT_CENTER,
-        view.name(),
-        theme.bold(24.0),
-        theme.ink,
-    );
+    let text_right = actions_ui.min_rect().left() - 12.0;
+    let text_width = (text_right - text_left).max(40.0);
+    let mut name_job =
+        LayoutJob::simple_singleline(view.name().to_owned(), theme.bold(24.0), theme.ink);
+    name_job.wrap = egui::text::TextWrapping::truncate_at_width(text_width);
+    let name_galley = ui.fonts_mut(|fonts| fonts.layout_job(name_job));
+    let name_top = rect.top() + 19.0 - name_galley.size().y / 2.0;
+    ui.painter()
+        .galley(Pos2::new(text_left, name_top), name_galley, theme.ink);
     let missing = missing_build::missing_builds(view);
+    let preview = state.projects.preview_domain_tip.as_ref() == Some(&view.project.name);
     status_line(
         ui,
-        Pos2::new(text_left, rect.top() + 45.0),
+        StatusLine {
+            left_center: Pos2::new(text_left, rect.top() + 45.0),
+            right: text_right,
+            missing: &missing_build::missing_text(&missing),
+            preview,
+        },
         view,
-        &missing_build::missing_text(&missing),
+        snapshot,
+        core,
     );
+}
+
+/// Where the status line goes and what it shows besides the project.
+struct StatusLine<'a> {
+    /// The middle of the line's left edge.
+    left_center: Pos2,
+    /// The line ends here, before the header buttons.
+    right: f32,
+    /// The words for the missing builds; empty when none is missing.
+    missing: &'a str,
+    /// Draw the domain hovered with its tooltip (design preview only).
+    preview: bool,
 }
 
 /// Draws Open and Stop, Restart or Start, depending on the status, then the terminal icon in
@@ -152,15 +171,15 @@ fn actions(
             }
         }
         ProjectStatus::Stopped => {
-            if ui
-                .add(
-                    PenButton::new("Start")
-                        .kind(ButtonKind::PrimaryOutline)
-                        .enabled(enabled),
-                )
-                .clicked()
-            {
-                core.send(Command::StartProject(id));
+            // Start also opens the project's address (design updates BL 9).
+            let preview = state.projects.preview_start_tip.as_ref() == Some(&id);
+            let start = PenButton::new("Start")
+                .kind(ButtonKind::PrimaryOutline)
+                .enabled(enabled)
+                .selected(preview);
+            let response = open_link::start_tip(ui.add(start), view, snapshot, preview);
+            if response.clicked() {
+                open_link::start(view, snapshot, core);
             }
         }
         ProjectStatus::NotSetUp => {
@@ -186,57 +205,130 @@ fn actions(
 }
 
 /// Paints "● Running · domain · framework · folder", with "PHP 8.4.15 missing" in red after
-/// the status word when a build is missing.
+/// the status word when a build is missing. The domain is a link, cut with an ellipsis at
+/// 280 points at most; the folder is cut in the middle to fit what is left, with the full
+/// path as its tooltip; nothing runs under the header buttons (design updates BL 10, 11).
 ///
 /// * `ui` - where to paint.
-/// * `left_center` - the middle of the line's left edge.
+/// * `line` - where the line goes, the missing builds and the preview.
 /// * `view` - the project.
-/// * `missing` - the words for the missing builds; empty when none is missing.
-fn status_line(ui: &Ui, left_center: Pos2, view: &ProjectView, missing: &str) {
+/// * `snapshot` - for the domain link.
+/// * `core` - for opening the address.
+fn status_line(
+    ui: &mut Ui,
+    line: StatusLine<'_>,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
     let theme = theme();
+    let left_center = line.left_center;
     let (color, style) = row::status_dot(view.status);
-    let painter = ui.painter();
     pen::paint_dot(
-        painter,
+        ui.painter(),
         Pos2::new(left_center.x + 4.0, left_center.y),
         8.0,
         color,
         style,
     );
+    let plain = |color| egui::TextFormat::simple(theme.body(12.0), color);
     let mut job = LayoutJob::default();
     job.append(
         &format!("{} · ", format::status_word(view.status)),
         0.0,
-        egui::TextFormat::simple(theme.body(12.0), theme.muted),
+        plain(theme.muted),
     );
-    if !missing.is_empty() {
-        job.append(
-            missing,
-            0.0,
-            egui::TextFormat::simple(theme.body(12.0), theme.error_text),
-        );
-        job.append(
-            " · ",
-            0.0,
-            egui::TextFormat::simple(theme.body(12.0), theme.muted),
-        );
+    if !line.missing.is_empty() {
+        job.append(line.missing, 0.0, plain(theme.error_text));
+        job.append(" · ", 0.0, plain(theme.muted));
     }
-    let mut text = format!("{} · ", view.project.domain);
+    let mut x = paint_piece(ui, job, left_center.x + 12.0, left_center.y, line.right);
+
+    let mut middle = String::from(" · ");
     if let Some(framework) = &view.framework {
-        text.push_str(framework);
-        text.push_str(" · ");
+        middle.push_str(framework);
+        middle.push_str(" · ");
     }
-    job.append(
-        &text,
-        0.0,
-        egui::TextFormat::simple(theme.body(12.0), theme.muted),
+    let middle_width = ui
+        .painter()
+        .layout_no_wrap(middle.clone(), theme.body(12.0), theme.muted)
+        .size()
+        .x;
+
+    // The domain: at most 280 points, never past the buttons, and it leaves the folder some
+    // room before the folder is cut short.
+    let room_for_domain = line.right - x - middle_width - FOLDER_MIN_WIDTH;
+    let domain_width = room_for_domain
+        .clamp(DOMAIN_MIN_WIDTH, DOMAIN_MAX_WIDTH)
+        .min(line.right - x);
+    if domain_width > 20.0 {
+        let rect = open_link::domain_link(
+            ui,
+            Pos2::new(x, left_center.y),
+            domain_width,
+            view,
+            snapshot,
+            core,
+            line.preview,
+            "header",
+        );
+        x = rect.right();
+    }
+
+    let mut job = LayoutJob::default();
+    job.append(&middle, 0.0, plain(theme.muted));
+    x = paint_piece(ui, job, x, left_center.y, line.right);
+
+    // The folder, cut in the middle to fit what is left.
+    let folder = view.project.folder.display().to_string();
+    let font = theme.mono(12.0);
+    let room = line.right - x;
+    if room <= 12.0 {
+        return;
+    }
+    let shown = open_link::middle_cut(ui, &folder, &font, room);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(shown.clone(), font, theme.muted);
+    let rect = Rect::from_min_size(
+        Pos2::new(x, left_center.y - galley.size().y / 2.0),
+        galley.size(),
     );
-    job.append(
-        &view.project.folder.display().to_string(),
-        0.0,
-        egui::TextFormat::simple(theme.mono(12.0), theme.muted),
-    );
+    ui.painter().galley(rect.min, galley, theme.muted);
+    if shown != folder {
+        ui.interact(
+            rect,
+            egui::Id::unique(("project-header-folder", view.name())),
+            Sense::hover(),
+        )
+        .on_hover_text(folder);
+    }
+}
+
+/// The widest the domain in the status line may be, in points (design updates BL 11).
+const DOMAIN_MAX_WIDTH: f32 = 280.0;
+
+/// The narrowest the domain is cut to, to leave the folder room, in points.
+const DOMAIN_MIN_WIDTH: f32 = 120.0;
+
+/// The room the folder keeps before the domain is cut further, in points.
+const FOLDER_MIN_WIDTH: f32 = 150.0;
+
+/// Paints one piece of the status line, cut with an ellipsis before the line's end.
+///
+/// * `ui` - where to paint.
+/// * `job` - the text.
+/// * `left` - where it starts.
+/// * `center_y` - the middle of the line.
+/// * `right` - where the line ends.
+///
+/// Returns where the next piece starts.
+fn paint_piece(ui: &Ui, mut job: LayoutJob, left: f32, center_y: f32, right: f32) -> f32 {
+    job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(1.0));
     let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    let top = left_center.y - galley.size().y / 2.0;
-    painter.galley(Pos2::new(left_center.x + 12.0, top), galley, theme.muted);
+    let width = galley.size().x;
+    let top = center_y - galley.size().y / 2.0;
+    ui.painter()
+        .galley(Pos2::new(left, top), galley, theme().muted);
+    left + width
 }

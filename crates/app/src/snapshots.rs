@@ -870,6 +870,31 @@ fn screen_1_3m_project_no_http_answer() {
 }
 
 #[test]
+fn screen_1_1v_projects_start_opens_page() {
+    check("1.1v");
+}
+
+#[test]
+fn screen_1_1w_projects_domain_link() {
+    check("1.1w");
+}
+
+#[test]
+fn screen_1_3r_project_start_opens_page() {
+    check("1.3r");
+}
+
+#[test]
+fn screen_1_3s_project_domain_link() {
+    check("1.3s");
+}
+
+#[test]
+fn screen_1_3t_project_long_name() {
+    check("1.3t");
+}
+
+#[test]
 fn screen_2_8d_instance_config_changed_outside() {
     check("2.8d");
 }
