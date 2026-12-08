@@ -1570,3 +1570,12 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
      Stopped → Starting → Running in the app as with Start, with no mark of how it started.
      Opening the link of a Starting project shows the start page with the progress so far and
      starts nothing more; a Crashed one starts again, as Restart does.
+10. **The domain is a link** (1.1w, 1.3s; owner). The domain next to a project's name in the
+    list, and the domain in the project page's status line, open `https://<domain>` in the
+    browser on a click. Hovered, the text turns blue (`primary`) and underlined, the pointer is a
+    hand, and the tooltip says "Open https://<domain>" for a running project or "Opens
+    https://<domain> and starts the project" for a Stopped or Crashed one, whose start page
+    (6.1) then starts it. Only the domain text reacts, so a click on the name still opens the
+    project page. When the Web proxy does not run the domain stays plain grey text with the
+    tooltip "The Web proxy is stopped" and does nothing. A project that runs in a terminal window
+    opens its domain as Open does.
