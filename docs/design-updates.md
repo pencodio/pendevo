@@ -1547,3 +1547,4 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
    holds no secret.
 7. **Stopped PenDevo or proxy.** When the Web proxy does not run, nothing answers the link; the
    user guide says so. When PenDevo closes, the proxy stops with it, as today.
+8. **Fonts.** The page uses the Windows fonts, Segoe UI and Consolas, not the app's Noto fonts, so nothing but the HTML (about 10 KB) goes into the exe. Rows update in place (no redraw of the list), so a spinner keeps turning.
