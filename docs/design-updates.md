@@ -1579,3 +1579,9 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
     project page. When the Web proxy does not run the domain stays plain grey text with the
     tooltip "The Web proxy is stopped" and does nothing. A project that runs in a terminal window
     opens its domain as Open does.
+11. **Long names, domains and folders** (1.3t). In the list the domain keeps its ellipsis as
+    today; the visible part is the link and the tooltip has the full URL; when the column leaves
+    it under about 20 points it is hidden, with no link. In the project page header the name ends
+    in an ellipsis, the domain in the status line ends in an ellipsis at 280 points at most, and
+    the folder is cut in the middle to fit what is left (`D:\Clients\…portal-staging`), with
+    the full path as its tooltip; the status line never runs under the header buttons.
