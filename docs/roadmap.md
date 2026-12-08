@@ -1745,6 +1745,12 @@ Each step with a UI change gets a design for the owner first.
   limited to reserved ones (`test`, `localhost`, `example`, `invalid`, `internal`, `local`,
   `home.arpa`); a saved suffix outside the list keeps working with a warning. Checked by hand in
   Chrome, Edge and Firefox. Design first for the warnings.
+  Done in 95b9371 (differences in design updates BH item 8). Project certificates hold only the
+  names the CA covers, so after a No to Renew the `.localhost` twins keep HTTPS. Left over: the
+  PHP and Node trust files still read `ca.pem` when the CA files do not match; the core check that
+  every domain ends in the suffix (L3) was not added; the owner's hand checks in the three
+  browsers are still to do. `real_https::pages_over_https_have_no_mixed_content` failed once on
+  an npm cache `EEXIST`, not on this change; it runs again with the full suite at milestone end.
 - **34.10 Windows hardening (M2, M10, L5, L6).** Elevated changes through `reg.exe add` calls with
   full System32 paths, no `.reg` file; full System32 paths for `cmd.exe`, `explorer.exe`;
   `/DEPENDENTLOADFLAG:0x800` and `SetDefaultDllDirectories` for both exes; project tool commands
