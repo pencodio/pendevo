@@ -100,6 +100,36 @@ function formatTime(seconds) {
 }
 
 /**
+ * Puts new rows in the list without redrawing what did not change, so a running spinner
+ * keeps turning and a tick only pops once.
+ * @param {string} html - the rows for this moment.
+ */
+function updateSteps(html) {
+  var fresh = document.createElement('ul');
+  fresh.innerHTML = html;
+  var rows = fresh.children;
+  if (steps.children.length !== rows.length) {
+    steps.innerHTML = html;
+    return;
+  }
+  for (var index = 0; index < rows.length; index++) {
+    var oldRow = steps.children[index];
+    var newRow = rows[index];
+    oldRow.className = newRow.className;
+    var oldIcon = oldRow.querySelector('.icon');
+    var newIcon = newRow.querySelector('.icon');
+    if (oldIcon.className !== newIcon.className) {
+      oldIcon.className = newIcon.className;
+    }
+    var oldState = oldRow.lastElementChild;
+    var newState = newRow.lastElementChild;
+    if (oldState.innerHTML !== newState.innerHTML) {
+      oldState.innerHTML = newState.innerHTML;
+    }
+  }
+}
+
+/**
  * Draws the page for one moment of a run.
  * @param {number} elapsed - seconds since the start.
  * @param {number} failAt - the index of the part that fails, or -1.
@@ -130,7 +160,7 @@ function draw(elapsed, failAt) {
     html += '<li class="' + (pending ? 'pending' : '') + '"><span class="icon ' + icon + '"></span>' +
       '<span class="name">' + part.name + '</span><span class="state">' + state + '</span></li>';
   }
-  steps.innerHTML = html;
+  updateSteps(html);
   card.className = 'card ' + phase;
   if (phase === 'starting') {
     title.innerHTML = 'Starting ' + DOMAIN;
