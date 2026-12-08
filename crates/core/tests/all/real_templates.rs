@@ -33,6 +33,7 @@ use pendevo_core::ports::{self, Port};
 use pendevo_core::project::{JsEngine, Project, Runtime, Template};
 use pendevo_core::runtime::mysql::{MysqlServer, run_sql};
 use pendevo_core::runtime::project::ProjectRunner;
+use pendevo_core::services::proxy::{BACKEND_KEY_HEADER, ProxyFolders, backend_key};
 use pendevo_core::settings::{PortRanges, WebServerKind};
 use pendevo_core::templates::{
     CreateStep, Creator, NewProject, RuntimeChoice, ViteFlavour, build_project,
@@ -203,6 +204,20 @@ fn create_database_and_user(setup: &Setup, instance: &Instance, database: &str, 
         .unwrap(),
     );
     run_sql(&setup.paths, instance, &sql.join("\n")).unwrap();
+}
+
+/// Asks a project's web server for `/wp-admin/` as the Web proxy does, with the proxy's key,
+/// so the backend answers a name that is not one of the project's own (security review 34.6).
+///
+/// * `setup` - the test setup, for the key file.
+/// * `port` - the project's backend port.
+/// * `host` - the name the browser used.
+///
+/// Returns the raw response.
+fn admin_through_proxy(setup: &Setup, port: Port, host: &str) -> String {
+    let key = backend_key(&ProxyFolders::of(&setup.paths)).unwrap();
+    let extra = format!("{BACKEND_KEY_HEADER}: {key}\r\n");
+    crate::real_local_guards::get(port, host, "/wp-admin/", &extra).1
 }
 
 fn header<'a>(response: &'a str, name: &str) -> Option<&'a str> {
@@ -389,10 +404,11 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let page = wait_for_page(port, &host, "PenDevo Blog", Duration::from_secs(10));
     assert!(page.text.contains("PenDevo Blog"), "{}", page.text);
     println!("WordPress installed");
-    // Opened on another name (a new domain suffix), the admin does not redirect back to the
+    // Opened on another name (a new domain suffix, through the Web proxy, which sends its key
+    // so the backend accepts any name it routes), the admin does not redirect back to the
     // address WordPress was installed on.
-    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
-    let location = header(&admin.text, "Location").unwrap_or_default();
+    let admin = admin_through_proxy(&setup, port, "tpl-wordpress.test");
+    let location = header(&admin, "Location").unwrap_or_default();
     assert!(
         location.starts_with("http://tpl-wordpress.test/"),
         "the admin redirected to {location}"
@@ -407,10 +423,10 @@ fn php_templates_serve_and_the_cms_installers_finish() {
     let mut permissions = std::fs::metadata(&config_path).unwrap().permissions();
     permissions.set_readonly(true);
     std::fs::set_permissions(&config_path, permissions).unwrap();
-    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
-    let location = header(&admin.text, "Location").unwrap_or_default();
+    let admin = admin_through_proxy(&setup, port, "tpl-wordpress.test");
+    let location = header(&admin, "Location").unwrap_or_default();
     assert!(
-        !location.starts_with("http://tpl-wordpress.test/"),
+        !location.is_empty() && !location.starts_with("http://tpl-wordpress.test/"),
         "without the settings WordPress should keep its old address: {location}"
     );
     assert!(
@@ -429,8 +445,8 @@ fn php_templates_serve_and_the_cms_installers_finish() {
             .readonly()
     );
     assert!(!setup.paths.backups().join("wordpress").exists());
-    let admin = http_get(port, "tpl-wordpress.test", "/wp-admin/").unwrap();
-    let location = header(&admin.text, "Location").unwrap_or_default();
+    let admin = admin_through_proxy(&setup, port, "tpl-wordpress.test");
+    let location = header(&admin, "Location").unwrap_or_default();
     assert!(
         location.starts_with("http://tpl-wordpress.test/"),
         "after the change the admin redirected to {location}"
