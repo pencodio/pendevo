@@ -67,6 +67,12 @@ Node.js by other means.
   added by itself. A clone into a parked folder needs no `pendevo create`: wait
   a few seconds, then `pendevo describe --json` in it. Park or unpark folders
   (`pendevo park`, `pendevo unpark`) only when the user asked.
+- Passwords and keys are hidden (••••••) in `pendevo describe` and
+  `pendevo db create`, and \"secrets_hidden\" is true. To put a login into the
+  project's .env, use `pendevo db create --write-env`, which writes the real
+  password without printing it. Add --show-secrets only when you really need a
+  password yourself (such as a config file PenDevo does not write), and never
+  repeat it in your answer.
 - Tell the user every entry of \"warnings\" in a result.
 - Never run `pendevo share` unless the user asked to share the project: it puts
   the project on the internet. End it with `pendevo share --stop`.

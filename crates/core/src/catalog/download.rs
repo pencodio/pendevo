@@ -32,6 +32,14 @@ const CANCEL_POLL: Duration = Duration::from_millis(100);
 /// The size of one piece read from the network.
 const PIECE_SIZE: usize = 256 * 1024;
 
+/// The largest file a download may write when its size is not known in advance (security
+/// review L19). The largest build PenDevo installs is about 1 GB.
+pub const DEFAULT_DOWNLOAD_LIMIT: u64 = 4 * 1024 * 1024 * 1024;
+
+/// What a download may be larger than the size the catalog gives, since some sources give
+/// it only roughly ("33.74MB" for PHP): a twentieth of it, plus this.
+const SIZE_SLACK: u64 = 1024 * 1024;
+
 /// A download that failed.
 #[derive(Debug, thiserror::Error)]
 pub enum DownloadError {
@@ -49,6 +57,15 @@ pub enum DownloadError {
         "The HTTP proxy for downloads ({proxy}) is not a valid address. Fix it in Settings › Network."
     )]
     BadProxy { proxy: String },
+    #[error(
+        "{url} sent more than the expected {limit_text}, so the download was stopped and deleted. Try again later, or check for new versions."
+    )]
+    TooLarge {
+        url: String,
+        limit: u64,
+        /// The limit for people, such as "35.4 MB".
+        limit_text: String,
+    },
     #[error("Cannot write {path}: {source}")]
     Write {
         path: PathBuf,
@@ -307,7 +324,9 @@ impl Downloader {
         }
     }
 
-    /// Downloads a file, trying each address in turn until one answers.
+    /// Downloads a file of unknown size, trying each address in turn until one answers. It
+    /// stops at [`DEFAULT_DOWNLOAD_LIMIT`]; use [`Downloader::download_at_most`] when the size
+    /// is known.
     ///
     /// * `urls` - the addresses, all HTTPS.
     /// * `destination` - the file to write. It is replaced if it exists.
@@ -322,6 +341,28 @@ impl Downloader {
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<(), DownloadError> {
+        self.download_at_most(urls, destination, DEFAULT_DOWNLOAD_LIMIT, progress, cancel)
+    }
+
+    /// Downloads a file like [`Downloader::download`], but fails with TooLarge as soon as the
+    /// server announces or sends more than `limit` bytes (security review L19); the partial
+    /// file is deleted.
+    ///
+    /// * `urls` - the addresses, all HTTPS.
+    /// * `destination` - the file to write. It is replaced if it exists.
+    /// * `limit` - the most bytes the file may have; see [`size_limit`].
+    /// * `progress` - called with the bytes done and the total, when the server sends it.
+    /// * `cancel` - set to `true` to stop; the partial file is deleted.
+    ///
+    /// Returns nothing on success.
+    pub fn download_at_most(
+        &self,
+        urls: &[String],
+        destination: &Path,
+        limit: u64,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        cancel: &AtomicBool,
+    ) -> Result<(), DownloadError> {
         for url in urls {
             self.check_address(url)?;
         }
@@ -330,7 +371,7 @@ impl Downloader {
             message: "no download address".to_owned(),
         };
         for url in urls {
-            match self.download_one(url, destination, progress, cancel) {
+            match self.download_one(url, destination, limit, progress, cancel) {
                 Ok(()) => return Ok(()),
                 Err(DownloadError::Cancelled) => {
                     let _ = std::fs::remove_file(destination);
@@ -354,12 +395,14 @@ impl Downloader {
     ///
     /// * `url` - the address.
     /// * `destination` - the file to write.
+    /// * `limit` - the most bytes the file may have.
     /// * `progress` - called with the bytes done and the total.
     /// * `cancel` - set to `true` to stop.
     fn download_one(
         &self,
         url: &str,
         destination: &Path,
+        limit: u64,
         progress: &mut dyn FnMut(u64, Option<u64>),
         cancel: &AtomicBool,
     ) -> Result<(), DownloadError> {
@@ -378,6 +421,9 @@ impl Downloader {
             Piece::Failed(error) => return Err(error),
             Piece::Bytes(_) | Piece::End => None,
         };
+        if total.is_some_and(|total| total > limit) {
+            return Err(too_large(url, limit));
+        }
         let mut file = match std::fs::File::create(destination) {
             Ok(file) => file,
             Err(source) => {
@@ -396,6 +442,9 @@ impl Downloader {
                 Piece::Failed(error) => return Err(error),
                 Piece::Started(_) => continue,
             };
+            if done + bytes.len() as u64 > limit {
+                return Err(too_large(url, limit));
+            }
             if let Err(source) = file.write_all(&bytes) {
                 return Err(DownloadError::Write {
                     path: destination.to_path_buf(),
@@ -596,6 +645,46 @@ enum Piece {
     End,
     /// The request or a read failed.
     Failed(DownloadError),
+}
+
+/// Returns the most bytes a download may have: its known size with a little room, since some
+/// sources give the size only roughly, or [`DEFAULT_DOWNLOAD_LIMIT`] when it is not known.
+///
+/// * `known` - the size the catalog or the release gives, if any.
+pub fn size_limit(known: Option<u64>) -> u64 {
+    match known {
+        Some(size) => size.saturating_add(size / 20).saturating_add(SIZE_SLACK),
+        None => DEFAULT_DOWNLOAD_LIMIT,
+    }
+}
+
+/// Returns a size in bytes for people: "35.4 MB", "4.0 GB" (1 MB is 1024 * 1024 bytes).
+///
+/// * `bytes` - the size.
+pub fn size_text(bytes: u64) -> String {
+    const MEGABYTE: u64 = 1024 * 1024;
+    const GIGABYTE: u64 = 1024 * MEGABYTE;
+    let (whole, unit, name) = if bytes >= GIGABYTE {
+        (bytes / GIGABYTE, GIGABYTE, "GB")
+    } else if bytes >= MEGABYTE {
+        (bytes / MEGABYTE, MEGABYTE, "MB")
+    } else {
+        return format!("{bytes} bytes");
+    };
+    let tenths = (bytes % unit) * 10 / unit;
+    format!("{whole}.{tenths} {name}")
+}
+
+/// Returns the error of a download larger than it may be.
+///
+/// * `url` - the address.
+/// * `limit` - the most bytes it may have.
+fn too_large(url: &str, limit: u64) -> DownloadError {
+    DownloadError::TooLarge {
+        url: url.to_owned(),
+        limit,
+        limit_text: size_text(limit),
+    }
 }
 
 /// Rejects anything that is not an HTTPS address.
@@ -878,5 +967,83 @@ mod tests {
             .unwrap_err();
         assert!(matches!(error, DownloadError::NotHttps { .. }));
         assert!(!target.exists());
+    }
+
+    /// Starts a plain HTTP server that answers every request with `body`; with
+    /// `announce` it sends Content-Length, otherwise it ends the body by closing.
+    ///
+    /// * `body` - the bytes to send.
+    /// * `announce` - send the length in Content-Length.
+    ///
+    /// Returns its port.
+    fn file_server(body: Vec<u8>, announce: bool) -> u16 {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                read_request(&stream);
+                let head = if announce {
+                    format!(
+                        "HTTP/1.1 200 OK
+Content-Length: {}
+
+",
+                        body.len()
+                    )
+                } else {
+                    "HTTP/1.1 200 OK
+Connection: close
+
+"
+                    .to_owned()
+                };
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_download_larger_than_its_limit_is_stopped_and_deleted() {
+        let cancel = AtomicBool::new(false);
+        for announce in [true, false] {
+            let port = file_server(vec![1u8; 300_000], announce);
+            let urls = vec![format!("http://127.0.0.1:{port}/big.zip")];
+            let target = destination(&format!("too-large-{announce}"));
+            let error = Downloader::allowing_http()
+                .download_at_most(&urls, &target, 100_000, &mut |_, _| {}, &cancel)
+                .unwrap_err();
+            assert!(
+                matches!(error, DownloadError::TooLarge { limit: 100_000, .. }),
+                "{error:?}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .contains("sent more than the expected 100000 bytes"),
+                "{error}"
+            );
+            assert!(!target.exists(), "announce: {announce}");
+        }
+        // Within its limit the same file downloads whole.
+        let port = file_server(vec![1u8; 300_000], true);
+        let urls = vec![format!("http://127.0.0.1:{port}/big.zip")];
+        let target = destination("within-limit");
+        Downloader::allowing_http()
+            .download_at_most(&urls, &target, 300_000, &mut |_, _| {}, &cancel)
+            .unwrap();
+        assert_eq!(std::fs::metadata(&target).unwrap().len(), 300_000);
+        let _ = std::fs::remove_file(&target);
+    }
+
+    #[test]
+    fn the_limit_of_a_known_size_leaves_room_for_rough_sizes() {
+        assert_eq!(size_limit(None), DEFAULT_DOWNLOAD_LIMIT);
+        assert_eq!(size_limit(Some(20_000_000)), 21_000_000 + 1024 * 1024);
+        assert_eq!(size_text(35_378_954), "33.7 MB");
+        assert_eq!(size_text(DEFAULT_DOWNLOAD_LIMIT), "4.0 GB");
+        assert_eq!(size_text(512), "512 bytes");
     }
 }

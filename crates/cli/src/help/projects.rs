@@ -33,7 +33,9 @@ Examples:
 pendevo describe: a project's URLs, ports, builds, linked databases with their
 user and password, log files, and what needs a look in it.
 
-Usage: pendevo describe [project] [--json]
+Usage: pendevo describe [project] [--show-secrets] [--json]
+  --show-secrets   print the databases' passwords; without it they are hidden
+                   (shown as ••••••, also in URLs)
   Without a project: the project of the current folder.
 
 --json result: {\"name\", \"status\", \"error\",
@@ -45,7 +47,10 @@ Usage: pendevo describe [project] [--json]
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
   \"databases\": [{\"instance\", \"engine\", \"version\", \"status\", \"host\", \"port\",
   \"user\", \"password\", \"databases\", \"url\"}], \"log_folder\",
-  \"logs\": [{\"process\", \"label\", \"path\"}]}
+  \"logs\": [{\"process\", \"label\", \"path\"}], \"secrets_hidden\"}
+secrets_hidden is true unless --show-secrets was given: each password is then
+\"••••••\" (null when the login has none), and the url shows the same mask
+where the password was.
 url_note says why the urls do not answer and what to open instead, when the Web
 proxy is not installed or not running; otherwise it is null.
 problems lists what needs a look in the project folder (a missing .env, a PHP or
@@ -69,11 +74,13 @@ api-2: api is used by D:\\PenDevo\\www\\api\").
 
 Next: pendevo start when the status is stopped or crashed; pendevo logs when it
 crashed; fix what problems lists; the databases' user and password go into the
-project's .env.
+project's .env (pendevo db create --write-env writes them without printing
+them).
 
 Examples:
   pendevo describe
   pendevo describe shop --json
+  pendevo describe shop --show-secrets
 "
         .to_owned(),
         "start" | "stop" | "restart" => control_help(topic),

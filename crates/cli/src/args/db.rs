@@ -21,6 +21,7 @@ struct DbOptions {
     latest: bool,
     quick: bool,
     write_env: bool,
+    show_secrets: bool,
     delete: Option<String>,
     help: bool,
     timeout: Option<u64>,
@@ -76,6 +77,7 @@ pub(super) fn parse_db(arguments: &[String], word_index: usize) -> Result<Invoca
             "--latest" => options.latest = true,
             "--quick" => options.quick = true,
             "--write-env" => options.write_env = true,
+            "--show-secrets" => options.show_secrets = true,
             "-h" | "--help" | "/?" => options.help = true,
             _ if argument.starts_with('-') => {
                 return Err(usage(format!("Unknown option {argument} for db."), "db"));
@@ -197,6 +199,7 @@ fn check_options(line: &DbLine, allowed: &[&str]) -> Result<(), UsageError> {
         ("--latest", options.latest),
         ("--quick", options.quick),
         ("--write-env", options.write_env),
+        ("--show-secrets", options.show_secrets),
         ("--delete", options.delete.is_some()),
     ];
     for (option, is_given) in given {
@@ -242,6 +245,7 @@ fn read_create(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbComma
         "--charset",
         "--collation",
         "--write-env",
+        "--show-secrets",
     ]);
     if line.options.password.is_some() && line.options.user.is_none() {
         return Err(line.usage(
@@ -258,6 +262,7 @@ fn read_create(line: &DbLine, allowed: &mut Vec<&'static str>) -> Result<DbComma
         charset: line.options.charset.clone(),
         collation: line.options.collation.clone(),
         write_env: line.options.write_env,
+        show_secrets: line.options.show_secrets,
     })
 }
 
@@ -450,6 +455,7 @@ mod tests {
                 charset: None,
                 collation: None,
                 write_env: false,
+                show_secrets: false,
             })
         );
         assert_eq!(invocation.timeout_secs, 30);
@@ -466,6 +472,7 @@ mod tests {
                 charset: Some("latin1".to_owned()),
                 collation: Some("latin1_bin".to_owned()),
                 write_env: false,
+                show_secrets: false,
             })
         );
         let Command::Db(DbCommand::Create { write_env, .. }) =
@@ -474,6 +481,18 @@ mod tests {
             panic!("not db create");
         };
         assert!(write_env);
+        let Command::Db(DbCommand::Create { show_secrets, .. }) =
+            read("db create shop --show-secrets").unwrap().command
+        else {
+            panic!("not db create");
+        };
+        assert!(show_secrets);
+        assert!(
+            read("db list --show-secrets")
+                .unwrap_err()
+                .message
+                .contains("--show-secrets does not go with")
+        );
         assert!(
             read("db drop shop --yes --write-env")
                 .unwrap_err()

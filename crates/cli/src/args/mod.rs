@@ -136,7 +136,11 @@ pub enum Command {
     /// Projects, database instances, the Web proxy and Mailpit.
     List,
     /// One project's details; `None` is the project of the current folder.
-    Describe { project: Option<String> },
+    Describe {
+        project: Option<String>,
+        /// `--show-secrets`: print the database passwords instead of hiding them.
+        show_secrets: bool,
+    },
     /// Start, stop or restart one name, the project of the current folder, or every project.
     Control {
         action: Action,
@@ -261,6 +265,8 @@ pub enum DbCommand {
         collation: Option<String>,
         /// Write the connection lines into the project's `.env`.
         write_env: bool,
+        /// `--show-secrets`: print the password instead of hiding it.
+        show_secrets: bool,
     },
     /// Back a database up, then drop it.
     Drop {
@@ -451,6 +457,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
     let mut help = false;
     let mut timeout: Option<u64> = None;
     let mut follow = false;
+    let mut show_secrets = false;
     let mut tail: Option<usize> = None;
     let mut index = 0;
     while index < arguments.len() {
@@ -504,6 +511,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
         match argument {
             "--json" => {}
             "--all" => all = true,
+            "--show-secrets" => show_secrets = true,
             "-f" | "--follow" => follow = true,
             "-h" | "--help" | "/?" => help = true,
             _ if argument == "--project" || argument.starts_with("--project=") => {
@@ -571,7 +579,10 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             topic: crate::help::help_topic(first),
         },
         "list" | "ls" => no_name(Command::List)?,
-        "describe" | "desc" => Command::Describe { project: name },
+        "describe" | "desc" => Command::Describe {
+            project: name,
+            show_secrets,
+        },
         "start" => control(Action::Start, name, all, json)?,
         "stop" => control(Action::Stop, name, all, json)?,
         "restart" => control(Action::Restart, name, all, json)?,
@@ -599,6 +610,11 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
     if (follow || tail.is_some()) && !is_logs {
         return Err(usage(format!(
             "-f and --tail work only with logs, not with {first}."
+        )));
+    }
+    if show_secrets && !matches!(command, Command::Describe { .. }) {
+        return Err(usage(format!(
+            "--show-secrets works only with describe and db create, not with {first}."
         )));
     }
     let is_control = matches!(command, Command::Control { .. });
@@ -732,7 +748,17 @@ mod tests {
         assert_eq!(read("restart").unwrap().timeout_secs, DEFAULT_TIMEOUT_SECS);
         assert_eq!(
             read("describe").unwrap().command,
-            Command::Describe { project: None }
+            Command::Describe {
+                project: None,
+                show_secrets: false
+            }
+        );
+        assert_eq!(
+            read("describe shop --show-secrets --json").unwrap().command,
+            Command::Describe {
+                project: Some("shop".to_owned()),
+                show_secrets: true
+            }
         );
         assert_eq!(
             read("LAUNCH blog").unwrap().command,
@@ -753,6 +779,7 @@ mod tests {
             ("list shop", "takes no name"),
             ("list --all", "--all works only with"),
             ("describe --timeout 5", "--timeout works only with"),
+            ("list --show-secrets", "--show-secrets works only with"),
             ("start --timeout", "needs a number of seconds"),
             ("start --timeout soon", "not \"soon\""),
             ("start --timeout 0", "above 0"),

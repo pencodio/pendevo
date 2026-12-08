@@ -1080,4 +1080,42 @@ mod tests {
         );
         assert_eq!(topic_document("ai")["text"], AI_HELP);
     }
+
+    #[test]
+    fn describe_and_db_create_offer_show_secrets_and_say_when_secrets_are_hidden() {
+        for topic in ["describe", "db create"] {
+            let doc = command_doc(topic);
+            let option = doc
+                .options
+                .iter()
+                .find(|option| option.name == "--show-secrets")
+                .unwrap_or_else(|| panic!("{topic} has no --show-secrets"));
+            assert_eq!(option.value, None, "{topic}");
+            assert!(option.meaning.contains("hidden"), "{topic}");
+            assert!(
+                doc.result_fields
+                    .iter()
+                    .any(|field| field == "secrets_hidden"),
+                "{topic}"
+            );
+            assert!(doc.usage[0].contains("[--show-secrets]"), "{topic}");
+        }
+        let map = document();
+        let describe = map["commands"]
+            .as_array()
+            .and_then(|commands| {
+                commands
+                    .iter()
+                    .find(|command| command["command"] == "describe")
+            })
+            .expect("describe");
+        assert!(
+            describe["options"].as_array().is_some_and(|options| options
+                .iter()
+                .any(|option| option["name"] == "--show-secrets")),
+            "{describe}"
+        );
+        assert!(AI_HELP.contains("--show-secrets"));
+        assert!(AI_HELP.contains("--write-env"));
+    }
 }

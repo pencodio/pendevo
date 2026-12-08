@@ -493,6 +493,56 @@ fn exec_names_a_missing_build_and_how_to_get_it() {
 }
 
 #[test]
+fn describe_hides_database_passwords_unless_show_secrets() {
+    let secret = pendevo_core::databases::secret::Secret::protect("Root-123").unwrap();
+    let instances = serde_json::json!([
+        {
+            "name": "mysql-8.4", "engine": "mysql", "version": "8.4.7", "port": 13306,
+            "root_password": secret
+        }
+    ]);
+    let engine = start_with("secrets", instances, &["mysql-8.4"]);
+    let mask = pendevo_core::databases::connection::MASK;
+
+    let text = engine.run_in("describe shop", engine.root.clone());
+    assert_eq!(text.code, exit::OK, "{}{}", text.out, text.err);
+    assert!(!text.out.contains("Root-123"), "{}", text.out);
+    assert!(
+        text.out.contains(&format!("Password   {mask}\n")),
+        "{}",
+        text.out
+    );
+    assert!(
+        text.out
+            .ends_with("\nPasswords are hidden. Add --show-secrets to print them.\n"),
+        "{}",
+        text.out
+    );
+
+    let hidden = engine.run_in("describe shop --json", engine.root.clone());
+    assert!(!hidden.out.contains("Root-123"), "{}", hidden.out);
+    let result = &hidden.json()["result"];
+    assert_eq!(result["secrets_hidden"], true);
+    assert_eq!(result["databases"][0]["password"], mask);
+    assert_eq!(
+        result["databases"][0]["url"],
+        format!("mysql://root:{mask}@127.0.0.1:13306/")
+    );
+
+    let shown = engine.run_in("describe shop --json --show-secrets", engine.root.clone());
+    let result = &shown.json()["result"];
+    assert_eq!(result["secrets_hidden"], false);
+    assert_eq!(result["databases"][0]["password"], "Root-123");
+    assert_eq!(
+        result["databases"][0]["url"],
+        "mysql://root:Root-123@127.0.0.1:13306/"
+    );
+    let shown = engine.run_in("describe shop --show-secrets", engine.root.clone());
+    assert!(shown.out.contains("Password   Root-123\n"), "{}", shown.out);
+    assert!(!shown.out.contains("Passwords are hidden"), "{}", shown.out);
+}
+
+#[test]
 fn db_commands_name_the_instance_and_say_how_to_start_it() {
     let instances = serde_json::json!([
         { "name": "mysql-8.4", "engine": "mysql", "version": "8.4.7", "port": 13306 },

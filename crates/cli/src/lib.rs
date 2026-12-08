@@ -20,6 +20,7 @@ pub mod output;
 mod run_components;
 mod run_db;
 mod run_projects;
+mod secrets;
 mod update;
 
 use std::io::Write;
@@ -269,7 +270,10 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
         Command::Version => Ok(run_version(setup)),
         Command::Update { check, yes } => update(invocation, *check, *yes, setup, err),
         Command::List => run_list(invocation, setup, err),
-        Command::Describe { project } => run_describe(invocation, project.as_deref(), setup, err),
+        Command::Describe {
+            project,
+            show_secrets,
+        } => run_describe(invocation, project.as_deref(), *show_secrets, setup, err),
         Command::Launch { project } => run_launch(invocation, project.as_deref(), setup, err),
         Command::Control { action, name, all } => {
             run_control(invocation, *action, name.as_deref(), *all, setup, err)

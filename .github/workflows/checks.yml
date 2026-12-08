@@ -1,0 +1,54 @@
+# Dependency checks (roadmap 34.11, security review L20 and M8): `cargo audit` (RustSec
+# advisories) and `cargo deny check` (deny.toml: advisories, yanked crates, licences, sources).
+# Runs on pushes to master, on pull requests, every Monday (new advisories come out for crates
+# that did not change), on demand from the Actions tab, and before every release build: the
+# release workflow calls it and builds only when it passes.
+# A new advisory without a fix fails it until the crate is updated or, with a reason, added to
+# `ignore` in deny.toml. It only reads the repository and never builds or publishes anything.
+name: Checks
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The versions checked on the dev machine; installed with --locked from crates.io.
+  CARGO_AUDIT_VERSION: "0.23.0"
+  CARGO_DENY_VERSION: "0.22.3"
+
+jobs:
+  dependencies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (from rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          cargo install --locked cargo-audit --version "$CARGO_AUDIT_VERSION"
+          cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+
+      # Fails on a known vulnerability in Cargo.lock. Unmaintained crates are only listed here;
+      # cargo deny below fails on them for the Windows build.
+      - name: cargo audit
+        run: cargo audit
+
+      - name: cargo deny check
+        run: cargo deny check

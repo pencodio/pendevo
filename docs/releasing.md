@@ -19,6 +19,18 @@ Before the build the workflow checks that every link of `assets/catalog.json` an
 `assets/pecl.json` still downloads, and stops the release when one does not (see
 `docs/catalog-updates.md`).
 
+The workflow has three jobs (roadmap 34.11, security review M8):
+- **checks** runs `cargo audit` and `cargo deny check` (`.github/workflows/checks.yml`, rules in
+  `deny.toml`); the build waits for it. The same checks run on every push to master, on pull
+  requests and every Monday. A new advisory stops the release until the crate is updated, or is
+  added to `ignore` in `deny.toml` with a reason.
+- **build** has a read-only token and restores no cache (nothing the weekly catalog workflow
+  wrote can reach the release build). It hands the release files and the release notes on as
+  artifacts of the run.
+- **publish** (tags only) is the one job that may write: it downloads those artifacts and makes
+  the draft release with GitHub's `gh` command, without running any code from the repository.
+  If a draft for the tag is already there it fails: delete the draft and re-run the job.
+
 There is no signature (owner decision 2026-12-05): the hash comes from the same release as the
 zip, so the GitHub account must be kept safe (two-factor sign-in on).
 
@@ -32,9 +44,9 @@ zip, so the GitHub account must be kept safe (two-factor sign-in on).
    git push origin v<version>
    ```
    The workflow stops when the tag is not exactly `v` + the version in `Cargo.toml`.
-3. The workflow builds `pendevo` and `pendevo-cli` (`--locked`), runs `scripts/check-release.ps1`,
-   packs the files with `scripts/make-release.ps1` and makes a **draft** release with the three
-   files and a description listing the SHA-256s.
+3. The workflow runs the dependency checks, builds `pendevo` and `pendevo-cli` (`--locked`), runs
+   `scripts/check-release.ps1`, packs the files with `scripts/make-release.ps1` and makes a
+   **draft** release with the three files and a description listing the SHA-256s.
 4. On GitHub, Releases: open the draft, check that the three files are there and that the version
    is right, write what changed at the top of the description. Leave "Set as a pre-release" off
    for a release users should get; PenDevo skips pre-releases.

@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::Deserialize;
 
-use crate::catalog::download::{DownloadError, Downloader, partial_path};
+use crate::catalog::download::{DownloadError, Downloader, partial_path, size_limit};
 use crate::catalog::verify::sha256_file;
 
 /// Where the PECL builds for Windows live.
@@ -247,7 +247,13 @@ pub fn install(
 ) -> Result<PathBuf, PeclError> {
     std::fs::create_dir_all(downloads).map_err(io_error("create", downloads))?;
     let partial = partial_path(downloads, build.file_name, task_id);
-    downloader.download(&[build.url()], &partial, progress, cancel)?;
+    downloader.download_at_most(
+        &[build.url()],
+        &partial,
+        size_limit(Some(build.size_bytes)),
+        progress,
+        cancel,
+    )?;
     let actual = sha256_file(&partial).map_err(io_error("read", &partial))?;
     if !actual.eq_ignore_ascii_case(build.sha256) {
         let _ = std::fs::remove_file(&partial);

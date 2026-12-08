@@ -11,7 +11,7 @@ use serde_json::json;
 use crate::args::{CreateArgs, Invocation};
 use crate::launch::{ask, ask_with_progress, ensure_app, project_or_folder, unexpected};
 use crate::run_db::full_path;
-use crate::{Done, Failed, Setup, exit, output, to_json};
+use crate::{Done, Failed, Setup, exit, output, secrets, to_json};
 
 /// Carries out `pendevo list`: projects, database instances, the Web proxy and Mailpit.
 ///
@@ -37,23 +37,34 @@ pub(crate) fn run_list(
 ///
 /// * `invocation` - the command line.
 /// * `project` - the project named, or `None` for the project of the current folder.
+/// * `show_secrets` - print the database passwords instead of hiding them.
 /// * `setup` - the pipe, the current folder and where the app is.
 /// * `err` - stderr, for progress lines.
 pub(crate) fn run_describe(
     invocation: &Invocation,
     project: Option<&str>,
+    show_secrets: bool,
     setup: &Setup,
     err: &mut dyn Write,
 ) -> Result<Done, Failed> {
     ensure_app(setup, invocation.json, err)?;
     let project = project_or_folder(setup, project)?;
-    let Answer::Project(details) = ask(setup, &Request::Describe { project })? else {
+    let Answer::Project(mut details) = ask(setup, &Request::Describe { project })? else {
         return Err(unexpected());
     };
-    Ok(Done {
-        text: output::describe(&details),
-        result: to_json(&details),
-    })
+    let mut hid_any = false;
+    if !show_secrets {
+        let before = details.clone();
+        secrets::hide_in_details(&mut details);
+        hid_any = before != details;
+    }
+    let mut text = output::describe(&details);
+    if hid_any {
+        text.push_str(secrets::HIDDEN_NOTE);
+    }
+    let mut result = to_json(&details);
+    secrets::mark_result(&mut result, !show_secrets);
+    Ok(Done { text, result })
 }
 
 /// Carries out `pendevo launch`: opens a project in the browser.

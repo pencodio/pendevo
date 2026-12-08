@@ -5,9 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::catalog::compare_versions;
 use crate::catalog::download::{DownloadError, Downloader, partial_path};
 use crate::catalog::verify::sha256_file;
+use crate::catalog::{compare_versions, is_safe_name};
 
 /// The page that lists every Xdebug DLL with its SHA-256.
 pub const DOWNLOAD_PAGE: &str = "https://xdebug.org/download";
@@ -15,6 +15,8 @@ pub const DOWNLOAD_PAGE: &str = "https://xdebug.org/download";
 pub const HISTORICAL_PAGE: &str = "https://xdebug.org/download/historical";
 /// Where the files on that page live.
 const FILES: &str = "https://xdebug.org/files/";
+/// The largest Xdebug DLL accepted (security review L19); the real ones are under 1 MB.
+const DLL_LIMIT: u64 = 64 * 1024 * 1024;
 /// Used when the pages cannot be read: the newest NTS x86_64 DLL of each PHP series, checked
 /// on 2026-12-01. PHP 7.1 has only Xdebug 2; Xdebug 3 starts at PHP 7.2.
 const BUILT_IN: [(&str, &str, &str); 10] = [
@@ -89,6 +91,10 @@ pub enum XdebugError {
     NoBuild { php: String },
     #[error(transparent)]
     Download(#[from] DownloadError),
+    #[error(
+        "xdebug.org gave \"{name}\" as the Xdebug file name, which is not a plain file name, so nothing was downloaded. Try again later."
+    )]
+    UnsafeName { name: String },
     #[error("The Xdebug download does not match its SHA-256 (expected {expected}, got {actual}).")]
     Checksum { expected: String, actual: String },
     #[error("Cannot {action} {path}: {source}")]
@@ -137,6 +143,10 @@ pub fn parse_download_page(html: &str, series: &str) -> Option<XdebugBuild> {
         else {
             continue;
         };
+        // A name that could leave the ext folder ("../", "\\") is never used (L19).
+        if !is_safe_name(&file_name) {
+            continue;
+        }
         let Some(rest) = file_name.strip_prefix("php_xdebug-") else {
             continue;
         };
@@ -307,6 +317,22 @@ fn find_build(
     })
 }
 
+/// Checks that an Xdebug file name is a plain file name (letters, digits, dots, dashes and
+/// underscores) before it is joined into a path (security review L19).
+///
+/// * `name` - the file name, such as `php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll`.
+///
+/// Returns nothing for a plain name, or UnsafeName.
+fn check_file_name(name: &str) -> Result<(), XdebugError> {
+    if is_safe_name(name) {
+        Ok(())
+    } else {
+        Err(XdebugError::UnsafeName {
+            name: name.to_owned(),
+        })
+    }
+}
+
 /// Downloads the Xdebug DLL for a PHP version, checks it and puts it into its `ext` folder.
 ///
 /// * `downloader` - the HTTPS client.
@@ -332,6 +358,8 @@ pub fn download(
     let build = find_build(&series, cancel, &mut |page| {
         downloader.get_text_unless_cancelled(page, cancel)
     })?;
+    // The name is joined into the downloads and ext folders below: it must be a plain name.
+    check_file_name(&build.file_name)?;
     let io_error = |action: &'static str, path: &Path| {
         let path = path.to_path_buf();
         move |source: std::io::Error| XdebugError::Io {
@@ -342,7 +370,13 @@ pub fn download(
     };
     std::fs::create_dir_all(downloads).map_err(io_error("create", downloads))?;
     let partial = partial_path(downloads, &build.file_name, task_id);
-    downloader.download(std::slice::from_ref(&build.url), &partial, progress, cancel)?;
+    downloader.download_at_most(
+        std::slice::from_ref(&build.url),
+        &partial,
+        DLL_LIMIT,
+        progress,
+        cancel,
+    )?;
     let actual = sha256_file(&partial).map_err(io_error("read", &partial))?;
     if !actual.eq_ignore_ascii_case(&build.sha256) {
         let _ = std::fs::remove_file(&partial);
@@ -392,6 +426,31 @@ mod tests {
         assert_eq!(built_in("8.4").unwrap(), build);
         assert!(built_in("7.0").is_none());
         assert_eq!(php_series("8.4.15"), "8.4");
+    }
+
+    #[test]
+    fn a_file_name_that_could_leave_the_ext_folder_is_never_used() {
+        let page = r#"<a title="SHA256:&nbsp;6666666666666666666666666666666666666666666666666666666666666666" href='/files/php_xdebug-9.9.9-8.4-nts-vs17-x86_64.dll/../../../php_xdebug-9.9.9-8.4-nts-vs17-x86_64.dll'>PHP 8.4</a>
+<a title="SHA256:&nbsp;7777777777777777777777777777777777777777777777777777777777777777" href='/files/..\php_xdebug-9.9.8-8.4-nts-vs17-x86_64.dll'>PHP 8.4</a>
+<a title="SHA256:&nbsp;a94d4fcfe4086a300b2decaf7c04e59f4981aa5e56992d48b55c5e49dfd9b9ee" href='/files/php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll'>PHP 8.4 VS17 (64 bit)</a>"#;
+        let build = parse_download_page(page, "8.4").unwrap();
+        assert_eq!(build.file_name, "php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll");
+
+        assert!(check_file_name("php_xdebug-3.5.3-8.4-nts-vs17-x86_64.dll").is_ok());
+        for bad in [
+            "../php_xdebug.dll",
+            "..\\php_xdebug.dll",
+            "C:php.dll",
+            "a/b.dll",
+            "..",
+        ] {
+            let error = check_file_name(bad).unwrap_err();
+            assert!(matches!(error, XdebugError::UnsafeName { .. }), "{bad}");
+            assert!(
+                error.to_string().contains("not a plain file name"),
+                "{error}"
+            );
+        }
     }
 
     #[test]

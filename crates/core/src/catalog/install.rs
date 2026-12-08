@@ -22,7 +22,7 @@ use crate::builds::manifest::{
 use crate::builds::registry::{KnownBuild, Registry};
 use crate::builds::scan::{TEMPORARY_PREFIX, legacy_build_words};
 use crate::builds::{Build, component_folder, list_builds, resolve};
-use crate::catalog::download::{DownloadError, Downloader};
+use crate::catalog::download::{DownloadError, Downloader, size_limit};
 use crate::catalog::verify::sha256_file_unless_cancelled;
 use crate::catalog::{ArchiveKind, ComponentKind, Release, validate};
 use crate::platform::windows::{
@@ -102,6 +102,15 @@ pub enum InstallError {
     },
     #[error("Cannot unpack {archive}: {message}. Try the install again.")]
     Unpack { archive: PathBuf, message: String },
+    #[error(
+        "{archive} unpacks to more than {limit_text}, far more than any build needs, so it was not installed. Try the install again; if it keeps failing, check for new versions."
+    )]
+    TooLargeUnpacked {
+        archive: PathBuf,
+        limit: u64,
+        /// The limit for people, such as "1.0 GB".
+        limit_text: String,
+    },
     #[error("{archive} contains an unsafe path ({entry}); it was not installed.")]
     UnsafeEntry { archive: PathBuf, entry: String },
     #[error("{program} does not run: {message}")]
@@ -301,7 +310,14 @@ pub fn install_replacing(
     }
     create_dir(downloads)?;
     let mut on_bytes = |done: u64, total: Option<u64>| progress(Step::Downloading { done, total });
-    let downloaded = downloader.download(&release.urls, &archive, &mut on_bytes, cancel);
+    // The catalog size is rough for some sources; size_limit leaves room for that.
+    let downloaded = downloader.download_at_most(
+        &release.urls,
+        &archive,
+        size_limit(release.size),
+        &mut on_bytes,
+        cancel,
+    );
     if let Err(error) = downloaded {
         return Err(InstallError::Download(error));
     }
@@ -600,8 +616,73 @@ pub fn remove_folder(folder: &Path) -> Result<(), InstallError> {
     remove_dir(folder)
 }
 
+/// The fewest bytes an archive may always unpack to (security review L19).
+const UNPACKED_FLOOR: u64 = 1024 * 1024 * 1024;
+
+/// An archive may unpack to this many times its own size, but never less than
+/// [`UNPACKED_FLOOR`] or more than [`UNPACKED_CEILING`]. Builds unpack to about 4 times
+/// their size.
+const UNPACKED_RATIO: u64 = 50;
+
+/// The most bytes any archive may unpack to.
+const UNPACKED_CEILING: u64 = 16 * 1024 * 1024 * 1024;
+
+/// Returns the most bytes an archive may unpack to, so a zip or tar bomb cannot fill the
+/// drive (security review L19).
+///
+/// * `archive_size` - the archive file's size.
+pub fn unpacked_limit(archive_size: u64) -> u64 {
+    archive_size
+        .saturating_mul(UNPACKED_RATIO)
+        .clamp(UNPACKED_FLOOR, UNPACKED_CEILING)
+}
+
+/// How many more bytes an unpack may write.
+struct UnpackBudget {
+    /// The archive, for the error.
+    archive: PathBuf,
+    /// The limit for the whole archive.
+    limit: u64,
+    /// What is left of it.
+    left: u64,
+}
+
+impl UnpackBudget {
+    /// Returns the budget of an archive.
+    ///
+    /// * `archive` - the archive.
+    /// * `limit` - the most bytes it may unpack to.
+    fn new(archive: &Path, limit: u64) -> UnpackBudget {
+        UnpackBudget {
+            archive: archive.to_path_buf(),
+            limit,
+            left: limit,
+        }
+    }
+
+    /// Returns the error of an archive that unpacks to more than its limit.
+    fn exceeded(&self) -> InstallError {
+        InstallError::TooLargeUnpacked {
+            archive: self.archive.clone(),
+            limit: self.limit,
+            limit_text: crate::catalog::download::size_text(self.limit),
+        }
+    }
+}
+
+/// Returns the unpack limit of an archive file, from its size on disk.
+///
+/// * `archive` - the archive.
+fn archive_limit(archive: &Path) -> u64 {
+    let size = std::fs::metadata(archive)
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
+    unpacked_limit(size)
+}
+
 /// Unpacks a zip into `destination`. Every entry name is checked before anything is written,
-/// so no entry can land outside `destination`.
+/// so no entry can land outside `destination`, and the zip may unpack to no more than
+/// [`unpacked_limit`] of its size.
 ///
 /// * `archive` - the zip file.
 /// * `root` - the folder inside the zip to install; without it a single top-level folder is
@@ -620,6 +701,25 @@ pub fn unpack_zip(
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
+    let limit = archive_limit(archive);
+    unpack_zip_within(archive, root, skip, destination, limit, progress, cancel)
+}
+
+/// The body of [`unpack_zip`], with the limit given.
+///
+/// * `limit` - the most bytes the archive may unpack to.
+///
+/// The other arguments and the result are those of [`unpack_zip`].
+fn unpack_zip_within(
+    archive: &Path,
+    root: Option<&str>,
+    skip: &[String],
+    destination: &Path,
+    limit: u64,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    let mut budget = UnpackBudget::new(archive, limit);
     let file = match std::fs::File::open(archive) {
         Ok(file) => file,
         Err(source) => return Err(io_error("open", archive, source)),
@@ -632,6 +732,9 @@ pub fn unpack_zip(
     // First pass: every name must be safe; find the folder to unwrap.
     let mut names: Vec<PathBuf> = Vec::new();
     let mut is_dir: Vec<bool> = Vec::new();
+    // The sizes the zip declares: a zip that declares too much stops before anything is
+    // written. The writes below are counted too, in case the declared sizes lie.
+    let mut declared: u64 = 0;
     for index in 0..zip.len() {
         if cancel.load(Ordering::SeqCst) {
             return Err(InstallError::Cancelled);
@@ -641,6 +744,10 @@ pub fn unpack_zip(
             Err(error) => return Err(unpack_error(archive, &error)),
         };
         is_dir.push(entry.is_dir());
+        declared = declared.saturating_add(entry.size());
+        if declared > limit {
+            return Err(budget.exceeded());
+        }
         match entry.enclosed_name() {
             Some(name) => names.push(name),
             None => {
@@ -685,7 +792,7 @@ pub fn unpack_zip(
         if let Some(parent) = output.parent() {
             create_dir(parent)?;
         }
-        write_entry(archive, name, &mut entry, &output, cancel)?;
+        write_entry(archive, name, &mut entry, &output, &mut budget, cancel)?;
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
@@ -756,7 +863,7 @@ fn inside_root(name: &Path, root: Option<&Path>) -> Option<PathBuf> {
 /// before it is written, so nothing can land outside `destination`. Hard links become hard
 /// links to the file unpacked before (a copy where the drive has none); symbolic links are
 /// left out, as in zips (Git for Windows' `/dev/fd` and `/etc/mtab` links are made by its
-/// runtime anyway).
+/// runtime anyway). The archive may unpack to no more than [`unpacked_limit`] of its size.
 ///
 /// * `archive` - the `.tar.bz2` file.
 /// * `root` - the folder inside the archive to install; without it the whole archive is.
@@ -774,6 +881,25 @@ pub fn unpack_tar_bz2(
     progress: &mut dyn FnMut(Step),
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
+    let limit = archive_limit(archive);
+    unpack_tar_bz2_within(archive, root, skip, destination, limit, progress, cancel)
+}
+
+/// The body of [`unpack_tar_bz2`], with the limit given.
+///
+/// * `limit` - the most bytes the archive may unpack to.
+///
+/// The other arguments and the result are those of [`unpack_tar_bz2`].
+fn unpack_tar_bz2_within(
+    archive: &Path,
+    root: Option<&str>,
+    skip: &[String],
+    destination: &Path,
+    limit: u64,
+    progress: &mut dyn FnMut(Step),
+    cancel: &AtomicBool,
+) -> Result<(), InstallError> {
+    let mut budget = UnpackBudget::new(archive, limit);
     let file = match std::fs::File::open(archive) {
         Ok(file) => file,
         Err(source) => return Err(io_error("open", archive, source)),
@@ -856,7 +982,7 @@ pub fn unpack_tar_bz2(
         // A file unpacked before under this name may be a hard link: writing into it would
         // change the file it shares its content with.
         remove_existing_file(&output)?;
-        write_entry(archive, &name, &mut entry, &output, cancel)?;
+        write_entry(archive, &name, &mut entry, &output, &mut budget, cancel)?;
     }
     progress(Step::Unpacking { done: total, total });
     Ok(())
@@ -868,28 +994,46 @@ pub fn unpack_tar_bz2(
 /// * `name` - the entry's path inside the archive, for the error message.
 /// * `entry` - the entry's content.
 /// * `output` - the file to create; its folder exists.
+/// * `budget` - what the archive may still unpack to; the file's size is taken off it.
 /// * `cancel` - set to `true` to stop.
 ///
-/// Returns nothing on success, `Cancelled` after a Cancel, or why the file was not written.
+/// Returns nothing on success, `Cancelled` after a Cancel, TooLargeUnpacked when the file
+/// goes past the budget (the file is deleted), or why the file was not written.
 fn write_entry(
     archive: &Path,
     name: &Path,
     entry: &mut dyn io::Read,
     output: &Path,
+    budget: &mut UnpackBudget,
     cancel: &AtomicBool,
 ) -> Result<(), InstallError> {
     let mut writer = match std::fs::File::create(output) {
         Ok(writer) => writer,
         Err(source) => return Err(io_error("create", output, source)),
     };
-    match copy_unless_cancelled(entry, &mut writer, cancel) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(InstallError::Cancelled),
-        Err(source) => Err(InstallError::Unpack {
-            archive: archive.to_path_buf(),
-            message: format!("{}: {source}", name.display()),
-        }),
+    // One byte past the budget is read, so a file that goes past it is noticed.
+    let mut limited = io::Read::take(entry, budget.left.saturating_add(1));
+    match copy_unless_cancelled(&mut limited, &mut writer, cancel) {
+        Ok(true) => {}
+        Ok(false) => return Err(InstallError::Cancelled),
+        Err(source) => {
+            return Err(InstallError::Unpack {
+                archive: archive.to_path_buf(),
+                message: format!("{}: {source}", name.display()),
+            });
+        }
     }
+    let written = match io::Seek::stream_position(&mut writer) {
+        Ok(written) => written,
+        Err(source) => return Err(io_error("write", output, source)),
+    };
+    if written > budget.left {
+        drop(writer);
+        let _ = std::fs::remove_file(output);
+        return Err(budget.exceeded());
+    }
+    budget.left -= written;
+    Ok(())
 }
 
 /// Makes `link` a hard link to `target`, a file unpacked before; copies it where the drive
@@ -1783,5 +1927,80 @@ mod tests {
             crate::builds::names::guess_from_folder_name(ComponentKind::Meilisearch, &folder_name)
                 .unwrap();
         assert_eq!(guess.version, release.version);
+    }
+
+    #[test]
+    fn an_archive_that_unpacks_to_more_than_its_limit_is_refused() {
+        use std::io::Write as _;
+        let folder =
+            std::env::temp_dir().join(format!("pendevo-unpack-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let never = AtomicBool::new(false);
+
+        // A zip whose entries declare 1200 bytes in all: refused before anything is written.
+        let zip_path = folder.join("bomb.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for name in ["a.txt", "b.txt"] {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(&[b'x'; 600]).unwrap();
+        }
+        writer.finish().unwrap();
+        let zip_out = folder.join("zip-out");
+        std::fs::create_dir_all(&zip_out).unwrap();
+        let error = unpack_zip_within(&zip_path, None, &[], &zip_out, 1000, &mut |_| {}, &never)
+            .unwrap_err();
+        assert!(
+            matches!(error, InstallError::TooLargeUnpacked { limit: 1000, .. }),
+            "{error:?}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("unpacks to more than 1000 bytes"),
+            "{error}"
+        );
+        assert!(!zip_out.join("a.txt").exists());
+        unpack_zip_within(&zip_path, None, &[], &zip_out, 1200, &mut |_| {}, &never).unwrap();
+        assert_eq!(std::fs::read(zip_out.join("b.txt")).unwrap().len(), 600);
+
+        // A tar is counted while it is written: the file that goes past the limit is deleted.
+        let tar_path = folder.join("bomb.tar.bz2");
+        let file = std::fs::File::create(&tar_path).unwrap();
+        let encoder = bzip2::write::BzEncoder::new(file, bzip2::Compression::fast());
+        let mut builder = tar::Builder::new(encoder);
+        for name in ["one.txt", "two.txt"] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(600);
+            header.set_mode(0o644);
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, name, &[7u8; 600][..])
+                .unwrap();
+        }
+        builder.into_inner().unwrap().finish().unwrap();
+        let tar_out = folder.join("tar-out");
+        std::fs::create_dir_all(&tar_out).unwrap();
+        let error =
+            unpack_tar_bz2_within(&tar_path, None, &[], &tar_out, 1000, &mut |_| {}, &never)
+                .unwrap_err();
+        assert!(
+            matches!(error, InstallError::TooLargeUnpacked { limit: 1000, .. }),
+            "{error:?}"
+        );
+        assert!(tar_out.join("one.txt").exists());
+        assert!(!tar_out.join("two.txt").exists());
+        unpack_tar_bz2_within(&tar_path, None, &[], &tar_out, 1200, &mut |_| {}, &never).unwrap();
+        assert_eq!(std::fs::read(tar_out.join("two.txt")).unwrap().len(), 600);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn the_unpack_limit_follows_the_archive_size_within_bounds() {
+        assert_eq!(unpacked_limit(0), UNPACKED_FLOOR);
+        assert_eq!(unpacked_limit(100 * 1024 * 1024), 5000 * 1024 * 1024);
+        assert_eq!(unpacked_limit(1024 * 1024 * 1024), UNPACKED_CEILING);
     }
 }

@@ -32,7 +32,7 @@ the .env lines of Copy .env.
 
 Usage: pendevo db create <name> [--instance I] [--user U [--password P]]
                          [--charset C] [--collation C] [--write-env]
-                         [--timeout SECS] [--json]
+                         [--show-secrets] [--timeout SECS] [--json]
   --user U         a new user with all privileges on the database (read and
                    write on MongoDB, which offers users only with authentication)
   --password P     its password; without it PenDevo makes one
@@ -43,16 +43,23 @@ Usage: pendevo db create <name> [--instance I] [--user U [--password P]]
                    DB_USERNAME and DB_PASSWORD into the .env of the current
                    folder's project (made from .env.example when missing; a
                    changed .env is kept as .env.bak; other lines stay)
+  --show-secrets   print the password; without it it is hidden (shown as
+                   ••••••, also in the URL and the .env lines); --write-env
+                   always writes the real one
   Without --user the details are those of the user Copy .env picks.
 {DB_TARGET}
 --json result: {{\"instance\", \"engine\", \"host\", \"port\", \"database\", \"user\",
   \"password\", \"url\", \"env_lines\", \"env\" ({{\"file\", \"from_example\",
-  \"backup\", \"keys\", \"written\"}} with --write-env), \"message\"}}
+  \"backup\", \"keys\", \"written\"}} with --write-env), \"message\", \"secrets_hidden\"}}
+secrets_hidden is true unless --show-secrets was given: password is then
+\"••••••\" (null when the login has none), and url and env_lines show the same mask
+where the password was.
 
 Examples:
   pendevo db create shop
   pendevo db create shop --user shop --write-env
   pendevo db create shop --user shop --json
+  pendevo db create shop --user shop --show-secrets
   pendevo db create blog --instance mariadb-11.8 --charset latin1
 ",
             charset_choices()

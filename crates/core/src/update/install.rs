@@ -127,9 +127,11 @@ pub fn download_and_stage(
         PrepareError::Download(format!("Cannot create {}: {error}", folder.display()))
     })?;
     let zip = folder.join(&update.manifest.file);
-    let downloaded = downloader.download(
+    // The manifest gives the exact size (docs/update-contract.md, rule 3).
+    let downloaded = downloader.download_at_most(
         std::slice::from_ref(&update.zip_url),
         &zip,
+        update.manifest.size,
         progress,
         cancel,
     );

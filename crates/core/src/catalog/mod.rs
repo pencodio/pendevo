@@ -655,7 +655,7 @@ pub fn validate(release: &Release) -> Result<(), String> {
 
 /// Returns `true` for a non-empty name made only of letters, digits, '.', '-' and '_' that
 /// is not "." or "..".
-fn is_safe_name(name: &str) -> bool {
+pub(crate) fn is_safe_name(name: &str) -> bool {
     if name.is_empty() || name == "." || name == ".." {
         return false;
     }

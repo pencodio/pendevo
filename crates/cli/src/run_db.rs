@@ -3,11 +3,13 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use pendevo_core::command_pipe::protocol::{Answer, DatabaseTarget, Request, RestoreSource};
+use pendevo_core::command_pipe::protocol::{
+    Answer, DatabaseTarget, NewDatabase, Request, RestoreSource,
+};
 
 use crate::args::{DbCommand, Invocation};
 use crate::launch::{ask, ensure_app, project_or_folder, unexpected};
-use crate::{Done, Failed, Setup, exit, output, to_json};
+use crate::{Done, Failed, Setup, exit, output, secrets, to_json};
 
 /// Carries out a `pendevo db` command: sends its request and waits for the answer, which
 /// comes once the work is done or the time is up.
@@ -36,10 +38,7 @@ pub(crate) fn run_db(
             text: output::database_list(&list),
             result: to_json(&list),
         }),
-        Answer::DatabaseCreated(created) => Ok(Done {
-            text: output::new_database(&created),
-            result: to_json(&created),
-        }),
+        Answer::DatabaseCreated(created) => Ok(new_database_done(*created, show_secrets(db))),
         Answer::DatabaseTask(outcome) => Ok(Done {
             text: output::database_task(&outcome),
             result: to_json(&outcome),
@@ -54,6 +53,39 @@ pub(crate) fn run_db(
         }),
         _ => Err(unexpected()),
     }
+}
+
+/// Returns whether a db command asked to print passwords (`db create --show-secrets`).
+///
+/// * `db` - the db command.
+fn show_secrets(db: &DbCommand) -> bool {
+    matches!(
+        db,
+        DbCommand::Create {
+            show_secrets: true,
+            ..
+        }
+    )
+}
+
+/// Returns the output of `pendevo db create`, its password hidden unless `show_secrets`.
+///
+/// * `created` - the new database, as PenDevo answered.
+/// * `show_secrets` - print the password instead of hiding it.
+pub(crate) fn new_database_done(mut created: NewDatabase, show_secrets: bool) -> Done {
+    let mut hid_any = false;
+    if !show_secrets {
+        let before = created.clone();
+        secrets::hide_in_new_database(&mut created);
+        hid_any = before != created;
+    }
+    let mut text = output::new_database(&created);
+    if hid_any {
+        text.push_str(secrets::HIDDEN_NOTE);
+    }
+    let mut result = to_json(&created);
+    secrets::mark_result(&mut result, !show_secrets);
+    Done { text, result }
 }
 
 /// Returns the request of a db command and the progress line printed while it runs (`None`
@@ -82,6 +114,7 @@ fn db_request(
             charset,
             collation,
             write_env,
+            ..
         } => {
             let target = create_target(setup, database, instance.as_deref(), *write_env)?;
             (
@@ -313,5 +346,90 @@ pub(crate) fn full_path(setup: &Setup, file: &std::path::Path) -> Result<PathBuf
                 file.display()
             ),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MASK;
+
+    /// A new MySQL database with the user `shop` and the password `Xy12`.
+    fn created() -> NewDatabase {
+        NewDatabase {
+            instance: "mysql-8.4".to_owned(),
+            engine: "MySQL".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 3307,
+            database: "shop".to_owned(),
+            user: Some("shop".to_owned()),
+            password: Some("Xy12".to_owned()),
+            url: "mysql://shop:Xy12@127.0.0.1:3307/shop".to_owned(),
+            env_lines: "DB_HOST=127.0.0.1\nDB_PORT=3307\nDB_USER=shop\nDB_PASSWORD=Xy12\n\
+                        DB_NAME=shop\nDATABASE_URL=mysql://shop:Xy12@127.0.0.1:3307/shop\n"
+                .to_owned(),
+            env: None,
+            message: "Created database shop and user shop on mysql-8.4.".to_owned(),
+        }
+    }
+
+    #[test]
+    fn db_create_hides_the_password_in_text_and_json() {
+        let done = new_database_done(created(), false);
+        assert!(!done.text.contains("Xy12"), "{}", done.text);
+        assert!(
+            done.text.contains(&format!("Password  {MASK}\n")),
+            "{}",
+            done.text
+        );
+        assert!(
+            done.text.contains(&format!(
+                "URL       mysql://shop:{MASK}@127.0.0.1:3307/shop\n"
+            )),
+            "{}",
+            done.text
+        );
+        assert!(
+            done.text.contains(&format!("DB_PASSWORD={MASK}\n")),
+            "{}",
+            done.text
+        );
+        assert!(
+            done.text
+                .ends_with("\nPasswords are hidden. Add --show-secrets to print them.\n"),
+            "{}",
+            done.text
+        );
+        assert!(!done.result.to_string().contains("Xy12"), "{}", done.result);
+        assert_eq!(done.result["secrets_hidden"], true);
+        assert_eq!(done.result["password"], MASK);
+        assert_eq!(done.result["user"], "shop");
+        assert_eq!(
+            done.result["url"],
+            format!("mysql://shop:{MASK}@127.0.0.1:3307/shop")
+        );
+    }
+
+    #[test]
+    fn db_create_with_show_secrets_prints_the_password() {
+        let done = new_database_done(created(), true);
+        assert!(done.text.contains("Password  Xy12\n"), "{}", done.text);
+        assert!(done.text.contains("DB_PASSWORD=Xy12\n"), "{}", done.text);
+        assert!(!done.text.contains("Passwords are hidden"), "{}", done.text);
+        assert_eq!(done.result["secrets_hidden"], false);
+        assert_eq!(done.result["password"], "Xy12");
+        assert_eq!(done.result["url"], "mysql://shop:Xy12@127.0.0.1:3307/shop");
+    }
+
+    #[test]
+    fn a_login_without_a_password_has_nothing_to_hide() {
+        let mut open = created();
+        open.password = None;
+        open.url = "mysql://root@127.0.0.1:3307/shop".to_owned();
+        open.env_lines = "DB_USER=root\nDB_PASSWORD=\n".to_owned();
+        let done = new_database_done(open, false);
+        assert!(!done.text.contains("Passwords are hidden"), "{}", done.text);
+        assert_eq!(done.result["password"], serde_json::Value::Null);
+        assert_eq!(done.result["secrets_hidden"], true);
     }
 }

@@ -1484,3 +1484,23 @@ Security review M2, M10, L5, L6. Only the items below change what the user sees;
    amber line drawn in the design. A PenDevo of the same user started as administrator counts
    as another account (5.1p), since its pipe is not one the user's own programs can trust. The
    CLI's `--json` error kind for a foreign pipe is `unreachable`.
+
+## BJ. Secrets hidden in the `pendevo` command (no screen change; roadmap 34.11, security review L10)
+
+1. **Hidden by default.** `pendevo describe` and `pendevo db create` show every password and key
+   as `••••••` (the mask PenDevo shows before Copy): the password field, the password inside
+   the connection URL, and in `db create` the secret values of the `.env` lines (keys ending in
+   `PASSWORD`, `KEY`, `SECRET` or `TOKEN`, and the password in URL values such as
+   `DATABASE_URL`). The text output then ends with "Passwords are hidden. Add --show-secrets to
+   print them." **`--show-secrets`** prints them as before. It goes with these two commands
+   only.
+2. **`--json`.** The field names stay the same. A hidden password is the mask text; a password
+   that does not exist stays `null`; URLs and `env_lines` carry the mask where the password was.
+   Both results get `"secrets_hidden"`: `true` unless `--show-secrets` was given. The help of
+   both commands and `pendevo help --json` list the option and the field.
+3. **Not affected.** `db create --write-env` still writes the real password into the project's
+   `.env`; the app's Copy .env, Copy URL and Copy key buttons copy the real values; the pipe
+   answer itself is unchanged (the command hides the values before it prints them).
+4. **AI rules** (`pendevo help ai`, Copy AI rules) gain one item: secrets are hidden, `.env`
+   logins go in with `db create --write-env`, and `--show-secrets` is only for when the tool
+   really needs a password itself, which it must not repeat in its answer.
