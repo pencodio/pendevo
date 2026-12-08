@@ -1619,3 +1619,7 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
     - Both follow item 9's limits: only while the Web proxy runs (otherwise Open is hidden on
       a Starting row, which keeps Stop · ···, and Restart's tooltip is "Restarts the project"),
       never for a project that runs in a terminal window, and no option for it.
+    - In the app a Starting row reads **Open · Stop · terminal · Share (disabled) · ···**:
+      Share is greyed out in the place it has on a Running row, with the tooltip "Share once
+      the project runs", so Open, Stop and the terminal icon do not move when the project
+      turns Running (owner).

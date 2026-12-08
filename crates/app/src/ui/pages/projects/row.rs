@@ -501,6 +501,16 @@ fn row_actions(
     // status but Not set up, which has its own Open terminal button (design updates AG.4).
     if project.status == ProjectStatus::Running {
         share_button(ui, state, project);
+    } else if project.status == ProjectStatus::Starting {
+        // Share greyed out in its Running place, so the buttons stay put when the project
+        // turns Running (design updates BL 14).
+        let button = PenButton::new("")
+            .icon(icon::SHARE_NETWORK)
+            .size(ButtonSize::Row)
+            .enabled(false);
+        ui.add(button)
+            .accessible_name(format!("Share {}", project.name()))
+            .on_disabled_hover_text("Share once the project runs");
     }
     if project.status != ProjectStatus::NotSetUp {
         terminal_button(ui, state, project, core, ButtonSize::Row);
