@@ -7,6 +7,12 @@
 //! The queue only decides what is next; the engine starts it and asks again on every tick,
 //! so nothing waits on the engine thread. While an instance or a project waits here it shows
 //! as Starting. A Start or Stop of a waiting item takes it out of the queue.
+//!
+//! Since roadmap 40.4 every instance start that PenDevo asks for by itself goes through this
+//! queue: also the Start with list of a project that starts (Start, the browser, after an
+//! update). Those instances do not wait for the proxy and Mailpit, and the light ones move
+//! before the heavy ones that already wait. A Start of the user, and the restart after a
+//! settings change, start at once.
 
 use std::collections::VecDeque;
 
@@ -55,6 +61,32 @@ impl StartQueue {
                 self.projects.push(name);
             }
         }
+    }
+
+    /// Adds instances that a project starts with (roadmap 40.4). They do not wait for the Web
+    /// proxy and Mailpit; only the start when PenDevo opens does. Names already waiting are
+    /// not added twice. The caller adds only instances that neither run nor start, so a
+    /// current one among them has settled (its start failed) and is added to start again.
+    ///
+    /// * `instances` - the instances.
+    pub fn add_instances(&mut self, instances: Vec<String>) {
+        for name in instances {
+            if !self.instances.contains(&name) {
+                self.instances.push_back(name);
+            }
+        }
+    }
+
+    /// Returns the instances still waiting for their turn, in order.
+    pub fn waiting_instances(&self) -> Vec<String> {
+        self.instances.iter().cloned().collect()
+    }
+
+    /// Puts the waiting instances in a new order.
+    ///
+    /// * `ordered` - the same names as [`StartQueue::waiting_instances`], in their new order.
+    pub fn reorder_instances(&mut self, ordered: Vec<String>) {
+        self.instances = ordered.into();
     }
 
     /// Returns whether nothing waits any more.
@@ -170,9 +202,37 @@ impl Core {
         if self.refuses_start_while_closing("The start queue") {
             return;
         }
-        let instances = self.light_instances_first(instances);
         self.start_queue.add(instances, projects);
+        self.order_start_queue();
         self.advance_start_queue();
+    }
+
+    /// Queues the starts of instances a project starts with (roadmap 40.4): they start one
+    /// at a time in the shared order: each light one after the light ones that already wait,
+    /// each heavy one after everything that already waits.
+    /// The caller has checked that none of them runs or starts. Nothing is queued while
+    /// PenDevo closes.
+    ///
+    /// * `instances` - the instances, in the project's order.
+    pub(super) fn queue_instance_starts(&mut self, instances: Vec<String>) {
+        if instances.is_empty() {
+            return;
+        }
+        if self.refuses_start_while_closing("The start queue") {
+            return;
+        }
+        tracing::info!("Start order: {} wait for their turn", instances.join(", "));
+        self.start_queue.add_instances(instances);
+        self.order_start_queue();
+        self.dirty = true;
+        self.advance_start_queue();
+    }
+
+    /// Puts the light instances that wait in the start queue before the heavy ones.
+    fn order_start_queue(&mut self) {
+        let waiting = self.start_queue.waiting_instances();
+        let ordered = self.light_instances_first(waiting);
+        self.start_queue.reorder_instances(ordered);
     }
 
     /// Puts the light instances (Redis, Meilisearch) before the heavy ones; within each
@@ -433,7 +493,7 @@ mod engine_tests {
     /// * `case` - names the folder of this test.
     /// * `port` - the first of the ports the test uses.
     fn opening(case: &str, port: u16) -> (Core, ProjectId) {
-        let (mut core, build) = engine(case);
+        let (mut core, build) = engine(&format!("queue-{case}"));
         install_proxy(&core);
         core.settings.proxy.start_on_open = true;
         core.settings.mailpit_start_on_open = false;
@@ -584,6 +644,182 @@ mod engine_tests {
         assert_eq!(busy(&core, "redis-a"), None);
         let index = project_index(&core, &shop);
         assert!(!core.projects[index].is_up());
+        finish(core);
+    }
+
+    /// Moves the engine on as one tick does: the start queue, then the waiting projects.
+    fn tick(core: &mut Core) {
+        core.advance_start_queue();
+        core.advance_link_waits();
+    }
+
+    /// Returns whether a project still waits for the instances it starts with.
+    fn waits(core: &Core, name: &ProjectId) -> bool {
+        core.projects[project_index(core, name)].is_waiting_for_links()
+    }
+
+    #[test]
+    fn a_project_start_queues_its_instances_light_first_then_one_at_a_time() {
+        let (mut core, build) = engine("project-order");
+        add_instance(&mut core, &build, "mysql-a", 16_440);
+        add_instance(&mut core, &build, "redis-a", 16_441);
+        add_instance(&mut core, &build, "mongo-a", 16_442);
+        let set_engines = |core: &mut Core, real: bool| {
+            for entry in &mut core.instances {
+                entry.instance.engine = match (real, entry.instance.name.as_str()) {
+                    (true, "mysql-a") => crate::databases::instance::Engine::Mysql,
+                    (true, "mongo-a") => crate::databases::instance::Engine::Mongodb,
+                    _ => crate::databases::instance::Engine::Redis,
+                };
+            }
+        };
+        // The order is decided by the engines; every start then runs on the fake Redis build.
+        set_engines(&mut core, true);
+        let shop = add_project(
+            &mut core,
+            "shop",
+            &["mysql-a", "redis-a", "mongo-a"],
+            18_100,
+        );
+
+        core.start_project(&shop);
+        set_engines(&mut core, false);
+        assert!(waits(&core, &shop));
+        assert_eq!(busy(&core, "redis-a").as_deref(), Some("Starting"));
+        assert_eq!(busy(&core, "mysql-a"), None);
+        assert_eq!(busy(&core, "mongo-a"), None);
+        assert_eq!(
+            core.start_queue.waiting_instances(),
+            vec!["mysql-a", "mongo-a"]
+        );
+        // Waiting instances show as Starting in the app.
+        assert_eq!(
+            instance_status(&mut core, "mysql-a"),
+            InstanceStatus::Starting
+        );
+
+        instance_runs(&mut core, "redis-a");
+        tick(&mut core);
+        assert_eq!(busy(&core, "mysql-a").as_deref(), Some("Starting"));
+        assert_eq!(busy(&core, "mongo-a"), None, "one heavy instance at a time");
+        assert!(waits(&core, &shop));
+
+        instance_runs(&mut core, "mysql-a");
+        tick(&mut core);
+        assert_eq!(busy(&core, "mongo-a").as_deref(), Some("Starting"));
+        assert!(waits(&core, &shop));
+
+        instance_runs(&mut core, "mongo-a");
+        tick(&mut core);
+        assert!(!waits(&core, &shop), "the project did not start");
+        assert!(core.start_queue.is_empty());
+        let index = project_index(&core, &shop);
+        assert!(core.projects[index].failed_link.is_none());
+        finish(core);
+    }
+
+    #[test]
+    fn two_projects_that_share_an_instance_wait_on_one_start() {
+        let (mut core, build) = engine("project-shared");
+        add_instance(&mut core, &build, "redis-a", 16_450);
+        add_instance(&mut core, &build, "redis-b", 16_451);
+        let shop = add_project(&mut core, "shop", &["redis-a", "redis-b"], 18_102);
+        let blog = add_project(&mut core, "blog", &["redis-b"], 18_104);
+
+        core.start_project(&shop);
+        core.start_project(&blog);
+        assert_eq!(busy(&core, "redis-a").as_deref(), Some("Starting"));
+        assert_eq!(
+            core.start_queue.waiting_instances(),
+            vec!["redis-b"],
+            "redis-b was queued twice"
+        );
+        assert!(waits(&core, &shop));
+        assert!(waits(&core, &blog));
+
+        instance_runs(&mut core, "redis-a");
+        tick(&mut core);
+        assert_eq!(busy(&core, "redis-b").as_deref(), Some("Starting"));
+        assert!(core.start_queue.waiting_instances().is_empty());
+        // A third start while redis-b starts waits for that same start.
+        core.stop_project(&blog, false);
+        core.start_project(&blog);
+        assert!(core.start_queue.waiting_instances().is_empty());
+        assert!(waits(&core, &blog));
+
+        instance_runs(&mut core, "redis-b");
+        tick(&mut core);
+        assert!(!waits(&core, &shop));
+        assert!(!waits(&core, &blog));
+        assert!(core.start_queue.is_empty());
+        finish(core);
+    }
+
+    #[test]
+    fn start_on_the_databases_page_jumps_the_queue() {
+        let (mut core, build) = engine("project-jump");
+        add_instance(&mut core, &build, "redis-a", 16_455);
+        add_instance(&mut core, &build, "redis-b", 16_456);
+        let shop = add_project(&mut core, "shop", &["redis-a", "redis-b"], 18_106);
+
+        core.start_project(&shop);
+        assert!(core.instance_queued("redis-b"));
+        assert_eq!(busy(&core, "redis-b"), None);
+
+        // The user's Start starts it now, while redis-a still starts.
+        core.start_instance_by_user("redis-b");
+        assert!(!core.instance_queued("redis-b"));
+        assert_eq!(busy(&core, "redis-a").as_deref(), Some("Starting"));
+        assert_eq!(busy(&core, "redis-b").as_deref(), Some("Starting"));
+        assert!(waits(&core, &shop));
+
+        instance_runs(&mut core, "redis-b");
+        tick(&mut core);
+        assert!(waits(&core, &shop), "redis-a still starts");
+        instance_runs(&mut core, "redis-a");
+        tick(&mut core);
+        assert!(!waits(&core, &shop));
+        assert!(core.start_queue.is_empty());
+        finish(core);
+    }
+
+    #[test]
+    fn a_failed_instance_ends_its_project_while_the_queue_goes_on() {
+        let (mut core, build) = engine("project-failed");
+        add_instance(&mut core, &build, "redis-a", 16_460);
+        add_instance(&mut core, &build, "redis-b", 16_461);
+        let shop = add_project(&mut core, "shop", &["redis-a"], 18_108);
+        let blog = add_project(&mut core, "blog", &["redis-b"], 18_110);
+
+        core.start_project(&shop);
+        core.start_project(&blog);
+        assert!(core.instance_queued("redis-b"));
+
+        core.on_instance_done(
+            "redis-a",
+            Err("Port 16460 is in use by another program.".to_owned()),
+            None,
+        );
+        tick(&mut core);
+        let shop_index = project_index(&core, &shop);
+        let view = core.project_view(shop_index);
+        assert_eq!(view.status, ProjectStatus::Crashed);
+        assert_eq!(
+            view.error.as_deref(),
+            Some("redis-a did not start: port 16460 is in use by another program")
+        );
+        // The queue goes on with the next instance; blog still waits for it.
+        assert_eq!(busy(&core, "redis-b").as_deref(), Some("Starting"));
+        assert!(waits(&core, &blog));
+
+        instance_runs(&mut core, "redis-b");
+        tick(&mut core);
+        assert!(!waits(&core, &blog));
+        assert!(
+            core.projects[project_index(&core, &blog)]
+                .failed_link
+                .is_none()
+        );
         finish(core);
     }
 }

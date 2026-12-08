@@ -120,6 +120,9 @@ pub fn wake_status_at(snapshot: &Snapshot, name: &str, now_ms: u64) -> Option<Wa
             .version_of(kind, &found.instance.version);
         let part_state = if view.failed_link.as_deref() == Some(instance.as_str()) {
             PartState::Failed
+        } else if found.queued {
+            // Its turn in the start queue has not come: its start has not begun (40.4).
+            PartState::Waiting
         } else {
             match found.status {
                 InstanceStatus::Running => PartState::Running,

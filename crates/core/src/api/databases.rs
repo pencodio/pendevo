@@ -25,6 +25,9 @@ pub struct InstanceView {
     pub dropping: Vec<String>,
     /// What the instance is doing, for a spinner ("Initializing", "Stopping").
     pub busy: Option<String>,
+    /// The instance waits for its turn in the start queue (roadmap 40.4): the app shows it as
+    /// Starting, the start page (6.1) as Waiting, since its start has not begun.
+    pub queued: bool,
     /// The one status every page and the tray show for the instance, with the same words.
     pub status: InstanceStatus,
     pub logs: Vec<LogFile>,

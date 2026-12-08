@@ -174,6 +174,10 @@ impl Core {
         {
             return LinkCondition::ComingUp;
         }
+        // Waiting for its turn in the start queue (roadmap 40.4).
+        if self.instance_queued(name) {
+            return LinkCondition::ComingUp;
+        }
         LinkCondition::Down(entry.last_start_error.clone())
     }
 
@@ -192,9 +196,10 @@ impl Core {
         }
     }
 
-    /// Starts the instances a project starts with that do not run yet, and makes the
-    /// project wait for them. An instance that is already starting is waited for, not started
-    /// twice. A name with no instance is skipped with a warning in PenDevo's log.
+    /// Queues the starts of the instances a project starts with that do not run yet (the
+    /// start queue, roadmap 40.4), and makes the project wait for them. An instance that is
+    /// already starting or waiting in the queue is waited for, not started twice. A name with
+    /// no instance is skipped with a warning in PenDevo's log.
     ///
     /// * `index` - the project, idle.
     ///
@@ -203,6 +208,7 @@ impl Core {
         let project = self.projects[index].project.name.clone();
         let links = self.projects[index].project.start_with.clone();
         let mut pending: Vec<Awaited> = Vec::new();
+        let mut to_start: Vec<String> = Vec::new();
         for name in links {
             if pending.iter().any(|awaited| awaited.name == name) {
                 continue;
@@ -215,11 +221,12 @@ impl Core {
                 LinkCondition::ComingUp => pending.push(Awaited { name, asked: true }),
                 LinkCondition::Stopping => pending.push(Awaited { name, asked: false }),
                 LinkCondition::Down(_) => {
-                    self.start_instance(&name);
+                    to_start.push(name.clone());
                     pending.push(Awaited { name, asked: true });
                 }
             }
         }
+        self.queue_instance_starts(to_start);
         if pending.is_empty() {
             return false;
         }
@@ -282,8 +289,9 @@ impl Core {
             }
             let mut condition = self.link_condition(&awaited.name);
             if matches!(condition, LinkCondition::Down(_)) && !awaited.asked {
-                // It was stopping when the wait began; it has stopped, so it starts now.
-                self.start_instance(&awaited.name);
+                // It was stopping when the wait began; it has stopped, so it starts in its
+                // turn.
+                self.queue_instance_starts(vec![awaited.name.clone()]);
                 awaited.asked = true;
                 condition = self.link_condition(&awaited.name);
             }
@@ -295,14 +303,14 @@ impl Core {
                 }
                 LinkCondition::Stopping => pending.push(awaited),
                 LinkCondition::Down(Some(reason)) => {
-                    failure = Some((awaited.name.clone(), reason, true));
+                    failure = Some((awaited.name, reason, true));
                 }
                 LinkCondition::Down(None) => {
-                    failure = Some((awaited.name.clone(), "it stopped".to_owned(), false));
+                    failure = Some((awaited.name, "it stopped".to_owned(), false));
                 }
                 LinkCondition::Missing => {
                     failure = Some((
-                        awaited.name.clone(),
+                        awaited.name,
                         "it was removed from PenDevo".to_owned(),
                         false,
                     ));

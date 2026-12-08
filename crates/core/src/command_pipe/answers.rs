@@ -854,6 +854,7 @@ mod tests {
             creating: Vec::new(),
             dropping: Vec::new(),
             busy: None,
+            queued: false,
             status,
             logs: Vec::new(),
             backups: Vec::new(),

@@ -1388,7 +1388,8 @@ impl Core {
         let mut busy = entry.busy.clone();
         // An instance that waits for its turn in the start order shows as Starting
         // (roadmap milestone 40).
-        if busy.is_none() && self.instance_queued(&entry.instance.name) {
+        let queued = busy.is_none() && self.instance_queued(&entry.instance.name);
+        if queued {
             busy = Some("Starting".to_owned());
         }
         // While a worker starts, restarts or stops the server, that is what every page
@@ -1459,6 +1460,7 @@ impl Core {
             creating,
             dropping,
             busy,
+            queued,
             status: instance_status,
             logs,
             backups,

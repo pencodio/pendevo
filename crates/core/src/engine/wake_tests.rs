@@ -298,3 +298,41 @@ fn plain_http_without_fetch_metadata_needs_its_own_origin() {
     );
     finish(core);
 }
+
+#[test]
+fn a_queued_instance_shows_waiting_on_the_start_page() {
+    let (mut core, build) = engine("wake-queued");
+    add_instance(&mut core, &build, "redis-a", 16_465);
+    add_instance(&mut core, &build, "redis-b", 16_466);
+    let shop = add_project(&mut core, "shop", &["redis-a", "redis-b"], 18_112);
+
+    core.start_from_browser(&shop);
+    assert_eq!(busy(&core, "redis-a").as_deref(), Some("Starting"));
+    assert_eq!(busy(&core, "redis-b"), None, "redis-b started out of turn");
+    let published = snapshot(&mut core);
+    let began = instance_started(&published, "redis-a").expect("no start time");
+    let page = wake_status_at(&published, "shop", began + 2_000).unwrap();
+    assert_eq!(page.state, WakeState::Starting);
+    assert_eq!(page.parts[0].key, "instance:redis-a");
+    assert_eq!(page.parts[0].state, PartState::Starting);
+    assert_eq!(page.parts[0].elapsed_ms, Some(2_000));
+    // redis-b waits for its turn: Waiting with no time on the page, Starting in the app.
+    assert_eq!(page.parts[1].key, "instance:redis-b");
+    assert_eq!(page.parts[1].state, PartState::Waiting);
+    assert_eq!(page.parts[1].elapsed_ms, None);
+    let queued = published
+        .instances
+        .iter()
+        .find(|view| view.instance.name == "redis-b")
+        .unwrap();
+    assert!(queued.queued);
+    assert_eq!(queued.status, crate::api::InstanceStatus::Starting);
+
+    // Its turn comes: the page shows it Starting.
+    instance_runs(&mut core, "redis-a");
+    core.advance_start_queue();
+    core.advance_link_waits();
+    let page = wake_status_at(&snapshot(&mut core), "shop", 0).unwrap();
+    assert_eq!(page.parts[1].state, PartState::Starting);
+    finish(core);
+}

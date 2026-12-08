@@ -305,6 +305,7 @@ pub(super) fn instance_view(
         creating: Vec::new(),
         dropping: Vec::new(),
         busy: None,
+        queued: false,
         status,
         logs: Vec::new(),
         backups: Vec::new(),
