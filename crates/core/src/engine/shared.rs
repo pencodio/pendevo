@@ -9,6 +9,7 @@ use crate::api::{NoticeLevel, ProcessState, SharedService};
 use crate::builds::{Build, newest_build, resolve, version_of_pin};
 use crate::catalog::install::component_dir;
 use crate::catalog::{ComponentKind, compare_versions};
+use crate::process::state::StateKind;
 use crate::process::supervisor::Service;
 use crate::runtime::project::ProjectRunner;
 use crate::runtime::proxy::ProxyServer;
@@ -78,8 +79,7 @@ impl ProxyEntry {
         self.is_up() || self.busy
     }
 
-    /// Returns whether a start or stop of the proxy runs (tests).
-    #[cfg(test)]
+    /// Returns whether a start or stop of the proxy runs.
     pub fn is_busy(&self) -> bool {
         self.busy
     }
@@ -141,6 +141,11 @@ impl MailpitEntry {
             counting: false,
             last_count: None,
         }
+    }
+
+    /// Returns whether a start or stop of Mailpit runs.
+    pub fn is_busy(&self) -> bool {
+        self.busy
     }
 
     /// Returns whether Mailpit is starting or running.
@@ -409,6 +414,15 @@ impl Core {
     /// Stops the proxy on a worker thread.
     pub(super) fn stop_proxy(&mut self) {
         if self.proxy.busy {
+            // A start may wait minutes on a slow disk (roadmap milestone 40): Stop ends it,
+            // and the start reports its end as usual.
+            if let Some(server) = self.proxy.server.clone()
+                && server.status().state.kind() == StateKind::Starting
+            {
+                std::thread::spawn(move || {
+                    server.stop();
+                });
+            }
             return;
         }
         let Some(server) = self.proxy.server.clone() else {
@@ -564,6 +578,15 @@ impl Core {
     /// Stops Mailpit on a worker thread.
     pub(super) fn stop_mailpit(&mut self) {
         if self.mailpit.busy {
+            // A start may wait minutes on a slow disk (roadmap milestone 40): Stop ends it,
+            // and the start reports its end as usual.
+            if let Some(service) = self.mailpit.service.clone()
+                && service.status().state.kind() == StateKind::Starting
+            {
+                std::thread::spawn(move || {
+                    let _ = service.stop();
+                });
+            }
             return;
         }
         let Some(service) = self.mailpit.service.clone() else {
@@ -783,6 +806,7 @@ impl Core {
             return;
         }
         self.save_running();
+        self.clear_start_queue();
         self.end_link_waits();
         self.dns = None;
         self.stop_all_shares_now();
@@ -898,6 +922,7 @@ impl Core {
         if self.closing.is_none() {
             self.save_running();
         }
+        self.clear_start_queue();
         self.end_link_waits();
         for entry in &self.projects {
             entry.cancel_start();

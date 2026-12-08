@@ -21,13 +21,14 @@ use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot};
 use crate::runtime::project::{arguments, nginx_arguments};
+use crate::runtime::slow_start::SERVER_START_LIMIT;
 use crate::services::proxy::{ExtraRoute, Listen, ProxyFolders, ShareRoute, write_proxy_files};
 use crate::sync::lock;
 
 /// How long the queue waits for more changes before applying them.
 pub const GATHER_TIME: Duration = Duration::from_millis(200);
-/// The proxy must answer within this time.
-const START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a reload waits for a proxy that is coming up to run.
+const RELOAD_SETTLE_WAIT: Duration = Duration::from_secs(10);
 /// How often a reload checks whether a proxy that is coming up runs yet.
 const STATE_POLL: Duration = Duration::from_millis(50);
 /// `nginx -t` and `nginx -s reload` may take this long.
@@ -117,7 +118,8 @@ impl ProxyServer {
             ports: vec![port],
             ipv6_optional: true,
             ready_port: Some(port),
-            start_timeout: START_TIMEOUT,
+            // It waits while nginx is alive (roadmap milestone 40).
+            start_timeout: SERVER_START_LIMIT,
             // Spec: "It restarts automatically on crash (3 times per 60 s, like php-cgi)".
             auto_restart: true,
             slow_start: false,
@@ -315,7 +317,7 @@ impl Shared {
             return Err(output.trim().to_owned());
         }
         let state = || self.service.status().state.kind();
-        if reload && settled_kind(&state, START_TIMEOUT, STATE_POLL) == StateKind::Running {
+        if reload && settled_kind(&state, RELOAD_SETTLE_WAIT, STATE_POLL) == StateKind::Running {
             let (code, output) = self.nginx(&["-s", "reload"]);
             if code != Some(0) {
                 return Err(output.trim().to_owned());

@@ -553,21 +553,16 @@ impl Core {
             "Starting again what ran before the update: {}",
             resume_text(resume)
         );
-        for name in &resume.instances {
-            let stopped = self
-                .instances
-                .iter()
-                .any(|entry| entry.instance.name == *name && !entry.is_up());
-            if stopped {
-                self.start_instance(name);
-            }
-        }
-        if resume.proxy && self.proxy_nginx().is_some() && !self.proxy.is_up() {
-            self.start_proxy();
-        }
-        if resume.mailpit && self.mailpit_version().is_some() && !self.mailpit.is_up() {
-            self.start_mailpit();
-        }
+        let instances: Vec<String> = resume
+            .instances
+            .iter()
+            .filter(|name| {
+                self.instances
+                    .iter()
+                    .any(|entry| entry.instance.name == **name && !entry.is_up())
+            })
+            .cloned()
+            .collect();
         let projects: Vec<crate::project::ProjectId> = self
             .projects
             .iter()
@@ -579,9 +574,7 @@ impl Core {
             })
             .map(|entry| entry.project.name.clone())
             .collect();
-        for name in projects {
-            self.start_project(&name);
-        }
+        self.queue_starts(resume.proxy, resume.mailpit, instances, projects);
     }
 }
 

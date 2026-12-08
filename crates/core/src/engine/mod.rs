@@ -27,6 +27,7 @@ mod reattach;
 mod records;
 mod share;
 mod shared;
+mod start_queue;
 mod start_times;
 mod support;
 mod terminal_path;
@@ -818,6 +819,8 @@ struct Core {
     update_restart: bool,
     /// What ran before an update or a rollback, started once PenDevo has loaded.
     update_resume: crate::update::restart::ResumeList,
+    /// What still waits to start after PenDevo opened or an update (roadmap milestone 40).
+    start_queue: start_queue::StartQueue,
     /// The last update did not start and this version is back: the notice to show.
     update_rolled_back: Option<crate::api::RolledBack>,
 }
@@ -1023,6 +1026,7 @@ impl Core {
             update_run: None,
             update_restart: false,
             update_resume: crate::update::restart::ResumeList::default(),
+            start_queue: start_queue::StartQueue::default(),
             update_rolled_back: None,
         };
         for project in loaded {
@@ -1092,6 +1096,7 @@ impl Core {
                 self.on_event(event);
                 self.dirty = true;
             }
+            self.advance_start_queue();
             self.advance_link_waits();
             self.continue_closing();
             self.continue_update();
@@ -1658,27 +1663,15 @@ impl Core {
         }
     }
 
-    /// Starts what Settings and each project or instance ask to start when PenDevo opens.
+    /// Starts what Settings and each project or instance ask to start when PenDevo opens, and
+    /// what ran before an update, in the start order of roadmap milestone 40.
     fn start_on_open(&mut self) {
-        let mut names = Vec::new();
+        let mut instances = Vec::new();
         for entry in &self.instances {
             // A re-attached instance runs already.
             if entry.instance.start_on_open && !entry.is_up() {
-                names.push(entry.instance.name.clone());
+                instances.push(entry.instance.name.clone());
             }
-        }
-        for name in names {
-            self.start_instance(&name);
-        }
-        if self.settings.proxy.start_on_open && self.proxy_nginx().is_some() && !self.proxy.is_up()
-        {
-            self.start_proxy();
-        }
-        if self.settings.mailpit_start_on_open
-            && self.mailpit_version().is_some()
-            && !self.mailpit.is_up()
-        {
-            self.start_mailpit();
         }
         let was_running: Vec<String> = if self.settings.restart_running_projects {
             read_json(&self.paths.run().join(RUNNING_FILE))
@@ -1688,17 +1681,17 @@ impl Core {
         } else {
             Vec::new()
         };
-        let mut to_start = Vec::new();
+        let mut projects = Vec::new();
         for entry in &self.projects {
             let name = entry.project.name.as_str().to_owned();
             let wanted = entry.project.behaviour.start_on_open || was_running.contains(&name);
             if wanted && !entry.is_up() {
-                to_start.push(entry.project.name.clone());
+                projects.push(entry.project.name.clone());
             }
         }
-        for name in to_start {
-            self.start_project(&name);
-        }
+        let proxy = self.settings.proxy.start_on_open;
+        let mailpit = self.settings.mailpit_start_on_open;
+        self.queue_starts(proxy, mailpit, instances, projects);
         let resume = std::mem::take(&mut self.update_resume);
         self.start_resumed(&resume);
     }
@@ -1707,7 +1700,8 @@ impl Core {
     fn save_running(&mut self) {
         let mut running = Vec::new();
         for entry in &self.projects {
-            if entry.is_up() {
+            // A project that waits for its turn to start counts as running.
+            if entry.is_up() || self.start_queue.has_project(&entry.project.name) {
                 running.push(entry.project.name.as_str().to_owned());
             }
         }

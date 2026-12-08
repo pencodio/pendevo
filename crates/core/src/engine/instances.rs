@@ -338,6 +338,8 @@ impl Core {
     ///
     /// * `name` - the instance.
     pub(super) fn start_instance(&mut self, name: &str) {
+        // A start takes it out of the start queue (roadmap milestone 40).
+        self.dequeue_instance(name);
         if self.refuses_start_while_closing(name) {
             return;
         }
@@ -724,6 +726,10 @@ impl Core {
         let Some(index) = self.instance_index(name) else {
             return;
         };
+        // Stop of an instance that waits for its turn to start: it does not start.
+        if self.dequeue_instance(name) && !self.instances[index].is_up() {
+            return;
+        }
         if self.refuses_while_database_task(name, "cannot stop") {
             return;
         }
@@ -1379,7 +1385,12 @@ impl Core {
             Some(status) => (process_state(&status.state), status.pid),
             None => (ProcessState::Stopped, None),
         };
-        let busy = entry.busy.clone();
+        let mut busy = entry.busy.clone();
+        // An instance that waits for its turn in the start order shows as Starting
+        // (roadmap milestone 40).
+        if busy.is_none() && self.instance_queued(&entry.instance.name) {
+            busy = Some("Starting".to_owned());
+        }
         // While a worker starts, restarts or stops the server, that is what every page
         // shows, also when the server's own state cannot be read (the worker holds its lock).
         if let Some(busy_state) = busy_state(busy.as_deref()) {

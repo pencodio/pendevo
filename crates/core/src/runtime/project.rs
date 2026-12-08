@@ -26,14 +26,17 @@ use crate::process::supervisor::{Service, ServiceSpec, ServiceStatus, TerminalRu
 use crate::project::{InstallStep, JsEngine, JsRuntime, PhpRuntime, Project, RunIn, Runtime};
 use crate::runtime::env::Environment;
 use crate::runtime::oneshot::{self, OneShot, cmd_arguments, cmd_exe, write_heading};
+use crate::runtime::slow_start::SERVER_START_LIMIT;
 use crate::runtime::terminal::{WindowRun, pick_shell, window_arguments};
 use crate::runtime::{RunError, write_dns_preload};
 use crate::services::php_cgi::{one_process_per_worker, worker_ports};
 use crate::services::{Installed, ProjectFolders, slashed, write_php_project};
 use crate::settings::{Settings, WebServerKind};
 
-/// php-cgi and the web servers must answer within this time (spec: php-cgi about 10 s).
-const SERVER_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// php-cgi and the web servers open their port in about a second (spec: php-cgi about 10 s),
+/// but while their process is alive they may take up to this long on a slow hard disk
+/// (roadmap milestone 40); a process that ends fails at once.
+const SERVER_START_TIMEOUT: Duration = SERVER_START_LIMIT;
 
 /// A dependency install may take this long.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);

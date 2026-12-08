@@ -606,6 +606,8 @@ impl Core {
     ///
     /// * `name` - the project.
     pub(super) fn start_project(&mut self, name: &ProjectId) {
+        // A start takes it out of the start queue (roadmap milestone 40).
+        self.dequeue_project(name);
         if self.refuses_start_while_closing(name.as_str()) {
             return;
         }
@@ -733,6 +735,15 @@ impl Core {
         let Some(index) = self.project_index(name) else {
             return;
         };
+        // Stop of a project that waits for its turn to start: it does not start.
+        if self.dequeue_project(name)
+            && !then_start
+            && self.projects[index].phase == Phase::Idle
+            && !self.projects[index].is_up()
+        {
+            self.save_running();
+            return;
+        }
         let entry = &mut self.projects[index];
         if entry.phase == Phase::Stopping {
             return;
@@ -1174,7 +1185,12 @@ impl Core {
         let entry = &self.projects[index];
         let runner = entry.runner.clone();
         let statuses = entry.statuses();
-        let status = entry.status(&statuses);
+        let mut status = entry.status(&statuses);
+        // A project that waits for its turn in the start order shows as Starting (roadmap
+        // milestone 40).
+        if entry.phase == Phase::Idle && self.project_queued(&entry.project.name) {
+            status = ProjectStatus::Starting;
+        }
         let definitions = definitions(&entry.project, &log_folder, &self.paths.bin());
         let installs: Vec<PlannedInstall> = match &entry.runner {
             Some(runner) => runner.planned_installs().to_vec(),

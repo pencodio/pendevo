@@ -530,7 +530,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod engine_tests {
+pub(super) mod engine_tests {
     use std::sync::{Arc, RwLock};
     use std::time::Instant;
 
@@ -550,7 +550,7 @@ mod engine_tests {
     /// * `case` - names the folder of this test.
     ///
     /// Returns the engine and the fake build's id.
-    fn engine(case: &str) -> (Core, String) {
+    pub(in crate::engine) fn engine(case: &str) -> (Core, String) {
         let root =
             std::env::temp_dir().join(format!("pendevo-links-{case}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -563,14 +563,14 @@ mod engine_tests {
     }
 
     /// Ends a test: drops the engine and deletes its folder.
-    fn finish(core: Core) {
+    pub(in crate::engine) fn finish(core: Core) {
         let root = core.paths.root().to_path_buf();
         drop(core);
         let _ = std::fs::remove_dir_all(root);
     }
 
     /// Adds a stopped Redis instance on the fake build.
-    fn add_instance(core: &mut Core, build: &str, name: &str, port: u16) {
+    pub(in crate::engine) fn add_instance(core: &mut Core, build: &str, name: &str, port: u16) {
         let instance = Instance {
             pinned_build: None,
             name: name.to_owned(),
@@ -590,7 +590,12 @@ mod engine_tests {
     }
 
     /// Adds a saved project that starts with the given instances.
-    fn add_project(core: &mut Core, name: &str, links: &[&str], port: u16) -> ProjectId {
+    pub(in crate::engine) fn add_project(
+        core: &mut Core,
+        name: &str,
+        links: &[&str],
+        port: u16,
+    ) -> ProjectId {
         let mut project = crate::project::tests::php_project(name, port, port + 100);
         project.start_with = links.iter().map(|link| (*link).to_owned()).collect();
         project::save(core.paths.data(), &project).unwrap();
@@ -600,17 +605,17 @@ mod engine_tests {
     }
 
     /// The worker of an instance start reports that the server runs.
-    fn instance_runs(core: &mut Core, name: &str) {
+    pub(in crate::engine) fn instance_runs(core: &mut Core, name: &str) {
         let index = core.instance_index(name).unwrap();
         core.instances[index].running_for_test = true;
         core.on_instance_done(name, Ok(()), None);
     }
 
-    fn project_index(core: &Core, name: &ProjectId) -> usize {
+    pub(in crate::engine) fn project_index(core: &Core, name: &ProjectId) -> usize {
         core.project_index(name).unwrap()
     }
 
-    fn busy(core: &Core, instance: &str) -> Option<String> {
+    pub(in crate::engine) fn busy(core: &Core, instance: &str) -> Option<String> {
         let index = core.instance_index(instance).unwrap();
         core.instances[index].busy().map(str::to_owned)
     }
@@ -901,7 +906,7 @@ mod engine_tests {
     }
 
     /// Adds a fake Nginx build, so the Web proxy counts as installed.
-    fn install_proxy(core: &Core) {
+    pub(in crate::engine) fn install_proxy(core: &Core) {
         fake_build(
             &core.paths.bin(),
             ComponentKind::Nginx,

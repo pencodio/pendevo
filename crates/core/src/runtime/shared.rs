@@ -14,11 +14,11 @@ use crate::process::supervisor::{GracefulStop, ServiceSpec};
 use crate::runtime::RunError;
 use crate::runtime::env::Environment;
 use crate::runtime::project::arguments;
-use crate::runtime::slow_start::DATABASE_START_LIMIT;
+use crate::runtime::slow_start::{DATABASE_START_LIMIT, SERVER_START_LIMIT};
 use crate::services::{create_if_missing, slashed, write_file};
 
-/// Mailpit and Adminer must answer within this time.
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// Adminer must answer within this time.
+const ADMINER_START_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long Redis may take to save its data and exit after `redis-cli shutdown`.
 const REDIS_SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 
@@ -290,7 +290,8 @@ pub fn mailpit_spec(
         ports: vec![smtp, web],
         ipv6_optional: false,
         ready_port: Some(web),
-        start_timeout: START_TIMEOUT,
+        // It waits while Mailpit is alive (roadmap milestone 40).
+        start_timeout: SERVER_START_LIMIT,
         auto_restart: false,
         slow_start: false,
         graceful_stop: None,
@@ -362,7 +363,7 @@ pub fn adminer_spec(
         ports: vec![port],
         ipv6_optional: false,
         ready_port: Some(port),
-        start_timeout: START_TIMEOUT,
+        start_timeout: ADMINER_START_TIMEOUT,
         auto_restart: false,
         slow_start: false,
         graceful_stop: None,
