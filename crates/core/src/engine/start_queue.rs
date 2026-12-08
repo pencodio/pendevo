@@ -170,8 +170,34 @@ impl Core {
         if self.refuses_start_while_closing("The start queue") {
             return;
         }
+        let instances = self.light_instances_first(instances);
         self.start_queue.add(instances, projects);
         self.advance_start_queue();
+    }
+
+    /// Puts the light instances (Redis, Meilisearch) before the heavy ones; within each
+    /// group the order stays as given.
+    ///
+    /// * `instances` - the instance names, in the order they were listed.
+    ///
+    /// Returns the names in the order they start.
+    fn light_instances_first(&self, instances: Vec<String>) -> Vec<String> {
+        let mut light = Vec::new();
+        let mut heavy = Vec::new();
+        for name in instances {
+            let is_light = self
+                .instances
+                .iter()
+                .find(|entry| entry.instance.name == name)
+                .is_some_and(|entry| entry.instance.engine.starts_light());
+            if is_light {
+                light.push(name);
+            } else {
+                heavy.push(name);
+            }
+        }
+        light.extend(heavy);
+        light
     }
 
     /// Starts what is next in the start queue. Called on every tick of the engine.
@@ -426,6 +452,32 @@ mod engine_tests {
         let index = core.instance_index(name).unwrap();
         let view = core.instance_view(index);
         InstanceStatus::from_parts(view.busy.as_deref(), &view.state)
+    }
+
+    #[test]
+    fn light_instances_start_before_the_heavy_ones() {
+        let (mut core, build) = engine("light-first");
+        add_instance(&mut core, &build, "mysql-a", 16_480);
+        add_instance(&mut core, &build, "redis-a", 16_481);
+        add_instance(&mut core, &build, "mysql-b", 16_482);
+        add_instance(&mut core, &build, "search", 16_483);
+        for entry in &mut core.instances {
+            entry.instance.engine = match entry.instance.name.as_str() {
+                "mysql-a" | "mysql-b" => crate::databases::instance::Engine::Mysql,
+                "search" => crate::databases::instance::Engine::Meilisearch,
+                _ => crate::databases::instance::Engine::Redis,
+            };
+        }
+        let listed = vec![
+            "mysql-a".to_owned(),
+            "redis-a".to_owned(),
+            "mysql-b".to_owned(),
+            "search".to_owned(),
+        ];
+        assert_eq!(
+            core.light_instances_first(listed),
+            vec!["redis-a", "search", "mysql-a", "mysql-b"]
+        );
     }
 
     #[test]

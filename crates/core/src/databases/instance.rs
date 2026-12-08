@@ -99,6 +99,15 @@ impl Engine {
         }
     }
 
+    /// Returns whether the engine is light to start: Redis and Meilisearch, which start
+    /// before the SQL servers and MongoDB when PenDevo opens (roadmap 40.2).
+    pub fn starts_light(self) -> bool {
+        match self {
+            Engine::Redis | Engine::Meilisearch => true,
+            Engine::Mysql | Engine::Mariadb | Engine::Postgresql | Engine::Mongodb => false,
+        }
+    }
+
     /// Returns the name shown to the user.
     pub fn display_name(self) -> &'static str {
         match self {
