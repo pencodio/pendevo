@@ -1539,7 +1539,10 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
    the original URL straight away.
 4. **Failed** (6.1b): the failed row gets a red cross and Failed, the rows after it "Not
    started", the pen stops, and the last log lines of the failed part show in a dark log box
-   with **Try again**, which starts the project again. Nothing is tried again by itself.
+   with **Try again**, which starts the project again, as Start in PenDevo does: what still runs
+   (a linked database instance) stays and shows its tick at once, the parts that stopped with the
+   failure start again in order. A reload (F5) does the same, since it is a page load. Nothing is
+   tried again by itself.
 5. **A project in the start order** (BK) that is opened by its link starts at once, as Start
    does.
 6. **Who can start.** Only the Web proxy asks PenDevo to start a project, with the proxy key of
