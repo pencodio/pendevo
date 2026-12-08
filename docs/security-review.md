@@ -20,6 +20,8 @@ The owner picks, for each finding: **fix**, **later** or **accept**.
 - **Accept:** L21 (was H1, folder permissions) and L22 (was H3, `root` and `postgres` without a
   password), with a note in `SECURITY.md`; L12 (proxy credentials) dropped.
 - **Information only:** L14 (dev-server paths on Node shares).
+- **2026-12-08:** M7 accepted after the GitHub part: immutable releases are on; the signed
+  manifest, the tag ruleset and the `release` environment were dropped (`SECURITY.md`).
 - **Later:** the other lows.
 
 ## Summary

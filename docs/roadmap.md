@@ -1786,7 +1786,9 @@ Each step with a UI change gets a design for the owner first.
   with a public key in the exe.
   Owner (2026-12-08): of the GitHub settings in `docs/releasing.md` only immutable releases is
   turned on; the tag ruleset, the `release` environment with approval, the Actions defaults and
-  the narrow token are not needed yet.
+  the narrow token are not needed yet. **Signing dropped** (owner, 2026-12-08): without a
+  protected environment the key would be as easy to reach as the right to publish, so the
+  update keeps SHA-256 checks with immutable releases (M7 accepted, noted in `SECURITY.md`).
 - **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
   report), the full suite, the milestone summary.
 
