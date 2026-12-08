@@ -27,6 +27,7 @@ mod real_links;
 mod real_local_guards;
 mod real_meilisearch;
 mod real_mongodb;
+mod real_mysql_listeners;
 mod real_node_frameworks;
 mod real_old_node;
 mod real_pecl;

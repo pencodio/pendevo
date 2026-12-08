@@ -1343,7 +1343,7 @@ impl Core {
         let instance = self.instances[index].instance.clone();
         let path = instance_override_path(&self.paths, &instance);
         let text = match instance.engine {
-            Engine::Mysql | Engine::Mariadb => my_override_text(&instance),
+            Engine::Mysql | Engine::Mariadb => my_override_text(&self.paths, &instance),
             Engine::Redis => redis_override_text(&instance),
             Engine::Postgresql => postgres_override_text(&instance),
             Engine::Mongodb => mongod_override_text(&instance),

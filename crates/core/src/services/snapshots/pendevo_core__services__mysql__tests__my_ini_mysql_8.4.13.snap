@@ -29,6 +29,7 @@ basedir="D:/PenDevo/data/bin/mysql/8.4.13"
 datadir="D:/PenDevo/data/databases/mysql-8.4"
 port=3307
 bind-address=127.0.0.1
+loose-mysqlx-bind-address=127.0.0.1
 log-error="D:/PenDevo/data/logs/instances/mysql-8.4/mysql-error.log"
 pid-file="D:/PenDevo/data/run/mysql-8.4.pid"
 

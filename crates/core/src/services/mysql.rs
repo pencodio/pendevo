@@ -39,8 +39,16 @@ pub fn my_override_path(paths: &Paths, instance: &Instance) -> std::path::PathBu
 /// Returns the text of a new override file: what it is for, the options PenDevo keeps, and
 /// commented examples.
 ///
+/// * `paths` - the app folders; they give the instance's exact version.
 /// * `instance` - a MySQL or MariaDB instance.
-pub fn my_override_text(instance: &Instance) -> String {
+pub fn my_override_text(paths: &Paths, instance: &Instance) -> String {
+    let version =
+        crate::builds::version_of_pin(&paths.bin(), instance.engine.component(), &instance.version);
+    let kept = if has_x_plugin(instance.engine, &version) {
+        "basedir, datadir, port, bind-address, mysqlx-bind-address, log-error, pid-file"
+    } else {
+        "basedir, datadir, port, bind-address, log-error, pid-file"
+    };
     format!(
         "# Your own options for instance {name} ({engine}).\n\
          # PenDevo reads this file on every start of the instance, after the options set in\n\
@@ -48,7 +56,7 @@ pub fn my_override_text(instance: &Instance) -> String {
          # and never changes it. Restart the instance after an edit.\n\
          #\n\
          # PenDevo keeps these for itself; setting them here changes nothing:\n\
-         #   basedir, datadir, port, bind-address, log-error, pid-file\n\
+         #   {kept}\n\
          # An option the server does not know stops it from starting; the reason is in\n\
          # mysql-error.log of this instance.\n\
          \n\
@@ -88,6 +96,10 @@ pub fn my_ini(paths: &Paths, instance: &Instance) -> Result<String, ConfigError>
     values.insert("instance", instance.name.clone());
     values.insert("engine", instance.engine.display_name().to_owned());
     values.insert("mysqlx", mysqlx_line(instance.engine, &version));
+    values.insert(
+        "mysqlx_bind_address",
+        mysqlx_bind_address_line(instance.engine, &version),
+    );
     values.insert("mysql_version", version);
     values.insert("basedir", slashed(&basedir));
     values.insert("datadir", slashed(&instance.data_folder(paths.data())));
@@ -139,11 +151,23 @@ pub fn write_my_ini(paths: &Paths, instance: &Instance) -> Result<std::path::Pat
     }
     create_if_missing(
         &my_override_path(paths, instance),
-        &my_override_text(instance),
+        &my_override_text(paths, instance),
     )?;
     let path = my_ini_path(paths, instance);
     write_file(&path, &text)?;
     Ok(path)
+}
+
+/// Tells whether a server has the X Plugin: MySQL 8.0 and later do, MySQL 5.7 and MariaDB
+/// do not.
+///
+/// * `engine` - MySQL or MariaDB.
+/// * `version` - the exact version.
+///
+/// Returns true for MySQL 8.0 and later.
+fn has_x_plugin(engine: Engine, version: &str) -> bool {
+    engine == Engine::Mysql
+        && crate::catalog::compare_versions(version, "8.0") != std::cmp::Ordering::Less
 }
 
 /// Turns the X Plugin off on MySQL 8. MySQL 5.7 and MariaDB have no X Plugin and stop at an
@@ -154,15 +178,30 @@ pub fn write_my_ini(paths: &Paths, instance: &Instance) -> Result<std::path::Pat
 ///
 /// Returns the line for `my.ini`.
 fn mysqlx_line(engine: Engine, version: &str) -> String {
-    if engine == Engine::Mariadb {
-        return "# mysqlx: MariaDB has no X Plugin to turn off".to_owned();
-    }
-    let is_mysql_8_or_later =
-        crate::catalog::compare_versions(version, "8.0") != std::cmp::Ordering::Less;
-    if is_mysql_8_or_later {
+    if has_x_plugin(engine, version) {
         "mysqlx=OFF".to_owned()
+    } else if engine == Engine::Mariadb {
+        "# mysqlx: MariaDB has no X Plugin to turn off".to_owned()
     } else {
         "# mysqlx: MySQL 5.7 has no X Plugin to turn off".to_owned()
+    }
+}
+
+/// Keeps the X Protocol port on 127.0.0.1 on MySQL 8. That port listens on every address by
+/// default, so `mysqlx=ON` in the override file would open it to the network. `loose-` makes
+/// a server that does not know the option only warn. The text goes right after the
+/// `bind-address` line of the kept options; MySQL 5.7 and MariaDB get nothing, so their
+/// `my.ini` stays the same.
+///
+/// * `engine` - MySQL or MariaDB.
+/// * `version` - the exact version.
+///
+/// Returns the text to add after `bind-address=127.0.0.1` (starting with a line break), or "".
+fn mysqlx_bind_address_line(engine: Engine, version: &str) -> String {
+    if has_x_plugin(engine, version) {
+        "\nloose-mysqlx-bind-address=127.0.0.1".to_owned()
+    } else {
+        String::new()
     }
 }
 
@@ -235,8 +274,10 @@ mod tests {
         assert!(mysql_8.contains("\nmysqlx=OFF\n"));
         let mysql_5 = my_ini(&paths, &instance("5.7.44", 3307)).unwrap();
         assert!(!mysql_5.contains("\nmysqlx="));
+        assert!(!mysql_5.contains("mysqlx-bind-address"));
         let mariadb = my_ini(&paths, &engine_instance(Engine::Mariadb, "11.4.14", 3307)).unwrap();
         assert!(!mariadb.contains("\nmysqlx="));
+        assert!(!mariadb.contains("mysqlx-bind-address"));
         assert!(mariadb.contains("on MariaDB 11.4.14."));
         assert!(mariadb.contains("basedir=\"D:/PenDevo/data/bin/mariadb/11.4.14\""));
     }
@@ -279,6 +320,7 @@ mod tests {
             "\ndatadir=",
             "\nport=3307\n",
             "\nbind-address=",
+            "\nloose-mysqlx-bind-address=127.0.0.1\n",
             "\nlog-error=",
             "\npid-file=",
         ] {
@@ -287,6 +329,27 @@ mod tests {
         mysql.config.max_connections = 0;
         let error = my_ini(&paths, &mysql).unwrap_err().to_string();
         assert!(error.contains("max_connections"), "{error}");
+    }
+
+    #[test]
+    fn the_override_file_lists_mysqlx_bind_address_only_on_mysql_8() {
+        let paths = fixture_paths();
+        let kept_line = |instance: &Instance| -> String {
+            my_override_text(&paths, instance)
+                .lines()
+                .find(|line| line.starts_with("#   basedir"))
+                .unwrap()
+                .to_owned()
+        };
+        for version in ["8.0.46", "8.4.13"] {
+            assert!(
+                kept_line(&instance(version, 3307)).contains(", mysqlx-bind-address,"),
+                "{version}"
+            );
+        }
+        assert!(!kept_line(&instance("5.7.44", 3307)).contains("mysqlx"));
+        let mariadb = engine_instance(Engine::Mariadb, "11.4.14", 3307);
+        assert!(!kept_line(&mariadb).contains("mysqlx"));
     }
 
     #[test]
