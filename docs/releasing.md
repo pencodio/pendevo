@@ -34,6 +34,42 @@ The workflow has three jobs (roadmap 34.11, security review M8):
 There is no signature (owner decision 2026-12-05): the hash comes from the same release as the
 zip, so the GitHub account must be kept safe (two-factor sign-in on).
 
+## GitHub settings (roadmap 34.12, security review M7)
+
+Done once by the owner on github.com, before the signed manifest of 34.12 is built. They limit
+who can publish something every PenDevo will install. Settings of `pencodio/pendevo` unless said
+otherwise.
+
+1. **Two-factor sign-in.** On every account that can write to the repository (Settings ›
+   Password and authentication). In the `pencodio` organization: Settings › Authentication
+   security › "Require two-factor authentication for everyone".
+2. **Immutable releases.** Repository Settings › General › Releases › turn on release
+   immutability. A published release, its assets and its tag can then never be changed or moved.
+   Drafts can still be edited, so the workflow's draft and the owner's Publish keep working; a
+   mistake after Publish is fixed with a new version.
+3. **A ruleset for release tags.** Settings › Rules › Rulesets › New ruleset › New tag ruleset:
+   name `release tags`, enforcement **Active**, target tags matching `v*`; tick **Restrict
+   updates**, **Restrict deletions** and **Block force pushes**. Leave creations allowed (the owner
+   pushes the tag) and the bypass list empty.
+4. **A `release` environment that waits for the owner.** Settings › Environments › New
+   environment `release`:
+   - **Required reviewers:** the owner (`trananhmanh89`). Leave "Prevent self-review" off: the
+     owner pushes the tag and approves it.
+   - Untick **Allow administrators to bypass configured protection rules**.
+   - **Deployment branches and tags:** Selected branches and tags › add the tag rule `v*`.
+   - No secrets yet: the signing key is added in the code step of 34.12.
+   The publish job (and later the signing) runs in this environment, so nothing is published or
+   signed until the owner clicks Approve on the run.
+5. **Actions defaults.** Settings › Actions › General: Workflow permissions **Read repository
+   contents and packages permission**; untick "Allow GitHub Actions to create and approve pull
+   requests". The workflows ask for more where they need it.
+6. **A narrow token on the PC.** github.com › Settings › Developer settings › Fine-grained tokens,
+   the `pencodio` token (resource owner `pencodio`, only `pencodio/pendevo`): **Contents: Read and
+   write** and **Metadata: Read** only. No Administration, Actions, Deployments, Environments,
+   Secrets or Workflows. Without Workflows a push that changes `.github/workflows/` is refused:
+   for such a push make a second token with Workflows that expires in one day, use it once, then
+   delete it (or edit the workflow on github.com).
+
 ## Steps
 
 1. Set the new version in the root `Cargo.toml` (`[workspace.package] version`), build once so
