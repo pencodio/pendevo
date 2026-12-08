@@ -1793,6 +1793,17 @@ Each step with a UI change gets a design for the owner first.
   update keeps SHA-256 checks with immutable releases (M7 accepted, noted in `SECURITY.md`).
 - **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
   report), the full suite, the milestone summary.
+- **34.13 Leftovers (plan approved by the owner on 2026-12-09, not started: the owner will say
+  when).** (1) Create user (2.4) and Edit access (2.5) show the PostgreSQL statements PenDevo
+  really runs on a PostgreSQL instance (`CREATE ROLE ... LOGIN`, `GRANT ALL ON DATABASE`, the
+  `public` schema grants, `CREATEDB` with `pg_read_all_data` and `pg_write_all_data` for All
+  databases) instead of MySQL text; design first for the owner. (2) L3 rest: a new or edited
+  domain or alias must end in the user's suffix or `.localhost` (others never resolve and get
+  no certificate); a red line says why; saved projects still load. (3) PHP and Node get the
+  PenDevo CA only when `ca.pem` matches the CA key; otherwise PHP keeps the plain bundle.
+  (4) The unpack size limit also covers PECL builds and the two exes taken from the update
+  zip. Order: design of (1), then (2) to (4) while the owner reviews it, then (1). Tests per
+  part; a release build at the end.
 
 ### Milestone 34 summary
 
