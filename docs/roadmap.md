@@ -1792,6 +1792,36 @@ Each step with a UI change gets a design for the owner first.
 - **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
   report), the full suite, the milestone summary.
 
+### Milestone 34 summary
+
+Closed 2026-12-08. The review (`docs/security-review.md`: 2 high, 10 medium, 21 low) was done by
+six independent agents with `cargo audit` and `cargo deny`, and the owner picked what to fix.
+Imports and restores sign in as a user of the target database, never an admin (`DEFINER`
+rewritten, `\restrict` on PostgreSQL, `--local-infile=0` and `secure_file_priv` on MySQL, the
+client in a Job Object with no child process). Share routes refuse dot paths except
+`.well-known`; Next.js listens on 127.0.0.1; backends and Adminer refuse requests that do not
+come through the Web proxy (proxy key header, Adminer cookie). Meilisearch runs with its master
+key on. PostgreSQL "All databases" users are no longer superusers. The local CA has name
+constraints, a 3-year life with Renew, and suffixes limited to reserved ones. Elevated changes go
+through System32 `reg.exe` with no `.reg` file, both exes load DLLs from System32 only, and the CLI
+checks the pipe's owner. The CLI hides passwords unless `--show-secrets`; downloads and unpacking
+have size limits; CI runs `cargo audit` and `cargo deny` and publishes from a separate tag-only
+job. Signing of the update manifest was dropped by the owner: updates keep SHA-256 with immutable
+releases (noted in `SECURITY.md`). MySQL 8's X Protocol port stays on 127.0.0.1 after the
+override (36.12).
+Full suite at the end (2026-12-08): core 942 (3 ignored), app 308 with snapshots, core
+integration 61 (110 real tests ignored), cli 54 + 21, catalog tool 34, fakesvc 25 + 13; 0 failed.
+Real tests: real_update 2/2, real_https 2/2 (the mixed-content test needs `npm_config_cache` set
+to `E:\npm-cache` on this PC: the junction from `%LOCALAPPDATA%\npm-cache` loses new folders, so
+npm fails with ENOENT on `_cacache\tmp`; a machine problem, not PenDevo's), real_mysql_listeners
+3/3.
+Left: the owner's hand checks (HTTPS in Chrome, Edge and Firefox for 34.9; normal use for 34.10);
+the PHP and Node trust files still read `ca.pem` when the CA files do not match, and the core check
+that every domain ends in the suffix (L3) is not built; no unpack limit for PECL builds and the two
+exes taken from the update zip; PenDevo's own crates declare no licence; the Create user and Edit
+access dialogs show MySQL statements on PostgreSQL; the next release run is the first real check
+of the new release workflow.
+
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
 agreed in chat on 2026-12-06; the steps are planned before work starts.
@@ -1907,6 +1937,12 @@ php-cgi ignores `PHP_FCGI_CHILDREN`): build the spec's multi-process fallback fo
 it as a known limit, is for the owner to decide (since done in 36.9: one php-cgi per worker); CA Renew has no real test. Next are 37 (project
 check), then 34 (security review), then 23 (user guide).
 
+Steps 36.12 to 36.19 were added after this summary. All are done; 36.12 (2026-12-08) pins
+`loose-mysqlx-bind-address=127.0.0.1` on MySQL 8 and later; `admin_address` is left alone (pinning
+it opens port 33062 on every instance, so a second one cannot start) and MariaDB's `extra_port`
+follows `bind-address`. Left for the owner: one share through a real tunnel (36.13), scanning the QR
+code with a phone (36.14), a share on the own domain and Chrome with a new quick link (36.15).
+
 ## Milestone 38: Catalog refresh before the first release
 Asked by the owner on 2026-12-07: after the security review (34) and right before the first
 release, check once more for new versions of every component and update the catalog, so the first
@@ -1929,3 +1965,19 @@ Mailpit (15 s) and a Next.js project failed. Started again one by one, all came 
 | 40.3 | **Start on first visit** (owner). Opening the link of a stopped project in the browser starts it; the Web proxy shows a start page (6.1, 6.1b, 6.1c) with each part and its state, and opens the project when it answers. Start with PenDevo stays as it is. Rules in design updates BL | Done (99fb885, 6cab6c5) |
 | 40.4 | **One start queue for every database start** (owner). Every instance start PenDevo asks for by itself goes through the start queue of 40.1 with the light-first order of 40.2 (`Engine::starts_light`: Redis and Meilisearch first, then the heavy ones one at a time): the instances of Start with PenDevo, the Start with list of every project that starts (at open, from Start, from the browser of 40.3, after an update), and a restart after an instance setting change. An instance already starting or waiting is waited for, never queued twice. A project waits until all of its Start with instances have settled, then starts; one that failed ends the project as Crashed, as today. Start on the Databases page starts that instance at once, outside the queue. A queued instance shows as Starting in the app (BK) and as Waiting on the start page (6.1). Unit tests for the shared order and for two projects sharing an instance. Starts after 40.3 is done. Decisions: (1) `wait_for_links` queues the instances that neither run nor start (`Core::queue_instance_starts`) and waits for them; a queued instance counts as coming up, so a second project waits on the same start. (2) Instances queued by a project start do not wait for the Web proxy and Mailpit; only the start when PenDevo opens does (BK 1 unchanged, its projects still start once the queue's instances have settled). (3) The whole waiting list is put in order again with `light_instances_first` after each addition, so a Redis queued later starts before a MySQL that already waits; the instance that starts now is never interrupted. (4) The restart after an instance settings change stays outside the queue: it follows the user's Save on a running instance, as Start on the Databases page does, and queueing it would leave the instance stopped between its stop and its turn. The start of an instance after the user's Add instance download stays outside too. (5) An instance whose queued start failed is queued again when a later project start asks for it, a new try as before. (6) `InstanceView::queued` tells the start page that the instance's start has not begun: Waiting (grey ring), with no time; the app keeps Starting | Done (8a0e77d) |
 | 40.5 | **Open while Starting, Restart opens the browser** (owner). A Starting project's row has Open · Stop · ··· like a Running one (Open opens its domain, where the start page shows the progress); Restart on a Crashed project, in its row and its page header, also opens the browser, as Start does. Only while the Web proxy runs, never for a terminal project. Screens 1.1x, 1.1y, 1.3u; rules in design updates BL 14 | Done (4f4802a, 513beb7) |
+
+
+### Milestone 40 summary
+
+Closed 2026-12-08. PenDevo no longer starts everything at once on a slow disk: when it opens, the
+Web proxy and Mailpit start first, then the database instances one at a time with Redis and
+Meilisearch first, then every project together. Every instance start PenDevo asks for by itself
+(Start with lists, project starts, the browser) goes through the same queue, and servers wait up
+to 5 minutes for their port while their process is alive. Opening the link of a stopped project
+starts it: the Web proxy shows a start page with each part and its state (Waiting, Starting with
+its time, done, failed with the last log lines and Try again) and opens the project when it
+answers, over https and plain http. Start on a Stopped project and Restart on a Crashed one open
+the browser; a Starting row has Open, Stop and a disabled Share in the places of a Running row;
+the domain in the list and the project page is a link. Full suite at the end: 0 failed (see the
+milestone 34 summary). Left: the owner's checks in real use (the start order from the HDD, the
+start page, Open while Starting).
