@@ -1551,7 +1551,7 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
 7. **Stopped PenDevo or proxy.** When the Web proxy does not run, nothing answers the link; the
    user guide says so. When PenDevo closes, the proxy stops with it, as today.
 8. **Fonts.** The page uses the system fonts, not the app's Noto fonts: Segoe UI and Consolas on Windows, San Francisco and SF Mono or Menlo on macOS (for a later macOS build; the page itself has nothing Windows-only), so nothing but the HTML (about 10 KB) goes into the exe. Rows update in place (no redraw of the list), so a spinner keeps turning.
-9. **Start also opens the browser** (1.1v, 1.3r, 4.1p; owner, replaces a separate Open button
+9. **Start also opens the browser** (1.1v, 1.3r; owner, replaces a separate Open button
    that made Start and Open side by side unclear). Pressing **Start** on a Stopped project, in
    its row or the project page header, starts it and opens `https://<domain>` in the browser at
    once, where the start page (6.1) shows the progress and then the project. Start's tooltip:
@@ -1563,10 +1563,9 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
      "Starts the project"), nor for a project that runs in a terminal window.
    - Every project has a domain through the Web proxy, Custom process ones too, so nothing else
      decides it. A Custom project that never answers HTTP stays on the start page's last row;
-     the option below turns the browser off.
-   - **Settings › General** (4.1p) gets **Open the browser when I press Start**, on by default,
-     under "Restart projects that were running when PenDevo closed", with the hint "Shows the
-     start page, then the project. Start with PenDevo and the pendevo command never open it."
+     Stop it or open the project another way.
+   - No option for it (owner): Start on a Stopped project always opens the browser when the
+     Web proxy runs.
    - Starting, Running and Crashed keep their buttons; a project started from the browser goes
      Stopped → Starting → Running in the app as with Start, with no mark of how it started.
      Opening the link of a Starting project shows the start page with the progress so far and
