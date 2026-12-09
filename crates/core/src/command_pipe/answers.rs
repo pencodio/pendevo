@@ -1,0 +1,1110 @@
+//! The answers of the command pipe, built from the engine's snapshot only (roadmap 22.1): the
+//! list, a project's details, the project of a folder, the status of a target and its log
+//! lines. Nothing here changes anything.
+
+use std::path::Path;
+
+use crate::api::{
+    InstanceView, LogFile, ProcessState, ProjectStatus, ProjectView, SharedService, Snapshot,
+};
+use crate::command_pipe::protocol::{
+    BuildUse, DatabaseLogin, Failure, FailureKind, InstanceSummary, LinkedDatabase, List, LogEntry,
+    LogPath, ParkedUse, PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary,
+    TargetKind, UrlRewritingUse,
+};
+use crate::databases::connection::{Login, login_for, url as connection_url};
+use crate::databases::instance::Instance;
+use crate::logs::tail::merge_by_time;
+use crate::project::{JsEngine, Runtime};
+use crate::settings::WebServerKind;
+
+/// The name of the Web proxy in requests and answers.
+pub const PROXY: &str = "proxy";
+
+/// The name of Mailpit in requests and answers.
+pub const MAILPIT: &str = "mailpit";
+
+/// A project, instance or service a request names, as found in the snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved {
+    pub kind: TargetKind,
+    pub name: String,
+}
+
+/// Where a target stands, in the terms a control request waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Running (a project also when a terminal process serves it).
+    Up,
+    /// Stopped.
+    Down,
+    /// Starting, stopping, restarting or busy with another command.
+    Moving,
+    /// Crashed, or its last start failed.
+    Crashed,
+}
+
+/// The state of a target in one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub phase: Phase,
+    /// The status word answers show.
+    pub status: String,
+    /// When it last started, for telling a new start from an old one.
+    pub started_ms: Option<u64>,
+    /// The error of a crash or a failed start.
+    pub error: Option<String>,
+}
+
+/// Returns the status of a project as answers show it.
+///
+/// * `status` - the project's status.
+pub fn project_status_word(status: ProjectStatus) -> &'static str {
+    match status {
+        ProjectStatus::Stopped => "stopped",
+        ProjectStatus::NotSetUp => "not_set_up",
+        ProjectStatus::Starting => "starting",
+        ProjectStatus::Running => "running",
+        ProjectStatus::Stopping => "stopping",
+        ProjectStatus::Crashed => "crashed",
+        ProjectStatus::InTerminal => "in_terminal",
+    }
+}
+
+/// Returns the status of the Web proxy or Mailpit as answers show it.
+///
+/// * `service` - the service.
+pub fn service_status_word(service: &SharedService) -> &'static str {
+    if service.version.is_none() {
+        return "not_installed";
+    }
+    match service.state {
+        ProcessState::Running => "running",
+        ProcessState::Starting | ProcessState::Waiting { .. } => "starting",
+        ProcessState::Stopping => "stopping",
+        ProcessState::Crashed { .. } | ProcessState::Failed { .. } => "crashed",
+        ProcessState::Stopped | ProcessState::Done { .. } | ProcessState::Skipped => "stopped",
+    }
+}
+
+/// Returns a project's runtime as a word: `php`, `node` or `bun`.
+///
+/// * `runtime` - the project's runtime.
+pub(crate) fn runtime_word(runtime: &Runtime) -> &'static str {
+    match runtime {
+        Runtime::Php(_) => "php",
+        Runtime::Js(js) => match js.engine {
+            JsEngine::Node => "node",
+            JsEngine::Bun => "bun",
+        },
+    }
+}
+
+/// Returns the address of a domain through the Web proxy, with `https://` while local HTTPS
+/// is on, as Open in browser uses it.
+///
+/// * `snapshot` - the settings and the HTTPS state.
+/// * `domain` - the domain.
+pub fn proxy_url(snapshot: &Snapshot, domain: &str) -> String {
+    snapshot.https.url(domain, snapshot.settings.proxy.port)
+}
+
+/// Returns the address of a project's own web server or dev server, without the Web proxy.
+///
+/// * `project` - the project.
+pub fn direct_url(project: &crate::project::Project) -> String {
+    format!("http://127.0.0.1:{}/", project.backend_port())
+}
+
+/// Returns why a project's address through the Web proxy does not answer and what to open
+/// instead (design updates AR): the proxy is not installed, or it does not run. Starting a
+/// project starts an installed proxy, so this shows only when the proxy is missing, failed to
+/// start or was stopped since.
+///
+/// * `snapshot` - the Web proxy's state.
+/// * `project` - the project.
+///
+/// Returns the note, or `None` while the proxy runs or starts.
+pub fn url_note(snapshot: &Snapshot, project: &crate::project::Project) -> Option<String> {
+    let url = proxy_url(snapshot, &project.domain);
+    let direct = direct_url(project);
+    match service_status_word(&snapshot.proxy) {
+        "running" | "starting" => None,
+        "not_installed" => Some(format!(
+            "{url} needs the Web proxy, which is not installed; open {direct} instead, or \
+             install the Web proxy on PenDevo's Components page or with `{}`.",
+            crate::command_pipe::components::install_command(
+                snapshot,
+                crate::catalog::ComponentKind::Nginx
+            )
+        )),
+        status => Some(format!(
+            "{url} needs the Web proxy, which is {}; open {direct} instead, or run \
+             `pendevo start proxy` (`pendevo logs proxy` shows why it stopped).",
+            status.replace('_', " ")
+        )),
+    }
+}
+
+/// Returns the version of the build an instance pins.
+///
+/// * `snapshot` - the installed builds.
+/// * `view` - the instance.
+pub(super) fn instance_version(snapshot: &Snapshot, view: &InstanceView) -> String {
+    snapshot
+        .components
+        .version_of(view.instance.engine.component(), &view.instance.version)
+}
+
+/// Returns an instance's connection URL as Copy URL gives it, from the same code
+/// (`databases::connection`, roadmap 42.7): the user Copy URL picks for `database` (or for
+/// any database), the password masked unless `reveal`, and the database in the path.
+///
+/// * `instance` - the instance.
+/// * `database` - the database, or `None` for the instance.
+/// * `reveal` - put the plain password in, for `describe`; the CLI hides it again unless
+///   `--show-secrets` is given.
+///
+/// Returns the login and the URL.
+pub fn copy_url(instance: &Instance, database: Option<&str>, reveal: bool) -> (Login, String) {
+    let login = login_for(instance, database, reveal);
+    let url = connection_url(instance, &login, database);
+    (login, url)
+}
+
+/// Builds the answer of `pendevo list`.
+///
+/// * `snapshot` - the engine's latest snapshot.
+///
+/// Returns projects (by name), instances and the two services.
+pub fn list(snapshot: &Snapshot) -> List {
+    let mut projects = Vec::new();
+    for view in &snapshot.projects {
+        projects.push(ProjectSummary {
+            name: view.name().to_owned(),
+            status: project_status_word(view.status).to_owned(),
+            runtime: runtime_word(&view.project.runtime).to_owned(),
+            url: proxy_url(snapshot, &view.project.domain),
+            folder: view.project.folder.clone(),
+            share_url: view.share.as_ref().and_then(|share| share.url.clone()),
+        });
+    }
+    projects.sort_by_key(|project| project.name.to_lowercase());
+    let mut instances = Vec::new();
+    for view in &snapshot.instances {
+        instances.push(InstanceSummary {
+            name: view.name().to_owned(),
+            engine: view.instance.engine.display_name().to_owned(),
+            version: instance_version(snapshot, view),
+            port: view.instance.port.0,
+            status: view.status.word().to_lowercase(),
+            // The password masked, as on the Databases page (roadmap 42.7).
+            url: copy_url(&view.instance, None, false).1,
+        });
+    }
+    let proxy_port = snapshot.proxy.port.unwrap_or(snapshot.settings.proxy.port);
+    let https_port = if snapshot.https.is_on() {
+        Some(snapshot.https.port.0)
+    } else {
+        None
+    };
+    let inbox = snapshot
+        .mailpit
+        .ui_port
+        .unwrap_or(snapshot.settings.ports.mailpit_ui);
+    let services = vec![
+        ServiceSummary {
+            name: PROXY.to_owned(),
+            status: service_status_word(&snapshot.proxy).to_owned(),
+            version: snapshot.proxy.version.clone(),
+            port: proxy_port.0,
+            https_port,
+            url: None,
+        },
+        ServiceSummary {
+            name: MAILPIT.to_owned(),
+            status: service_status_word(&snapshot.mailpit).to_owned(),
+            version: snapshot.mailpit.version.clone(),
+            port: snapshot
+                .mailpit
+                .port
+                .unwrap_or(snapshot.settings.ports.mailpit_smtp)
+                .0,
+            https_port: None,
+            url: Some(format!("http://127.0.0.1:{inbox}/")),
+        },
+    ];
+    List {
+        projects,
+        instances,
+        services,
+    }
+}
+
+/// Finds a project by name.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `name` - the project's name.
+///
+/// Returns the project, or a not-found failure that says how to list them.
+pub fn find_project<'a>(snapshot: &'a Snapshot, name: &str) -> Result<&'a ProjectView, Failure> {
+    snapshot
+        .projects
+        .iter()
+        .find(|view| view.name().eq_ignore_ascii_case(name))
+        .ok_or_else(|| {
+            Failure::new(
+                FailureKind::NotFound,
+                format!(
+                    "There is no project named {name}. Run `pendevo list` to see the projects."
+                ),
+            )
+        })
+}
+
+/// Builds the answer of `pendevo describe`.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `name` - the project's name.
+///
+/// Returns the details, or a not-found failure.
+pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failure> {
+    let view = find_project(snapshot, name)?;
+    let project = &view.project;
+    let mut urls = vec![proxy_url(snapshot, &project.domain)];
+    for alias in &project.aliases {
+        urls.push(proxy_url(snapshot, alias));
+    }
+    let mut ports = Vec::new();
+    match &project.runtime {
+        Runtime::Php(php) => {
+            ports.push(PortUse {
+                role: "web server".to_owned(),
+                port: php.backend_port.0,
+            });
+            for offset in 0..php.workers.max(1) {
+                if let Some(port) = php.fastcgi_port.0.checked_add(offset) {
+                    ports.push(PortUse {
+                        role: "php-cgi".to_owned(),
+                        port,
+                    });
+                }
+            }
+        }
+        Runtime::Js(js) => ports.push(PortUse {
+            role: "app".to_owned(),
+            port: js.app_port.0,
+        }),
+    }
+    let mut builds = Vec::new();
+    for (kind, pin) in project.components() {
+        builds.push(BuildUse {
+            component: kind.display_name().to_owned(),
+            version: snapshot.components.version_of(kind, &pin),
+            folder: snapshot
+                .components
+                .build(kind, &pin)
+                .map(|build| build.folder.clone()),
+        });
+    }
+    let mut databases = Vec::new();
+    for instance in &project.start_with {
+        databases.push(linked_database(snapshot, instance));
+    }
+    let mut logs: Vec<LogPath> = Vec::new();
+    for process in &view.processes {
+        for log in &process.logs {
+            if logs.iter().any(|known| known.path == log.path) {
+                continue;
+            }
+            logs.push(LogPath {
+                process: process.label.clone(),
+                label: log.label.clone(),
+                path: log.path.clone(),
+            });
+        }
+    }
+    Ok(ProjectDetails {
+        name: view.name().to_owned(),
+        status: project_status_word(view.status).to_owned(),
+        error: view.error.clone(),
+        problems: project_problems(view),
+        folder: project.folder.clone(),
+        parked: parked_use(snapshot, view),
+        web_root: project.web_root_path(),
+        url_rewriting: url_rewriting_use(view),
+        runtime: runtime_word(&project.runtime).to_owned(),
+        urls,
+        direct_url: direct_url(project),
+        url_note: url_note(snapshot, project),
+        local_url: view.local_url.clone(),
+        share_url: view.share.as_ref().and_then(|share| share.url.clone()),
+        ports,
+        builds,
+        start_with: project.start_with.clone(),
+        databases,
+        log_folder: view.log_folder.clone(),
+        logs,
+    })
+}
+
+/// Returns how a project stands to the parked folders, as `pendevo describe` gives it
+/// (roadmap 39.2): the parked folder its folder is in, and what PenDevo knows of a project it
+/// added from there.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `view` - the project's view.
+///
+/// Returns `None` when the project folder is in no parked folder.
+pub fn parked_use(snapshot: &Snapshot, view: &ProjectView) -> Option<ParkedUse> {
+    let folder = snapshot.parked.holder_of(&view.project.folder)?;
+    let origin = view.project.parked.as_ref();
+    Some(ParkedUse {
+        folder: folder.to_path_buf(),
+        found: origin.is_some(),
+        new: view.project.is_new(),
+        changed: origin.is_some_and(|origin| origin.changed),
+        naming: origin.and_then(|origin| origin.naming_note(view.name())),
+    })
+}
+
+/// Returns the URL rewriting of a PHP project as `pendevo describe` gives it: the mode in
+/// effect on Nginx and why, or that Apache follows `.htaccess`; `None` for a Node.js or Bun
+/// project.
+///
+/// * `view` - the project's view.
+pub fn url_rewriting_use(view: &ProjectView) -> Option<UrlRewritingUse> {
+    let Runtime::Php(php) = &view.project.runtime else {
+        return None;
+    };
+    let found = view.url_rewriting.as_ref()?;
+    let setting = found.setting.word().to_owned();
+    Some(match php.web_server.kind {
+        WebServerKind::Apache => UrlRewritingUse {
+            setting,
+            mode: "htaccess".to_owned(),
+            reason: "Apache reads .htaccess".to_owned(),
+        },
+        WebServerKind::Nginx => UrlRewritingUse {
+            setting,
+            mode: found.mode.word().to_owned(),
+            reason: found.reason.clone(),
+        },
+    })
+}
+
+/// Returns what needs a look in a project, as the pipe answers it: problems before notes.
+///
+/// * `view` - the project's view.
+pub fn project_problems(view: &ProjectView) -> Vec<ProjectProblem> {
+    view.problems.iter().map(ProjectProblem::from).collect()
+}
+
+/// Returns how a project connects to one instance of its Start with, password included.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `name` - the instance's name.
+fn linked_database(snapshot: &Snapshot, name: &str) -> LinkedDatabase {
+    let Some(view) = snapshot.instances.iter().find(|view| view.name() == name) else {
+        return LinkedDatabase {
+            instance: name.to_owned(),
+            engine: None,
+            version: None,
+            status: "missing".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: None,
+            user: None,
+            password: None,
+            databases: Vec::new(),
+            url: None,
+            logins: Vec::new(),
+        };
+    };
+    let details = &view.connection;
+    let password = details
+        .password
+        .as_ref()
+        .and_then(|secret| secret.reveal().ok());
+    let login = Login {
+        user: details.user.clone().unwrap_or_default(),
+        password: password.clone().unwrap_or_default(),
+    };
+    // Per database, the user and URL Copy URL gives on the Databases page (roadmap 42.7).
+    let logins = details
+        .databases
+        .iter()
+        .map(|database| {
+            let (login, url) = copy_url(&view.instance, Some(database), true);
+            DatabaseLogin {
+                database: database.clone(),
+                user: Some(login.user).filter(|user| !user.is_empty()),
+                password: Some(login.password).filter(|password| !password.is_empty()),
+                url,
+            }
+        })
+        .collect();
+    LinkedDatabase {
+        instance: name.to_owned(),
+        engine: Some(details.engine.display_name().to_owned()),
+        version: Some(instance_version(snapshot, view)),
+        status: view.status.word().to_lowercase(),
+        host: details.host.clone(),
+        port: Some(details.port.0),
+        user: details.user.clone(),
+        password,
+        databases: details.databases.clone(),
+        url: Some(connection_url(&view.instance, &login, None)),
+        logins,
+    }
+}
+
+/// Finds the project whose folder holds a folder: the folder itself or one below it. When
+/// project folders lie inside each other, the innermost one wins.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `folder` - the folder, such as the current folder of a terminal.
+///
+/// Returns the project's name, or a not-found failure that says what to do.
+pub fn project_for_folder(snapshot: &Snapshot, folder: &Path) -> Result<String, Failure> {
+    let folders = snapshot
+        .projects
+        .iter()
+        .map(|view| (view.project.folder.as_path(), view));
+    match innermost_holder(folders, folder) {
+        Some(view) => Ok(view.name().to_owned()),
+        None => Err(Failure::new(
+            FailureKind::NotFound,
+            format!(
+                "No PenDevo project holds {}. Run the command inside a project folder, or name \
+                 the project (`pendevo list` shows them).",
+                folder.display()
+            ),
+        )),
+    }
+}
+
+/// Finds which of several folders holds a folder: the folder itself or one below it. When
+/// the folders lie inside each other, the innermost one wins. The `pendevo` command uses it
+/// to find the project of the current folder, also without the app (`pendevo exec`).
+///
+/// * `candidates` - each folder with what it stands for, such as a project.
+/// * `folder` - the folder to look for.
+///
+/// Returns what the innermost holding folder stands for, or `None`.
+pub fn innermost_holder<'a, T>(
+    candidates: impl IntoIterator<Item = (&'a Path, T)>,
+    folder: &Path,
+) -> Option<T> {
+    let mut best: Option<(usize, T)> = None;
+    for (own, item) in candidates {
+        if !crate::paths::is_inside(folder, own) {
+            continue;
+        }
+        let length = crate::paths::comparable(own).len();
+        if best.as_ref().is_none_or(|(longest, _)| length > *longest) {
+            best = Some((length, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
+/// Finds what a name stands for: a project, an instance, or `proxy` and `mailpit`.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `name` - the name.
+/// * `kind` - the kind, when the client knows it; otherwise projects come first, then
+///   instances, then services.
+///
+/// Returns the target, or a not-found failure.
+pub fn resolve(
+    snapshot: &Snapshot,
+    name: &str,
+    kind: Option<TargetKind>,
+) -> Result<Resolved, Failure> {
+    let wants = |wanted: TargetKind| kind.is_none_or(|kind| kind == wanted);
+    if wants(TargetKind::Project)
+        && let Ok(view) = find_project(snapshot, name)
+    {
+        return Ok(Resolved {
+            kind: TargetKind::Project,
+            name: view.name().to_owned(),
+        });
+    }
+    if wants(TargetKind::Instance)
+        && let Some(view) = snapshot
+            .instances
+            .iter()
+            .find(|view| view.name().eq_ignore_ascii_case(name))
+    {
+        return Ok(Resolved {
+            kind: TargetKind::Instance,
+            name: view.name().to_owned(),
+        });
+    }
+    let service = name.to_lowercase();
+    if wants(TargetKind::Service) && (service == PROXY || service == MAILPIT) {
+        return Ok(Resolved {
+            kind: TargetKind::Service,
+            name: service,
+        });
+    }
+    let what = match kind {
+        Some(TargetKind::Project) => "project",
+        Some(TargetKind::Instance) => "database instance",
+        Some(TargetKind::Service) => "service",
+        None => "project, database instance or service",
+    };
+    Err(Failure::new(
+        FailureKind::NotFound,
+        format!(
+            "There is no {what} named {name}. Run `pendevo list` to see the names; the services \
+             are called {PROXY} and {MAILPIT}."
+        ),
+    ))
+}
+
+/// Returns the Web proxy or Mailpit by its name.
+///
+/// * `snapshot` - the engine's latest snapshot.
+/// * `name` - `proxy` or `mailpit`.
+fn service<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a SharedService> {
+    match name {
+        PROXY => Some(&snapshot.proxy),
+        MAILPIT => Some(&snapshot.mailpit),
+        _ => None,
+    }
+}
+
+/// Returns the error text of a crashed process state.
+///
+/// * `state` - the state.
+fn crash_reason(state: &ProcessState) -> Option<String> {
+    match state {
+        ProcessState::Crashed { reason, .. } => Some(reason.clone()),
+        ProcessState::Failed { exit_code } => Some(format!("exit code {exit_code}")),
+        _ => None,
+    }
+}
+
+/// Returns where a target stands in a snapshot.
+///
+/// * `snapshot` - the snapshot.
+/// * `target` - the target.
+///
+/// Returns the observation, or `None` when the target is gone (a deleted project).
+pub fn observe(snapshot: &Snapshot, target: &Resolved) -> Option<Observation> {
+    match target.kind {
+        TargetKind::Project => {
+            let view = snapshot
+                .projects
+                .iter()
+                .find(|view| view.name() == target.name)?;
+            let phase = match view.status {
+                _ if view.busy => Phase::Moving,
+                // The app's own wait for an HTTP answer (roadmap 22.13): the processes run, and
+                // the command makes its own HTTP check from here, as before.
+                ProjectStatus::Starting if view.http.is_waiting() => Phase::Up,
+                ProjectStatus::Running | ProjectStatus::InTerminal => Phase::Up,
+                ProjectStatus::Stopped | ProjectStatus::NotSetUp => Phase::Down,
+                ProjectStatus::Starting | ProjectStatus::Stopping => Phase::Moving,
+                ProjectStatus::Crashed => Phase::Crashed,
+            };
+            Some(Observation {
+                phase,
+                status: project_status_word(view.status).to_owned(),
+                started_ms: view.last_started_ms,
+                error: view.error.clone(),
+            })
+        }
+        TargetKind::Instance => {
+            let view = snapshot
+                .instances
+                .iter()
+                .find(|view| view.name() == target.name)?;
+            let phase = match view.status {
+                crate::api::InstanceStatus::Running => Phase::Up,
+                crate::api::InstanceStatus::Stopped => Phase::Down,
+                crate::api::InstanceStatus::Crashed => Phase::Crashed,
+                _ => Phase::Moving,
+            };
+            Some(Observation {
+                phase,
+                status: view.status.word().to_lowercase(),
+                started_ms: view.started_ms,
+                // A start that ran out of time ends Stopped; its error says why.
+                error: crash_reason(&view.state).or_else(|| view.start_error.clone()),
+            })
+        }
+        TargetKind::Service => {
+            let service = service(snapshot, &target.name)?;
+            let status = service_status_word(service);
+            let phase = match status {
+                _ if service.busy => Phase::Moving,
+                "running" => Phase::Up,
+                "starting" | "stopping" => Phase::Moving,
+                "crashed" => Phase::Crashed,
+                _ => Phase::Down,
+            };
+            Some(Observation {
+                phase,
+                status: status.to_owned(),
+                started_ms: service.started_ms,
+                error: crash_reason(&service.state),
+            })
+        }
+    }
+}
+
+/// Returns the log files of a target, each once.
+///
+/// * `snapshot` - the snapshot.
+/// * `target` - the target.
+pub fn log_files(snapshot: &Snapshot, target: &Resolved) -> Vec<LogFile> {
+    let mut files: Vec<LogFile> = Vec::new();
+    match target.kind {
+        TargetKind::Project => {
+            if let Some(view) = snapshot
+                .projects
+                .iter()
+                .find(|view| view.name() == target.name)
+            {
+                for process in &view.processes {
+                    for log in &process.logs {
+                        if !files.iter().any(|known| known.path == log.path) {
+                            files.push(log.clone());
+                        }
+                    }
+                }
+            }
+        }
+        TargetKind::Instance => {
+            if let Some(view) = snapshot
+                .instances
+                .iter()
+                .find(|view| view.name() == target.name)
+            {
+                files.extend(view.logs.iter().cloned());
+            }
+        }
+        TargetKind::Service => {
+            if let Some(service) = service(snapshot, &target.name) {
+                files.extend(service.logs.iter().cloned());
+            }
+        }
+    }
+    files
+}
+
+/// Returns the log files that explain a failed start: a project whose linked instance did
+/// not start points at that instance's logs; anything else at its own.
+///
+/// * `snapshot` - the snapshot.
+/// * `target` - the target that failed.
+pub fn failure_log_files(snapshot: &Snapshot, target: &Resolved) -> Vec<LogFile> {
+    if target.kind == TargetKind::Project
+        && let Some(view) = snapshot
+            .projects
+            .iter()
+            .find(|view| view.name() == target.name)
+        && let Some(instance) = &view.failed_link
+    {
+        let linked = Resolved {
+            kind: TargetKind::Instance,
+            name: instance.clone(),
+        };
+        return log_files(snapshot, &linked);
+    }
+    log_files(snapshot, target)
+}
+
+/// Returns the newest lines of some log files, merged by time, oldest first.
+///
+/// * `files` - the log files.
+/// * `count` - how many lines.
+pub fn last_lines(files: &[LogFile], count: usize) -> Vec<LogEntry> {
+    let buffers: Vec<_> = files.iter().map(|file| file.buffer.clone()).collect();
+    merge_by_time(&buffers, count)
+        .into_iter()
+        .map(|line| LogEntry {
+            time_ms: line.time_ms,
+            source: line.source.to_string(),
+            text: line.line.text(),
+        })
+        .collect()
+}
+
+/// Returns a target's address, for a project once it runs.
+///
+/// * `snapshot` - the snapshot.
+/// * `target` - the target.
+pub fn target_url(snapshot: &Snapshot, target: &Resolved) -> Option<String> {
+    match target.kind {
+        TargetKind::Project => {
+            let view = find_project(snapshot, &target.name).ok()?;
+            Some(proxy_url(snapshot, &view.project.domain))
+        }
+        TargetKind::Instance => {
+            let view = snapshot
+                .instances
+                .iter()
+                .find(|view| view.name() == target.name)?;
+            Some(copy_url(&view.instance, None, false).1)
+        }
+        TargetKind::Service if target.name == MAILPIT => {
+            let inbox = snapshot
+                .mailpit
+                .ui_port
+                .unwrap_or(snapshot.settings.ports.mailpit_ui);
+            Some(format!("http://127.0.0.1:{inbox}/"))
+        }
+        TargetKind::Service => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::api::InstanceStatus;
+    use crate::databases::instance::{Engine, Instance};
+    use crate::logs::clean::{Style, StyledLine};
+    use crate::logs::tail::LogLine;
+    use crate::ports::Port;
+    use crate::project::tests::php_project;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    fn folder(text: &str) -> PathBuf {
+        PathBuf::from(text)
+    }
+
+    pub(crate) fn project(name: &str, status: ProjectStatus) -> ProjectView {
+        ProjectView {
+            waiting_for: None,
+            failed_link: None,
+            http: Default::default(),
+            problems: Vec::new(),
+            code_removal: None,
+            project: php_project(name, 8080, 9100),
+            status,
+            processes: Vec::new(),
+            error: None,
+            progress: None,
+            suggestion: None,
+            terminal_process: None,
+            warning: None,
+            local_url: None,
+            last_started_ms: None,
+            busy: false,
+            log_folder: PathBuf::new(),
+            framework: None,
+            folder_info: Default::default(),
+            newer_installed: Vec::new(),
+            has_htaccess: false,
+            url_rewriting: None,
+            share: None,
+            missing_builds: Vec::new(),
+            vite_hot: false,
+        }
+    }
+
+    fn instance(name: &str, engine: Engine, port: u16, status: InstanceStatus) -> InstanceView {
+        let instance = Instance {
+            pinned_build: None,
+            name: name.to_owned(),
+            engine,
+            version: "8.4.7".to_owned(),
+            port: Port(port),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        InstanceView {
+            connection: crate::api::ConnectionDetails::for_instance(&instance, &[]),
+            instance,
+            state: ProcessState::Stopped,
+            pid: None,
+            disk_bytes: None,
+            databases: Vec::new(),
+            creating: Vec::new(),
+            dropping: Vec::new(),
+            busy: None,
+            queued: false,
+            status,
+            logs: Vec::new(),
+            backups: Vec::new(),
+            backups_read: false,
+            backups_folder: PathBuf::new(),
+            started_ms: None,
+            override_file: PathBuf::new(),
+            linked_by: Vec::new(),
+            indexes: Vec::new(),
+            search_key: None,
+            start_line: None,
+            start_error: None,
+        }
+    }
+
+    fn snapshot() -> Snapshot {
+        let mut shop = project("shop", ProjectStatus::Running);
+        shop.project.folder = folder("D:\\www\\shop");
+        shop.project.aliases = vec!["shop.test.localhost".to_owned()];
+        shop.project.start_with = vec!["mysql-8.4".to_owned(), "gone".to_owned()];
+        let mut inner = project("inner", ProjectStatus::Stopped);
+        inner.project.folder = folder("D:\\www\\shop\\packages\\inner");
+        let mut blog = project("blog", ProjectStatus::Crashed);
+        blog.project.folder = folder("d:/www/blog/");
+        let mut snapshot = Snapshot {
+            projects: vec![shop, inner, blog],
+            instances: vec![instance(
+                "mysql-8.4",
+                Engine::Mysql,
+                3307,
+                InstanceStatus::Running,
+            )],
+            ..Snapshot::default()
+        };
+        snapshot.settings.proxy.port = Port(80);
+        snapshot
+    }
+
+    #[test]
+    fn the_list_names_every_project_instance_and_service() {
+        let list = list(&snapshot());
+        let names: Vec<&str> = list
+            .projects
+            .iter()
+            .map(|project| project.name.as_str())
+            .collect();
+        assert_eq!(names, ["blog", "inner", "shop"]);
+        let shop = &list.projects[2];
+        assert_eq!(shop.status, "running");
+        assert_eq!(shop.runtime, "php");
+        assert_eq!(shop.url, "http://shop.localhost/");
+        assert_eq!(list.instances[0].status, "running");
+        assert_eq!(list.instances[0].url, "mysql://root@127.0.0.1:3307/");
+        let services: Vec<&str> = list
+            .services
+            .iter()
+            .map(|service| service.name.as_str())
+            .collect();
+        assert_eq!(services, [PROXY, MAILPIT]);
+        assert_eq!(list.services[0].status, "not_installed");
+    }
+
+    #[test]
+    fn describe_gives_addresses_ports_builds_and_linked_databases() {
+        let details = describe(&snapshot(), "SHOP").unwrap();
+        assert_eq!(details.name, "shop");
+        assert_eq!(
+            details.urls,
+            ["http://shop.localhost/", "http://shop.test.localhost/"]
+        );
+        assert_eq!(details.direct_url, "http://127.0.0.1:8080/");
+        let note = details.url_note.as_deref().unwrap();
+        assert!(
+            note.starts_with("http://shop.localhost/ needs the Web proxy, which is not installed")
+                && note.contains("open http://127.0.0.1:8080/ instead"),
+            "{note}"
+        );
+        assert_eq!(details.ports[0].role, "web server");
+        assert_eq!(details.ports[0].port, 8080);
+        assert_eq!(details.ports.len(), 5, "web server and 4 php-cgi workers");
+        let components: Vec<&str> = details
+            .builds
+            .iter()
+            .map(|build| build.component.as_str())
+            .collect();
+        assert_eq!(components, ["PHP", "Nginx"]);
+        assert_eq!(details.builds[0].version, "8.4.28");
+        assert!(details.builds[0].folder.is_none());
+        assert_eq!(details.databases.len(), 2);
+        let mysql = &details.databases[0];
+        assert_eq!(mysql.port, Some(3307));
+        assert_eq!(mysql.user.as_deref(), Some("root"));
+        assert_eq!(mysql.url.as_deref(), Some("mysql://root@127.0.0.1:3307/"));
+        assert_eq!(details.databases[1].status, "missing");
+        let missing = describe(&snapshot(), "nope").unwrap_err();
+        assert_eq!(missing.kind, FailureKind::NotFound);
+        assert!(
+            missing.message.contains("pendevo list"),
+            "{}",
+            missing.message
+        );
+    }
+
+    #[test]
+    fn the_url_note_follows_the_web_proxy() {
+        let mut snapshot = snapshot();
+        let shop = snapshot.projects[0].project.clone();
+        snapshot.proxy.version = Some("1.30.8".to_owned());
+        snapshot.proxy.state = ProcessState::Running;
+        assert_eq!(url_note(&snapshot, &shop), None);
+        snapshot.proxy.state = ProcessState::Starting;
+        assert_eq!(url_note(&snapshot, &shop), None);
+        snapshot.proxy.state = ProcessState::Stopped;
+        let note = url_note(&snapshot, &shop).unwrap();
+        assert!(note.contains("which is stopped"), "{note}");
+        assert!(note.contains("`pendevo start proxy`"), "{note}");
+        snapshot.proxy.version = None;
+        let note = url_note(&snapshot, &shop).unwrap();
+        assert!(note.contains("not installed"), "{note}");
+    }
+
+    #[test]
+    fn a_folder_finds_the_innermost_project_that_holds_it() {
+        let snapshot = snapshot();
+        let find = |path: &str| project_for_folder(&snapshot, Path::new(path));
+        assert_eq!(find("D:\\www\\shop").unwrap(), "shop");
+        assert_eq!(find("d:\\WWW\\Shop\\app\\Http\\").unwrap(), "shop");
+        assert_eq!(find("D:/www/shop/packages/inner/src").unwrap(), "inner");
+        assert_eq!(find("\\\\?\\D:\\www\\blog").unwrap(), "blog");
+        assert!(find("D:\\www\\shopping").is_err());
+        assert!(find("D:\\www").is_err());
+    }
+
+    #[test]
+    fn names_resolve_to_projects_first_then_instances_then_services() {
+        let mut snapshot = snapshot();
+        snapshot.instances.push(instance(
+            "shop",
+            Engine::Redis,
+            6380,
+            InstanceStatus::Stopped,
+        ));
+        let target = resolve(&snapshot, "shop", None).unwrap();
+        assert_eq!(target.kind, TargetKind::Project);
+        let target = resolve(&snapshot, "shop", Some(TargetKind::Instance)).unwrap();
+        assert_eq!(target.kind, TargetKind::Instance);
+        let target = resolve(&snapshot, "MySQL-8.4", None).unwrap();
+        assert_eq!(target.name, "mysql-8.4");
+        let target = resolve(&snapshot, "Mailpit", None).unwrap();
+        assert_eq!(
+            target,
+            Resolved {
+                kind: TargetKind::Service,
+                name: MAILPIT.to_owned()
+            }
+        );
+        assert!(resolve(&snapshot, "proxy", Some(TargetKind::Project)).is_err());
+    }
+
+    #[test]
+    fn observations_follow_the_status_and_a_busy_target_is_moving() {
+        let mut snapshot = snapshot();
+        let shop = Resolved {
+            kind: TargetKind::Project,
+            name: "shop".to_owned(),
+        };
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Up);
+        // The app's own wait for an HTTP answer: the command checks HTTP itself from here.
+        snapshot.projects[0].status = ProjectStatus::Starting;
+        snapshot.projects[0].http = crate::api::HttpCheck::Waiting {
+            url: "http://shop.localhost".to_owned(),
+            since_ms: 1,
+        };
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Up);
+        snapshot.projects[0].http = crate::api::HttpCheck::Done;
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Moving);
+        snapshot.projects[0].status = ProjectStatus::Running;
+        snapshot.projects[0].busy = true;
+        assert_eq!(observe(&snapshot, &shop).unwrap().phase, Phase::Moving);
+        let blog = Resolved {
+            kind: TargetKind::Project,
+            name: "blog".to_owned(),
+        };
+        assert_eq!(observe(&snapshot, &blog).unwrap().phase, Phase::Crashed);
+        let proxy = Resolved {
+            kind: TargetKind::Service,
+            name: PROXY.to_owned(),
+        };
+        assert_eq!(observe(&snapshot, &proxy).unwrap().phase, Phase::Down);
+        let gone = Resolved {
+            kind: TargetKind::Project,
+            name: "gone".to_owned(),
+        };
+        assert!(observe(&snapshot, &gone).is_none());
+    }
+
+    /// `list` and `describe` take their URLs from Copy URL's own code (roadmap 42.7): the
+    /// user of the database, the database in the path, and a Redis password masked.
+    #[test]
+    fn connection_urls_match_copy_url() {
+        use crate::databases::admin::Access;
+        use crate::databases::instance::DbUser;
+        use crate::databases::secret::Secret;
+
+        let mut mysql = Instance {
+            pinned_build: None,
+            name: "mysql-8.4".to_owned(),
+            engine: Engine::Mysql,
+            version: "8.4.7".to_owned(),
+            port: Port(3307),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        };
+        assert_eq!(
+            copy_url(&mysql, None, true).1,
+            "mysql://root@127.0.0.1:3307/"
+        );
+        mysql.users.push(DbUser {
+            name: "shop_user".to_owned(),
+            password: Secret::protect("a@b").unwrap(),
+            access: Access::Databases(vec!["shop".to_owned()]),
+        });
+        assert_eq!(
+            copy_url(&mysql, Some("shop"), true).1,
+            "mysql://shop_user:a%40b@127.0.0.1:3307/shop"
+        );
+        let (login, url) = copy_url(&mysql, Some("shop"), false);
+        assert_eq!(login.user, "shop_user");
+        assert_eq!(url, "mysql://shop_user:••••••@127.0.0.1:3307/shop");
+        let mut redis = mysql.clone();
+        redis.engine = Engine::Redis;
+        redis.port = Port(6380);
+        redis.config.password = Some(Secret::protect("secret").unwrap());
+        assert_eq!(
+            copy_url(&redis, None, false).1,
+            "redis://:••••••@127.0.0.1:6380"
+        );
+        assert_eq!(
+            copy_url(&redis, None, true).1,
+            "redis://:secret@127.0.0.1:6380"
+        );
+    }
+
+    #[test]
+    fn the_last_lines_of_several_logs_merge_by_time() {
+        let make = |label: &str, lines: &[(u64, &str)]| {
+            let mut buffer = crate::logs::tail::LogBuffer::default();
+            for (time_ms, text) in lines {
+                buffer.push(LogLine {
+                    time_ms: *time_ms,
+                    source: Arc::from(label),
+                    line: StyledLine::plain(text, Style::default()),
+                });
+            }
+            LogFile {
+                label: label.to_owned(),
+                path: PathBuf::from(label),
+                size: 0,
+                rotated: Vec::new(),
+                buffer: Arc::new(Mutex::new(buffer)),
+            }
+        };
+        let files = [
+            make("nginx", &[(1, "a"), (4, "d")]),
+            make("php-cgi", &[(2, "b"), (3, "c")]),
+        ];
+        let lines = last_lines(&files, 3);
+        let texts: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(texts, ["b", "c", "d"]);
+        assert_eq!(lines[0].source, "php-cgi");
+    }
+}

@@ -1,0 +1,57 @@
+# cargo deny check (roadmap 34.11, security review L20): known advisories, yanked crates,
+# licences and where crates come from. CI runs it next to `cargo audit` (.github/workflows/
+# checks.yml); run the same on a PC with `cargo deny check`.
+
+[graph]
+# PenDevo is built for Windows x64 only, so crates that only Linux or macOS pull in (zbus,
+# zvariant) are left out of every check.
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+# Every RustSec advisory (vulnerable, unsound, unmaintained) and every yanked version fails the
+# check. Add an entry to `ignore` only with a reason, never to make CI green.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# The licences of the crates PenDevo ships today: all permissive. A new crate under another
+# licence fails the check until it is looked at.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+    "bzip2-1.0.6",
+]
+confidence-threshold = 0.9
+
+[licenses.private]
+# PenDevo's own crates are not published (`publish = false`) and declare no licence yet.
+ignore = true
+
+[bans]
+# Two versions of a crate (egui 0.36 next to 0.37 through egui-phosphor) are only a warning.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+# Crates come from crates.io only: no other registry and no git dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

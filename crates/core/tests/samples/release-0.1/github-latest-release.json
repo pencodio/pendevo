@@ -1,0 +1,91 @@
+{
+  "url": "https://api.github.com/repos/pencodio/pendevo/releases/190000001",
+  "assets_url": "https://api.github.com/repos/pencodio/pendevo/releases/190000001/assets",
+  "upload_url": "https://uploads.github.com/repos/pencodio/pendevo/releases/190000001/assets{?name,label}",
+  "html_url": "https://github.com/pencodio/pendevo/releases/tag/v0.1.0",
+  "id": 190000001,
+  "author": {
+    "login": "github-actions[bot]",
+    "id": 41898282,
+    "type": "Bot",
+    "site_admin": false
+  },
+  "node_id": "RE_kwDOPenDevo84LVxYZ",
+  "tag_name": "v0.1.0",
+  "target_commitish": "master",
+  "name": "PenDevo v0.1.0",
+  "draft": false,
+  "immutable": false,
+  "prerelease": false,
+  "created_at": "2026-12-06T09:12:40Z",
+  "updated_at": "2026-12-06T10:02:11Z",
+  "published_at": "2026-12-06T10:02:11Z",
+  "assets": [
+    {
+      "url": "https://api.github.com/repos/pencodio/pendevo/releases/assets/190000011",
+      "id": 190000011,
+      "node_id": "RA_kwDOPenDevo190000011",
+      "name": "pendevo-0.1.0-windows-x64.sha256.txt",
+      "label": "",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282,
+        "type": "Bot",
+        "site_admin": false
+      },
+      "content_type": "text/plain",
+      "state": "uploaded",
+      "size": 182,
+      "digest": "sha256:a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+      "download_count": 0,
+      "created_at": "2026-12-06T09:12:41Z",
+      "updated_at": "2026-12-06T09:12:42Z",
+      "browser_download_url": "https://github.com/pencodio/pendevo/releases/download/v0.1.0/pendevo-0.1.0-windows-x64.sha256.txt"
+    },
+    {
+      "url": "https://api.github.com/repos/pencodio/pendevo/releases/assets/190000012",
+      "id": 190000012,
+      "node_id": "RA_kwDOPenDevo190000012",
+      "name": "pendevo-0.1.0-windows-x64.zip",
+      "label": "",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282,
+        "type": "Bot",
+        "site_admin": false
+      },
+      "content_type": "application/zip",
+      "state": "uploaded",
+      "size": 9876543,
+      "digest": "sha256:5d2f6c1a8e4b9073f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e",
+      "download_count": 0,
+      "created_at": "2026-12-06T09:12:41Z",
+      "updated_at": "2026-12-06T09:12:42Z",
+      "browser_download_url": "https://github.com/pencodio/pendevo/releases/download/v0.1.0/pendevo-0.1.0-windows-x64.zip"
+    },
+    {
+      "url": "https://api.github.com/repos/pencodio/pendevo/releases/assets/190000013",
+      "id": 190000013,
+      "node_id": "RA_kwDOPenDevo190000013",
+      "name": "pendevo-manifest.json",
+      "label": "",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282,
+        "type": "Bot",
+        "site_admin": false
+      },
+      "content_type": "application/json",
+      "state": "uploaded",
+      "size": 173,
+      "digest": "sha256:b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+      "download_count": 0,
+      "created_at": "2026-12-06T09:12:41Z",
+      "updated_at": "2026-12-06T09:12:42Z",
+      "browser_download_url": "https://github.com/pencodio/pendevo/releases/download/v0.1.0/pendevo-manifest.json"
+    }
+  ],
+  "tarball_url": "https://api.github.com/repos/pencodio/pendevo/tarball/v0.1.0",
+  "zipball_url": "https://api.github.com/repos/pencodio/pendevo/zipball/v0.1.0",
+  "body": "## PenDevo 0.1.0\r\n\r\nThe first release.\r\n\r\n### Download\r\n\r\n`pendevo-0.1.0-windows-x64.zip` (9876543 bytes): unzip it into a folder of your choice and run `pendevo.exe`.\r\n\r\nSHA-256 of the zip: `5d2f6c1a8e4b9073f1c2d3e4a5b6c7d8e9f0a1b2c3d4e5f60718293a4b5c6d7e`\r\n\r\nPenDevo checks every update itself against `pendevo-manifest.json`."
+}

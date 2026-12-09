@@ -1,0 +1,33 @@
+[package]
+name = "pendevo"
+description = "PenDevo: a local dev environment for Windows."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# The design fixtures and --preview / --screenshot (spec: Design files and the preview loop).
+# Never part of a release build.
+design-preview = []
+# The real self-update test's builds (crates/core/tests/all/real_update.rs). Never part of a
+# release build.
+release-test = ["pendevo-core/release-test"]
+
+[dependencies]
+pendevo-core.workspace = true
+eframe.workspace = true
+egui-phosphor.workspace = true
+rfd.workspace = true
+qrcode.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[dev-dependencies]
+egui_kittest.workspace = true
+rqrr.workspace = true
+
+[lints]
+workspace = true

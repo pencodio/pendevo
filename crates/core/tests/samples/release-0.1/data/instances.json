@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "instances": [
+    {
+      "name": "mysql-main",
+      "engine": "mysql",
+      "version": "mysql-3c4d5e6f",
+      "pinned_build": {
+        "version": "8.4.7",
+        "folder": "8.4.7"
+      },
+      "port": 3306,
+      "start_on_open": true,
+      "initialized": true,
+      "users": [],
+      "config": {
+        "innodb_buffer_pool_size": "128M",
+        "sql_mode": "",
+        "max_allowed_packet": "64M",
+        "max_connections": 151,
+        "maxmemory": "0",
+        "maxmemory_policy": "noeviction",
+        "persistence": "rdb",
+        "shared_buffers": "128MB",
+        "work_mem": "4MB",
+        "pg_max_connections": 100,
+        "log_min_duration_statement": -1,
+        "auth": false,
+        "cache_size_gb": "1",
+        "max_incoming_connections": 65536,
+        "slow_op_threshold_ms": 100,
+        "master_key": false,
+        "max_indexing_memory": "",
+        "max_indexing_threads": ""
+      }
+    },
+    {
+      "name": "redis-cache",
+      "engine": "redis",
+      "version": "redis-7a8b9c0d",
+      "port": 6379,
+      "start_on_open": false,
+      "initialized": false,
+      "users": [],
+      "config": {
+        "innodb_buffer_pool_size": "128M",
+        "sql_mode": "",
+        "max_allowed_packet": "64M",
+        "max_connections": 151,
+        "maxmemory": "0",
+        "maxmemory_policy": "noeviction",
+        "persistence": "rdb",
+        "shared_buffers": "128MB",
+        "work_mem": "4MB",
+        "pg_max_connections": 100,
+        "log_min_duration_statement": -1,
+        "auth": false,
+        "cache_size_gb": "1",
+        "max_incoming_connections": 65536,
+        "slow_op_threshold_ms": 100,
+        "master_key": false,
+        "max_indexing_memory": "",
+        "max_indexing_threads": ""
+      }
+    }
+  ]
+}

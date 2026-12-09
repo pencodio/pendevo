@@ -1,0 +1,370 @@
+[
+  {
+    "tag_name": "2.5.10",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "cyclonedx.sbom.json",
+        "size": 2836,
+        "digest": "sha256:160bae2bb9743af0bbdb4b5b339d318d3ca6d3a5191ff3224ebcfbb86b438774"
+      },
+      {
+        "name": "mongodb-2.5.10.tgz",
+        "size": 2288101,
+        "digest": "sha256:59a303f897de8cd865f0704ae35cc07ea7dec5b7f59cc674e0e4a2ca79cc4e12"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.zip",
+        "size": 3570744,
+        "digest": "sha256:3f8a2e54b7f60cba1b408a69418be6ae16d828869bbf96990b30c89e3492ce86"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.1-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:191b70a397ee23098e5799beebc2aa33003e6ebb50b71ba30f6339ac27690cf9"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.zip",
+        "size": 3608384,
+        "digest": "sha256:f2caff1e5b3e3c03281ed86676855094e6d02ba8e10144fa3f843b3d100a4c58"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:bc5da6b7a17f857f0dd2d85ffb2adbf08b07da2bfd623ae24fba4fc77f205f35"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.zip",
+        "size": 3629021,
+        "digest": "sha256:c4c63a6f1571ad61647e5f980bc6bec276ceb32625717d88fe35b4ea5cfbd910"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:d80306e40407e87430b6445572c6b547bc616e710111269be09e94c37911b8d6"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.zip",
+        "size": 5257631,
+        "digest": "sha256:5764842f1b01335a5777f326c922689a82a6a997566f9275317f85ae4e69ab11"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:529158e1632de9d9dd660d5cb8e4f6d232289aeca44a41efca34ce43f623c4b5"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.zip",
+        "size": 5331114,
+        "digest": "sha256:0cc076e8b334233351b8ae11864f03f1d9a04dead81511603c44733128c2abc4"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:b0f9eecb55301429337bdca41bd2661ed28b4c0447f7a6882116ba216987ce01"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.zip",
+        "size": 5329510,
+        "digest": "sha256:f2c86940c038b65c0e5580fe2a6e85ccff317504334e435db5ea9aca21915920"
+      },
+      {
+        "name": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:8408618c04897e0d03bb962f8aebf0f7904478bf9022fef2428d0e22cd035c8b"
+      }
+    ]
+  },
+  {
+    "tag_name": "2.1.16",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "cyclonedx.sbom.json",
+        "size": 2862,
+        "digest": "sha256:966270627452bfa6f31d9bd28553d2a877c24c96b4af643e4a14855f2c5d610a"
+      },
+      {
+        "name": "mongodb-2.1.16.tgz",
+        "size": 2147361,
+        "digest": "sha256:42df1922e2319085df3f2aae0787962100f679e137b5891dcf80485f6597d4df"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.1-nts-vs16-x86.zip",
+        "size": 3137854,
+        "digest": "sha256:683e88b336d35359a315bcc25cd5ad3f89f2b64008158d7b11b5ee3b4537bf34"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.1-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:bacd387e91f924e4b377dcfe3ffeb4003906adacbdd3a112c7d60a67f72f4e21"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.1-nts-vs16-x86_64.zip",
+        "size": 3181926,
+        "digest": "sha256:446afe0cf82a0982082bc0f69257c821b0a04a4a3475a237afdb308e70370dbf"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.1-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:4d7d927c2249f134ac68cd1ee92c4648554922aa7e609b1f9df563086c7d86fc"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.2-nts-vs16-x86.zip",
+        "size": 3157732,
+        "digest": "sha256:0322061a7ce040ef7b30aefb6b0818c0e9074d7de3f3157778afbedb4fdb8134"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.2-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:0c9a3f2d4aebf7068f579b9c984272788255560170c25cabfcd0c6cedb8f5ff7"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.2-nts-vs16-x86_64.zip",
+        "size": 3197332,
+        "digest": "sha256:f2e7f201059526990ffd42ffc010fb379691782f9b8bdfe81ff9f87d9a2ab91c"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.2-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:ecd2614fa3ee02e8db95a7aed983867cdfe02ccaf197c7c23dbf77b361d59d00"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.3-nts-vs16-x86.zip",
+        "size": 3166984,
+        "digest": "sha256:ea701bc18e4c5aadbf61cbb3e9be96dfab7fe3530a49e2b839e0746b0a83b829"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.3-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:2981f9fdad4c4a815050ba3ba4773486ccd5ce34442727b74992a37d9249928d"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.3-nts-vs16-x86_64.zip",
+        "size": 3209776,
+        "digest": "sha256:255e756893fe37bc102501d462fa530e0b6906437d2d40b98bd36756240f03ad"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.3-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:49b701a8d4529a32452d269faf55d3fad955fa9fb03f3ad3bad5056809789298"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.4-nts-vs17-x86.zip",
+        "size": 4711490,
+        "digest": "sha256:8f4fb76a54ac4d1cb6697d1d086d2e786539f0bd5938ae6057f4bca56ba92d28"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.4-nts-vs17-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:b87bc56cb30935515339a6086017d4b10111f8c81279ad50f13f5a66f53811eb"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.4-nts-vs17-x86_64.zip",
+        "size": 4746707,
+        "digest": "sha256:7445a49c08655eb241a63c694deeb601ec6c89738691434eba968bf7877fa929"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.4-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:e51d84429b59a57c690506a61942e62c07d27e4e466f2311ab3727f4fbedec3d"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.5-nts-vs17-x86.zip",
+        "size": 4779469,
+        "digest": "sha256:b6a90dd7f534dd5147197058206aa2b81c29147937ea4de298a51bccab3890aa"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.5-nts-vs17-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:1d812add28938e4f00b4825e1879e52b17311638bd3bf2bd5af9f92c0a574d97"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.5-nts-vs17-x86_64.zip",
+        "size": 4685343,
+        "digest": "sha256:09db71f3c70f7ab408f81639310260605bf4767298a9cf35c53cd35994407e76"
+      },
+      {
+        "name": "php_mongodb-2.1.16-8.5-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:5a245e660924f52f71a71853b1ce52946a41aefa468ceac567c7b460b57cd819"
+      }
+    ]
+  },
+  {
+    "tag_name": "1.21.16",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "cyclonedx.sbom.json",
+        "size": 2862,
+        "digest": "sha256:1db9a1e691e25d8b78584ee17c7f10872433ff9a8f077eb8c4d92ed4a5f5d141"
+      },
+      {
+        "name": "mongodb-1.21.16.tgz",
+        "size": 2173925,
+        "digest": "sha256:ba40134364deb6e3b55ec5b0453589d5c6eb31217bb87f33c00380d053aecb2e"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.1-nts-vs16-x86.zip",
+        "size": 3165187,
+        "digest": "sha256:c00245cbea738f8839e85aca37f708d8386063158b9dae75fb7faf60c332e085"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.1-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:a835d7177b68a413e5a9c41e2481034e152d4adc8682000600014c01dcd81c52"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.1-nts-vs16-x86_64.zip",
+        "size": 3230749,
+        "digest": "sha256:77fdc461002328d681550631c79ef256a6b7932839dd968e891e777b5d5bd007"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.1-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:5760576dc158d28cbd3f08d4d3572664df621fe40a1a6606ba0513241d75118a"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.2-nts-vs16-x86.zip",
+        "size": 3196215,
+        "digest": "sha256:b097d0ce017e1939cda2b3dac3dbcabf8642b27ca381e7fe755f18dac37d2603"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.2-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:e9d90a58b70fce09ff6668fdcda419c7f525ac1f0dd720b343502f27420cca0c"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.2-nts-vs16-x86_64.zip",
+        "size": 3246135,
+        "digest": "sha256:0e7114a2f1a45d856f0a931f6348f9357aa15f9d88fbac67bea0cf881ec8860f"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.2-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:5c96f2218a1588c1b5aa2041865cdf1ba571a0c25b9925a80c329b05eba3a69a"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.3-nts-vs16-x86.zip",
+        "size": 3192251,
+        "digest": "sha256:5e55b5daddd266e945ef4ae32a3e7fdc7fef1bb4806e646b21277de08cea64d3"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.3-nts-vs16-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:312b95503b724ed1551d82e38d5c454331945fee535667ea116bcf15a2d4ab2c"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.3-nts-vs16-x86_64.zip",
+        "size": 3245641,
+        "digest": "sha256:f3a4075092595146343166d0c44c4f610002a7e51b655cc8dcccfd99e8bb034a"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.3-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:adcbcbcedab51d57918d47aa56c652a739a468c288e28743b6a3ebbf1b6f3adf"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.4-nts-vs17-x86.zip",
+        "size": 4789946,
+        "digest": "sha256:b34582b969c34c1c18060689cd5bca63cc2b2ef8b144f8751c3114df4bde10d8"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.4-nts-vs17-x86.zip.sig",
+        "size": 833,
+        "digest": "sha256:ad4dee7ef9d6435afcb7c53d055ff19582548666b22094ac0c68c09c9a39691d"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.4-nts-vs17-x86_64.zip",
+        "size": 4834478,
+        "digest": "sha256:0b728306a2a0561155ce9860ddc3e0701d065ef5a95ec787c1c9c4e2e1bbf1eb"
+      },
+      {
+        "name": "php_mongodb-1.21.16-8.4-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:045769998d7a592578b790d5387ae53ba454855af70b84bb8ad8e667b8f24211"
+      }
+    ]
+  },
+  {
+    "tag_name": "2.5.9",
+    "draft": false,
+    "prerelease": false,
+    "assets": [
+      {
+        "name": "cyclonedx.sbom.json",
+        "size": 2836,
+        "digest": "sha256:222c390820e4ee2cb1645264259e1ab90f2c239e7797ebd4dae0d062c01548cc"
+      },
+      {
+        "name": "mongodb-2.5.9.tgz",
+        "size": 2289141,
+        "digest": "sha256:9ecf4f6005e1adbb0e5c59c55ff2e9c8347983060aac472043ee3b8570e816f3"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.1-nts-vs16-x86_64.zip",
+        "size": 3583548,
+        "digest": "sha256:a808afc38de4b2dd72d93c11ac13dc36a615f3d0965c3b1c7ba4ffea3ea8282c"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.1-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:bd44e6afbbf9c226ddbfb6559c07e2da5adadd69fba24d8c1181a11c1966bbf3"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.2-nts-vs16-x86_64.zip",
+        "size": 3594032,
+        "digest": "sha256:0afc966ca25a23aaf173275cde84e72ce93396d07f657edaefebf9bc1c545163"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.2-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:e7c48c240c88c3b2a9fe43a1542192d602d927c5d83d19185afa2917cc8ff3c0"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.3-nts-vs16-x86_64.zip",
+        "size": 3619976,
+        "digest": "sha256:65b305475b47d695ce036b3925c523525144e4540428865c77be1cbc78bad18e"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.3-nts-vs16-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:d56755b0cda914b9fad4980931142be7376106609549a5ba0d75bd94da209cd8"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.4-nts-vs17-x86_64.zip",
+        "size": 5302699,
+        "digest": "sha256:4780b4b27a664349f09e2b505e6ffd72ceba9fb50468e4a9eb63e73394c57de0"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.4-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:626d54c25e5949915b005257b9682388028b3534446518d105f90ccd7f0cb6db"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.5-nts-vs17-x86_64.zip",
+        "size": 5282521,
+        "digest": "sha256:c8e5434a2994152d373263047e2d2714177c7f826866c7f3adecdfdd982cf3db"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.5-nts-vs17-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:b40f7b3f2fc83dff308f1c0618aaee395763e681b5780af87c5728249490a3f6"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.6-nts-vs18-x86_64.zip",
+        "size": 5363889,
+        "digest": "sha256:6991dd5b7a736caf1de33f2f3208b3aea47066fc4636fbd0c17f2829ec2f26df"
+      },
+      {
+        "name": "php_mongodb-2.5.9-8.6-nts-vs18-x86_64.zip.sig",
+        "size": 833,
+        "digest": "sha256:7a47f4bac7a26b9ab5f59b862d088d2f930a87b54578c01e6dc7444c8805b3ac"
+      }
+    ]
+  }
+]

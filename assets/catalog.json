@@ -1,0 +1,1232 @@
+{
+  "schema": 1,
+  "note": "Built-in component list. sha256_source \"pendevo\" means the source publishes no SHA-256; PenDevo computed it when the entry was added.",
+  "releases": [
+    {
+      "kind": "php",
+      "version": "7.4.33",
+      "build": "NTS x64 VC15",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-7.4.33-nts-Win32-vc15-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-7.4.33-nts-Win32-vc15-x64.zip"
+      ],
+      "sha256": "14ae3250d4447c8ccfc4c45a70d90adfbcd61e728d85f0be56a7ddf8f9c8aace",
+      "size": 26132214,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2022-11-28"
+    },
+    {
+      "kind": "php",
+      "version": "7.3.33",
+      "build": "NTS x64 VC15",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-7.3.33-nts-Win32-VC15-x64.zip"
+      ],
+      "sha256": "5eaf3cad80e678623f222a42c99bcefcc60eea359d407fb51e805afdb3b13e5e",
+      "size": 25625477,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2021-12-06"
+    },
+    {
+      "kind": "php",
+      "version": "7.2.34",
+      "build": "NTS x64 VC15",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-7.2.34-nts-Win32-VC15-x64.zip"
+      ],
+      "sha256": "3c673eab656e26fd6bc3ad27fe71169ad888b04e21d63d3c6b3151d5ed216563",
+      "size": 26121534,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2020-11-30"
+    },
+    {
+      "kind": "php",
+      "version": "7.1.33",
+      "build": "NTS x64 VC14",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-7.1.33-nts-Win32-VC14-x64.zip"
+      ],
+      "sha256": "071438be5bbaee8b34894ddba7852b6040991a3c853ab8141efcb1b6655bbbef",
+      "size": 24268222,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2019-12-01"
+    },
+    {
+      "kind": "php",
+      "version": "8.0.30",
+      "build": "NTS x64 VS16",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.0.30-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.0.30-nts-Win32-vs16-x64.zip"
+      ],
+      "sha256": "dfb70498ffa2c617f2f655a155564697e3c9cca41709938fd1a5997d1d5b0785",
+      "size": 26766957,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2023-11-26"
+    },
+    {
+      "kind": "php",
+      "version": "8.1.34",
+      "build": "NTS x64 VS16",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.1.34-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.1.34-nts-Win32-vs16-x64.zip"
+      ],
+      "sha256": "9cfe246cb144076c16f5913a3ef88a474c3dd7e60f0f0c8bb95faf68674016cc",
+      "size": 30822368,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2025-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "8.2.36",
+      "build": "NTS x64 VS16",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip"
+      ],
+      "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
+      "size": 33785611,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2026-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "8.3.37",
+      "build": "NTS x64 VS16",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.3.37-nts-Win32-vs16-x64.zip"
+      ],
+      "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6",
+      "size": 34185054,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2027-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "8.4.28",
+      "build": "NTS x64 VS17",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.4.28-nts-Win32-vs17-x64.zip"
+      ],
+      "sha256": "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed",
+      "size": 35384096,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2028-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "8.5.13",
+      "build": "NTS x64 VS17",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.5.13-nts-Win32-vs17-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.5.13-nts-Win32-vs17-x64.zip"
+      ],
+      "sha256": "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97",
+      "size": 36399949,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2029-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "8.6.0",
+      "build": "NTS x64 VS18",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.6.0-nts-Win32-vs18-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.6.0-nts-Win32-vs18-x64.zip"
+      ],
+      "sha256": "d4783fffe1f4ab072600daff1622a7a2df936957a787a338c59e3dbd4d846d98",
+      "size": 39660643,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2030-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "5.6.40",
+      "build": "NTS x64 VC11",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-5.6.40-nts-Win32-VC11-x64.zip"
+      ],
+      "sha256": "3d7668280fa4b16f70705539ba1e4ea17eef344c81e82881cbeca26fb7f181f1",
+      "size": 23032238,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2018-12-31"
+    },
+    {
+      "kind": "php",
+      "version": "7.0.33",
+      "build": "NTS x64 VC14",
+      "urls": [
+        "https://windows.php.net/downloads/releases/archives/php-7.0.33-nts-Win32-VC14-x64.zip"
+      ],
+      "sha256": "bba39bde5b0bd50efadc11e2716c7528669945f9d1397d707486e401e67e89fb",
+      "size": 24425705,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "support_until": "2019-01-10"
+    },
+    {
+      "kind": "apache",
+      "version": "2.4.71",
+      "build": "Win64 VS18 (Apache Lounge 261112)",
+      "urls": [
+        "https://www.apachelounge.com/download/VS18/binaries/httpd-2.4.71-261112-Win64-VS18.zip"
+      ],
+      "sha256": "44961a929dff16b767b3adbcea55760a942a00239b2891dc55806be34029e1fc",
+      "size": 14518924,
+      "archive": "zip",
+      "root": "Apache24",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "nginx",
+      "version": "1.31.10",
+      "build": "mainline",
+      "urls": [
+        "https://nginx.org/download/nginx-1.31.10.zip"
+      ],
+      "sha256": "f1ce5ab677b51bff3f40be1a696b7aa8c959897d8148ed824faee8f0a3a3a22a",
+      "size": 2797066,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "nginx",
+      "version": "1.30.8",
+      "build": "stable",
+      "urls": [
+        "https://nginx.org/download/nginx-1.30.8.zip"
+      ],
+      "sha256": "ccd0c03ff665d4534e6595e455624ededc9eeb11a81a6a128920fcc928be1151",
+      "size": 2775867,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "nginx",
+      "version": "1.28.3",
+      "build": "legacy",
+      "urls": [
+        "https://nginx.org/download/nginx-1.28.3.zip"
+      ],
+      "sha256": "aad7bf75d669ece7671688bfdf35f1093d6a30d2e62469405f4d55d8d82d5fd3",
+      "size": 2743427,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mysql",
+      "version": "8.4.13",
+      "build": "winx64",
+      "urls": [
+        "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13-winx64.zip",
+        "https://cdn.mysql.com/archives/mysql-8.4/mysql-8.4.13-winx64.zip"
+      ],
+      "sha256": "e9cd98b1d23f122987b1afca26ad942efec5891481103d48ae3cde237fa3ea54",
+      "size": 281154912,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": true,
+      "end_of_life": false
+    },
+    {
+      "kind": "mysql",
+      "version": "8.0.46",
+      "build": "winx64",
+      "urls": [
+        "https://cdn.mysql.com/Downloads/MySQL-8.0/mysql-8.0.46-winx64.zip"
+      ],
+      "sha256": "28e9eda019d88eff4478d811ea2110b83f02a3966be157fe91cc55def3ab0d4d",
+      "size": 248009349,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": true
+    },
+    {
+      "kind": "mysql",
+      "version": "5.7.44",
+      "build": "winx64",
+      "urls": [
+        "https://cdn.mysql.com/Downloads/MySQL-5.7/mysql-5.7.44-winx64.zip",
+        "https://cdn.mysql.com/archives/mysql-5.7/mysql-5.7.44-winx64.zip"
+      ],
+      "sha256": "aed661fe8120254a1dc30f5a4d5de346681922f4847cf025e2d4084eca78e70e",
+      "size": 352891656,
+      "archive": "zip",
+      "sha256_source": "pendevo",
+      "lts": false,
+      "end_of_life": true
+    },
+    {
+      "kind": "mariadb",
+      "version": "13.1.2",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/13.1.2/mariadb-13.1.2-winx64.zip",
+        "https://archive.mariadb.org/mariadb-13.1.2/winx64-packages/mariadb-13.1.2-winx64.zip"
+      ],
+      "sha256": "199c17101936a5802731b3268e36a57c479c0c6eef0c85494a53c8668047ff90",
+      "size": 107357071,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mariadb",
+      "version": "12.3.4",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/12.3.4/mariadb-12.3.4-winx64.zip",
+        "https://archive.mariadb.org/mariadb-12.3.4/winx64-packages/mariadb-12.3.4-winx64.zip"
+      ],
+      "sha256": "178020ae8ff7d0caf77b5a3ad7e33e574e13001352d31b02503f97224e4b1f77",
+      "size": 106623921,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2029-06-12"
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.8.10",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.8.10/mariadb-11.8.10-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.8.10/winx64-packages/mariadb-11.8.10-winx64.zip"
+      ],
+      "sha256": "05d04b46763ea3dc9111bfc82dc061e0a158c682a73d31ba34b13f2653c88d17",
+      "size": 99027722,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2028-06-04"
+    },
+    {
+      "kind": "mariadb",
+      "version": "11.4.14",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/11.4.14/mariadb-11.4.14-winx64.zip",
+        "https://archive.mariadb.org/mariadb-11.4.14/winx64-packages/mariadb-11.4.14-winx64.zip"
+      ],
+      "sha256": "9d9b410eb7b65f6616f29d933d76ee90cf7af4ba179a2d437e0f09f5bf6650df",
+      "size": 97165882,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2029-05-29"
+    },
+    {
+      "kind": "mariadb",
+      "version": "10.11.20",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.11.20/mariadb-10.11.20-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.11.20/winx64-packages/mariadb-10.11.20-winx64.zip"
+      ],
+      "sha256": "aad30008fd9ce30c12366edc6414920d8596e69d7db94de50c63642a6e2982c3",
+      "size": 94138206,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2028-02-16"
+    },
+    {
+      "kind": "mariadb",
+      "version": "10.6.28",
+      "build": "winx64",
+      "urls": [
+        "https://downloads.mariadb.org/rest-api/mariadb/10.6.28/mariadb-10.6.28-winx64.zip",
+        "https://archive.mariadb.org/mariadb-10.6.28/winx64-packages/mariadb-10.6.28-winx64.zip"
+      ],
+      "sha256": "a4e5cd01587d1662728f0cf0d8bb3d1aaedc6861b272cec18f504ab4ba8b2f72",
+      "size": 87852101,
+      "archive": "zip",
+      "lts": true,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "postgresql",
+      "version": "19.0",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-19.0-3-windows-x64-binaries.zip"
+      ],
+      "sha256": "07acccb9605c7a2debb32b3e4067334a8b5d34247f1e0028da29c20cb3c0fa42",
+      "size": 68530453,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "18.7",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-18.7-3-windows-x64-binaries.zip"
+      ],
+      "sha256": "94467cc84fef454fd38706fe22596065bf3deab6e45e3514e8aeae5111db6523",
+      "size": 389502595,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "17.12",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-17.12-3-windows-x64-binaries.zip"
+      ],
+      "sha256": "6ae2465747d38647b156ad2465b16a3e463e88e4b22bd8e154333144c7b04ef4",
+      "size": 386250119,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "16.16",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-16.16-3-windows-x64-binaries.zip"
+      ],
+      "sha256": "aef2668e9caf7cb7106335b57b098cb400afe9796912a28f9404de0f5d075ac1",
+      "size": 378063326,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "15.20",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-15.20-3-windows-x64-binaries.zip"
+      ],
+      "sha256": "04c3757b432f655ca6d05c0c14bedaeb323b6fccfedc41c0f4ae7ad4e61e5c05",
+      "size": 376079557,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "postgresql",
+      "version": "14.25",
+      "build": "x64 (EDB)",
+      "urls": [
+        "https://get.enterprisedb.com/postgresql/postgresql-14.25-2-windows-x64-binaries.zip"
+      ],
+      "sha256": "1b27dfd62a1e1d5824d7ca64544a5c1ef668785e01e83a37020f928c16e55c47",
+      "size": 371610622,
+      "archive": "zip",
+      "root": "pgsql",
+      "skip": [
+        "pgAdmin 4",
+        "StackBuilder",
+        "doc"
+      ],
+      "lts": false,
+      "end_of_life": true,
+      "archived": true
+    },
+    {
+      "kind": "mongodb",
+      "version": "9.0.9",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-9.0.9.zip"
+      ],
+      "sha256": "ca8fc7941378a7a18aeffcdf02761b13da0d5affc87972354e42fcdb4463efb8",
+      "size": null,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2031-10-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.3.18",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.3.18.zip"
+      ],
+      "sha256": "a910b89743faf00fa4065eaecf73c4906262391cd1691e4c7e7e50d8f1a8dc9a",
+      "size": null,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2029-10-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.2.12",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.2.12.zip"
+      ],
+      "sha256": "a45fca0ea0ff5dd8ab00bc10b103df33177cb519839e05f36dfe841a84cd21cd",
+      "size": 820489913,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2026-07-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "8.0.40",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.0.40.zip"
+      ],
+      "sha256": "24f564e8287ffde78bf7504452ca077f81e3f9f80412fac52b278691da9b2720",
+      "size": null,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2029-10-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "7.0.50",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.50.zip"
+      ],
+      "sha256": "7f38e36c17d83b3cdb41298c559c6cff5175ca2e984d3a6618ba4ff0262e9868",
+      "size": null,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2027-08-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "6.0.30",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-6.0.30.zip"
+      ],
+      "sha256": "dbe6989de4a4e6a1d335d872cade9e5a7f6301e778ea9cbd7f81347eb9efa2c9",
+      "size": 539622261,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2025-07-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "5.0.35",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-5.0.35.zip"
+      ],
+      "sha256": "f45fae230af831c4edf3d63c6da63ee5c3973601a83ed9bcfb15c112a8131644",
+      "size": 388154782,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2024-10-31"
+    },
+    {
+      "kind": "mongodb",
+      "version": "4.4.32",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-4.4.32.zip"
+      ],
+      "sha256": "0182e635d832e34edfe8c7c7f7c4d57436a2da8ba274767371366a2e94f1465d",
+      "size": 291339939,
+      "archive": "zip",
+      "skip": [
+        "bin/*.pdb",
+        "bin/mongos.exe",
+        "bin/mongo.exe",
+        "bin/Install-Compass.ps1",
+        "bin/vc_redist.x64.exe",
+        "bin/vcredist_x64.exe"
+      ],
+      "lts": false,
+      "support_until": "2024-02-29"
+    },
+    {
+      "kind": "mongosh",
+      "version": "2.14.3",
+      "build": "win32 x64",
+      "urls": [
+        "https://downloads.mongodb.com/compass/mongosh-2.14.3-win32-x64.zip",
+        "https://github.com/mongodb-js/mongosh/releases/download/v2.14.3/mongosh-2.14.3-win32-x64.zip"
+      ],
+      "sha256": "f45e7dd80269c436300e6c8501c13a3f482d8dca47dc2c363c083c939120bcf0",
+      "size": 63471516,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mongodb_tools",
+      "version": "100.20.1",
+      "build": "windows x86_64",
+      "urls": [
+        "https://fastdl.mongodb.org/tools/db/mongodb-database-tools-windows-x86_64-100.20.1.zip"
+      ],
+      "sha256": "5a1a8aa2c87ca0685ffdcad403601b110d495d44afe579473b8f75ec46621c80",
+      "size": 45744557,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "redis",
+      "version": "8.12.0",
+      "build": "x64 msys2 (redis-windows)",
+      "urls": [
+        "https://github.com/redis-windows/redis-windows/releases/download/8.12.0/Redis-8.12.0-Windows-x64-msys2.zip"
+      ],
+      "sha256": "867e67057399f016ca836379cfffba4f7ba6aeb410227f85c465071235f83140",
+      "size": 16012401,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "redis",
+      "version": "8.12.1",
+      "build": "x64 msys2 (redis-windows)",
+      "urls": [
+        "https://github.com/redis-windows/redis-windows/releases/download/8.12.1/Redis-8.12.1-Windows-x64-msys2.zip"
+      ],
+      "sha256": "4483fe095a9c72f1f2cded83e219a35e24d54edd2b5e36b25474823b5ba92723",
+      "size": 16071001,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "redis",
+      "version": "8.12.2",
+      "build": "x64 msys2 (redis-windows)",
+      "urls": [
+        "https://github.com/redis-windows/redis-windows/releases/download/8.12.2/Redis-8.12.2-Windows-x64-msys2.zip"
+      ],
+      "sha256": "885bbe7c561448d65b7330a74b173a215a9003ef6299eaf765d6e0f9f775c16a",
+      "size": 16070695,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mailpit",
+      "version": "1.34.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/axllent/mailpit/releases/download/v1.34.1/mailpit-windows-amd64.zip"
+      ],
+      "sha256": "6a562cb4d37d5806fa024e0614de7513e0b132934d47bd9b249bed1ff31eced3",
+      "size": 11348991,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mailpit",
+      "version": "1.34.0",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/axllent/mailpit/releases/download/v1.34.0/mailpit-windows-amd64.zip"
+      ],
+      "sha256": "8f080d41374bf22686606374a0a483c8563c1bf29ae078179792392ff8c911d7",
+      "size": 11288840,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "mailpit",
+      "version": "1.33.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/axllent/mailpit/releases/download/v1.33.1/mailpit-windows-amd64.zip"
+      ],
+      "sha256": "0bcf8f1e7c21005b30c206064ff2f37dac602ef66774e558379d326f5673d652",
+      "size": 11186131,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.4.5",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-windows-x64.zip"
+      ],
+      "sha256": "815ab45ec7f549abf87e6869584b506eab088e24225683957b7e150b47d6de30",
+      "size": 54437990,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.4.4",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-windows-x64.zip"
+      ],
+      "sha256": "cd2c0fccc78f3ede1f50ca827a15f063eda13d4d150a3d0674f4f6e323d864a5",
+      "size": 54731706,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.4.3",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-windows-x64.zip"
+      ],
+      "sha256": "0bf84e808552beea67bf1202a287a35c6c825d837b287b3f8e9dd513dba35d3d",
+      "size": 44639930,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "bun",
+      "version": "1.3.14",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.3.14/bun-windows-x64.zip"
+      ],
+      "sha256": "0a0620930b6675d7ba440e81f4e0e00d3cfbe096c4b140d3fff02205e9e18922",
+      "size": 38366737,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "bun",
+      "version": "1.2.23",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.2.23/bun-windows-x64.zip"
+      ],
+      "sha256": "2171e94f9d1e0cd6d45bdced38e2dc821f4181a075ed80772e750b3298a9016d",
+      "size": 41793050,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "bun",
+      "version": "1.1.45",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.1.45/bun-windows-x64.zip"
+      ],
+      "sha256": "a6f3f2d2b6d5da33bbf39d4404365a30b6f356bdb5466e34e869f6f4688cc397",
+      "size": 38687690,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false,
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "26.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
+      ],
+      "sha256": "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2029-04-30",
+      "note": "Lithium"
+    },
+    {
+      "kind": "node",
+      "version": "25.9.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v25.9.0/node-v25.9.0-win-x64.zip"
+      ],
+      "sha256": "929552b8305effac843ba7b4270c437aefb702fc3fbd73fcd1bffd35d4ac284e",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2026-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "24.23.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v24.23.0/node-v24.23.0-win-x64.zip"
+      ],
+      "sha256": "7f8cb5585b380e593928948c25f94dedea987f5f5a8d51fbbf3b2a1511cc8772",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2028-04-30",
+      "note": "Krypton"
+    },
+    {
+      "kind": "node",
+      "version": "23.11.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v23.11.1/node-v23.11.1-win-x64.zip"
+      ],
+      "sha256": "d22640060e1911efaede4ecc5820f94b613bc196868289cd34f56d46e4709b71",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2025-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "22.23.5",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v22.23.5/node-v22.23.5-win-x64.zip"
+      ],
+      "sha256": "4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2027-04-30",
+      "note": "Jod",
+      "archived": false
+    },
+    {
+      "kind": "node",
+      "version": "21.7.3",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v21.7.3/node-v21.7.3-win-x64.zip"
+      ],
+      "sha256": "d2314f496782b53ad2fe5fa82fca6ff7f39f07fe59dd007116404ad92179c78e",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2024-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "20.20.2",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v20.20.2/node-v20.20.2-win-x64.zip"
+      ],
+      "sha256": "dc3700fdd57a63eedb8fd7e3c7baaa32e6a740a1b904167ff4204bc68ed8bf77",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2026-04-30",
+      "note": "Iron",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "19.9.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v19.9.0/node-v19.9.0-win-x64.zip"
+      ],
+      "sha256": "589f7880af8de21ee371de8c06a85b5e996d049bf499fbac1245fb10b441e504",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2023-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "18.20.8",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v18.20.8/node-v18.20.8-win-x64.zip"
+      ],
+      "sha256": "1a1e40260a6facba83636e4cd0ba01eb5bd1386896824b36645afba44857384a",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2025-04-30",
+      "note": "Hydrogen",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "17.9.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v17.9.1/node-v17.9.1-win-x64.zip"
+      ],
+      "sha256": "cd00754f7e976f767d5ee3eb459103cdf91152d8e8024228fd790b94ddaac278",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2022-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "16.20.2",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v16.20.2/node-v16.20.2-win-x64.zip"
+      ],
+      "sha256": "f8bb35f6c08dc7bf14ac753509c06ed1a7ebf5b390cd3fbdc8f8c1aedd020ec3",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2023-09-11",
+      "note": "Gallium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "15.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v15.14.0/node-v15.14.0-win-x64.zip"
+      ],
+      "sha256": "efd8d6fba2030d97172a693c05ed4fc446ca5b2258ef2fa6f03f32abb402f036",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2021-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "14.21.3",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v14.21.3/node-v14.21.3-win-x64.zip"
+      ],
+      "sha256": "47cfb919bb86ab681369636a9cb925e2bd61991aad1638b2e38e61ec956796a6",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2023-04-30",
+      "note": "Fermium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "13.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v13.14.0/node-v13.14.0-win-x64.zip"
+      ],
+      "sha256": "8c6e77fac5e911a2e70b6ca34804b3b59b6a3c685ab4e3b17756397df86063fa",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2020-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "12.22.12",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v12.22.12/node-v12.22.12-win-x64.zip"
+      ],
+      "sha256": "09639bac66d4dc4dd52179968209413ad4b7360e917dcbe8834052a4b936a087",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2022-04-30",
+      "note": "Erbium",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "11.15.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v11.15.0/node-v11.15.0-win-x64.zip"
+      ],
+      "sha256": "f3cef50acf566724a5ec5df7697fb527d7339cafdae6c7c406a39358aee6cdf8",
+      "size": null,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2019-06-01",
+      "archived": true
+    },
+    {
+      "kind": "node",
+      "version": "10.24.1",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v10.24.1/node-v10.24.1-win-x64.zip"
+      ],
+      "sha256": "ae0af1b5e0c131dd0df1b3e4713c36e5d7f652ab6ca273ce46d39d4df8522bb0",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2021-04-30",
+      "note": "Dubnium",
+      "archived": true
+    },
+    {
+      "kind": "composer",
+      "version": "2.11.3",
+      "build": "phar",
+      "urls": [
+        "https://getcomposer.org/download/2.11.3/composer.phar"
+      ],
+      "sha256": "04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec",
+      "size": null,
+      "archive": "file",
+      "file_name": "composer.phar",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "ca_bundle",
+      "version": "2026-12-03",
+      "build": "Mozilla CA bundle (curl.se)",
+      "urls": [
+        "https://curl.se/ca/cacert-2026-12-03.pem"
+      ],
+      "sha256": "e356a5219f234da64b8589947e3a6f1ed9fc0906358c8d354d804bf3c0ff2f12",
+      "size": null,
+      "archive": "file",
+      "file_name": "cacert.pem",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "cloudflared",
+      "version": "2026.12.0",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba",
+      "size": 55584112,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "cloudflared",
+      "version": "2026.11.2",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
+      "size": 55470800,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "cloudflared",
+      "version": "2026.11.1",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-windows-amd64.exe"
+      ],
+      "sha256": "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35",
+      "size": 55483112,
+      "archive": "file",
+      "file_name": "cloudflared.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "git",
+      "version": "2.56.1.2",
+      "build": "64-bit",
+      "urls": [
+        "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/Git-2.56.1.2-64-bit.tar.bz2"
+      ],
+      "sha256": "72af905d9b890c0d3f9d5107dad790cc9a6218d9fd66514556cb790e5ea91875",
+      "size": 207515373,
+      "archive": "tar_bz2",
+      "skip": [
+        "mingw64/libexec/git-core/libLLVM-*.dll",
+        "ucrt64/libexec/git-core/libLLVM-*.dll",
+        "mingw64/libexec/git-core/rustc_driver-*.dll",
+        "ucrt64/libexec/git-core/rustc_driver-*.dll"
+      ],
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "meilisearch",
+      "version": "1.60.0",
+      "build": "windows amd64",
+      "urls": [
+        "https://github.com/meilisearch/meilisearch/releases/download/v1.60.0/meilisearch-windows-amd64.exe"
+      ],
+      "sha256": "139af6b8dfc88ebf1ba25858fba33d4f08c8e076a38bb45c33244a74d3d5bdd9",
+      "size": 353390592,
+      "archive": "file",
+      "file_name": "meilisearch.exe",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.3.1",
+      "build": "All drivers, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.3.1/adminer-6.3.1.php"
+      ],
+      "sha256": "a9aed04e4e68c4e46283804a69ee70cad4fbf23203b46470b760868b2fd9bd76",
+      "size": 586294,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.3.0",
+      "build": "All drivers, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.3.0/adminer-6.3.0.php"
+      ],
+      "sha256": "641e1a31e8cc333a309e202ef9446e1fd38c2069ed5f9ee509b80d70089d0503",
+      "size": 584036,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
+      "kind": "adminer",
+      "version": "6.3.2",
+      "build": "All drivers, all languages",
+      "urls": [
+        "https://github.com/vrana/adminer/releases/download/v6.3.2/adminer-6.3.2.php"
+      ],
+      "sha256": "ce483970a327d069b1e07e979b1e5fe201f5ba831a6f133b16edb8e404fc8ee3",
+      "size": 588974,
+      "archive": "file",
+      "file_name": "adminer.php",
+      "lts": false,
+      "end_of_life": false
+    }
+  ]
+}

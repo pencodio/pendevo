@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "name": "web",
+  "folder": "D:\\Sites\\web",
+  "web_root": "",
+  "domain": "web.localhost",
+  "aliases": [],
+  "template": "blank",
+  "runtime": {
+    "kind": "js",
+    "engine": "node",
+    "version": "node-9c0d1e2f",
+    "app_port": 3100
+  },
+  "php": {},
+  "node": {
+    "start_timeout_secs": 120,
+    "node_options": "",
+    "resolve_localhost": true
+  },
+  "environment": {},
+  "commands": {
+    "install": [],
+    "processes": []
+  },
+  "proxy_read_timeout_secs": 300,
+  "behaviour": {
+    "run_in": "logs",
+    "keep_window_open": true,
+    "restart_on_crash": false,
+    "start_on_open": false
+  },
+  "xdebug": false,
+  "needs_reinstall": false
+}

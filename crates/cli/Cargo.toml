@@ -1,0 +1,27 @@
+[package]
+name = "pendevo-cli"
+description = "The pendevo command: manage PenDevo's projects from a terminal or an AI tool."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "pendevo_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pendevo-cli"
+path = "src/main.rs"
+
+[dependencies]
+pendevo-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

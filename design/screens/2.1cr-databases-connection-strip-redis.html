@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="pendevo-screen" content="2.1cr">
+<meta name="pendevo-size" content="1100x640">
+<title>2.1cr Databases · Redis with a password in the connection strip, the 127.0.0.1 hint open</title>
+<!-- PenDevo design screen 2.1cr: Databases · Redis with a password in the connection strip, the 127.0.0.1 hint open. Size 1100x640 logical points. Proposal (2026-12-07): the connection strip sits under the header, outside the scrolling frame, so it is always in view. The password moved from the Keys card to the strip (Copy password); the Keys card text now points to the address and password above. -->
+<style>
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}
+@font-face{font-family:'Noto Sans Mono';src:url('../../assets/fonts/NotoSansMono-Regular.ttf') format('truetype')}
+body{margin:0}
+a{color:#2E54B8;text-decoration:none}a:hover{color:#1E3A7B}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 13px;border:1.5px solid #B5B5AF;border-radius:7px;background:#FFFFFF;color:#2B2B28;font:500 13px 'Noto Sans',sans-serif;cursor:pointer;white-space:nowrap;box-sizing:border-box;flex:none}
+.btn-p{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}
+.btn.sm{height:28px;padding:0 10px}
+.btn.icon{height:28px;width:32px;padding:0;justify-content:center}
+.btn[disabled]{color:#A3A39D;border-color:#D9D8D1}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:5px;background:#EFEEE8;color:#4E4E4A;font-size:12px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.nav{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-radius:7px;color:#4E4E4A;font:500 14px 'Noto Sans',sans-serif}
+.nav.on{background:#E8EEFB;color:#1E3A7B}
+.mono{font-family:'Noto Sans Mono',monospace}
+h2{font:600 20px 'Noto Sans',sans-serif;margin:0}
+.card{flex:none;background:#fff;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden}
+.title{display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid #EFEEE8;min-height:32px}
+.title>b{flex:1;font-weight:600;font-size:14px}
+.title small{font-weight:400;font-size:12px;color:#6B6B66;margin-left:6px}
+.head{display:grid;column-gap:8px;padding:7px 16px;font-size:12px;color:#6B6B66;font-weight:500;background:#F5F4EF}
+.row{display:grid;column-gap:8px;align-items:center;height:44px;padding:0 16px;border-top:1px solid #EFEEE8;box-sizing:border-box}
+.acts{display:flex;gap:6px;justify-content:flex-end}
+.strip{flex:none;position:relative;z-index:3;display:flex;flex-direction:column;gap:6px;background:#fff;border:1px solid #E7E6E0;border-radius:10px;padding:7px 10px 7px 14px}
+.strip .line{display:flex;align-items:center;gap:8px;height:28px}
+.addr{display:flex;align-items:center;gap:6px;flex:1;min-width:0;position:relative;font-size:12px;white-space:nowrap}
+.tip{position:absolute;z-index:5;white-space:nowrap;padding:7px 10px;background:#fff;border:1px solid #D9D8D1;border-radius:6px;box-shadow:0 4px 14px rgba(43,43,40,0.14);font-size:12px;color:#2B2B28;display:flex;flex-direction:column;gap:2px;font-weight:400}
+.tip .intro{color:#4E4E4A;margin-bottom:2px}
+.frame{flex:1;min-height:0;position:relative;margin-top:12px;border:1px solid #E7E6E0;border-radius:8px;background:#FCFBF8;overflow:hidden}
+.frame>.in{padding:12px;display:flex;flex-direction:column;gap:12px}
+html,body{width:1100px;overflow:hidden}
+</style>
+</head>
+<body>
+<div style="width:1100px;height:640px;display:flex;font-family:'Noto Sans',sans-serif;color:#2B2B28;overflow:hidden">
+<nav style="width:200px;flex:none;background:#F7F6F1;border-right:1px solid #E7E6E0;display:flex;flex-direction:column;gap:4px;padding:20px 12px;box-sizing:border-box">
+<div style="display:flex;align-items:center;gap:10px;padding:0 8px 20px"><div style="width:28px;height:28px;border-radius:7px;background:#2E54B8;color:#FFFFFF;font:500 13px 'Noto Sans',sans-serif;display:flex;align-items:center;justify-content:center">Pd</div><div style="color:#2B2B28;font:600 20px 'Noto Sans',sans-serif">PenDevo</div></div>
+<a class="nav" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"></path></svg>Projects</a>
+<a class="nav on" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Databases</a>
+<a class="nav" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>Services</a>
+<a class="nav" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 3 8v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8"></path></svg>Components</a>
+<a class="nav" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg>Terminal PATH</a>
+<a class="nav" href="#"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"></path><circle cx="15" cy="6" r="2"></circle><circle cx="9" cy="12" r="2"></circle><circle cx="17" cy="18" r="2"></circle></svg>Settings</a>
+</nav>
+<main style="flex:1;min-width:0;display:flex;background:#FCFBF8">
+<aside style="width:210px;flex:none;background:#fff;border-right:1px solid #E7E6E0;display:flex;flex-direction:column;padding:20px 12px;box-sizing:border-box;font-size:13px">
+<h1 style="margin:0 8px 14px;font:600 22px 'Noto Sans',sans-serif">Databases</h1>
+<div aria-label="Instances" style="flex:1;min-height:0;display:flex;flex-direction:column">
+<button aria-expanded="true" style="display:flex;align-items:center;gap:6px;height:22px;flex:none;margin-bottom:2px;margin-top:0px;padding:0 10px 0 6px;border:none;border-radius:4px;background:#F5F4EF;font:11px 'Noto Sans',sans-serif;color:#4E4E4A;text-align:left;white-space:nowrap"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#4E4E4A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 9l6 6 6-6"></path></svg><span style="font-weight:600;letter-spacing:0.04em">MYSQL · 2</span><span style="flex:1"></span><span>1 running</span></button>
+<button style="display:flex;align-items:center;gap:6px;height:30px;flex:none;margin-left:12px;margin-top:2px;padding:0 6px 0 8px;border:none;border-radius:6px;background:transparent;text-align:left;font:400 13px 'Noto Sans',sans-serif;color:#2B2B28"><span class="dot" style="background:#267A4A"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">MySQL 8.4</span><span class="mono" style="font-size:12px;font-weight:400;color:#6B6B66">:3307</span></button>
+<button style="display:flex;align-items:center;gap:6px;height:30px;flex:none;margin-left:12px;margin-top:2px;padding:0 6px 0 8px;border:none;border-radius:6px;background:transparent;text-align:left;font:400 13px 'Noto Sans',sans-serif;color:#2B2B28"><span class="dot" style="background:#A3A39D"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">MySQL 8.0</span><span class="mono" style="font-size:12px;font-weight:400;color:#6B6B66">:3308</span></button>
+<button aria-expanded="true" style="display:flex;align-items:center;gap:6px;height:22px;flex:none;margin-bottom:2px;margin-top:10px;padding:0 10px 0 6px;border:none;border-radius:4px;background:#F5F4EF;font:11px 'Noto Sans',sans-serif;color:#4E4E4A;text-align:left;white-space:nowrap"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#4E4E4A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 9l6 6 6-6"></path></svg><span style="font-weight:600;letter-spacing:0.04em">MONGODB · 1</span><span style="flex:1"></span><span></span></button>
+<button style="display:flex;align-items:center;gap:6px;height:30px;flex:none;margin-left:12px;margin-top:2px;padding:0 6px 0 8px;border:none;border-radius:6px;background:transparent;text-align:left;font:400 13px 'Noto Sans',sans-serif;color:#2B2B28"><span class="dot" style="background:#A3A39D"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">MongoDB 8.0.38</span><span class="mono" style="font-size:12px;font-weight:400;color:#6B6B66">:27018</span></button>
+<button aria-expanded="true" style="display:flex;align-items:center;gap:6px;height:22px;flex:none;margin-bottom:2px;margin-top:10px;padding:0 10px 0 6px;border:none;border-radius:4px;background:#F5F4EF;font:11px 'Noto Sans',sans-serif;color:#4E4E4A;text-align:left;white-space:nowrap"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#4E4E4A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 9l6 6 6-6"></path></svg><span style="font-weight:600;letter-spacing:0.04em">CACHE · 1</span><span style="flex:1"></span><span>1 running</span></button>
+<button style="display:flex;align-items:center;gap:6px;height:30px;flex:none;margin-left:12px;margin-top:2px;padding:0 6px 0 8px;border:none;border-radius:6px;background:#EFEEE8;text-align:left;font:600 13px 'Noto Sans',sans-serif;color:#2B2B28"><span class="dot" style="background:#267A4A"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Redis 8.10</span><span class="mono" style="font-size:12px;font-weight:400;color:#6B6B66">:6380</span></button>
+<button aria-expanded="true" style="display:flex;align-items:center;gap:6px;height:22px;flex:none;margin-bottom:2px;margin-top:10px;padding:0 10px 0 6px;border:none;border-radius:4px;background:#F5F4EF;font:11px 'Noto Sans',sans-serif;color:#4E4E4A;text-align:left;white-space:nowrap"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#4E4E4A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex:none"><path d="M6 9l6 6 6-6"></path></svg><span style="font-weight:600;letter-spacing:0.04em">SEARCH · 1</span><span style="flex:1"></span><span></span></button>
+<button style="display:flex;align-items:center;gap:6px;height:30px;flex:none;margin-left:12px;margin-top:2px;padding:0 6px 0 8px;border:none;border-radius:6px;background:transparent;text-align:left;font:400 13px 'Noto Sans',sans-serif;color:#2B2B28"><span class="dot" style="background:#A3A39D"></span><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Meilisearch 1.59</span><span class="mono" style="font-size:12px;font-weight:400;color:#6B6B66">:7701</span></button>
+</div>
+<button class="btn" style="justify-content:center;margin-top:8px">+ Add instance</button></aside>
+<section style="flex:1;min-width:0;display:flex;flex-direction:column;padding:22px 28px 16px;font-size:13px">
+<div style="display:flex;align-items:center;gap:8px;height:34px;flex:none"><h2>Redis 8.10</h2><span class="chip" style="background:#E6F1EA;color:#267A4A;margin-left:2px">Running</span><span style="flex:1"></span><button class="btn">Config</button><button class="btn">Log</button><button class="btn">Restart</button><button class="btn" style="color:#A3301F;border-color:#E9C4BE">Stop</button></div>
+<div style="display:flex;align-items:center;gap:16px;margin-top:4px;height:22px;flex:none;font-size:12px;color:#6B6B66"><span style="flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Server 8.10.0 · 2 MB · <span class="mono" style="color:#4E4E4A">data\databases\redis-8.10</span></span><label style="display:flex;align-items:center;gap:6px;flex:none;color:#4E4E4A"><input type="checkbox" style="margin:0">Start when PenDevo opens</label></div>
+<div class="strip" aria-label="Connection" style="margin-top:12px"><div class="line"><span class="addr"><span class="mono" style="color:#2B2B28">127.0.0.1:6380</span><span title="redis://:••••••@127.0.0.1:6380 - Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where the server does not listen." style="display:inline-flex;margin-left:2px"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6B6B66" stroke-width="2" aria-hidden="true" style="flex:none"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v6M12 7.5v.5"></path></svg></span><span class="tip" style="top:26px;left:0;white-space:normal;width:330px"><span class="mono">redis://:••••••@127.0.0.1:6380</span><span style="color:#4E4E4A">Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where the server does not listen.</span></span></span><button class="btn sm">Copy URL</button><button class="btn sm">Copy password</button></div></div>
+<div class="frame"><div class="in" style=""><div class="card" style="padding:14px 16px"><div style="font-weight:600;margin-bottom:4px">Keys</div><div style="font-size:12px;color:#4E4E4A">Redis keeps keys, not databases and users. Projects connect with the address and password above.</div></div></div></div>
+</section></main>
+</div>
+</body>
+</html>

@@ -1,0 +1,206 @@
+[workspace]
+resolver = "3"
+members = ["crates/core", "crates/app", "crates/cli", "crates/fakesvc", "crates/catalog-tool"]
+
+[workspace.package]
+version = "0.1.1"
+license = "MIT"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+pendevo-core = { path = "crates/core" }
+# Pinned exactly (see Stack and project setup): egui is still 0.x and breaks APIs between releases.
+# OpenGL (glow) only: the app always draws with it (see main.rs), and leaving wgpu out makes
+# pendevo.exe about 5 MB smaller. The snapshot tests still get wgpu through egui_kittest.
+eframe = { version = "=0.37.0", default-features = false, features = [
+    "accesskit",
+    "clipboard",
+    "default_fonts",
+    "links",
+    "glow",
+    "persistence",
+] }
+windows-sys = { version = "=0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_System_Console",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# Catalog and installer (milestone 3).
+ureq = "3.5.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+sha2 = "0.11.3"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+# gzip for database backups (spec: Stack, Data).
+flate2 = "1.1.11"
+# Git for Windows comes as a .tar.bz2 (roadmap milestone 31). The default bzip2 backend is
+# libbz2-rs-sys, a pure Rust port of libbzip2, so no C build step; tar without xattr (Unix only).
+bzip2 = "0.6.1"
+tar = { version = "0.4.46", default-features = false }
+
+# Components found in bin (design updates D–F): PE header, version info and imports; folder names.
+pelite = { version = "0.10.0", default-features = false, features = ["std", "derive_pod"] }
+# Only the Unicode tables the fixed version patterns use: \d, \s and \S (perl) and (?i) (case).
+regex = { version = "1.11.1", default-features = false, features = [
+    "std",
+    "perf",
+    "unicode-case",
+    "unicode-perl",
+] }
+
+# Projects, databases and config generation (milestone 4).
+getrandom = "0.4.3"
+# Meilisearch's config.toml and the instance's override file merged into it (milestone 18).
+toml = { version = "1.2.3", features = ["preserve_order"] }
+insta = "1.49.0"
+
+# Real services and logs (milestone 5).
+vte = "0.15.0"
+# The project folder watch for package.json (spec: "Suggested start command").
+notify = "9.0.0"
+# PenDevo's own log, `<data>\logs\pendevo.log` (spec: Stack, Logging).
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+
+# UI (milestone 7). egui-phosphor 0.14 is built for egui 0.36: only its font bytes and glyph
+# constants are used.
+egui-phosphor = "0.14.0"
+# The Windows folder picker for New project → Browse (spec: Stack, UI extras).
+rfd = { version = "=0.18.0", default-features = false }
+egui_kittest = { version = "=0.37.0", features = ["eframe", "snapshot", "wgpu"] }
+
+# Local HTTPS (roadmap milestone 12): the PenDevo CA and project certificates. The ring
+# backend is already built for rustls, so no new native build step.
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# PEM to DER for the Windows certificate store; already built for rcgen.
+pem = "4.0.0"
+# Certificate dates; already built for rcgen.
+time = { version = "0.3.55", default-features = false, features = ["std"] }
+# The core reads the CA certificate back (its public key and name limits), and tests check the
+# made certificates the way a TLS client does; already built for rustls.
+rustls-webpki = { version = "0.103.17", default-features = false, features = ["std", "ring"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }
+
+# MongoDB (roadmap milestone 17): reads mongod.override.yaml and writes mongod.cfg. Pure Rust, the
+# maintained successor of yaml-rust2; the encoding feature (encoding_rs) is not needed for UTF-8.
+saphyr = { version = "0.4.1", default-features = false }
+
+# The QR code of a share link (roadmap 36.14): the encoder only, without its image, SVG and text
+# output, so it brings no other crate. Tests read the code back with rqrr (dev-dependency only).
+qrcode = { version = "0.15.0", default-features = false, features = ["std"] }
+rqrr = { version = "0.11.0", default-features = false }
+
+# Release hardening (milestone 9): version info in pendevo.exe.
+winresource = "0.1.34"
+
+[workspace.lints.clippy]
+# Rust coding rules: no unwrap(), expect() or panic!() outside tests.
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+# Every suppression says why it is needed.
+allow_attributes_without_reason = "deny"
+
+# Every unsafe block explains itself with a // SAFETY: comment and does one unsafe thing.
+undocumented_unsafe_blocks = "deny"
+multiple_unsafe_ops_per_block = "deny"
+
+# Casts with `as` can silently cut or flip a value: lossless casts use From,
+# risky ones use TryFrom or say why the value always fits.
+cast_lossless = "deny"
+cast_possible_truncation = "deny"
+cast_possible_wrap = "deny"
+cast_sign_loss = "deny"
+
+# Leftovers and small waste.
+dbg_macro = "deny"
+todo = "deny"
+redundant_clone = "deny"
+rc_buffer = "deny"
+string_add = "deny"
+wildcard_imports = "deny"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+# a panic anywhere ends the app, so Job Objects kill all services
+[profile.dev]
+panic = "abort"
+
+# optimise dependencies in debug builds so egui stays smooth; our own crates stay fast to compile
+# dependencies drop their debug info in dev builds so linking is faster; our own crates keep it
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# Tuned for a small exe, so Windows and the antivirus open it sooner (roadmap 26.6): fat LTO and
+# opt-level "s" make it about 3 MB smaller; the libraries that do heavy work (hashing, inflating,
+# TLS, egui's painting) keep opt-level 3, so the UI and downloads are as fast as before.
+[profile.release]
+panic = "abort"
+lto = "fat"
+opt-level = "s"
+codegen-units = 1
+strip = true
+
+[profile.release.package.sha2]
+opt-level = 3
+
+[profile.release.package.zlib-rs]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.libbz2-rs-sys]
+opt-level = 3
+
+[profile.release.package.ring]
+opt-level = 3
+
+[profile.release.package.rustls]
+opt-level = 3
+
+[profile.release.package.crc32fast]
+opt-level = 3
+
+[profile.release.package.simd-adler32]
+opt-level = 3
+
+[profile.release.package.egui]
+opt-level = 3
+
+[profile.release.package.epaint]
+opt-level = 3
+
+[profile.release.package.emath]
+opt-level = 3
+
+[profile.release.package.ecolor]
+opt-level = 3

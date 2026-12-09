@@ -1,0 +1,22 @@
+---
+source: crates/core/src/services/postgres.rs
+expression: first
+---
+# Your own options for instance postgresql-17 (PostgreSQL).
+# PenDevo reads this file on every start of the instance, after the options set in
+# Databases › Config, so a value here wins over those. PenDevo created this file once
+# and never changes it. Restart the instance after an edit.
+#
+# PenDevo keeps these for itself; setting them here changes nothing:
+#   data_directory, hba_file, ident_file, hosts_file (PostgreSQL 19 and later),
+#   port, listen_addresses, unix_socket_directories, logging_collector,
+#   log_destination
+# An option the server does not know stops it from starting; the reason is in
+# postgresql.log of this instance.
+
+# Examples: remove the # at the start of a line to use it.
+# effective_cache_size = 1GB
+# maintenance_work_mem = 256MB
+# random_page_cost = 1.1
+# log_statement = 'ddl'
+# timezone = 'UTC'

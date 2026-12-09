@@ -1,0 +1,17 @@
+design/png/
+/target/
+
+# Local secrets and machine settings: never committed.
+.env
+.env.*
+.claude/settings.local.json
+.claude/*.local.*
+*.pfx
+*.p12
+*.key
+*.pem
+
+# Database dumps and logs from local runs.
+*.sql
+*.sql.gz
+*.log

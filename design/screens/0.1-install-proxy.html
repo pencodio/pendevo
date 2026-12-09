@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="pendevo-screen" content="0.1">
+<meta name="pendevo-size" content="1100x640">
+<title>0.1 Install the Web proxy, asked at start</title>
+<!-- PenDevo design screen 0.1: Install the Web proxy, asked at start. Size 1100x640 logical points. docs/design-updates.md section U wins over this file. -->
+<style>
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-Regular.ttf') format('truetype');font-weight:400 500}
+@font-face{font-family:'Noto Sans';src:url('../../assets/fonts/NotoSans-SemiBold.ttf') format('truetype');font-weight:600 800}
+@font-face{font-family:'Noto Sans Mono';src:url('../../assets/fonts/NotoSansMono-Regular.ttf') format('truetype')}
+
+body{margin:0}
+a{color:#2E54B8;text-decoration:none}a:hover{color:#1E3A7B}
+.btn{display:inline-flex;align-items:center;gap:6px;height:32px;padding:0 13px;border:1.5px solid #B5B5AF;border-radius:7px;background:#FFFFFF;color:#2B2B28;font:500 13px 'Noto Sans',sans-serif;cursor:pointer;white-space:nowrap;box-sizing:border-box}
+.btn-p{background:#2E54B8;border-color:#2E54B8;color:#FFFFFF}
+.chip{display:inline-flex;align-items:center;gap:6px;height:22px;padding:0 8px;border-radius:5px;background:#EFEEE8;color:#4E4E4A;font-size:12px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;flex:none;display:inline-block}
+.nav{display:flex;align-items:center;gap:10px;height:36px;padding:0 12px;border-radius:7px;color:#4E4E4A;font:500 14px 'Noto Sans',sans-serif}
+.nav:hover{color:#2B2B28;background:#EFEEE8}
+.nav.on{background:#E8EEFB;color:#1E3A7B}
+.mono{font-family:'Noto Sans Mono',monospace}
+h1,h2{font-family:'Noto Sans',sans-serif!important;font-weight:600!important;letter-spacing:0}h1{font-size:24px!important;line-height:1.2}h2{font-size:20px!important}.btn[style*="font-size:12px"]{font-size:12px!important}.hatch{background-image:repeating-linear-gradient(-45deg,#D9D8D1 0 1px,transparent 1px 7px)}.hand{font-family:'Noto Sans',sans-serif;font-weight:600}[role=dialog]{max-height:600px}[role=dialog]>div:nth-child(2){overflow:auto;min-height:0}
+html,body{width:1100px;height:640px;overflow:hidden}
+</style>
+</head>
+<body>
+<div style="width:1100px;height:640px;display:flex;font-family:'Noto Sans',sans-serif;color:#2B2B28;overflow:hidden">
+<nav style="width:200px;flex:none;background:#F7F6F1;border-right:1px solid #E7E6E0;display:flex;flex-direction:column;gap:4px;padding:20px 12px;box-sizing:border-box">
+<div style="display:flex;align-items:center;gap:10px;padding:0 8px 20px"><div style="width:28px;height:28px;border-radius:7px;background:#2E54B8;color:#FFFFFF;font:500 13px 'Noto Sans',sans-serif;display:flex;align-items:center;justify-content:center">Pd</div><div style="color:#2B2B28;font:600 20px 'Noto Sans',sans-serif">PenDevo</div></div>
+<a class="nav on" href="1.1-projects.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 6h6l2 2h10v11H3z"></path></svg>Projects</a>
+<a class="nav" href="2.1-databases.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="8" ry="3"></ellipse><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"></path></svg>Databases</a>
+<a class="nav" href="3.1-services.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"></rect><path d="m3 7 9 6 9-6"></path></svg>Services</a>
+<a class="nav" href="3.2-components.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3 3 8v8l9 5 9-5V8zM3 8l9 5 9-5M12 13v8"></path></svg>Components</a>
+<a class="nav" href="5.1-terminal-path.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"></rect><path d="m7 9 3 3-3 3M13 15h4"></path></svg>Terminal PATH</a>
+<a class="nav" href="4.1-settings.html"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"></path><circle cx="15" cy="6" r="2"></circle><circle cx="9" cy="12" r="2"></circle><circle cx="17" cy="18" r="2"></circle></svg>Settings</a>
+<div style="flex:1"></div>
+</nav>
+<main style="flex:1;min-width:0;position:relative;display:flex;flex-direction:column;background:#FCFBF8">
+<header style="display:flex;align-items:center;gap:16px;padding:24px 32px 16px">
+<div style="flex:1"><h1 style="margin:0;font-size:22px;font-weight:600">Projects</h1><div style="font-size:13px;color:#6B6B66;margin-top:2px">No projects yet</div></div>
+<label style="display:flex;align-items:center;gap:8px;height:32px;padding:0 10px;border:1px solid #B5B5AF;border-radius:6px;background:#fff;width:220px;box-sizing:border-box"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#6B6B66" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-4-4"></path></svg><input aria-label="Search projects" placeholder="Search projects" style="border:none;outline:none;font:13px 'Noto Sans',sans-serif;width:100%;background:transparent"></label>
+<a class="btn" href="1.4-new-project.html" aria-disabled="true" style="opacity:.55;pointer-events:none">+ New project</a>
+</header>
+<div style="display:flex;align-items:center;gap:10px;margin:0 32px 10px;padding:10px 14px;background:#fff;border:1px solid #E7E6E0;border-radius:8px;font-size:13px">
+<span style="color:#6B6B66;font-weight:500;margin-right:4px">Services</span><span class="chip"><span class="dot" style="background:#A3A39D"></span>Web proxy · not installed</span><span style="font-size:12px;color:#6B6B66">Nothing is installed yet.</span><div style="flex:1"></div>
+<a href="3.1-services.html" style="font-size:12px">Manage</a>
+</div>
+<section style="margin:0 32px 12px;flex:1;min-height:0;position:relative;border:1px solid #E7E6E0;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center"><div style="position:absolute;inset:0;background:repeating-linear-gradient(45deg,transparent 0 6px,#E7E6E0 6px 7px);opacity:.7"></div><div style="position:relative;background:#fff;border:1px solid #E7E6E0;border-radius:10px;padding:18px 22px;width:520px;box-sizing:border-box;display:flex;flex-direction:column"><div style="font:600 20px 'Noto Sans',sans-serif">Install the basics</div><div style="font-size:12px;color:#6B6B66;margin:2px 0 10px">PenDevo downloads these from their official sites into <span class="mono">&lt;data&gt;\bin</span>. Tick what you need; everything else is in Components.</div><label style="display:grid;grid-template-columns:20px minmax(0,1fr) 70px;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #EFEEE8"><input type="checkbox" style="width:16px;height:16px;accent-color:#2E54B8"><span style="min-width:0"><b style="font-weight:600">PHP</b> <span class="mono" style="font-size:12px;color:#4E4E4A">8.4.15 NTS x64</span><br><span style="font-size:12px;color:#6B6B66">For PHP projects, with Composer</span></span><span style="font-size:12px;color:#6B6B66;text-align:right">32 MB</span></label><label style="display:grid;grid-template-columns:20px minmax(0,1fr) 70px;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #EFEEE8"><input type="checkbox" style="width:16px;height:16px;accent-color:#2E54B8"><span style="min-width:0"><b style="font-weight:600">Node.js</b> <span class="mono" style="font-size:12px;color:#4E4E4A">24.11.0 LTS</span><br><span style="font-size:12px;color:#6B6B66">For Node projects, with npm and corepack</span></span><span style="font-size:12px;color:#6B6B66;text-align:right">31 MB</span></label><label style="display:grid;grid-template-columns:20px minmax(0,1fr) 70px;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #EFEEE8"><input type="checkbox" style="width:16px;height:16px;accent-color:#2E54B8"><span style="min-width:0"><b style="font-weight:600">MySQL</b> <span class="mono" style="font-size:12px;color:#4E4E4A">8.4.7</span><br><span style="font-size:12px;color:#6B6B66">One instance on :3307, created after the download</span></span><span style="font-size:12px;color:#6B6B66;text-align:right">260 MB</span></label><div style="display:flex;align-items:center;gap:10px;border-top:1px solid #EFEEE8;padding-top:12px"><span style="flex:1;font-size:12px;color:#6B6B66">Nothing ticked yet</span><a class="btn" href="3.2-components.html">Choose versions…</a></div></div></section>
+<footer style="display:flex;align-items:center;gap:8px;padding:12px 32px;font-size:12px;color:#6B6B66;border-top:1px solid #E7E6E0;background:#fff"><span class="dot" style="background:#A3A39D"></span>Welcome to PenDevo · data in D:\PenDevo\data, projects in D:\PenDevo\www</footer>
+<div style="position:absolute;inset:0;background:rgba(43,43,40,0.32);display:flex;align-items:center;justify-content:center"><div role="dialog" aria-label="Install the Web proxy" style="width:520px;max-height:600px;background:#fff;border-radius:12px;display:flex;flex-direction:column;overflow:hidden"><div style="display:flex;align-items:center;padding:16px 22px;border-bottom:1px solid #EFEEE8;min-height:32px"><h2 style="margin:0;flex:1">Install the Web proxy</h2></div><div style="padding:16px 22px;display:flex;flex-direction:column;gap:12px;font-size:13px"><div style="color:#4E4E4A;line-height:1.5">PenDevo opens every project at <span class="mono" style="font-size:12px">http://&lt;name&gt;.localhost</span> through its Web proxy, Nginx. Projects cannot be opened without it.</div><div style="display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid #E7E6E0;border-radius:8px"><span style="flex:1;min-width:0"><b style="font-weight:600">Nginx</b> <span class="mono" style="font-size:12px;color:#4E4E4A">1.30.8</span><br><span style="font-size:12px;color:#6B6B66">From nginx.org into <span class="mono">bin\nginx\nginx-1.30.8</span></span></span><span style="font-size:12px;color:#6B6B66">2 MB</span></div></div><div style="display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:12px 22px;border-top:1px solid #EFEEE8"><button class="btn">Quit PenDevo</button><button class="btn btn-p">Install Nginx 1.30.8</button></div></div></div>
+</main>
+</div>
+</body>
+</html>

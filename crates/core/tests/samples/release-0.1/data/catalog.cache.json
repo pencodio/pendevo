@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "checked_at": 1796000000,
+  "releases": [
+    {
+      "kind": "php",
+      "version": "8.6.0",
+      "build": "NTS x64 VS18",
+      "urls": [
+        "https://windows.php.net/downloads/releases/php-8.6.0-nts-Win32-vs18-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.6.0-nts-Win32-vs18-x64.zip"
+      ],
+      "sha256": "d4783fffe1f4ab072600daff1622a7a2df936957a787a338c59e3dbd4d846d98",
+      "arch": "x64",
+      "size": 39660643,
+      "archive": "zip",
+      "lts": false,
+      "support_until": "2030-12-31",
+      "archived": false
+    },
+    {
+      "kind": "node",
+      "version": "26.14.0",
+      "build": "win x64",
+      "urls": [
+        "https://nodejs.org/dist/v26.14.0/node-v26.14.0-win-x64.zip"
+      ],
+      "sha256": "3a86e25cddbf8d669289f91130c59ba6b0d4a0f4726a5a1d85f26ea50806920c",
+      "arch": "x64",
+      "size": null,
+      "archive": "zip",
+      "lts": true,
+      "support_until": "2029-04-30",
+      "note": "Lithium",
+      "archived": false
+    }
+  ]
+}

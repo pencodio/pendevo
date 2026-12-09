@@ -1,0 +1,63 @@
+{
+  "schema": 1,
+  "name": "shop",
+  "folder": "D:\\Sites\\shop",
+  "web_root": "public",
+  "domain": "shop.localhost",
+  "aliases": [
+    "api.shop.localhost"
+  ],
+  "template": "blank",
+  "runtime": {
+    "kind": "php",
+    "php": "php-1a2b3c4d",
+    "web_server": {
+      "kind": "nginx",
+      "version": "nginx-5e6f7a8b"
+    },
+    "backend_port": 8101,
+    "fastcgi_port": 9101,
+    "workers": 2,
+    "node": "node-9c0d1e2f"
+  },
+  "php": {
+    "extensions": {
+      "redis": true
+    }
+  },
+  "node": {
+    "start_timeout_secs": 120,
+    "node_options": "",
+    "resolve_localhost": true
+  },
+  "environment": {
+    "APP_ENV": "local"
+  },
+  "commands": {
+    "install": [],
+    "processes": []
+  },
+  "proxy_read_timeout_secs": 300,
+  "behaviour": {
+    "run_in": "logs",
+    "keep_window_open": true,
+    "restart_on_crash": false,
+    "start_on_open": false
+  },
+  "start_with": [
+    "mysql-main",
+    "redis-cache"
+  ],
+  "xdebug": false,
+  "needs_reinstall": false,
+  "pinned_builds": {
+    "nginx-5e6f7a8b": {
+      "version": "1.28.0",
+      "folder": "1.28.0"
+    },
+    "php-1a2b3c4d": {
+      "version": "8.4.15",
+      "folder": "8.4.15-nts-x64"
+    }
+  }
+}

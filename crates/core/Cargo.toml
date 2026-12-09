@@ -1,0 +1,51 @@
+[package]
+name = "pendevo-core"
+description = "PenDevo core: process supervision, config generation and Windows platform code (no UI)."
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Only for the real self-update test (crates/core/tests/all/real_update.rs): the release server
+# comes from release-test-server.txt next to the exe, plain HTTP to 127.0.0.1 is allowed, the
+# version can be set at build time with PENDEVO_TEST_VERSION, and release-test-crash.txt makes
+# that version end at start. Never part of a release build (scripts/check-release.ps1 checks).
+release-test = []
+
+[dependencies]
+bzip2.workspace = true
+flate2.workspace = true
+getrandom.workspace = true
+notify.workspace = true
+pelite.workspace = true
+pem.workspace = true
+rcgen.workspace = true
+time.workspace = true
+regex.workspace = true
+# Read the CA certificate back: its public key and its name limits (roadmap 34.9).
+rustls-pki-types.workspace = true
+rustls-webpki.workspace = true
+saphyr.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+vte.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+ureq.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+insta.workspace = true
+time.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[lints]
+workspace = true
