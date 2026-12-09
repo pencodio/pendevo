@@ -894,16 +894,16 @@ pub fn trust_bundle_path(paths: &Paths) -> PathBuf {
 }
 
 /// Returns the CA file PHP should use (`curl.cainfo`, `openssl.cafile`). While local HTTPS is
-/// set up (`ca.pem` exists) that is the bundle with the PenDevo CA added, so PHP can call
-/// another project over HTTPS; the file is rewritten when its content would change. Otherwise
-/// it is the bundle itself.
+/// set up (`ca.pem` exists and holds the public key of the CA key in `ca.json`) that is the
+/// bundle with the PenDevo CA added, so PHP can call another project over HTTPS; the file is
+/// rewritten when its content would change. Otherwise it is the bundle itself.
 ///
 /// * `paths` - the PenDevo folders.
 /// * `bundle` - the installed `cacert.pem`, if any.
 ///
 /// Returns the file, or `None` when there is neither a bundle nor a CA.
 pub fn php_trust_file(paths: &Paths, bundle: Option<&Path>) -> Option<PathBuf> {
-    let Ok(authority) = std::fs::read_to_string(authority_cert_path(paths)) else {
+    let Some(authority) = matching_authority_pem(paths) else {
         return bundle.map(Path::to_path_buf);
     };
     let mut text = match bundle {
@@ -926,12 +926,39 @@ pub fn php_trust_file(paths: &Paths, bundle: Option<&Path>) -> Option<PathBuf> {
     Some(combined)
 }
 
-/// Returns the CA file for `NODE_EXTRA_CA_CERTS` (Node and Bun) while local HTTPS is set up.
+/// Returns the CA file for `NODE_EXTRA_CA_CERTS` (Node and Bun) while local HTTPS is set up
+/// and `ca.pem` holds the public key of the CA key in `ca.json`.
 ///
 /// * `paths` - the PenDevo folders.
 pub fn node_extra_ca(paths: &Paths) -> Option<PathBuf> {
-    let file = authority_cert_path(paths);
-    if file.is_file() { Some(file) } else { None }
+    matching_authority_pem(paths)?;
+    Some(authority_cert_path(paths))
+}
+
+/// Returns the PenDevo CA certificate that PHP and Node may trust: `ca.pem`, only when it
+/// holds the public key of the CA key in `ca.json` (security review L1). A swapped `ca.pem`,
+/// damaged files or a key of another Windows account give `None`, so no foreign CA is
+/// trusted.
+///
+/// * `paths` - the PenDevo folders.
+#[cfg(windows)]
+fn matching_authority_pem(paths: &Paths) -> Option<String> {
+    match Authority::load(paths) {
+        Ok(Some(authority)) => Some(authority.cert_pem),
+        Ok(None) => None,
+        Err(error) => {
+            tracing::warn!("PHP and Node do not get the PenDevo CA: {error}");
+            None
+        }
+    }
+}
+
+/// Without Windows there is no CA key to check `ca.pem` against, so nothing is trusted.
+///
+/// * `_paths` - the PenDevo folders.
+#[cfg(not(windows))]
+fn matching_authority_pem(_paths: &Paths) -> Option<String> {
+    None
 }
 
 /// Returns a random serial number: 16 bytes, the first bit clear so it stays positive.
@@ -1345,8 +1372,9 @@ mod tests {
         remove_project_cert(&paths, "shop").unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
-    fn php_and_node_trust_the_ca_only_while_it_exists() {
+    fn php_and_node_trust_the_ca_only_while_it_exists_and_matches_its_key() {
         let paths = temp_paths("trust");
         let bundle = paths.root().join("cacert.pem");
         std::fs::create_dir_all(paths.root()).unwrap();
@@ -1355,14 +1383,28 @@ mod tests {
         assert_eq!(php_trust_file(&paths, None), None);
         assert_eq!(node_extra_ca(&paths), None);
 
-        std::fs::create_dir_all(paths.certs()).unwrap();
-        std::fs::write(authority_cert_path(&paths), "PENDEVO CA").unwrap();
+        // A matching pair: PHP gets the bundle with the CA, Node gets ca.pem.
+        let authority = Authority::create(now(), "test").unwrap();
+        authority.save(&paths).unwrap();
         let combined = php_trust_file(&paths, Some(&bundle)).unwrap();
         assert_eq!(combined, trust_bundle_path(&paths));
         let text = std::fs::read_to_string(&combined).unwrap();
         assert!(text.starts_with("PUBLIC ROOTS\n"), "{text}");
-        assert!(text.ends_with("PENDEVO CA"), "{text}");
+        assert!(text.ends_with(authority.cert_pem()), "{text}");
         assert_eq!(php_trust_file(&paths, None).unwrap(), combined);
         assert_eq!(node_extra_ca(&paths), Some(authority_cert_path(&paths)));
+
+        // A ca.pem swapped for another CA: PHP keeps the plain bundle, Node gets no extra CA.
+        let other = Authority::create(now(), "test").unwrap();
+        std::fs::write(authority_cert_path(&paths), other.cert_pem()).unwrap();
+        assert_eq!(php_trust_file(&paths, Some(&bundle)), Some(bundle.clone()));
+        assert_eq!(php_trust_file(&paths, None), None);
+        assert_eq!(node_extra_ca(&paths), None);
+
+        // A ca.pem without its ca.json is no CA either.
+        std::fs::remove_file(authority_file_path(&paths)).unwrap();
+        assert_eq!(php_trust_file(&paths, Some(&bundle)), Some(bundle.clone()));
+        assert_eq!(node_extra_ca(&paths), None);
+        let _ = std::fs::remove_dir_all(paths.root());
     }
 }

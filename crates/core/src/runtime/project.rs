@@ -519,7 +519,8 @@ impl ProjectRunner {
         Ok(runner.environment)
     }
 
-    /// Sets `NODE_EXTRA_CA_CERTS` to the PenDevo CA while local HTTPS is set up, so Node and
+    /// Sets `NODE_EXTRA_CA_CERTS` to the PenDevo CA while local HTTPS is set up and `ca.pem`
+    /// matches the CA key (see [`crate::certs::node_extra_ca`]), so Node and
     /// Bun can fetch from another project over HTTPS.
     fn add_local_ca(&mut self) {
         if let Some(file) = crate::certs::node_extra_ca(&self.paths) {
