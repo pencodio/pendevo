@@ -383,6 +383,7 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
             None
         }
         "2.1g" | "2.1gf" | "2.8b" | "2.1p" | "2.8c" => other_instance(screen, state),
+        "2.4p" | "2.4pa" | "2.5p" => postgresql_user_dialog(screen, state),
         "2.1m" | "2.1mb" | "2.2m" | "2.8m" => mongodb_screen(screen, state),
         "2.1s" | "2.1sb" | "2.2s" | "2.8s" => meilisearch_screen(screen, state),
         "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" => {
@@ -622,6 +623,40 @@ fn other_instance(screen: &str, state: &mut UiState) -> Option<Dialog> {
         }
         _ => None,
     }
+}
+
+/// Opens Create user (2.4p some databases, 2.4pa All databases) and Edit access (2.5p) on the
+/// PostgreSQL 18 instance.
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+///
+/// Returns the dialog to open.
+fn postgresql_user_dialog(screen: &str, state: &mut UiState) -> Option<Dialog> {
+    let instance = "postgresql-18";
+    state.databases.selected = Some(instance.to_owned());
+    if screen == "2.5p" {
+        state.dialogs.edit_access = Some(edit_access::Form {
+            instance: instance.to_owned(),
+            user: "shop".to_owned(),
+            ticks: Ticks {
+                all: false,
+                databases: vec!["shop".to_owned(), "analytics".to_owned()],
+            },
+        });
+        return Some(Dialog::EditAccess(instance.to_owned(), "shop".to_owned()));
+    }
+    let mut form = create_user::Form::new(instance);
+    form.password = PASSWORD.to_owned();
+    if screen == "2.4pa" {
+        form.name = "dev".to_owned();
+        form.ticks.all = true;
+    } else {
+        form.name = "shop".to_owned();
+        form.ticks.databases = vec!["shop".to_owned()];
+    }
+    state.dialogs.create_user = Some(form);
+    Some(Dialog::CreateUser(instance.to_owned()))
 }
 
 /// Sets the MongoDB screens: the instance page (2.1m, 2.1mb), Add instance (2.2m) and

@@ -1516,8 +1516,23 @@ fn screen_2_4_create_user() {
 }
 
 #[test]
+fn screen_2_4p_create_user_postgresql() {
+    check("2.4p");
+}
+
+#[test]
+fn screen_2_4pa_create_user_postgresql_all() {
+    check("2.4pa");
+}
+
+#[test]
 fn screen_2_5_edit_access() {
     check("2.5");
+}
+
+#[test]
+fn screen_2_5p_edit_access_postgresql() {
+    check("2.5p");
 }
 
 #[test]

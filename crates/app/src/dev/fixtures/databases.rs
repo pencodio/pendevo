@@ -127,6 +127,9 @@ fn add_engine_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if screen == "2.1p" || screen == "2.8c" {
         add_postgresql(snapshot, now);
     }
+    if matches!(screen, "2.4p" | "2.4pa" | "2.5p") {
+        add_postgresql_users(snapshot, screen, now);
+    }
     if matches!(screen, "2.1m" | "2.1mb" | "2.8m") {
         add_mongodb(snapshot, screen, now);
     }
@@ -436,6 +439,39 @@ pub(super) fn add_postgresql(snapshot: &mut Snapshot, now: u64) {
         database("analytics", 31, None),
     ];
     snapshot.instances.push(view);
+}
+
+/// Adds the PostgreSQL 18 instance of Create user (2.4p, 2.4pa) and Edit access (2.5p), on
+/// port 5432 with the databases of those designs. In 2.4p and 2.4pa it has no user yet; in
+/// 2.5p shop can use shop and old_test.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+/// * `now` - the fixtures' clock.
+fn add_postgresql_users(snapshot: &mut Snapshot, screen: &str, now: u64) {
+    add_postgresql(snapshot, now);
+    let Some(view) = snapshot
+        .instances
+        .iter_mut()
+        .find(|view| view.instance.name == "postgresql-18")
+    else {
+        return;
+    };
+    view.instance.port = Port(5432);
+    if screen == "2.5p" {
+        view.databases = vec![
+            database("reports", 9, None),
+            database("shop", 61, None),
+            database("analytics", 18, None),
+            database("old_test", 3, None),
+        ];
+        for user in &mut view.instance.users {
+            user.access = Access::Databases(vec!["shop".to_owned(), "old_test".to_owned()]);
+        }
+    } else {
+        view.databases = vec![database("analytics", 18, None), database("shop", 61, None)];
+        view.instance.users.clear();
+    }
 }
 
 /// Adds the MongoDB screens' instances (2.1m, 2.1mb, 2.8m): MongoDB 8.0 running with shop

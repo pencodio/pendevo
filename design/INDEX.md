@@ -89,7 +89,10 @@ Each screen's written description is in the spec under **Screen designs → <num
 | 2.2s | Add database instance · Meilisearch, the Version list open with end of life lines | [`screens/2.2s-add-instance-meilisearch.html`](screens/2.2s-add-instance-meilisearch.html) | 1100×640 | `crates/app/src/ui/dialogs/add_instance.rs` |
 | 2.3 | Create database | [`screens/2.3-create-database.html`](screens/2.3-create-database.html) | 1100×640 | `crates/app/src/ui/dialogs/create_database.rs` |
 | 2.4 | Create user | [`screens/2.4-create-user.html`](screens/2.4-create-user.html) | 1100×640 | `crates/app/src/ui/dialogs/create_user.rs` |
+| 2.4p | Create user · PostgreSQL | [`screens/2.4p-create-user-postgresql.html`](screens/2.4p-create-user-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/create_user.rs` |
+| 2.4pa | Create user · PostgreSQL · All databases | [`screens/2.4pa-create-user-postgresql-all.html`](screens/2.4pa-create-user-postgresql-all.html) | 1100×640 | `crates/app/src/ui/dialogs/create_user.rs` |
 | 2.5 | Edit access | [`screens/2.5-edit-access.html`](screens/2.5-edit-access.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
+| 2.5p | Edit access · PostgreSQL | [`screens/2.5p-edit-access-postgresql.html`](screens/2.5p-edit-access-postgresql.html) | 1100×640 | `crates/app/src/ui/dialogs/edit_access.rs` |
 | 2.6 | Reset password | [`screens/2.6-reset-password.html`](screens/2.6-reset-password.html) | 1100×640 | `crates/app/src/ui/dialogs/reset_password.rs` |
 | 2.7 | Import into a database (no instance dropdown since design updates AJ) | [`screens/2.7-import-database.html`](screens/2.7-import-database.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |
 | 2.7e | Import into a database: Import as (design updates BE) | [`screens/2.7e-import-as.html`](screens/2.7e-import-as.html) | 1100×640 | `crates/app/src/ui/dialogs/import_database.rs` |

@@ -1,7 +1,8 @@
-// 2.4: Create user.
+// 2.4, 2.4p, 2.4pa: Create user.
 
 //! Create user (spec: 2.4): instance, name, password and the databases the user can use. On
 //! MongoDB the user gets read and write on them, or on every database (design updates AI.4).
+//! On PostgreSQL the note names the role and grants PenDevo runs (design updates BN).
 
 use eframe::egui::{self, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
@@ -158,6 +159,67 @@ fn mongodb_note(ui: &mut Ui, access: &Access) {
     db_form::note(ui, &parts);
 }
 
+/// Returns the note of what Create user does on PostgreSQL: `CREATE ROLE`, then the grants
+/// in each ticked database, or the roles and grants of an "All databases" user. The text
+/// follows what `postgres::create_user` builds.
+///
+/// * `user` - the typed user name; empty before one is typed.
+/// * `access` - the ticked databases.
+///
+/// Returns the note's parts in order.
+fn postgresql_note(user: &str, access: &Access) -> Vec<(String, Part)> {
+    let role = if user.is_empty() { "…" } else { user };
+    let mut parts = vec![
+        ("Runs ".to_owned(), Part::Plain),
+        (format!("CREATE ROLE {role} LOGIN"), Part::Code),
+    ];
+    match access {
+        Access::All => {
+            parts.push((", then ".to_owned(), Part::Plain));
+            parts.push((format!("ALTER ROLE {role} CREATEDB"), Part::Code));
+            parts.push((" and ".to_owned(), Part::Plain));
+            parts.push((
+                "GRANT pg_read_all_data, pg_write_all_data".to_owned(),
+                Part::Code,
+            ));
+            parts.push((", and in every database ".to_owned(), Part::Plain));
+            parts.push(("GRANT ALL ON DATABASE".to_owned(), Part::Code));
+            parts.push((" and on its ".to_owned(), Part::Plain));
+            parts.push(("public".to_owned(), Part::Code));
+            parts.push((
+                " schema. The user reads and writes every database and can create new ones, \
+                 but is not a superuser."
+                    .to_owned(),
+                Part::Plain,
+            ));
+            return parts;
+        }
+        Access::Databases(names) if names.is_empty() => {
+            parts.push((", with no databases yet".to_owned(), Part::Plain));
+        }
+        Access::Databases(names) => {
+            parts.push((", then in ".to_owned(), Part::Plain));
+            for (index, name) in names.iter().enumerate() {
+                if index > 0 {
+                    parts.push((", ".to_owned(), Part::Plain));
+                }
+                parts.push((name.clone(), Part::Code));
+            }
+            parts.push((": ".to_owned(), Part::Plain));
+            parts.push(("GRANT ALL ON DATABASE".to_owned(), Part::Code));
+            parts.push((" and ".to_owned(), Part::Plain));
+            parts.push(("GRANT ALL".to_owned(), Part::Code));
+            parts.push((" on its ".to_owned(), Part::Plain));
+            parts.push(("public".to_owned(), Part::Code));
+            parts.push((" schema, tables and sequences".to_owned(), Part::Plain));
+        }
+    }
+    parts.push((". Unticking a database later runs ".to_owned(), Part::Plain));
+    parts.push(("REVOKE".to_owned(), Part::Code));
+    parts.push((".".to_owned(), Part::Plain));
+    parts
+}
+
 /// Draws Create user's fields.
 ///
 /// * `ui` - the dialog body.
@@ -201,6 +263,15 @@ fn create_body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
         mongodb_note(ui, &form.ticks.access());
         return;
     }
+    if engine == Engine::Postgresql {
+        let parts = postgresql_note(form.name.trim(), &form.ticks.access());
+        let borrowed: Vec<(&str, Part)> = parts
+            .iter()
+            .map(|(text, part)| (text.as_str(), *part))
+            .collect();
+        db_form::note(ui, &borrowed);
+        return;
+    }
 
     let grant = match form.ticks.access() {
         Access::All => "GRANT ALL ON *.*".to_owned(),
@@ -226,4 +297,86 @@ fn create_body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot) {
     parts.push(("REVOKE", Part::Code));
     parts.push((".", Part::Plain));
     db_form::note(ui, &parts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Joins the note's parts, with code parts in backticks.
+    fn text(parts: &[(String, Part)]) -> String {
+        parts
+            .iter()
+            .map(|(text, part)| match part {
+                Part::Code => format!("`{text}`"),
+                _ => text.clone(),
+            })
+            .collect()
+    }
+
+    fn databases(list: &[&str]) -> Access {
+        Access::Databases(list.iter().map(|name| (*name).to_owned()).collect())
+    }
+
+    #[test]
+    fn postgresql_note_for_one_database() {
+        assert_eq!(
+            text(&postgresql_note("shop", &databases(&["shop"]))),
+            "Runs `CREATE ROLE shop LOGIN`, then in `shop`: `GRANT ALL ON DATABASE` and \
+             `GRANT ALL` on its `public` schema, tables and sequences. Unticking a database \
+             later runs `REVOKE`."
+        );
+    }
+
+    #[test]
+    fn postgresql_note_lists_every_ticked_database() {
+        let note = text(&postgresql_note("shop", &databases(&["shop", "analytics"])));
+        assert!(note.contains("then in `shop`, `analytics`: `GRANT ALL ON DATABASE`"));
+    }
+
+    #[test]
+    fn postgresql_note_without_databases() {
+        assert_eq!(
+            text(&postgresql_note("shop", &databases(&[]))),
+            "Runs `CREATE ROLE shop LOGIN`, with no databases yet. Unticking a database \
+             later runs `REVOKE`."
+        );
+    }
+
+    #[test]
+    fn postgresql_note_for_all_databases() {
+        assert_eq!(
+            text(&postgresql_note("dev", &Access::All)),
+            "Runs `CREATE ROLE dev LOGIN`, then `ALTER ROLE dev CREATEDB` and \
+             `GRANT pg_read_all_data, pg_write_all_data`, and in every database \
+             `GRANT ALL ON DATABASE` and on its `public` schema. The user reads and writes \
+             every database and can create new ones, but is not a superuser."
+        );
+    }
+
+    /// The note says what the core runs: the role, then the grants it names.
+    #[test]
+    fn postgresql_note_matches_the_statements_the_core_builds() {
+        let all = postgres::create_user("dev", "secret-1", &Access::All, &["shop".to_owned()])
+            .unwrap_or_default();
+        assert!(all[0].starts_with("CREATE ROLE \"dev\" LOGIN"));
+        assert!(all.iter().any(|line| line.contains("CREATEDB")));
+        assert!(
+            all.iter()
+                .any(|line| line == "GRANT pg_read_all_data, pg_write_all_data TO \"dev\";")
+        );
+        assert!(all.contains(&"GRANT ALL ON DATABASE \"shop\" TO \"dev\";".to_owned()));
+        assert!(all.contains(&"GRANT ALL ON SCHEMA public TO \"dev\";".to_owned()));
+
+        let some = postgres::create_user("shop", "secret-1", &databases(&["shop"]), &[])
+            .unwrap_or_default();
+        for line in [
+            "GRANT ALL ON DATABASE \"shop\" TO \"shop\";",
+            "GRANT ALL ON SCHEMA public TO \"shop\";",
+            "GRANT ALL ON ALL TABLES IN SCHEMA public TO \"shop\";",
+            "GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"shop\";",
+        ] {
+            assert!(some.contains(&line.to_owned()), "missing {line}");
+        }
+    }
 }

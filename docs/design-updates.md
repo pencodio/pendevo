@@ -1668,3 +1668,22 @@ The General tab has no design screen; this is the only change to it.
    loads, runs and can still be edited and saved as long as those names stay. The core
    refuses the same names on create, save and duplicate, so the `pendevo` command gets the
    same message.
+
+## BN. Create user and Edit access on PostgreSQL (2.4p, 2.4pa, 2.5p; roadmap 34.13)
+
+Approved by the owner on 2026-12-09. On a PostgreSQL instance the two dialogs say what PenDevo
+really runs there, instead of the MySQL text; MySQL, MariaDB and MongoDB keep theirs.
+
+1. Create user (2.4p), some databases ticked: the note reads "Runs `CREATE ROLE <user> LOGIN`,
+   then in `<db>`: `GRANT ALL ON DATABASE` and `GRANT ALL` on its `public` schema, tables and
+   sequences. Unticking a database later runs `REVOKE`." Several databases are listed as "in
+   `a`, `b`:"; with none ticked it reads ", with no databases yet" as on MySQL. Before a name is
+   typed the role shows as `…`.
+2. Create user (2.4pa), All databases ticked: "Runs `CREATE ROLE <user> LOGIN`, then
+   `ALTER ROLE <user> CREATEDB` and `GRANT pg_read_all_data, pg_write_all_data`, and in every
+   database `GRANT ALL ON DATABASE` and on its `public` schema. The user reads and writes every
+   database and can create new ones, but is not a superuser."
+3. Edit access (2.5p): the grey line under the user name reads "Role that can sign in ·
+   password stored encrypted" (no hosts on PostgreSQL). The On save box lists every statement
+   `psql` runs, the `\connect` lines and the final `\connect "postgres"` included, exactly as
+   the core builds them for the instance's databases.

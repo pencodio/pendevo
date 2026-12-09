@@ -1,14 +1,15 @@
-// 2.5: Edit access.
+// 2.5, 2.5p: Edit access.
 
 //! Edit access (spec: 2.5): the databases a user can use, with the GRANT and REVOKE
 //! statements that Save changes runs; on MongoDB the `updateUser` call that sets the user's
-//! roles (design updates AI.4).
+//! roles (design updates AI.4); on PostgreSQL every statement `psql` runs, `\connect` lines
+//! included (design updates BN).
 
 use eframe::egui::{self, Margin, Rect, Ui};
 use pendevo_core::api::{Command, CoreHandle, Snapshot};
-use pendevo_core::databases::admin::change_access;
+use pendevo_core::databases::admin::{self, Access};
 use pendevo_core::databases::instance::Engine;
-use pendevo_core::databases::mongodb::change_access_script;
+use pendevo_core::databases::{mongodb, postgres};
 
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::db_form::Ticks;
@@ -66,20 +67,13 @@ pub fn show(
     };
     let after = form.ticks.access();
     let engine = view.instance.engine;
-    let statements = if engine != Engine::Mongodb {
-        change_access(user, &before, &after).unwrap_or_default()
-    } else if after == before {
-        Vec::new()
-    } else {
-        change_access_script(user, &after)
-            .map(|script| vec![script.trim_end().to_owned()])
-            .unwrap_or_default()
-    };
-    let hosts = if engine == Engine::Mongodb {
-        "Signs in to admin · password stored encrypted"
-    } else {
-        "Hosts 127.0.0.1 and localhost · password stored encrypted"
-    };
+    let databases: Vec<String> = view
+        .databases
+        .iter()
+        .map(|database| database.name.clone())
+        .collect();
+    let statements = save_statements(engine, user, &before, &after, &databases);
+    let hosts = sign_in_line(engine);
     let mut save = false;
     let mut cancel = false;
     let mut reset = false;
@@ -163,6 +157,46 @@ pub fn show(
     state.dialogs.edit_access = Some(form);
 }
 
+/// Returns the statements Save changes runs, built the same way the core builds them when it
+/// changes the access.
+///
+/// * `engine` - the instance's engine.
+/// * `user` - the user.
+/// * `before` - the user's current access.
+/// * `after` - the ticked access.
+/// * `databases` - every database of the instance, in the order the core knows them.
+///
+/// Returns the statements; empty when nothing changes.
+fn save_statements(
+    engine: Engine,
+    user: &str,
+    before: &Access,
+    after: &Access,
+    databases: &[String],
+) -> Vec<String> {
+    match engine {
+        Engine::Postgresql => {
+            postgres::change_access(user, before, after, databases).unwrap_or_default()
+        }
+        Engine::Mongodb if after == before => Vec::new(),
+        Engine::Mongodb => mongodb::change_access_script(user, after)
+            .map(|script| vec![script.trim_end().to_owned()])
+            .unwrap_or_default(),
+        _ => admin::change_access(user, before, after).unwrap_or_default(),
+    }
+}
+
+/// Returns the grey line under the user's name: where the user signs in.
+///
+/// * `engine` - the instance's engine.
+fn sign_in_line(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Mongodb => "Signs in to admin · password stored encrypted",
+        Engine::Postgresql => "Role that can sign in · password stored encrypted",
+        _ => "Hosts 127.0.0.1 and localhost · password stored encrypted",
+    }
+}
+
 /// Draws the "On save" box with the statements Save changes runs, and the note about open
 /// connections.
 ///
@@ -193,4 +227,71 @@ fn on_save(ui: &mut Ui, statements: &[String]) {
         theme.body(12.0),
         theme.muted,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    #[test]
+    fn postgresql_shows_every_statement_psql_runs() {
+        let databases = names(&["reports", "shop", "analytics", "old_test"]);
+        let before = Access::Databases(names(&["shop", "old_test"]));
+        let after = Access::Databases(names(&["shop", "analytics"]));
+        let shown = save_statements(Engine::Postgresql, "shop", &before, &after, &databases);
+        assert_eq!(
+            shown,
+            vec![
+                "REVOKE ALL ON DATABASE \"old_test\" FROM \"shop\";",
+                "\\connect \"old_test\"",
+                "REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM \"shop\";",
+                "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM \"shop\";",
+                "REVOKE ALL ON SCHEMA public FROM \"shop\";",
+                "GRANT ALL ON DATABASE \"analytics\" TO \"shop\";",
+                "\\connect \"analytics\"",
+                "GRANT ALL ON SCHEMA public TO \"shop\";",
+                "GRANT ALL ON ALL TABLES IN SCHEMA public TO \"shop\";",
+                "GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO \"shop\";",
+                "\\connect \"postgres\"",
+            ]
+        );
+        assert_eq!(
+            shown,
+            postgres::change_access("shop", &before, &after, &databases).unwrap_or_default()
+        );
+    }
+
+    #[test]
+    fn mysql_keeps_its_grant_and_revoke() {
+        let before = Access::Databases(names(&["shop"]));
+        let after = Access::Databases(names(&["shop", "crm"]));
+        let shown = save_statements(Engine::Mysql, "shop", &before, &after, &[]);
+        assert_eq!(
+            shown,
+            admin::change_access("shop", &before, &after).unwrap_or_default()
+        );
+        assert!(!shown.is_empty());
+        assert!(shown.iter().all(|statement| !statement.starts_with('\\')));
+    }
+
+    #[test]
+    fn nothing_changes_when_the_ticks_are_the_same() {
+        let access = Access::Databases(names(&["shop"]));
+        for engine in [Engine::Mysql, Engine::Postgresql, Engine::Mongodb] {
+            assert!(
+                save_statements(engine, "shop", &access, &access, &names(&["shop"])).is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn the_sign_in_line_names_what_the_engine_has() {
+        assert!(sign_in_line(Engine::Postgresql).starts_with("Role that can sign in"));
+        assert!(sign_in_line(Engine::Mysql).starts_with("Hosts 127.0.0.1"));
+        assert!(sign_in_line(Engine::Mongodb).starts_with("Signs in to admin"));
+    }
 }
