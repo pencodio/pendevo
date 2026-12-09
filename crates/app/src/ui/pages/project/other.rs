@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Ui};
 use pendevo_core::api::ProjectView;
-use pendevo_core::project::{Runtime, UrlRewriting};
+use pendevo_core::project::{self, Runtime, UrlRewriting};
 use pendevo_core::project_check::url_rewriting::{RewriteMode, UrlRewritingInEffect};
 use pendevo_core::settings::WebServerKind;
 
@@ -142,6 +142,11 @@ pub fn general(ui: &mut Ui, state: &mut UiState, view: &ProjectView, suffix: &st
                         .filter(|alias| !alias.is_empty())
                         .map(str::to_owned)
                         .collect();
+                }
+                if let Err(message) = project::check_new_domains(Some(&saved), draft, suffix) {
+                    ui.add_space(6.0);
+                    let theme = theme();
+                    pen::wrapped(ui, message, theme.body(12.0), theme.error_text);
                 }
                 form::note(ui, "Other names for the same project, separated by commas.");
             },

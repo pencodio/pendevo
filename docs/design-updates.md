@@ -1650,3 +1650,21 @@ starts it, so a project does not have to start when PenDevo opens. Start with Pe
       otherwise the plain address, as before.
     - Both start page answers carry `X-PenDevo-Fallback: start page`, so `pendevo start`'s
       HTTP check never takes the start page as the project's own answer.
+
+## BM. New domains and aliases end in the suffix or `.localhost` (project page General tab; roadmap 34.13, security review L3)
+
+The General tab has no design screen; this is the only change to it.
+
+1. A domain or alias a project gains must end in the suffix set in Settings › Web and domains
+   or in `.localhost`: other names never reach PenDevo and get no certificate. The Domain
+   field and the New project and Duplicate dialogs add the suffix themselves, so in practice
+   only the Aliases field can break the rule.
+2. Under the Aliases field a red line (12 px, the error text colour, 6 px above the grey note)
+   says which name and why, for example "shop.example must end in .test or .localhost: other
+   names never reach PenDevo and get no certificate." Save (or Save and restart) stays greyed
+   out, and the footer note shows the same text in red instead of the list of changes, so the
+   reason is visible from every tab.
+3. Names the saved project already has are not checked: a project saved before this rule
+   loads, runs and can still be edited and saved as long as those names stay. The core
+   refuses the same names on create, save and duplicate, so the `pendevo` command gets the
+   same message.

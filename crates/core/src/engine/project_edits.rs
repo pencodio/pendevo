@@ -16,7 +16,8 @@ use crate::paths::Paths;
 use crate::ports;
 use crate::project::{
     self, DuplicateChanges, InstallStep, JsEngine, ProcessCommand, Project, ProjectId, Reservation,
-    Runtime, Template, WebServer, check_conflicts, reassign_ports, reserved_ports,
+    Runtime, Template, WebServer, check_conflicts, check_new_domains, reassign_ports,
+    reserved_ports,
 };
 use crate::settings::Settings;
 use crate::templates::{
@@ -357,6 +358,7 @@ impl Core {
         }
         project.start_with = self.known_instances(&request.start_with);
         check_conflicts(&project, &reservations).map_err(|error| error.to_string())?;
+        check_new_domains(None, &project, &self.settings.proxy.domain_suffix)?;
         Ok(project)
     }
 
@@ -593,6 +595,12 @@ impl Core {
             return;
         }
         let old = self.projects[index].project.clone();
+        if let Err(message) =
+            check_new_domains(Some(&old), &changed, &self.settings.proxy.domain_suffix)
+        {
+            self.notify(NoticeLevel::Error, message);
+            return;
+        }
         let mut changed = changed;
         // The parked origin is the engine's own; the page's copy may be older (roadmap 39).
         changed.parked = old.parked.clone();
@@ -661,6 +669,10 @@ impl Core {
         };
         if let Err(error) = check_conflicts(&copy, &reservations) {
             self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        if let Err(message) = check_new_domains(None, &copy, &self.settings.proxy.domain_suffix) {
+            self.notify(NoticeLevel::Error, message);
             return;
         }
         if let Err(error) = project::save(self.paths.data(), &copy) {
@@ -1248,17 +1260,41 @@ mod tests {
         assert!(project::project_dir(core.paths.data(), &name).is_dir());
 
         // A taken domain is refused before anything is written.
-        let mut same_domain = request("blog-3", &root.join("www").join("blog-3"), php_request);
+        let mut same_domain = request(
+            "blog-3",
+            &root.join("www").join("blog-3"),
+            php_request.clone(),
+        );
         same_domain.domain = "blog.localhost".to_owned();
         core.create_project(same_domain);
         assert!(matches!(
             task_state(&core, "blog-3"),
             Some(TaskState::Failed { .. })
         ));
+        // So is a domain outside the suffix and .localhost (security review L3).
+        let mut outside = request("blog-4", &root.join("www").join("blog-4"), php_request);
+        outside.domain = "blog-4.test".to_owned();
+        core.create_project(outside);
+        assert!(matches!(
+            task_state(&core, "blog-4"),
+            Some(TaskState::Failed { .. })
+        ));
 
         let mut changed = core.projects[index].project.clone();
         changed.aliases = vec!["www.blog.localhost".to_owned()];
         core.save_project(changed);
+        let (loaded, _) = project::load_all(core.paths.data());
+        let saved = loaded.iter().find(|project| project.name == name).unwrap();
+        assert_eq!(saved.aliases, vec!["www.blog.localhost".to_owned()]);
+
+        // An alias outside the suffix and .localhost is refused (security review L3).
+        let mut outside = core.projects[index].project.clone();
+        outside.aliases.push("blog.example".to_owned());
+        core.save_project(outside);
+        assert_eq!(
+            core.projects[index].project.aliases,
+            vec!["www.blog.localhost".to_owned()]
+        );
         let (loaded, _) = project::load_all(core.paths.data());
         let saved = loaded.iter().find(|project| project.name == name).unwrap();
         assert_eq!(saved.aliases, vec!["www.blog.localhost".to_owned()]);

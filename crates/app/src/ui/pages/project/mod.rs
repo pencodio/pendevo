@@ -21,7 +21,7 @@ use eframe::egui::{
 use pendevo_core::api::{
     Command, Components, CoreHandle, ProcessState, ProjectStatus, ProjectView, Snapshot,
 };
-use pendevo_core::project::{Project, ProjectId, RunIn, Runtime};
+use pendevo_core::project::{self, Project, ProjectId, RunIn, Runtime};
 
 use crate::app::{Page, ProjectTab, UiState};
 use crate::ui::format;
@@ -818,10 +818,23 @@ fn footer(
                 ],
                 theme.line_stroke(),
             );
-            let note = if changes.is_empty() {
-                "No unsaved changes".to_owned()
+            // A new domain or alias outside the suffix and .localhost blocks Save (security
+            // review L3); the General tab says which one under its field.
+            let domain_problem = project::check_new_domains(
+                Some(&saved),
+                &draft,
+                &snapshot.settings.proxy.domain_suffix,
+            )
+            .err();
+            let (note, note_color) = if changes.is_empty() {
+                ("No unsaved changes".to_owned(), theme.muted)
+            } else if let Some(problem) = &domain_problem {
+                (problem.clone(), theme.error_text)
             } else {
-                save_note(view, &saved, &draft, &changes, &snapshot.components)
+                (
+                    save_note(view, &saved, &draft, &changes, &snapshot.components),
+                    theme.muted,
+                )
             };
             let has_changes = !changes.is_empty();
             let save_label = if is_up(view.status) {
@@ -833,7 +846,7 @@ fn footer(
                 ui,
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    let can_save = has_changes && !view.busy;
+                    let can_save = has_changes && !view.busy && domain_problem.is_none();
                     let save = PenButton::primary(save_label).enabled(can_save);
                     if ui.add(save).clicked() || (save_shortcut && can_save) {
                         core.send(Command::SaveProject(Box::new(draft.clone())));
@@ -853,7 +866,7 @@ fn footer(
                     }
                 },
                 |ui| {
-                    pen::wrapped(ui, note, theme.body(12.0), theme.muted);
+                    pen::wrapped(ui, note, theme.body(12.0), note_color);
                 },
             );
         });

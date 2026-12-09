@@ -174,6 +174,55 @@ pub fn validate_domain(domain: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Checks that a domain or alias ends in the suffix set in Settings or in `.localhost`, the
+/// only names that reach PenDevo and get a certificate (security review L3).
+///
+/// * `domain` - the domain or alias.
+/// * `suffix` - the suffix set in Settings, without its dot.
+///
+/// Returns a message for the user when the name ends in anything else.
+pub fn check_domain_ending(domain: &str, suffix: &str) -> Result<(), String> {
+    let own_ending = format!(".{suffix}");
+    let localhost_ending = format!(".{}", domains::DEFAULT_SUFFIX);
+    if domain.ends_with(&own_ending) || domain.ends_with(&localhost_ending) {
+        return Ok(());
+    }
+    if suffix == domains::DEFAULT_SUFFIX {
+        return Err(format!(
+            "{domain} must end in .localhost: other names never reach PenDevo and get no certificate."
+        ));
+    }
+    Err(format!(
+        "{domain} must end in .{suffix} or .localhost: other names never reach PenDevo and get no certificate."
+    ))
+}
+
+/// Checks the domain and aliases a project gains: each must end in the suffix set in Settings
+/// or in `.localhost` ([`check_domain_ending`]). Names the saved project already had are not
+/// checked, so a project saved before this rule keeps working and can still be edited.
+///
+/// * `saved` - the project as saved, or `None` for a new project.
+/// * `project` - the new or edited project.
+/// * `suffix` - the suffix set in Settings, without its dot.
+///
+/// Returns a message for the user for the first name that breaks the rule.
+pub fn check_new_domains(
+    saved: Option<&Project>,
+    project: &Project,
+    suffix: &str,
+) -> Result<(), String> {
+    let had = |name: &String| match saved {
+        Some(saved) => saved.domain == *name || saved.aliases.contains(name),
+        None => false,
+    };
+    for name in std::iter::once(&project.domain).chain(project.aliases.iter()) {
+        if !had(name) {
+            check_domain_ending(name, suffix)?;
+        }
+    }
+    Ok(())
+}
+
 /// Which template created the project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1287,6 +1336,59 @@ pub(crate) mod tests {
         ] {
             assert!(validate_domain(bad).is_err(), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn a_domain_must_end_in_the_suffix_or_localhost() {
+        assert!(check_domain_ending("shop.test", "test").is_ok());
+        assert!(check_domain_ending("api.shop.test", "test").is_ok());
+        assert!(check_domain_ending("shop.localhost", "test").is_ok());
+        assert!(check_domain_ending("shop.home.arpa", "home.arpa").is_ok());
+        assert!(check_domain_ending("shop.localhost", "localhost").is_ok());
+        let error = check_domain_ending("shop.example", "test").unwrap_err();
+        assert_eq!(
+            error,
+            "shop.example must end in .test or .localhost: other names never reach PenDevo and get no certificate."
+        );
+        let error = check_domain_ending("shop.test", "localhost").unwrap_err();
+        assert!(
+            error.starts_with("shop.test must end in .localhost:"),
+            "{error}"
+        );
+        // "mytest" does not end in ".test".
+        assert!(check_domain_ending("shop.mytest", "test").is_err());
+    }
+
+    #[test]
+    fn only_names_the_project_gains_must_end_in_the_suffix() {
+        let mut saved = php_project("shop", 8080, 9100);
+        saved.domain = "shop.example".to_owned();
+        saved.aliases = vec!["old.internal".to_owned()];
+        // A project saved before the rule still passes when its names do not change.
+        assert!(check_new_domains(Some(&saved), &saved, "test").is_ok());
+
+        let mut edited = saved.clone();
+        edited.aliases.push("new.test".to_owned());
+        edited.aliases.push("api.localhost".to_owned());
+        assert!(check_new_domains(Some(&saved), &edited, "test").is_ok());
+
+        edited.aliases.push("api.internal".to_owned());
+        let error = check_new_domains(Some(&saved), &edited, "test").unwrap_err();
+        assert!(
+            error.starts_with("api.internal must end in .test"),
+            "{error}"
+        );
+
+        let mut moved = saved.clone();
+        moved.domain = "shop.local".to_owned();
+        assert!(check_new_domains(Some(&saved), &moved, "test").is_err());
+
+        // A new project has nothing saved: every name is checked.
+        assert!(check_new_domains(None, &saved, "test").is_err());
+        let mut fresh = php_project("shop", 8080, 9100);
+        fresh.domain = "shop.test".to_owned();
+        fresh.aliases = vec!["www.shop.localhost".to_owned()];
+        assert!(check_new_domains(None, &fresh, "test").is_ok());
     }
 
     #[test]
