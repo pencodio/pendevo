@@ -12,7 +12,6 @@
 //! `<php>\imagick\`. The others need nothing besides the DLL (mongodb uses the OpenSSL DLLs PHP
 //! ships).
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -181,6 +180,14 @@ pub enum PeclError {
     NoDll { extension: String },
     #[error("The {extension} zip cannot be read: {message}")]
     Unpack { extension: String, message: String },
+    #[error(
+        "The {extension} zip unpacks to more than {limit_text}, far more than the extension needs, so it was not installed."
+    )]
+    TooLarge {
+        extension: String,
+        /// The limit for people, such as "1.0 GB".
+        limit_text: String,
+    },
     #[error("The install was cancelled.")]
     Cancelled,
     #[error("Cannot {action} {path}: {source}")]
@@ -330,7 +337,11 @@ fn unpack(
 /// * `staging` - the staging folder.
 /// * `cancel` - set to `true` to stop.
 ///
-/// Returns the path of every file written, relative to the staging folder.
+/// Returns the path of every file written, relative to the staging folder. The files written
+/// may add up to no more than the unpack limit archives have ([`unpacked_limit`] of the zip's
+/// size).
+///
+/// [`unpacked_limit`]: crate::catalog::install::unpacked_limit
 fn unpack_files(
     zip_path: &Path,
     extension: &str,
@@ -338,6 +349,28 @@ fn unpack_files(
     staging: &Path,
     cancel: &AtomicBool,
 ) -> Result<Vec<PathBuf>, PeclError> {
+    let limit = crate::catalog::install::archive_limit(zip_path);
+    unpack_files_within(zip_path, extension, dll_in_zip, staging, limit, cancel)
+}
+
+/// The body of [`unpack_files`], with the limit given.
+///
+/// * `limit` - the most bytes the files written may add up to.
+///
+/// The other arguments and the result are those of [`unpack_files`].
+fn unpack_files_within(
+    zip_path: &Path,
+    extension: &str,
+    dll_in_zip: &str,
+    staging: &Path,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<PathBuf>, PeclError> {
+    let too_large = || PeclError::TooLarge {
+        extension: extension.to_owned(),
+        limit_text: crate::catalog::download::size_text(limit),
+    };
+    let mut left = limit;
     let unpack_error = |error: zip::result::ZipError| PeclError::Unpack {
         extension: extension.to_owned(),
         message: error.to_string(),
@@ -369,11 +402,24 @@ fn unpack_files(
         } else {
             continue;
         };
-        let mut bytes = Vec::new();
-        entry
-            .read_to_end(&mut bytes)
-            .map_err(io_error("read", zip_path))?;
-        write_file(&staging.join(&relative), &bytes)?;
+        // A zip that declares too much stops before the file is written; the copy is counted
+        // too, in case the declared size lies.
+        if entry.size() > left {
+            return Err(too_large());
+        }
+        let target = staging.join(&relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(io_error("create", parent))?;
+        }
+        let mut output = std::fs::File::create(&target).map_err(io_error("create", &target))?;
+        let copied = crate::catalog::install::copy_within(&mut entry, &mut output, left)
+            .map_err(io_error("write", &target))?;
+        let Some(copied) = copied else {
+            drop(output);
+            let _ = std::fs::remove_file(&target);
+            return Err(too_large());
+        };
+        left -= copied;
         written.push(relative);
     }
     if !found_dll {
@@ -443,14 +489,6 @@ fn is_imagemagick_file(lower: &str) -> bool {
         return true;
     }
     !lower.contains('/') && lower.ends_with(".dll") && !lower.starts_with("php_")
-}
-
-/// Writes a file, making its folder.
-fn write_file(path: &Path, bytes: &[u8]) -> Result<(), PeclError> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(io_error("create", parent))?;
-    }
-    std::fs::write(path, bytes).map_err(io_error("write", path))
 }
 
 /// Deletes an extension from a PHP build: its DLL, and for imagick the ImageMagick folder.
@@ -644,6 +682,51 @@ mod tests {
         remove(&php_dir, "imagick").unwrap();
         assert!(!dll.exists());
         assert!(!library.exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A PECL zip may unpack to no more than the limit archives have (security review L19):
+    /// one entry over it, or entries that add up to more, are refused.
+    #[test]
+    fn a_zip_that_unpacks_to_more_than_its_limit_is_refused() {
+        let root = std::env::temp_dir().join(format!("pendevo-pecl-limit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let write_zip = |path: &Path, files: &[(&str, usize)]| {
+            let mut writer = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, size) in files {
+                writer.start_file(*name, options).unwrap();
+                writer.write_all(&vec![b'x'; *size]).unwrap();
+            }
+            writer.finish().unwrap();
+        };
+        let cancel = AtomicBool::new(false);
+
+        let one = root.join("redis.zip");
+        write_zip(&one, &[("php_redis.dll", 2000)]);
+        let staging = root.join("staging-one");
+        let error = unpack_files_within(&one, "redis", "php_redis.dll", &staging, 1000, &cancel)
+            .unwrap_err();
+        assert!(matches!(error, PeclError::TooLarge { .. }), "{error:?}");
+        assert!(!staging.join("ext").join("php_redis.dll").exists());
+
+        let two = root.join("imagick.zip");
+        write_zip(
+            &two,
+            &[("php_imagick.dll", 600), ("CORE_RL_MagickCore_.dll", 600)],
+        );
+        let staging = root.join("staging-two");
+        let error =
+            unpack_files_within(&two, "imagick", "php_imagick.dll", &staging, 1000, &cancel)
+                .unwrap_err();
+        assert!(matches!(error, PeclError::TooLarge { .. }), "{error:?}");
+
+        // Within the limit it unpacks.
+        let staging = root.join("staging-three");
+        let staged =
+            unpack_files_within(&one, "redis", "php_redis.dll", &staging, 2000, &cancel).unwrap();
+        assert_eq!(staged.len(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

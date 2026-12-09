@@ -670,10 +670,35 @@ impl UnpackBudget {
     }
 }
 
+/// Copies one archive entry, but no more than `left` bytes, so an entry that lies about its
+/// size cannot fill the drive (security review L19). Used where a few files are taken out of
+/// a zip by hand: PECL builds and the update zip.
+///
+/// * `entry` - the entry's content.
+/// * `output` - where it goes.
+/// * `left` - the most bytes the entry may have.
+///
+/// Returns the bytes written, `None` when the entry holds more than `left` bytes (one byte
+/// more than `left` was then written, and the caller drops the output), or the read or write
+/// error.
+pub(crate) fn copy_within(
+    entry: &mut dyn io::Read,
+    output: &mut dyn io::Write,
+    left: u64,
+) -> io::Result<Option<u64>> {
+    let mut limited = io::Read::take(entry, left.saturating_add(1));
+    let written = io::copy(&mut limited, output)?;
+    if written > left {
+        Ok(None)
+    } else {
+        Ok(Some(written))
+    }
+}
+
 /// Returns the unpack limit of an archive file, from its size on disk.
 ///
 /// * `archive` - the archive.
-fn archive_limit(archive: &Path) -> u64 {
+pub(crate) fn archive_limit(archive: &Path) -> u64 {
     let size = std::fs::metadata(archive)
         .map(|metadata| metadata.len())
         .unwrap_or(0);
@@ -2002,5 +2027,19 @@ mod tests {
         assert_eq!(unpacked_limit(0), UNPACKED_FLOOR);
         assert_eq!(unpacked_limit(100 * 1024 * 1024), 5000 * 1024 * 1024);
         assert_eq!(unpacked_limit(1024 * 1024 * 1024), UNPACKED_CEILING);
+    }
+
+    #[test]
+    fn copy_within_stops_an_entry_longer_than_what_is_left() {
+        let mut output = Vec::new();
+        let copied = copy_within(&mut &[7u8; 1000][..], &mut output, 1000).unwrap();
+        assert_eq!(copied, Some(1000));
+        assert_eq!(output.len(), 1000);
+
+        // An entry that says less than it holds is stopped one byte past the limit.
+        let mut output = Vec::new();
+        let copied = copy_within(&mut &[7u8; 5000][..], &mut output, 1000).unwrap();
+        assert_eq!(copied, None);
+        assert_eq!(output.len(), 1001);
     }
 }

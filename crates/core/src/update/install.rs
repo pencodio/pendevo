@@ -182,8 +182,29 @@ fn check_and_take_out(
 /// * `zip` - the release zip, already checked.
 /// * `staging` - where the files go.
 ///
-/// Returns `Ok(())`, or why the files could not be taken out.
+/// Returns `Ok(())`, or why the files could not be taken out. The two files may add up to no
+/// more than the unpack limit archives have ([`unpacked_limit`] of the zip's size).
+///
+/// [`unpacked_limit`]: crate::catalog::install::unpacked_limit
 pub fn take_out_app_files(zip: &Path, staging: &Path) -> Result<(), PrepareError> {
+    let limit = crate::catalog::install::archive_limit(zip);
+    take_out_app_files_within(zip, staging, limit)
+}
+
+/// The body of [`take_out_app_files`], with the limit given.
+///
+/// * `limit` - the most bytes the two files may add up to.
+///
+/// The other arguments and the result are those of [`take_out_app_files`].
+fn take_out_app_files_within(zip: &Path, staging: &Path, limit: u64) -> Result<(), PrepareError> {
+    let too_large = || {
+        PrepareError::CannotInstall(format!(
+            "The release zip {} unpacks to more than {}, far more than PenDevo needs, so it was not installed.",
+            zip.display(),
+            crate::catalog::download::size_text(limit)
+        ))
+    };
+    let mut left = limit;
     let unreadable = |error: &dyn std::fmt::Display| {
         PrepareError::CannotInstall(format!(
             "The release zip {} cannot be read: {error}",
@@ -202,13 +223,27 @@ pub fn take_out_app_files(zip: &Path, staging: &Path) -> Result<(), PrepareError
                 "The release zip has no {name}, so it cannot be installed."
             ))
         })?;
+        // A zip that declares too much stops before the file is written; the copy is counted
+        // too, in case the declared size lies.
+        if entry.size() > left {
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(too_large());
+        }
         let target = staging.join(name);
         let mut output = File::create(&target).map_err(|error| {
             PrepareError::CannotInstall(format!("Cannot write {}: {error}", target.display()))
         })?;
-        std::io::copy(&mut entry, &mut output).map_err(|error| {
-            PrepareError::CannotInstall(format!("Cannot write {}: {error}", target.display()))
-        })?;
+        let copied = crate::catalog::install::copy_within(&mut entry, &mut output, left).map_err(
+            |error| {
+                PrepareError::CannotInstall(format!("Cannot write {}: {error}", target.display()))
+            },
+        )?;
+        let Some(copied) = copied else {
+            drop(output);
+            let _ = std::fs::remove_dir_all(staging);
+            return Err(too_large());
+        };
+        left -= copied;
     }
     Ok(())
 }
@@ -426,6 +461,42 @@ mod tests {
         assert!(
             matches!(failed, Err(PrepareError::Download(_))),
             "{failed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_zip_whose_files_unpack_to_more_than_its_limit_is_refused() {
+        let root = folder("too-large");
+        let zip_path = root.join("built.zip");
+        let big = vec![b'x'; 2000];
+        let small = vec![b'y'; 600];
+        write_zip(
+            &zip_path,
+            &[("pendevo.exe", &big[..]), ("pendevo-cli.exe", &small[..])],
+        );
+        let staging = root.join("staging");
+        // One file over the limit.
+        let error = take_out_app_files_within(&zip_path, &staging, 1000).unwrap_err();
+        match error {
+            PrepareError::CannotInstall(message) => {
+                assert!(message.contains("unpacks to more than"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+        // The two files together over the limit.
+        let error = take_out_app_files_within(&zip_path, &staging, 2500).unwrap_err();
+        assert!(
+            matches!(&error, PrepareError::CannotInstall(message) if message.contains("unpacks to more than")),
+            "{error:?}"
+        );
+        assert!(!staging.join("pendevo.exe").exists());
+        // Within the limit both files come out.
+        take_out_app_files_within(&zip_path, &staging, 2600).unwrap();
+        assert_eq!(std::fs::read(staging.join("pendevo.exe")).unwrap(), big);
+        assert_eq!(
+            std::fs::read(staging.join("pendevo-cli.exe")).unwrap(),
+            small
         );
         let _ = std::fs::remove_dir_all(&root);
     }
