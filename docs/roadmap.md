@@ -1793,8 +1793,7 @@ Each step with a UI change gets a design for the owner first.
   update keeps SHA-256 checks with immutable releases (M7 accepted, noted in `SECURITY.md`).
 - **Last:** `SECURITY.md` (what PenDevo does and does not do, accepted risks L21 and L22, how to
   report), the full suite, the milestone summary.
-- **34.13 Leftovers (plan approved by the owner on 2026-12-09, not started: the owner will say
-  when).** (1) Create user (2.4) and Edit access (2.5) show the PostgreSQL statements PenDevo
+- **34.13 Leftovers (plan approved by the owner on 2026-12-09).** (1) Create user (2.4) and Edit access (2.5) show the PostgreSQL statements PenDevo
   really runs on a PostgreSQL instance (`CREATE ROLE ... LOGIN`, `GRANT ALL ON DATABASE`, the
   `public` schema grants, `CREATEDB` with `pg_read_all_data` and `pg_write_all_data` for All
   databases) instead of MySQL text; design first for the owner. (2) L3 rest: a new or edited
@@ -1804,7 +1803,12 @@ Each step with a UI change gets a design for the owner first.
   (4) The unpack size limit also covers PECL builds and the two exes taken from the update
   zip. Order: design of (1), then (2) to (4) while the owner reviews it, then (1). Tests per
   part; a release build at the end.
-  **(2) to (4) done 2026-12-09; (1) pending (design with the owner).** (2) `2d6c986`: the core
+  **✅ Done: (1) to (4) done 2026-12-09.** (1) `0d88ef2`: on PostgreSQL, Create user's note
+  names `CREATE ROLE <user> LOGIN` and the grants `postgres::create_user` runs (2.4p; All
+  databases 2.4pa: `CREATEDB`, `pg_read_all_data, pg_write_all_data`, not a superuser), and
+  Edit access shows "Role that can sign in" and every statement of `postgres::change_access`
+  for the instance's databases, `\connect` lines included (2.5p); designs 2.4p, 2.4pa, 2.5p
+  and design updates BN approved by the owner. (2) `2d6c986`: the core
   refuses a new domain or alias outside the suffix and `.localhost` on create, save and
   duplicate (names the saved project already has are not checked, so old projects load and
   save); the Domain field, New project, Duplicate and the CLI already add the suffix, so only
@@ -1842,11 +1846,10 @@ so its child processes get Windows' AppData virtualization, and a new folder mad
 `_cacache\tmp`; the owner's own terminal installs normally, so it is not a PenDevo problem),
 real_mysql_listeners 3/3.
 Left: the owner's hand checks (HTTPS in Chrome, Edge and Firefox for 34.9; normal use for 34.10);
-the PHP and Node trust files still read `ca.pem` when the CA files do not match, and the core check
-that every domain ends in the suffix (L3) is not built; no unpack limit for PECL builds and the two
-exes taken from the update zip; PenDevo's own crates declare no licence; the Create user and Edit
-access dialogs show MySQL statements on PostgreSQL; the next release run is the first real check
-of the new release workflow.
+PenDevo's own crates declare no licence; the next release run is the first real check of the new
+release workflow. The other leftovers (the PHP and Node trust files, the L3 suffix check, unpack
+limits for PECL builds and the update zip's exes, the PostgreSQL text in Create user and Edit
+access) were done in 34.13 on 2026-12-09 (`2d6c986`, `402d419`, `4423616`, `0d88ef2`).
 
 ## Milestone 36: End-of-life marks and updates from a very old PenDevo
 Asked by the owner on 2026-12-06; comes after milestone 35 and before 34 (security review). Scope
