@@ -1804,6 +1804,17 @@ Each step with a UI change gets a design for the owner first.
   (4) The unpack size limit also covers PECL builds and the two exes taken from the update
   zip. Order: design of (1), then (2) to (4) while the owner reviews it, then (1). Tests per
   part; a release build at the end.
+  **(2) to (4) done 2026-12-09; (1) pending (design with the owner).** (2) `2d6c986`: the core
+  refuses a new domain or alias outside the suffix and `.localhost` on create, save and
+  duplicate (names the saved project already has are not checked, so old projects load and
+  save); the Domain field, New project, Duplicate and the CLI already add the suffix, so only
+  the project page's Aliases field could break it: a red line under it, Save greyed out, the
+  footer note in red (design updates BM; the General tab has no design screen to compare).
+  (3) `402d419`: `curl.cainfo`/`openssl.cafile` and `NODE_EXTRA_CA_CERTS` get the PenDevo CA
+  only when `Authority::load` succeeds (`ca.pem` matches the key in `ca.json`); otherwise PHP
+  keeps the plain bundle and Node gets no extra CA. (4) `4423616`: PECL zips and the two exes
+  of the update zip unpack within the archives' limit (declared sizes and the bytes copied
+  are both counted). Unit tests per part.
 
 ### Milestone 34 summary
 
