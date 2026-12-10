@@ -25,10 +25,13 @@ Rules:
   to the glossary. Show button and field names exactly as the app shows them, in bold.
   Commands and paths in code formatting. No marketing words, no comparisons with other tools.
 - Screenshots come only from the app's design-preview mode
-  (`rustup run 1.100.1-x86_64-pc-windows-msvc cargo run -p pendevo --features design-preview
-  -- --preview <screen> --screenshot <file>`), never from the owner's real data.
-- Run cargo only as `rustup run 1.100.1-x86_64-pc-windows-msvc cargo ...`. Do not run the test
-  suite; you change no code.
+  (`powershell -ExecutionPolicy Bypass -File scripts\build.ps1 run -p pendevo --features
+  design-preview -- --preview <screen> --screenshot <file>`, or `scripts\guide-screenshots.ps1`
+  for the guide's pictures), never from the owner's real data.
+- Build and run only through `scripts\build.ps1` (it uses the pinned toolchain and keeps
+  target\ small afterwards), never cargo directly. Do not run the test suite; you change no code.
+- A new script that runs cargo calls `scripts\clean-target.ps1` at its end, like
+  `scripts\build.ps1` does.
 - Never kill PenDevo processes by image name; the owner may have their own PenDevo open.
 - Commit when the step is done: a one-line message, no Co-Authored-By or any other
   watermark, with the repo's local git identity. Check `git log -1 --format="%an <%ae>"`

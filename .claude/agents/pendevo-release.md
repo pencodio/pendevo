@@ -15,13 +15,13 @@ Steps:
    `crates/core/tests/samples/release-0.1/oldest-kept-build.txt` names the oldest release users
    may still run (the caller tells you; if unsure, report instead of guessing).
 3. Build once so `Cargo.lock` follows:
-   `rustup run 1.100.1-x86_64-pc-windows-msvc cargo build -p pendevo -p pendevo-cli`.
+   `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 build -p pendevo -p pendevo-cli`.
 4. Run the full suite, keeping only result lines:
-   `rustup run 1.100.1-x86_64-pc-windows-msvc cargo test --workspace`, filtered to
+   `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 test --workspace`, filtered to
    `test result`, `FAILED` and `panicked` lines.
 5. Build the update test programs and run the real update test:
    `powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1`, then
-   `rustup run 1.100.1-x86_64-pc-windows-msvc cargo test -p pendevo-core --test all real_update -- --ignored --nocapture`.
+   `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 test -p pendevo-core --test all real_update -- --ignored --nocapture`.
 6. Try the packaging: `powershell -ExecutionPolicy Bypass -File scripts/make-release.ps1 -Tag v<version>`.
    It builds, runs the release and update-contract checks and leaves the files in `target\dist\`.
    Never upload these files.
@@ -30,8 +30,10 @@ Steps:
    watermark, with the repo's local git identity; check `git log -1 --format="%an <%ae>"`.
 
 Rules:
-- Run cargo only as `rustup run 1.100.1-x86_64-pc-windows-msvc cargo ...`. Long commands run in
-  the background; never start two test runs at once.
+- Build and test only through `scripts\build.ps1` or the release scripts above, never cargo
+  directly: they use the pinned toolchain and keep target\ small afterwards. A new script that
+  runs cargo calls `scripts\clean-target.ps1` at its end. Long commands run in the background;
+  never start two test runs at once.
 - Never tag, push, publish, delete a release or change GitHub settings: the caller does that.
 - Never fix code. If a test or check fails, stop and report the failing test names and the
   first error lines; the caller sends the fix to the coder agent.
