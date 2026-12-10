@@ -9,7 +9,7 @@
 #
 # The limits:
 #   target\debug    15 GB   build files of the debug and test builds
-#   target\release   5 GB   build files of the release builds
+#   target\release  10 GB   build files of the release builds
 #   target\tmp       5 GB   folders the tests leave behind (real-config downloads, real-cli copies...)
 # Only the parts below count toward a limit: the exes and data\, www\ next to them do not.
 #
@@ -31,7 +31,7 @@ param(
     [switch] $DryRun,
     [switch] $FromHook,
     [double] $DebugLimitGB = 15,
-    [double] $ReleaseLimitGB = 5,
+    [double] $ReleaseLimitGB = 10,
     [double] $TmpLimitGB = 5,
     [double] $KeepRecentHours = 1,
     # Another target folder, only for trying the script on a copy.
