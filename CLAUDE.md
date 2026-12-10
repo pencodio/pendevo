@@ -15,4 +15,5 @@ Rules that matter most:
 - Each UI file starts with a comment naming the design screens it draws, for example `// 1.3d, 1.3e`.
 - After finishing a screen: `cargo run -p pendevo --features design-preview -- --preview <screen> --screenshot target/preview/<screen>.png`, then `powershell -ExecutionPolicy Bypass -File design/render.ps1 -Only <screen>`, compare the two images and fix layout, text and colour differences.
 - Never use the APIs on the forbidden list in the spec (Process creation). Downloads only on user action, over HTTPS, with SHA-256 checks.
+- Build files are kept small by `scripts/clean-target.ps1` (target\debug 15 GB, target\release 10 GB, target\tmp 5 GB; never the exes or data next to them). A hook in `.claude/settings.json` runs it after every cargo build, test or run command. Any script that runs cargo must call it at its end, like `scripts/build.ps1` and `scripts/make-release.ps1` do. A script that builds into its own `--target-dir` must clean that folder itself.
 - At the end of each milestone, write a short summary of what was built and what is left.

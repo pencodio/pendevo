@@ -1,5 +1,5 @@
-# Runs cargo with the project's toolchain, then keeps target\debug and target\tmp under their
-# size limits (scripts\clean-target.ps1). Run it from anywhere:
+# Runs cargo with the project's toolchain, then keeps target\debug, target\release and target\tmp
+# under their size limits (scripts\clean-target.ps1). Run it from anywhere:
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1
 #       builds the release exes: cargo build --release -p pendevo -p pendevo-cli
 #   powershell -ExecutionPolicy Bypass -File scripts\build.ps1 <cargo arguments>

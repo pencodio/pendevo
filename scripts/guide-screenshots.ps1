@@ -143,3 +143,6 @@ foreach ($entry in $screens) {
     Save-Scaled $raw $target
     Write-Host ("{0} <- {1} {2} ({3} KB)" -f $entry.Name, $entry.Source, $entry.Screen, [int]((Get-Item $target).Length / 1KB))
 }
+
+# Keep target\debug, target\release and target\tmp under their size limits.
+& pwsh -NoProfile -File (Join-Path $root "scripts\clean-target.ps1")

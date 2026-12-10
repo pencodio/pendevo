@@ -211,3 +211,6 @@ Write-Host '  pendevo-manifest.json'
 Write-Host "  $name.sha256.txt"
 Write-Host "Release notes: $notesPath"
 Write-Host 'Nothing was uploaded.'
+
+# Keep target\debug, target\release and target\tmp under their size limits.
+& pwsh -NoProfile -File (Join-Path $root 'scripts\clean-target.ps1')

@@ -196,4 +196,6 @@ try {
 }
 finally {
     Pop-Location
+    # Keep target\debug, target\release and target\tmp under their size limits.
+    & pwsh -NoProfile -File (Join-Path $root 'scripts\clean-target.ps1')
 }

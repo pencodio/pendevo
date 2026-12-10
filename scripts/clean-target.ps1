@@ -1,30 +1,37 @@
 #Requires -Version 7.0
-# Keeps two build folders under a size limit. Run it from anywhere:
+# Keeps three build folders under a size limit. Run it from anywhere:
 #   pwsh -File scripts\clean-target.ps1            clean when a folder is over its limit
 #   pwsh -File scripts\clean-target.ps1 -DryRun    only print what would be deleted
 #
-# scripts\build.ps1 runs it after every build, and a Claude Code hook (.claude\settings.json)
-# runs it after every cargo build, test or run command (-FromHook).
+# It runs after every build: scripts\build.ps1 and the scripts that build (guide-screenshots,
+# update-catalog, pin-component, make-release) call it at their end, and a Claude Code hook
+# (.claude\settings.json) runs it after every cargo build, test or run command (-FromHook).
 #
 # The limits:
-#   target\debug  15 GB   build files of the debug and test builds
-#   target\tmp     5 GB   folders the tests leave behind (real-config downloads, real-cli copies...)
+#   target\debug    15 GB   build files of the debug and test builds
+#   target\release  10 GB   build files of the release builds
+#   target\tmp       5 GB   folders the tests leave behind (real-config downloads, real-cli copies...)
+# Only the parts below count toward a limit: the exes and data\, www\ next to them do not.
 #
 # When a folder is over its limit, the parts that were used longest ago are deleted first,
 # until the folder is under the limit again. A part is:
-#   target\debug  one compiled crate (build\<crate>\<hash>) or one incremental cache (incremental\<name>)
-#   target\tmp    one top-level entry
+#   target\debug, target\release  one compiled crate (build\<crate>\<hash>) or one incremental
+#                                 cache (incremental\<name>)
+#   target\tmp                    one top-level entry
 # Cargo rebuilds a deleted crate the next time it is needed. Parts used in the last hour are never
-# deleted, so the build that just ran stays whole. target\release (the owner's real data) and
-# target\debug\data, target\debug\www are never touched.
+# deleted, so the build that just ran stays whole. Only build\ and incremental\ are touched in
+# debug and release: the exes and the data\ and www\ folders next to them (in target\release the
+# owner's real data) are never deleted.
 # Nothing is cleaned while a cargo command of this project is running (its lock files are held),
 # so a running build or test is safe. Builds of other projects do not matter.
 #
-# -DebugLimitGB and -TmpLimitGB change the limits for one run, -KeepRecentHours the "last hour".
+# -DebugLimitGB, -ReleaseLimitGB and -TmpLimitGB change the limits for one run,
+# -KeepRecentHours the "last hour".
 param(
     [switch] $DryRun,
     [switch] $FromHook,
     [double] $DebugLimitGB = 15,
+    [double] $ReleaseLimitGB = 10,
     [double] $TmpLimitGB = 5,
     [double] $KeepRecentHours = 1,
     # Another target folder, only for trying the script on a copy.
@@ -34,6 +41,7 @@ param(
 $ErrorActionPreference = "Stop"
 
 $DebugLimitBytes = [long]($DebugLimitGB * 1GB)
+$ReleaseLimitBytes = [long]($ReleaseLimitGB * 1GB)
 $TmpLimitBytes = [long]($TmpLimitGB * 1GB)
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
@@ -162,19 +170,24 @@ function Invoke-Cleanup([string] $Name, [string] $Folder, [System.IO.FileSystemI
     if (-not (Test-Path -LiteralPath $Folder)) {
         return
     }
-    $total = (Measure-Part (Get-Item -LiteralPath $Folder -Force)).Size
+    # The limit counts only the parts, so the exes and the owner's data in target\release
+    # never push the build files over it.
+    $measured = foreach ($part in $Parts) {
+        $info = Measure-Part $part
+        [pscustomobject]@{ Item = $part; Size = $info.Size; LastUse = $info.LastUse }
+    }
+    $total = [long]0
+    foreach ($entry in $measured) {
+        $total += $entry.Size
+    }
     if ($total -le $LimitBytes) {
         if (-not $FromHook) {
-            Write-Line ("{0}: {1}, under the {2} limit." -f $Name, (Format-Size $total), (Format-Size $LimitBytes))
+            Write-Line ("{0}: {1} of build files, under the {2} limit." -f $Name, (Format-Size $total), (Format-Size $LimitBytes))
         }
         return
     }
 
     $keepAfter = [datetime]::UtcNow.AddHours(-$KeepRecentHours)
-    $measured = foreach ($part in $Parts) {
-        $info = Measure-Part $part
-        [pscustomobject]@{ Item = $part; Size = $info.Size; LastUse = $info.LastUse }
-    }
 
     $freed = [long]0
     $count = 0
@@ -201,7 +214,7 @@ function Invoke-Cleanup([string] $Name, [string] $Folder, [System.IO.FileSystemI
     if ($DryRun) {
         $verb = "Would delete"
     }
-    $line = "{0}: {1} over the {2} limit. {3} {4} parts, {5}; now {6}." -f $Name, (Format-Size $total), (Format-Size $LimitBytes), $verb, $count, (Format-Size $freed), (Format-Size ($total - $freed))
+    $line = "{0}: {1} of build files, over the {2} limit. {3} {4} parts, {5}; now {6}." -f $Name, (Format-Size $total), (Format-Size $LimitBytes), $verb, $count, (Format-Size $freed), (Format-Size ($total - $freed))
     if ($total - $freed -gt $LimitBytes) {
         $line += " Still over: the rest was used in the last hour."
     }
@@ -239,16 +252,32 @@ function Test-CargoRunning {
     return $false
 }
 
+<#
+.SYNOPSIS
+Lists the parts of a profile folder (target\debug or target\release) that may be deleted:
+each compiled crate (build\<crate>\<hash>) and each incremental cache (incremental\<name>).
+.PARAMETER ProfileFolder
+The full path of the profile folder.
+.OUTPUTS
+The FileSystemInfo of each part.
+#>
+function Get-BuildParts([string] $ProfileFolder) {
+    $parts = @()
+    foreach ($crate in (Get-ChildItem -LiteralPath (Join-Path $ProfileFolder "build") -Directory -Force -ErrorAction SilentlyContinue)) {
+        $parts += @(Get-ChildItem -LiteralPath $crate.FullName -Force -ErrorAction SilentlyContinue)
+    }
+    $parts += @(Get-ChildItem -LiteralPath (Join-Path $ProfileFolder "incremental") -Force -ErrorAction SilentlyContinue)
+    return $parts
+}
+
 if (Test-CargoRunning) {
     Write-Line "clean-target: skipped, a cargo command of this project is still running."
 } else {
     $debug = Join-Path $target "debug"
-    $debugParts = @()
-    foreach ($crate in (Get-ChildItem -LiteralPath (Join-Path $debug "build") -Directory -Force -ErrorAction SilentlyContinue)) {
-        $debugParts += @(Get-ChildItem -LiteralPath $crate.FullName -Force -ErrorAction SilentlyContinue)
-    }
-    $debugParts += @(Get-ChildItem -LiteralPath (Join-Path $debug "incremental") -Force -ErrorAction SilentlyContinue)
-    Invoke-Cleanup "target\debug" $debug $debugParts $DebugLimitBytes
+    Invoke-Cleanup "target\debug" $debug (Get-BuildParts $debug) $DebugLimitBytes
+
+    $release = Join-Path $target "release"
+    Invoke-Cleanup "target\release" $release (Get-BuildParts $release) $ReleaseLimitBytes
 
     $tmp = Join-Path $target "tmp"
     $tmpParts = @(Get-ChildItem -LiteralPath $tmp -Force -ErrorAction SilentlyContinue)
