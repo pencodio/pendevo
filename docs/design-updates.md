@@ -1914,3 +1914,169 @@ Owner, 2026-12-09: the app is brought in line with the spec where the guide foun
    bottom right of the window, with Projects open. Windows notifications get no preview: they
    are drawn by Windows. The Logs hint box (1.3d), the share bar on the project page (1.3n),
    2.7f and the Mailpit card (3.1, 3.1b) already had previews.
+
+## BX. Live reload of PHP projects (1.3v, 1.3vb; roadmap 43)
+
+Asked by the owner on 2026-12-11. When a file of a running PHP project changes, the open pages
+of that project update by themselves: a stylesheet swaps in, anything else reloads the page.
+The points marked *(open)* wait for the owner's decision (roadmap 43, decisions).
+
+1. **What changes do.** Only these files count, by name:
+   - `.css`: the page swaps that stylesheet without a reload (item 9). Scroll, form input and
+     open menus stay.
+   - `.js`, `.php`, `.twig`, `.html`, `.ini` (Joomla language files), `theme.json`,
+     `joomla.asset.json`: the page does a plain `location.reload()`. Never a soft reload or
+     DOM morphing.
+   - Anything else (`.scss`, `.map`, images, other `.json` …) does nothing: only the built
+     `.css` matters, whoever built it.
+   Changes are gathered until the folder has been quiet for 200 ms *(open: decision 5)*; the
+   timer starts again at every change, and a batch is sent at the latest 2 s after its first
+   change, so a build that writes for long still updates. One batch is one message. A batch
+   with any reload file reloads the page once and swaps nothing. Many files written by one
+   build give one update.
+2. **Which projects.** PHP projects only *(open: decision 2)*; a Node.js or Bun project has no
+   switch (its dev server has its own hot reload through the proxy). The switch is stored per
+   project (`behaviour.live_reload`). Projects made before milestone 43 load with it off
+   *(open: decision 1)*. New projects: on for WordPress, Joomla, and Blank or Existing folder
+   on PHP; off for Laravel *(open: decision 1)*. `pendevo create` uses the same default.
+3. **When it runs.** Only while the project runs (Running; not Starting, Stopped, Crashed or
+   in a terminal), the switch is on, and the Web proxy and PenDevo's wake listener run. It
+   works on every local domain of the project (its domain, aliases and their `.localhost`
+   twins), over https and plain http, in admin pages too (`/wp-admin`, `/administrator`)
+   *(open: decision 3)*. Never through a share: a share visitor's page never gets the script.
+4. **Project page, Behaviour tab (1.3v, 1.3vb).** A PHP project's tab starts with the row
+   **Live reload**; the subtitle reads "Live reload, how the app processes run and when the
+   project starts." (Node.js and Bun projects keep "How the app processes run and when the
+   project starts." and have no row.)
+   - A switch with "Reload the open pages when files change". The row has the "changed" chip
+     and Undo like the other rows.
+   - Under it, while the saved setting is on, one status line with a dot: green "Watching the
+     folder · connected to a browser" (at least one page is connected); grey "Watching the
+     folder · no page open yet"; grey "Starts when the project runs" (not running); amber
+     "The Web proxy is not running, so pages get no live reload". While the switch differs
+     from the saved setting: grey "Starts watching the folder when you save" (switched on) or
+     nothing (switched off). Off and saved: no status line.
+   - A grey note: "A changed .css file swaps in without a reload; a changed .php, .js, .twig,
+     .html or .ini file reloads the page. Only on this project's own domains, never through a
+     share." (the file kinds in mono).
+   - The watch script bar (item 5) and the hints (item 6) show under the note, only while the
+     switch is on.
+   - Footer: saving only this row on a running project reads "1 unsaved change · saving
+     reloads the Web proxy; nothing restarts". Saving never restarts the project: the proxy
+     route is written again and reloaded, and the watch starts or ends.
+5. **The watch script (1.3v).** A PHP project whose `package.json` has a script `watch`, else a
+   `dev` script whose command does not run `vite` (a Vite dev server is not a file builder),
+   else a `start` script that runs `wp-scripts start`, and whose On start has no process that
+   runs it, shows a blue bar: "package.json has a watch script. Add npm run watch to On start,
+   so your CSS is built while <project> runs." with **Add to On start**. The command follows
+   the package manager as the suggested start command does (`pnpm watch`, `yarn watch`); the
+   text names the script ("a dev script", "a start script"). The button adds the process
+   (named after the script, its output in the Logs tab) and the package install before
+   start, saves, and says "<project> runs npm run watch from its next start." A project with
+   no Node.js shows the bar without the button, ending "… Pick a Node.js version on the
+   Runtime tab first." Laravel projects get no bar (milestone 29: the owner runs Vite
+   himself). Nothing is added without the click.
+6. **Hints that stop "I edited it but nothing changed".** Small, and only while the switch is
+   on.
+   - **Cache and minify plugins (1.3vb)**: an amber box on the Behaviour tab per find, from
+     the folder when it is read (start, window focus, a watched file change):
+     - WordPress, a folder in `wp-content/plugins`: `autoptimize` (Autoptimize), `wp-rocket`
+       (WP Rocket), `litespeed-cache` (LiteSpeed Cache): "**Autoptimize is installed.** When
+       it is active it sends its own copies of CSS and JS, and a change may not show. Turn it
+       off while you work."
+     - Joomla, `plugins/system/jchoptimize`: the same text with JCH Optimize.
+     - Joomla, a `cache/page` folder with files in it: "**Page cache found.** The folder
+       cache\page holds cached pages. While System - Page Cache is on, Joomla sends those
+       copies and a change may not show. Turn it off while you work."
+     `pendevo describe` lists the same texts (item 11).
+   - **A stale .min.css.** After a batch, a changed `X.css` whose folder holds an older
+     `X.min.css` gives a Warning notice once per file and PenDevo session: "blog-wp:
+     style.css changed, but style.min.css next to it is older. A page that loads
+     style.min.css shows no change: turn on debug, or build style.min.css too." In the page,
+     a CSS change that matches no stylesheet while a stylesheet of the same name with `.min`
+     is loaded writes to the browser console: "PenDevo live reload: style.css changed, but
+     this page loads style.min.css. Turn on debug (WordPress: SCRIPT_DEBUG; Joomla: Debug
+     System) or build style.min.css too."
+   - **No stale CSS or JS from the browser cache.** While the switch is on, the proxy sends
+     `Cache-Control: no-cache` for `.css` and `.js` answers of the project (other answers keep
+     the backend's header), so a reload asks again (a 304 when nothing changed).
+7. **The proxy route** of a PHP project with the switch on, only while the wake listener runs,
+   only in the local route (never `<project>.share.conf`, never Adminer):
+   - in `location /`: `proxy_set_header Accept-Encoding "";` (the backend does not compress,
+     so Joomla's Gzip page compression turns itself off) and `sub_filter '</head>'
+     '<script src="/__pendevo/live.js" defer></script></head>';` with `sub_filter_once on`
+     and the default `sub_filter_types text/html`. The bundled Nginx is built
+     `--with-http_sub_module`. The start page of a stopped project is not touched.
+   - `location = /__pendevo/live`: to the wake listener like `^~ /__pendevo/`, plus
+     `proxy_buffering off` and `proxy_read_timeout 1h`.
+   - the `Cache-Control` rule of item 6 for `.css` and `.js`.
+   A page the backend sends compressed anyway, or without `</head>`, gets no script and no
+   live reload; nothing else changes. A page whose Content-Security-Policy refuses its own
+   origin for scripts or connections gets none either (`script-src 'self'` works).
+8. **The channel**, on the wake listener (BL) with its checks: proxy key, same-origin, no
+   tunnel headers. A GET of `live.js` or `live` may come without `Origin`, as the status may.
+   - `GET /__pendevo/live.js`: the client script (`text/javascript`, `Cache-Control:
+     no-cache`, `X-Content-Type-Options: nosniff`).
+   - `GET /__pendevo/live`: a Server-Sent Events stream with `retry: 2000`. First
+     `event: hello` with `{"run": "<id>"}`, the id of the project's current run (empty while
+     it does not run); then `event: change` with `{"css": ["/wp-content/themes/x/style.css"],
+     "reload": false}` per batch; the same `hello` again when the project starts or stops; a
+     comment line every 15 s; `event: off` when the switch is turned off (the page stops
+     listening). The stream stays open while the project is stopped.
+   - A changed file inside the web root maps to its URL path by removing the web root; a
+     `.css` outside it (Laravel `resources/css`) maps to none, and the page fetches every
+     stylesheet again.
+   - At most 64 open streams in all; one more gets 503 and its page tries again after 30 s.
+     Pages of the same origin in one browser share one stream (item 9).
+   - A project with the switch off, or not on PHP: 404.
+9. **In the page** (`live.js`):
+   - **CSS swap.** For each changed path, the same-origin `<link rel=stylesheet>` whose URL
+     path ends with it (whole path segments, the query ignored: WordPress `?ver=`, Joomla
+     hashes) is cloned with `pdv=<time>` set in its query; the clone goes in right after it,
+     and the old link is removed once the clone has loaded (or failed), so there is no flash.
+     No link matches: every same-origin stylesheet is fetched again the same way.
+   - **Reload** with `location.reload()`. A frame leaves the reload to the top page when that
+     page is of the same origin.
+   - **Restarts.** The page keeps the first non-empty run id it saw; a `hello` with another
+     non-empty id (the project or PenDevo started again) reloads the page once. An empty id
+     (the project stopped) only waits, so an open tab never starts a stopped project (the
+     start page of BL never shows because of live reload). When the stream ends (PenDevo
+     closed), the browser tries again every 2 s; after a 503 or 404 the page tries again
+     after 30 s.
+   - **Every tab updates.** Tabs of the same origin share one stream: one tab holds a Web
+     Lock and the stream and passes each message on a BroadcastChannel; when it closes,
+     another tab takes over. A browser without Web Locks opens a stream per tab. (Browsers
+     allow 6 HTTP/1.1 connections per host; a stream per tab would stall page loads after
+     the sixth tab.)
+   - **Console.** One line when it first connects: "PenDevo live reload is on: CSS changes
+     swap in, other changes reload the page.", and the `.min` line of item 6. Nothing on the
+     page itself: no badge, no overlay.
+10. **The watch.** One recursive watch (`notify`) on the project folder itself, never on a
+    folder inside it (roadmap 39.7: Windows refuses to rename or move a folder while a folder
+    inside it is watched). No scan of the tree at start (the owner runs PenDevo from an HDD).
+    - Left out, at any depth: `node_modules`, `.git`, `vendor`, `.idea`, `.vscode`, `cache`,
+      `tmp`, `logs`; from the project folder or the web root: `wp-content/uploads`,
+      `wp-content/cache`, `administrator/cache` *(open: decision 6 adds `storage`,
+      `bootstrap/cache`, `var` and `wp-content/upgrade`)*. A fixed list; the user cannot
+      edit it.
+    - Windows reporting a full buffer counts as "something changed": one reload after the
+      quiet time.
+    - **A file the page itself writes.** When the same file is in five reload batches in a
+      row, each less than 2 s after the reload before, live reload leaves that file out until
+      the project starts again, with a Warning notice: "Live reload now ignores
+      wp-content/wflogs/config.php in blog-wp: it changes each time the page loads."
+    - The watch starts when the project runs with the switch on, and ends on Stop, a crash,
+      the switch turned off, and before the folder is moved, renamed or deleted (as the
+      folder watch of milestone 39).
+11. **The command.** `pendevo live [project]` prints the setting and its state;
+    `pendevo live on|off [project]` changes it as the switch and Save do (a change made
+    elsewhere meanwhile is refused, roadmap 42.4). Without a project: the project of the
+    current folder. Texts: "Live reload is on for blog-wp: watching the folder, connected to
+    a browser." / "Live reload is on for blog-wp: it starts when blog-wp runs." / "Live
+    reload is off for blog-wp." On a Node.js or Bun project: "Live reload is for PHP
+    projects; shop-next's dev server reloads its pages itself." (exit code 1). `--json`:
+    `{"name", "live_reload", "state" (watching, waiting, no_proxy, off), "connected",
+    "hints", "watch_script", "message"}`. `pendevo describe` and `pendevo config` show the
+    same `live_reload` (describe also the `hints` and the `watch_script` of item 5). The AI
+    rules say: with live reload on, an edited page updates by itself, so do not ask the user
+    to reload; turn live reload on or off only when the user asked.
