@@ -1,8 +1,8 @@
 // PenDevo live reload (roadmap 43.2, design updates BX 8 and 9).
 //
 // The Web proxy adds this script to the pages of a PHP project with live reload on. It listens
-// to PenDevo's event stream at /__pendevo/live: a changed stylesheet swaps in without a
-// reload, any other change reloads the page. Tabs of the same origin share one stream: one tab
+// to PenDevo's event stream at /__pendevo/live: a changed stylesheet the page links swaps in
+// without a reload, any other change reloads the page. Tabs of the same origin share one stream: one tab
 // holds a Web Lock and the stream and passes each message on a BroadcastChannel. Nothing is
 // shown on the page itself; window.__pendevoLive counts the updates for PenDevo's tests.
 (function () {
@@ -140,25 +140,86 @@
   }
 
   /**
-   * Writes a console line when a changed X.css matches no stylesheet while the page loads
-   * X.min.css (design updates BX 6).
+   * Returns the other name a stylesheet is built under: X.min.css for X.css, X.css for
+   * X.min.css.
+   * @param {string} path - the stylesheet's URL path.
+   * @returns {string} the path with the other name, or '' when it is no .css file.
+   */
+  function minifiedTwin(path) {
+    if (/\.min\.css$/i.test(path)) {
+      return path.replace(/\.min\.css$/i, '.css');
+    }
+    if (/\.css$/i.test(path)) {
+      return path.replace(/\.css$/i, '.min.css');
+    }
+    return '';
+  }
+
+  /**
+   * Returns the stylesheets whose path ends with a changed path.
    * @param {string} changed - the changed file's URL path.
    * @param {Array<{link: HTMLLinkElement, path: string}>} sheets - the page's stylesheets.
+   * @returns {Array<HTMLLinkElement>} the matching links, maybe none.
    */
-  function warnAboutMinified(changed, sheets) {
-    var name = fileName(changed);
-    if (!/\.css$/i.test(name) || /\.min\.css$/i.test(name)) {
-      return;
-    }
-    var minified = name.replace(/\.css$/i, '.min.css');
+  function linksFor(changed, sheets) {
+    var found = [];
     for (var index = 0; index < sheets.length; index += 1) {
-      if (fileName(sheets[index].path).toLowerCase() === minified.toLowerCase()) {
-        console.warn('PenDevo live reload: ' + name + ' changed, but this page loads ' + minified +
-          '. Turn on debug (WordPress: SCRIPT_DEBUG; Joomla: Debug System) or build ' +
-          minified + ' too.');
-        return;
+      if (endsWithPath(sheets[index].path, changed)) {
+        found.push(sheets[index].link);
       }
     }
+    return found;
+  }
+
+  /**
+   * Writes a console line when a changed X.css matches no stylesheet while the page loads
+   * X.min.css, and the batch did not build X.min.css too (design updates BX 6).
+   * @param {string} changed - the changed file's URL path.
+   * @param {Array<string>} changedPaths - every path of the batch.
+   */
+  function warnAboutMinified(changed, changedPaths) {
+    var name = fileName(changed);
+    if (/\.min\.css$/i.test(name) || changedPaths.indexOf(minifiedTwin(changed)) !== -1) {
+      return;
+    }
+    var minified = fileName(minifiedTwin(changed));
+    console.warn('PenDevo live reload: ' + name + ' changed, but this page loads ' + minified +
+      '. Turn on debug (WordPress: SCRIPT_DEBUG; Joomla: Debug System) or build ' +
+      minified + ' too.');
+  }
+
+  /**
+   * Returns a stylesheet's address with the swap parameter set to a new value. The rest of
+   * the query stays as it was written: `?ver=1` gives `?ver=1&pdv=<time>` and a bare `?abc`
+   * gives `?abc&pdv=<time>`; an earlier `pdv` is replaced.
+   * @param {string} href - the stylesheet's address.
+   * @param {number} time - the new value.
+   * @returns {string} the new address.
+   */
+  function swappedAddress(href, time) {
+    var hash = '';
+    var hashAt = href.indexOf('#');
+    if (hashAt !== -1) {
+      hash = href.slice(hashAt);
+      href = href.slice(0, hashAt);
+    }
+    var base = href;
+    var kept = [];
+    var queryAt = href.indexOf('?');
+    if (queryAt !== -1) {
+      base = href.slice(0, queryAt);
+      var parts = href.slice(queryAt + 1).split('&');
+      for (var index = 0; index < parts.length; index += 1) {
+        var part = parts[index];
+        var name = part.split('=')[0];
+        if (part === '' || name === SWAP_PARAMETER) {
+          continue;
+        }
+        kept.push(part);
+      }
+    }
+    kept.push(SWAP_PARAMETER + '=' + String(time));
+    return base + '?' + kept.join('&') + hash;
   }
 
   /**
@@ -171,8 +232,7 @@
     if (!parent) {
       return;
     }
-    var url = new URL(link.href, location.href);
-    url.searchParams.set(SWAP_PARAMETER, String(Date.now()));
+    var href = swappedAddress(link.href, Date.now());
     var clone = link.cloneNode(false);
     link.setAttribute(OLD_MARK, '');
     var finished = false;
@@ -187,44 +247,48 @@
     }
     clone.addEventListener('load', removeOld);
     clone.addEventListener('error', removeOld);
-    clone.href = url.href;
+    clone.href = href;
     parent.insertBefore(clone, link.nextSibling);
   }
 
   /**
-   * Swaps the changed stylesheets. When a changed path matches no stylesheet (or the change
-   * has no paths), every stylesheet of the page's origin is loaded again.
+   * Swaps the changed stylesheets. A changed path that matches no linked stylesheet reaches
+   * the page some other way (WordPress puts small theme stylesheets inline in a `<style>`),
+   * so the page reloads once instead; a changed X.css while the page links X.min.css (or the
+   * other way round) does not count as such a path. A change without paths (a stylesheet
+   * outside the web root) loads every stylesheet of the page's origin again.
    * @param {Array<string>} changedPaths - the URL paths of the changed stylesheets.
+   * @returns {boolean} true when the page reloads instead.
    */
   function swapStylesheets(changedPaths) {
     var sheets = ownStylesheets();
     var chosen = [];
-    var unmatched = changedPaths.length === 0;
-    for (var pathIndex = 0; pathIndex < changedPaths.length; pathIndex += 1) {
-      var changed = String(changedPaths[pathIndex]);
-      var matchedThis = false;
-      for (var sheetIndex = 0; sheetIndex < sheets.length; sheetIndex += 1) {
-        if (endsWithPath(sheets[sheetIndex].path, changed)) {
-          matchedThis = true;
-          if (chosen.indexOf(sheets[sheetIndex].link) === -1) {
-            chosen.push(sheets[sheetIndex].link);
-          }
-        }
-      }
-      if (!matchedThis) {
-        unmatched = true;
-        warnAboutMinified(changed, sheets);
-      }
-    }
-    if (unmatched) {
-      chosen = [];
+    if (changedPaths.length === 0) {
       for (var allIndex = 0; allIndex < sheets.length; allIndex += 1) {
         chosen.push(sheets[allIndex].link);
+      }
+    }
+    for (var pathIndex = 0; pathIndex < changedPaths.length; pathIndex += 1) {
+      var changed = String(changedPaths[pathIndex]);
+      var links = linksFor(changed, sheets);
+      if (links.length === 0) {
+        var twin = minifiedTwin(changed);
+        if (twin === '' || linksFor(twin, sheets).length === 0) {
+          reloadPage();
+          return true;
+        }
+        warnAboutMinified(changed, changedPaths);
+      }
+      for (var linkIndex = 0; linkIndex < links.length; linkIndex += 1) {
+        if (chosen.indexOf(links[linkIndex]) === -1) {
+          chosen.push(links[linkIndex]);
+        }
       }
     }
     for (var index = 0; index < chosen.length; index += 1) {
       refreshStylesheet(chosen[index]);
     }
+    return false;
   }
 
   /**
@@ -259,7 +323,9 @@
       reloadPage();
       return;
     }
-    swapStylesheets(Array.isArray(data.css) ? data.css : []);
+    if (swapStylesheets(Array.isArray(data.css) ? data.css : [])) {
+      return;
+    }
     state.updates += 1;
   }
 

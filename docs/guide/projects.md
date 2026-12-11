@@ -521,6 +521,8 @@ On a PHP project the tab's subtitle reads "Live reload, how the app processes ru
 | `.js`, `.php`, `.twig`, `.html`, `.ini` (Joomla language files), `theme.json`, `joomla.asset.json` | Reload once, as if you pressed F5. |
 | Anything else: `.scss`, `.map`, images, other `.json` files | Nothing. |
 
+A stylesheet the page has inline instead of linked, as WordPress does for small theme files, reloads the page once.
+
 Only the finished `.css` file counts, whoever made it. PenDevo does not compile Sass or any other source: your own build does that, and PenDevo only tells the page that the `.css` file changed (see [The watch script](#live-reload-watch-script)).
 
 PenDevo waits until the folder has been quiet for 200 ms before it tells the pages, and tells them at the latest 2 seconds after the first change, so a long build still updates. A build that writes many files gives one update. If the batch holds any file that reloads the page, the page reloads once and swaps nothing.

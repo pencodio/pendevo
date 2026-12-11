@@ -214,6 +214,7 @@ const PAGE_STATE = `JSON.stringify((function () {
     scripts: document.querySelectorAll('script[src="/__pendevo/live.js"]').length,
     colorA: colorOf('a'),
     colorB: colorOf('b'),
+    colorC: colorOf('c'),
     text: text ? text.textContent : null,
     sheets: sheets
   };

@@ -9,6 +9,11 @@
 //!   pages waiting (no start page, the project stays stopped) and Start reloads them once;
 //! - on plain HTTP with the `.test` suffix (Edge's host resolver rules): a CSS swap and a PHP
 //!   reload, without Fetch metadata;
+//! - a page with an inline `<style>` made from `css/inline.css` (as WordPress inlines small
+//!   theme stylesheets): a change of that file reloads it once, and a change of its linked
+//!   stylesheet still swaps in without a reload;
+//! - a swapped stylesheet keeps its query text and gets only `pdv` added or replaced
+//!   (`?ver=1&pdv=`, `?abc&pdv=`);
 //! - a request with a share route's host (a real quick tunnel) and `Cf-Ray` gets no script and
 //!   no stream;
 //! - switching live reload off sends `event: off`, and the next load has no script.
@@ -80,9 +85,17 @@ const PLAIN_PAGE: &str = "http://live-php.test:18000/";
 /// Edge's host resolver rules for `.test` names.
 const RESOLVER_RULES: &str = "MAP *.test 127.0.0.1";
 
-/// The page: two stylesheets (one with a WordPress-like `?ver=`), its output through
-/// `ob_gzhandler` (compressed when the request allows it), and a text from `inc.php`.
-const INDEX_PHP: &str = "<?php ob_start('ob_gzhandler'); ?>\n<!doctype html>\n<html><head><title>live</title>\n<link rel=\"stylesheet\" href=\"/css/site.css?ver=1\">\n<link rel=\"stylesheet\" href=\"/css/other.css\">\n</head><body><div id=\"a\">A</div><div id=\"b\">B</div><p id=\"text\"><?php include __DIR__ . '/inc.php'; ?></p></body></html>\n";
+/// The page: three stylesheets (one with a WordPress-like `?ver=`, one with a bare Joomla-like
+/// hash), its output through `ob_gzhandler` (compressed when the request allows it), and a
+/// text from `inc.php`.
+const INDEX_PHP: &str = "<?php ob_start('ob_gzhandler'); ?>\n<!doctype html>\n<html><head><title>live</title>\n<link rel=\"stylesheet\" href=\"/css/site.css?ver=1\">\n<link rel=\"stylesheet\" href=\"/css/other.css?abc\">\n<link rel=\"stylesheet\" href=\"/css/extra1.css\">\n</head><body><div id=\"a\">A</div><div id=\"b\">B</div><p id=\"text\"><?php include __DIR__ . '/inc.php'; ?></p></body></html>\n";
+
+/// A page that puts css/inline.css inline in a `<style>`, as WordPress 6 does with small theme
+/// stylesheets, and links css/site.css.
+const INLINE_PHP: &str = "<!doctype html>\n<html><head><title>inline</title>\n<link rel=\"stylesheet\" href=\"/css/site.css?ver=1\">\n<style id=\"theme-inline-css\"><?php readfile(__DIR__ . '/css/inline.css'); ?></style>\n</head><body><div id=\"a\">A</div><div id=\"c\">C</div></body></html>\n";
+
+/// The inline page on plain HTTP.
+const PLAIN_INLINE_PAGE: &str = "http://live-php.test:18000/inline.php";
 
 /// The longest wait for a change to reach a page.
 const CHANGE_TIMEOUT: Duration = Duration::from_secs(15);
@@ -127,6 +140,8 @@ struct TabState {
     color_a: String,
     /// The colour of `#b` (set by other.css).
     color_b: String,
+    /// The colour of `#c` (set by the inline css/inline.css).
+    color_c: String,
     /// The text from inc.php.
     text: String,
     /// The tab's requests of the live reload stream.
@@ -161,6 +176,7 @@ impl TabState {
             scripts: value["scripts"].as_u64().unwrap_or_default(),
             color_a: text_of(value, "colorA"),
             color_b: text_of(value, "colorB"),
+            color_c: text_of(value, "colorC"),
             text: text_of(value, "text"),
             streams: value["streams"].as_u64().unwrap_or_default(),
             requests: crate::common::strings(value, "requests"),
@@ -431,17 +447,19 @@ impl Drop for EdgeDriver {
     }
 }
 
-/// Writes the project's files: the page, inc.php, the two linked stylesheets and three more
-/// stylesheets no page links.
+/// Writes the project's files: the page, the inline page, inc.php, the three stylesheets the
+/// page links, two more no page links, and the stylesheet the inline page puts inline.
 ///
 /// * `folder` - the project folder.
 fn write_project_files(folder: &Path) {
     let _ = std::fs::remove_dir_all(folder);
     std::fs::create_dir_all(folder.join("css")).unwrap();
     std::fs::write(folder.join("index.php"), INDEX_PHP).unwrap();
+    std::fs::write(folder.join("inline.php"), INLINE_PHP).unwrap();
     write_text(folder, "version 1");
     write_site_css(folder, 10);
     write_other_css(folder, 20);
+    write_inline_css(folder, 30);
     for extra in 1..=3 {
         write_extra_css(folder, extra, 0);
     }
@@ -479,7 +497,55 @@ fn write_other_css(folder: &Path, red: u8) {
     .unwrap();
 }
 
-/// Writes css/extra<number>.css, which no page links.
+/// Writes css/inline.css, which colours `#c` rgb(red, 0, 0) and which inline.php puts inline.
+///
+/// * `folder` - the project folder.
+/// * `red` - the red part.
+fn write_inline_css(folder: &Path, red: u8) {
+    std::fs::write(
+        folder.join("css").join("inline.css"),
+        format!("#c {{ color: rgb({red}, 0, 0); }}\n"),
+    )
+    .unwrap();
+}
+
+/// Returns the last request of a stylesheet whose address contains a text.
+///
+/// * `state` - the tab's state.
+/// * `part` - the text, such as `/css/site.css`.
+///
+/// Returns the address; the test stops when there is none.
+fn last_request(state: &TabState, part: &str) -> String {
+    state
+        .requests_with(part)
+        .last()
+        .cloned()
+        .unwrap_or_else(|| panic!("no request of {part}"))
+}
+
+/// Checks that a swapped stylesheet's address is its original address with only `pdv` added:
+/// `<path>?<query>&pdv=<digits>` (or `<path>?pdv=<digits>` without a query), `pdv` once.
+///
+/// * `url` - the swapped address.
+/// * `original` - the address the page links, such as `/css/site.css?ver=1`.
+fn assert_swapped_address(url: &str, original: &str) {
+    let marker = if original.contains('?') {
+        format!("{original}&pdv=")
+    } else {
+        format!("{original}?pdv=")
+    };
+    let at = url
+        .find(&marker)
+        .unwrap_or_else(|| panic!("the swapped address {url} does not keep {original}"));
+    let rest = &url[at + marker.len()..];
+    assert!(
+        !rest.is_empty() && rest.chars().all(|character| character.is_ascii_digit()),
+        "the swapped address {url} has more after pdv"
+    );
+    assert_eq!(url.matches("pdv=").count(), 1, "pdv twice in {url}");
+}
+
+/// Writes css/extra<number>.css; the page links extra1.css only.
 ///
 /// * `folder` - the project folder.
 /// * `number` - 1, 2 or 3.
@@ -713,11 +779,9 @@ fn check_https_changes(driver: &mut EdgeDriver, core: &TestEngine, folder: &Path
         before.requests_with("/css/other.css").len(),
         "other.css was asked for again"
     );
-    let swapped = after.requests_with("/css/site.css");
-    let last = swapped.last().unwrap();
-    assert!(
-        last.contains("ver=1") && last.contains("pdv="),
-        "the swapped site.css: {last}"
+    assert_swapped_address(
+        &last_request(&after, "/css/site.css"),
+        "/css/site.css?ver=1",
     );
 
     // A PHP change reloads the page once.
@@ -755,7 +819,8 @@ fn check_https_changes(driver: &mut EdgeDriver, core: &TestEngine, folder: &Path
     assert_eq!(after.color_a, red(12), "a stale site.css after the reload");
     assert_eq!(after.color_b, red(21), "a stale other.css after the reload");
 
-    // Three CSS files written together: one update, no navigation.
+    // Three linked CSS files written together: one update, no navigation; the bare `?abc`
+    // gets no `=`.
     let before = driver.mark("one");
     write_site_css(folder, 13);
     write_other_css(folder, 22);
@@ -771,6 +836,11 @@ fn check_https_changes(driver: &mut EdgeDriver, core: &TestEngine, folder: &Path
         "three CSS files navigated"
     );
     assert_eq!(after.mark.as_deref(), Some("kept"));
+    assert_swapped_address(
+        &last_request(&after, "/css/other.css"),
+        "/css/other.css?abc",
+    );
+    assert_swapped_address(&last_request(&after, "/css/extra1.css"), "/css/extra1.css");
 }
 
 /// Checks two HTTPS tabs: both update over one stream, Stop leaves them waiting, Start reloads
@@ -805,6 +875,11 @@ fn check_two_tabs_and_restart(driver: &mut EdgeDriver, core: &TestEngine, folder
         assert_eq!(after.updates(), before.updates() + 1, "tab {tab}");
         assert_eq!(after.navigations, before.navigations, "tab {tab} navigated");
         assert_eq!(after.mark.as_deref(), Some("kept"), "tab {tab}");
+        // Tab one swapped site.css before: its `pdv` is replaced, not added twice.
+        assert_swapped_address(
+            &last_request(&after, "/css/site.css"),
+            "/css/site.css?ver=1",
+        );
     }
     wait_for_streams(core, 1);
 
@@ -910,6 +985,66 @@ fn check_plain_http(driver: &mut EdgeDriver, folder: &Path) {
     let after = driver.state("plain");
     assert_eq!(after.navigations, before.navigations + 1, "not one reload");
     assert_eq!(after.mark, None);
+}
+
+/// Checks a page with an inline `<style>` on plain HTTP: a change of the inlined file reloads
+/// it once (no link matches it); a change of its linked stylesheet still swaps in without a
+/// reload. The `plain` tab is back on the plain page afterwards.
+///
+/// * `driver` - headless Edge, with the `plain` tab open.
+/// * `folder` - the project folder.
+fn check_inline_css(driver: &mut EdgeDriver, folder: &Path) {
+    driver.navigate("plain", PLAIN_INLINE_PAGE);
+    let state = driver.wait_for("plain", "the first hello", CHANGE_TIMEOUT, &|state| {
+        !state.run().is_empty()
+    });
+    assert_eq!(state.color_c, red(30));
+
+    let before = driver.mark("plain");
+    let changed_at = Instant::now();
+    write_inline_css(folder, 31);
+    driver.wait_for("plain", "the inline CSS reload", CHANGE_TIMEOUT, &|state| {
+        state.color_c == red(31)
+    });
+    println!(
+        "plain HTTP: inline CSS reloaded in {:?}",
+        changed_at.elapsed()
+    );
+    std::thread::sleep(SETTLE);
+    let after = driver.state("plain");
+    assert_eq!(
+        after.navigations,
+        before.navigations + 1,
+        "the inline CSS change did not reload once"
+    );
+    assert_eq!(after.mark, None, "the page did not reload");
+    assert_eq!(after.updates(), 0, "the reloaded page counted a swap");
+
+    driver.wait_for(
+        "plain",
+        "the hello after the reload",
+        CHANGE_TIMEOUT,
+        &|state| !state.run().is_empty(),
+    );
+    let before = driver.mark("plain");
+    write_site_css(folder, 16);
+    driver.wait_for("plain", "site.css to swap in", CHANGE_TIMEOUT, &|state| {
+        state.color_a == red(16)
+    });
+    std::thread::sleep(SETTLE);
+    let after = driver.state("plain");
+    assert_eq!(
+        after.navigations, before.navigations,
+        "the linked CSS change navigated"
+    );
+    assert_eq!(after.mark.as_deref(), Some("kept"));
+    assert_eq!(after.updates(), before.updates() + 1);
+    assert_eq!(after.color_c, red(31));
+
+    driver.navigate("plain", PLAIN_PAGE);
+    driver.wait_for("plain", "the hello", CHANGE_TIMEOUT, &|state| {
+        !state.run().is_empty()
+    });
 }
 
 /// Shares the project with a real quick tunnel and checks that a request with the share's
@@ -1142,6 +1277,11 @@ fn live_reload_updates_the_open_pages_in_edge() {
     check_plain_http(&mut driver, &folder);
     println!(
         "[{:>5.1}s] plain HTTP checked",
+        test_started.elapsed().as_secs_f32()
+    );
+    check_inline_css(&mut driver, &folder);
+    println!(
+        "[{:>5.1}s] inline CSS checked",
         test_started.elapsed().as_secs_f32()
     );
     check_share(&core, &paths);

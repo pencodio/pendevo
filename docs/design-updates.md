@@ -2043,9 +2043,14 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
 9. **In the page** (`live.js`):
    - **CSS swap.** For each changed path, the same-origin `<link rel=stylesheet>` whose URL
      path ends with it (whole path segments, the query ignored: WordPress `?ver=`, Joomla
-     hashes) is cloned with `pdv=<time>` set in its query; the clone goes in right after it,
+     hashes) is cloned with `pdv=<time>` set in its query (the rest of the query text kept as
+     written: `?ver=1&pdv=…`, `?abc&pdv=…`); the clone goes in right after it,
      and the old link is removed once the clone has loaded (or failed), so there is no flash.
-     No link matches: every same-origin stylesheet is fetched again the same way.
+     A listed path that matches no link (WordPress 6 puts small theme stylesheets inline as
+     `<style id="…-inline-css">`) makes the page do one plain `location.reload()` instead
+     (owner, 2026-12-11); a changed `X.css` while the page links `X.min.css`, or the other way
+     round, does not count (item 6). A batch without
+     paths (item 8) fetches every same-origin stylesheet again the same way.
    - **Reload** with `location.reload()`. A frame leaves the reload to the top page when that
      page is of the same origin.
    - **Restarts.** The page keeps the first non-empty run id it saw; a `hello` with another
