@@ -254,6 +254,13 @@ impl ProjectEntry {
         list
     }
 
+    /// Marks the project as starting without starting anything, for tests of what a busy
+    /// project refuses.
+    #[cfg(test)]
+    pub(super) fn pretend_starting(&mut self) {
+        self.phase = Phase::Starting;
+    }
+
     /// Returns whether the project is starting or any of its services is up.
     pub fn is_up(&self) -> bool {
         if matches!(self.phase, Phase::Starting | Phase::WaitingForLinks) {
@@ -402,6 +409,19 @@ impl ProjectEntry {
         if !already_runs {
             self.watch_script = Some(found);
         }
+    }
+
+    /// Reads the folder hints again, without the rest of the folder.
+    ///
+    /// Returns whether they changed.
+    pub(super) fn refresh_live_hints(&mut self) -> bool {
+        if !matches!(self.project.runtime, Runtime::Php(_)) {
+            return false;
+        }
+        let hints = crate::live::hints::folder_hints(&self.project.web_root_path());
+        let changed = hints != self.live_hints;
+        self.live_hints = hints;
+        changed
     }
 
     /// Returns the hints the folder gave at its last read (design updates BX 6).

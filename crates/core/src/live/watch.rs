@@ -38,6 +38,8 @@ pub struct WatchSetup {
     pub warned_min: Arc<Mutex<HashSet<String>>>,
     /// Where the notices go.
     pub notices: NoticeSink,
+    /// Called after each batch was handled, so the engine can read the folder again (BX 6).
+    pub after_batch: Box<dyn Fn() + Send>,
 }
 
 /// What the watch's thread gets.
@@ -170,6 +172,7 @@ fn send_batch(project: &WatchedProject, setup: &WatchSetup, guard: &mut LoopGuar
             (setup.notices)(NoticeLevel::Warning, stale_min_notice(project, css, &min));
         }
     }
+    (setup.after_batch)();
 }
 
 /// Returns the changes a report of the watcher holds: each path that counts, or a full
@@ -302,6 +305,7 @@ mod tests {
             notices: Box::new(move |level, text| {
                 let _ = crate::sync::lock(&sender).send((level, text));
             }),
+            after_batch: Box::new(|| {}),
         };
         (setup, notices)
     }

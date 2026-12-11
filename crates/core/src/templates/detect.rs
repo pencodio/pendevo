@@ -245,23 +245,16 @@ pub fn script_command(manager: PackageManager, script: &str) -> String {
 }
 
 /// Returns whether a process command of On start already runs a `package.json` script, as
-/// `npm run watch`, `pnpm watch`, `pnpm run watch`, `yarn watch` or `bun run watch` do.
+/// `npm run watch`, `npm run-script watch`, `npm.cmd run watch`, `pnpm watch`, `yarn watch` or
+/// `bun run watch` do (it reads commands as the project check does).
+/// `npm start` runs the script `start`.
 ///
 /// * `command` - the process command.
 /// * `script` - the script's name.
 pub fn runs_script(command: &str, script: &str) -> bool {
-    for part in command.split(['&', '|', ';']) {
-        let words: Vec<&str> = part.split_whitespace().collect();
-        let name = match words.as_slice() {
-            ["npm" | "pnpm" | "yarn" | "bun", "run", name, ..] => Some(*name),
-            ["pnpm" | "yarn", name, ..] => Some(*name),
-            _ => None,
-        };
-        if name == Some(script) {
-            return true;
-        }
-    }
-    false
+    crate::project_check::node::scripts_in(command)
+        .iter()
+        .any(|name| name == script)
 }
 
 /// Splits a script command into its words, at spaces and at `&`, `|` and `;`.
@@ -425,6 +418,11 @@ mod tests {
 
     #[test]
     fn a_process_that_runs_the_script_is_found() {
+        assert!(
+            runs_script("npm start", "start"),
+            "npm start runs the start script"
+        );
+        assert!(!runs_script("npm start", "watch"));
         for command in [
             "npm run watch",
             "pnpm watch",
@@ -433,6 +431,9 @@ mod tests {
             "bun run watch",
             "npm run watch -- --poll",
             "cd theme && npm run watch",
+            "npm run-script watch",
+            "npm.cmd run watch",
+            "NPM run watch",
         ] {
             assert!(runs_script(command, "watch"), "{command}");
         }

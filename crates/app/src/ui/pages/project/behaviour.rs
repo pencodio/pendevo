@@ -12,7 +12,7 @@ use pendevo_core::project::{ProjectId, RunIn};
 use crate::app::UiState;
 use crate::ui::pages::project::form::{self, BEHAVIOUR_ROW, RowStatus};
 use crate::ui::pages::project::{changes, is_changed};
-use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton, Segment};
+use crate::ui::pen::{self, DotStyle, Segment};
 use crate::ui::theme::theme;
 
 /// Draws the Behaviour tab.
@@ -397,19 +397,12 @@ fn watch_script_bar(ui: &mut Ui, offer: &WatchScriptOffer, project: &ProjectId, 
         .inner_margin(Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            pen::text_and_buttons(
-                ui,
-                |ui| {
-                    if offer.has_node {
-                        add = ui
-                            .add(PenButton::primary("Add to On start").size(ButtonSize::Small))
-                            .clicked();
-                    }
-                },
-                |ui| {
-                    pen::spans(ui, &spans);
-                },
-            );
+            let label = if offer.has_node {
+                Some("Add to On start")
+            } else {
+                None
+            };
+            add = pen::text_beside_button(ui, &spans, label);
         });
     if add {
         core.send(Command::AddWatchScript(project.clone()));

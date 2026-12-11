@@ -909,6 +909,13 @@ impl Core {
         let Some(index) = self.project_index(name) else {
             return;
         };
+        if self.projects[index].is_busy() {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} is starting or stopping. Save again when it is done."),
+            );
+            return;
+        }
         let entry = &self.projects[index];
         let Some(found) = entry.found_watch_script() else {
             self.notify(
@@ -1751,6 +1758,40 @@ mod tests {
             .expect("a PHP project has a live view");
         assert_eq!(view.hints.len(), 1);
         assert_eq!(view.hints[0].title, "WP Rocket is installed.");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn add_to_on_start_is_refused_while_the_project_starts() {
+        let root = test_root("watch-busy");
+        let mut core = test_core(&root);
+        let (name, index) = php_project_with_package(
+            &mut core,
+            &root,
+            Some("24.11.0"),
+            r#"{"scripts":{"watch":"sass --watch a:b"}}"#,
+        );
+        core.projects[index].pretend_starting();
+        core.add_watch_script(&name);
+        assert!(core.projects[index].project.commands.processes.is_empty());
+        assert!(core.notices.iter().any(|notice| {
+            notice.text == "theme-site is starting or stopping. Save again when it is done."
+        }));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_handled_batch_reads_the_folder_hints_again() {
+        let root = test_root("watch-batch");
+        let mut core = test_core(&root);
+        let (name, index) = php_project_with_package(&mut core, &root, None, "{}");
+        assert!(core.projects[index].live_hints().is_empty());
+        let folder = core.projects[index].project.folder.clone();
+        std::fs::create_dir_all(folder.join("wp-content/plugins/autoptimize")).unwrap();
+        core.on_event(Event::LiveBatch(name.to_string()));
+        let hints = core.projects[index].live_hints();
+        assert_eq!(hints.len(), 1);
+        assert_eq!(hints[0].title, "Autoptimize is installed.");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -914,6 +914,61 @@ pub fn text_and_buttons(ui: &mut Ui, buttons: impl FnOnce(&mut Ui), text: impl F
     );
 }
 
+/// Draws wrapped text on the left and a small primary button on the right, both centred
+/// vertically in the row (the watch script bar of 1.3v). The text wraps at the width left by
+/// the button.
+///
+/// * `ui` - where to draw; the row takes its full width.
+/// * `parts` - each part's text, font and colour.
+/// * `button` - the button's label, or `None` for a row of text only.
+///
+/// Returns whether the button was clicked.
+pub fn text_beside_button(
+    ui: &mut Ui,
+    parts: &[(&str, FontId, Color32)],
+    button: Option<&str>,
+) -> bool {
+    let gap = 8.0;
+    let size = ButtonSize::Small;
+    let button_width = match button {
+        Some(label) => {
+            let galley =
+                ui.painter()
+                    .layout_no_wrap(label.to_owned(), size.font(), Color32::PLACEHOLDER);
+            (galley.size().x + size.padding() * 2.0).round()
+        }
+        None => 0.0,
+    };
+    let full_width = ui.available_width();
+    let text_width = if button.is_some() {
+        full_width - button_width - gap
+    } else {
+        full_width
+    };
+    let mut job = egui::text::LayoutJob::default();
+    for (text, font, color) in parts {
+        job.append(text, 0.0, egui::TextFormat::simple(font.clone(), *color));
+    }
+    job.wrap.max_width = text_width;
+    let galley = ui.painter().layout_job(job);
+    let row_height = galley.size().y.max(size.height());
+    let (row, _) = ui.allocate_exact_size(Vec2::new(full_width, row_height), Sense::hover());
+    let text_pos = egui::pos2(row.left(), row.center().y - galley.size().y / 2.0);
+    ui.painter().galley(text_pos, galley, Color32::PLACEHOLDER);
+    let Some(label) = button else {
+        return false;
+    };
+    let button_rect = Rect::from_min_size(
+        egui::pos2(
+            row.right() - button_width,
+            row.center().y - size.height() / 2.0,
+        ),
+        Vec2::new(button_width, size.height()),
+    );
+    ui.put(button_rect, PenButton::primary(label).size(size))
+        .clicked()
+}
+
 /// Returns the frame of a popup or menu: white, 1 pt control border, radius 8, shadow.
 ///
 /// * `padding` - the inner margin.

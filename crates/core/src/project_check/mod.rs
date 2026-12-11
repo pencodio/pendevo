@@ -8,7 +8,7 @@
 //! what the caller passes in: no network, no process, no Windows API.
 
 mod config;
-mod node;
+pub(crate) mod node;
 mod php;
 pub mod start_port;
 pub mod url_rewriting;

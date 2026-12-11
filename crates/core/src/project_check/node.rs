@@ -322,7 +322,7 @@ fn scripts_run(project: &Project) -> Vec<(String, String)> {
 /// Returns the scripts one command line runs.
 ///
 /// * `line` - the command line, which may chain commands with `&&`.
-fn scripts_in(line: &str) -> Vec<String> {
+pub(crate) fn scripts_in(line: &str) -> Vec<String> {
     let mut scripts = Vec::new();
     for part in line.split(['&', ';', '|']) {
         let words: Vec<&str> = part.split_whitespace().collect();

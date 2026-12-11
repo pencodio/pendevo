@@ -107,6 +107,8 @@ const RUNNING_FILE: &str = "running.json";
 /// What a worker thread reports to the command thread.
 #[derive(Debug)]
 enum Event {
+    /// A batch of changed files of a watched PHP project was handled (live reload).
+    LiveBatch(String),
     /// Local HTTPS Set up, Remove or Renew ended.
     HttpsDone {
         job: https::HttpsJob,
@@ -1542,6 +1544,7 @@ impl Core {
             }
             Event::RestoreDone(outcome) => self.on_restore_done(outcome),
             Event::Notice { level, text } => self.notify(level, text),
+            Event::LiveBatch(name) => self.on_live_batch(&name),
             Event::NoticeWithAction {
                 level,
                 text,

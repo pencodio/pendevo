@@ -158,12 +158,17 @@ impl LiveReload {
             return ended;
         };
         let events = self.events.clone();
+        let batch_events = self.events.clone();
+        let batch_project = name.clone();
         let setup = WatchSetup {
             hub: Arc::clone(&self.hub),
             ignored,
             warned_min: Arc::clone(&self.warned_min),
             notices: Box::new(move |level, text| {
                 let _ = events.send(Event::Notice { level, text });
+            }),
+            after_batch: Box::new(move || {
+                let _ = batch_events.send(Event::LiveBatch(batch_project.clone()));
             }),
         };
         match LiveWatch::start(facts.project.clone(), setup) {
@@ -282,6 +287,23 @@ impl Core {
             hints: self.projects[index].live_hints(),
             watch_script: self.projects[index].watch_script_offer(),
         })
+    }
+
+    /// Reads a project's folder hints again after a batch of changed files (design updates BX 6:
+    /// a plugin may have been installed or the page cache filled).
+    ///
+    /// * `name` - the project whose files changed.
+    pub(super) fn on_live_batch(&mut self, name: &str) {
+        let Some(index) = self
+            .projects
+            .iter()
+            .position(|entry| entry.project.name.as_str() == name)
+        else {
+            return;
+        };
+        if self.projects[index].refresh_live_hints() {
+            self.dirty = true;
+        }
     }
 
     /// Tells a project's open pages that its switch was turned off, so they stop listening,
