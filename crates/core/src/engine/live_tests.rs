@@ -272,6 +272,17 @@ fn wait_for_connected(hub: &LiveHub, project: &str, count: usize) {
     }
 }
 
+/// Waits until no stream is open over all projects, at most 5 s. Closing the hub forgets a
+/// project's streams at once, but each stays counted until its thread has ended.
+///
+/// * `hub` - the hub.
+fn wait_for_no_open_streams(hub: &LiveHub) {
+    let started = Instant::now();
+    while hub.open_streams() != 0 && started.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 #[test]
 fn the_listener_keeps_a_stream_open_and_passes_on_each_event() {
     let (core, handle, _commands) = live_core("live-stream", true, 18_098);
@@ -367,6 +378,7 @@ fn the_listener_keeps_a_stream_open_and_passes_on_each_event() {
         .unwrap();
     let _ = second.read_to_end(&mut opened);
     wait_for_connected(&hub, "shop", 0);
+    wait_for_no_open_streams(&hub);
     assert_eq!(hub.open_streams(), 0, "a stream outlived the listener");
     finish(core);
 }
