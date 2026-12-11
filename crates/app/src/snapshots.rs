@@ -1338,6 +1338,18 @@ fn screen_1_3f_project_behaviour() {
     check("1.3f");
 }
 
+/// Live reload of a WordPress project, watching and connected (design updates BX 4).
+#[test]
+fn screen_1_3v_project_live_reload() {
+    check("1.3v");
+}
+
+/// Live reload just switched on (unsaved) with the page cache hint (design updates BX 4, 6).
+#[test]
+fn screen_1_3vb_project_live_reload_on() {
+    check("1.3vb");
+}
+
 #[test]
 fn screen_1_3g_project_logs_terminal() {
     check("1.3g");

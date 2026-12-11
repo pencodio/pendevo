@@ -355,6 +355,11 @@ pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
         ProjectTab::Behaviour,
         "start_on_open",
     );
+    add(
+        old_behaviour.live_reload != new_behaviour.live_reload,
+        ProjectTab::Behaviour,
+        "live_reload",
+    );
     list
 }
 
@@ -399,6 +404,11 @@ pub fn save_note(
         }
         return text;
     }
+    // Live reload only writes the proxy route again and starts or ends the watch (design
+    // updates BX 4).
+    if changes.iter().all(|change| change.field == "live_reload") {
+        return format!("{count} · saving reloads the Web proxy; nothing restarts");
+    }
     // Start with is used at the next start; nothing that runs changes.
     if changes.iter().all(|change| change.field == "start_with") {
         return format!("{count} · used from the next start; nothing restarts now");
@@ -441,10 +451,10 @@ pub fn save_note(
     {
         // Only the project's nginx.conf changes; php-cgi keeps its config.
         "saving restarts Nginx for this project only; php-cgi keeps running".to_owned()
-    } else if changes
-        .iter()
-        .all(|change| matches!(change.tab, ProjectTab::General | ProjectTab::Proxy))
-    {
+    } else if changes.iter().all(|change| {
+        matches!(change.tab, ProjectTab::General | ProjectTab::Proxy)
+            || change.field == "live_reload"
+    }) {
         "saving reloads the Web proxy; nothing else restarts".to_owned()
     } else {
         "saving restarts the processes of this project only".to_owned()
@@ -1030,5 +1040,69 @@ mod outside_change_tests {
         assert!(page.outside_changes.is_empty());
         assert_eq!(page.draft.as_ref().unwrap().xdebug, view.project.xdebug);
         assert_eq!(page.draft.as_ref().unwrap().php.max_input_vars, Some(5000));
+    }
+}
+
+#[cfg(test)]
+mod live_reload_note_tests {
+    use super::*;
+
+    /// A running joomla-demo, the saved project and the draft with the live reload switch
+    /// turned on.
+    fn running_with_the_switch_on() -> (ProjectView, Project, Project, Components) {
+        let snapshot = crate::dev::fixtures::snapshot("1.3");
+        let mut view = snapshot
+            .projects
+            .iter()
+            .find(|view| view.name() == "joomla-demo")
+            .unwrap()
+            .clone();
+        view.status = ProjectStatus::Running;
+        view.project.behaviour.live_reload = false;
+        let saved = view.project.clone();
+        let mut draft = saved.clone();
+        draft.behaviour.live_reload = true;
+        (view, saved, draft, snapshot.components)
+    }
+
+    #[test]
+    fn the_switch_is_a_change_of_the_behaviour_tab() {
+        let (_, saved, draft, _) = running_with_the_switch_on();
+        let list = changes(&saved, &draft);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].tab, ProjectTab::Behaviour);
+        assert!(is_changed(&list, "live_reload"));
+    }
+
+    #[test]
+    fn saving_only_the_switch_on_a_running_project_restarts_nothing() {
+        let (view, saved, draft, components) = running_with_the_switch_on();
+        let list = changes(&saved, &draft);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "1 unsaved change · saving reloads the Web proxy; nothing restarts"
+        );
+    }
+
+    #[test]
+    fn the_switch_with_a_proxy_change_keeps_the_proxy_text() {
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
+        draft.proxy_read_timeout_secs += 10;
+        let list = changes(&saved, &draft);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "2 unsaved changes · saving reloads the Web proxy; nothing else restarts"
+        );
+    }
+
+    #[test]
+    fn the_switch_with_a_restarting_change_says_the_project_restarts() {
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
+        draft.behaviour.restart_on_crash = !draft.behaviour.restart_on_crash;
+        let list = changes(&saved, &draft);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "2 unsaved changes · saving restarts the processes of this project only"
+        );
     }
 }

@@ -3,8 +3,8 @@
 
 use pendevo_core::api::ProjectStatus;
 use pendevo_core::api::{
-    Hint, InstalledComponent, PeclOffer, PhpExtension, ProcessKind, ProcessState, ProjectView,
-    Snapshot, Task, TaskKind, TaskState, TerminalWindow,
+    Hint, InstalledComponent, LiveHint, LiveState, LiveView, PeclOffer, PhpExtension, ProcessKind,
+    ProcessState, ProjectView, Snapshot, Task, TaskKind, TaskState, TerminalWindow,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::{RunIn, Runtime, Template, UrlRewriting};
@@ -128,6 +128,9 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if matches!(screen, "1.3q" | "1.3qb" | "1.3qc") {
         url_rewriting(snapshot, screen);
     }
+    if matches!(screen, "1.3v" | "1.3vb") {
+        live_reload(snapshot, screen);
+    }
     if screen == "1.3i" {
         // The PHP 7.4.33 build was deleted, and no other 7.4.33 build is installed.
         snapshot
@@ -135,6 +138,46 @@ pub(super) fn project_page(snapshot: &mut Snapshot, screen: &str, now: u64) {
             .installed
             .retain(|build| !(build.kind == ComponentKind::Php && build.version == "7.4.33"));
         missing_builds(snapshot, screen);
+    }
+}
+
+/// 1.3v and 1.3vb: the Live reload row of the Behaviour tab (design updates BX 4). blog-wp, a
+/// running WordPress project, has it saved on and a page connected (1.3v); joomla-demo has it
+/// saved off, the draft turns it on, and the folder holds cached pages (1.3vb).
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number.
+fn live_reload(snapshot: &mut Snapshot, screen: &str) {
+    let (name, live) = if screen == "1.3v" {
+        (
+            "blog-wp",
+            LiveView {
+                state: LiveState::Watching,
+                connected: 1,
+                hints: Vec::new(),
+            },
+        )
+    } else {
+        (
+            "joomla-demo",
+            LiveView {
+                state: LiveState::Off,
+                connected: 0,
+                hints: vec![LiveHint {
+                    title: "Page cache found.".to_owned(),
+                    text: "The folder cache\\page holds cached pages. While System - Page Cache is on, \
+                           Joomla sends those copies and a change may not show. Turn it off while you work."
+                        .to_owned(),
+                }],
+            },
+        )
+    };
+    for view in &mut snapshot.projects {
+        if view.name() == name {
+            view.status = ProjectStatus::Running;
+            view.project.behaviour.live_reload = screen == "1.3v";
+            view.live = Some(live.clone());
+        }
     }
 }
 

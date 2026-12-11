@@ -845,6 +845,8 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         "1.3q" => ("crm-laravel", ProjectTab::Proxy),
         "1.3qb" => ("tasks-api", ProjectTab::Proxy),
         "1.3qc" => ("blog-wp", ProjectTab::Proxy),
+        "1.3v" => ("blog-wp", ProjectTab::Behaviour),
+        "1.3vb" => ("joomla-demo", ProjectTab::Behaviour),
         "1.3-good-to-know" | "1.3-good-to-know-dialog" => ("landing-nuxt", ProjectTab::Runtime),
         _ => ("docs-vite", ProjectTab::Logs),
     };
@@ -898,6 +900,8 @@ pub(super) fn set_up_project_page(screen: &str, state: &mut UiState) {
         }
         "1.3f" => draft.behaviour.run_in = RunIn::TerminalWindow,
         "1.3qb" => draft.url_rewriting = UrlRewriting::FrontController,
+        // The switch was just turned on; the saved setting is off.
+        "1.3vb" => draft.behaviour.live_reload = true,
         // Not a design screen: the PHP tab after PHP 7.4 was picked in Runtime, unsaved.
         "1.3h-switch" => {
             draft.php.extensions.insert("redis".to_owned(), true);
