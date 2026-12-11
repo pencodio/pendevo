@@ -378,6 +378,14 @@ fn is_up(status: ProjectStatus) -> bool {
     matches!(status, ProjectStatus::Running | ProjectStatus::Starting)
 }
 
+/// Returns whether a changed field leaves the running processes alone, as the core's
+/// `needs_restart` decides: start on open, Start with and live reload.
+///
+/// * `field` - the field name used in [`changes`].
+fn restarts_nothing(field: &str) -> bool {
+    matches!(field, "start_on_open" | "start_with" | "live_reload")
+}
+
 /// Returns the footer text that says what saving will restart.
 ///
 /// * `view` - the project as the core shows it.
@@ -404,14 +412,16 @@ pub fn save_note(
         }
         return text;
     }
-    // Live reload only writes the proxy route again and starts or ends the watch (design
-    // updates BX 4).
-    if changes.iter().all(|change| change.field == "live_reload") {
-        return format!("{count} · saving reloads the Web proxy; nothing restarts");
-    }
-    // Start with is used at the next start; nothing that runs changes.
-    if changes.iter().all(|change| change.field == "start_with") {
-        return format!("{count} · used from the next start; nothing restarts now");
+    // Mirrors the core's `needs_restart`: these settings change nothing that runs. Live reload
+    // only writes the proxy route again and starts or ends the watch (design updates BX 4).
+    if changes.iter().all(|change| restarts_nothing(change.field)) {
+        if is_changed(changes, "live_reload") {
+            return format!("{count} · saving reloads the Web proxy; nothing restarts");
+        }
+        if changes.iter().all(|change| change.field == "start_with") {
+            return format!("{count} · used from the next start; nothing restarts now");
+        }
+        return format!("{count} · nothing restarts now");
     }
     let what = if let (Runtime::Php(old), Runtime::Php(new)) = (&saved.runtime, &draft.runtime)
         && old.web_server.kind != new.web_server.kind
@@ -445,9 +455,10 @@ pub fn save_note(
         };
         format!("saving restarts php-cgi and {server} for this project only (about 1 second)")
     } else if is_changed(changes, "url_rewriting")
-        && changes
-            .iter()
-            .all(|change| matches!(change.tab, ProjectTab::General | ProjectTab::Proxy))
+        && changes.iter().all(|change| {
+            matches!(change.tab, ProjectTab::General | ProjectTab::Proxy)
+                || restarts_nothing(change.field)
+        })
     {
         // Only the project's nginx.conf changes; php-cgi keeps its config.
         "saving restarts Nginx for this project only; php-cgi keeps running".to_owned()
@@ -1092,6 +1103,42 @@ mod live_reload_note_tests {
         assert_eq!(
             save_note(&view, &saved, &draft, &list, &components),
             "2 unsaved changes · saving reloads the Web proxy; nothing else restarts"
+        );
+    }
+
+    #[test]
+    fn the_switch_with_url_rewriting_says_nginx_restarts() {
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
+        draft.url_rewriting = pendevo_core::project::UrlRewriting::FrontController;
+        let list = changes(&saved, &draft);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "2 unsaved changes · saving restarts Nginx for this project only; php-cgi keeps running"
+        );
+    }
+
+    #[test]
+    fn the_switch_with_start_with_or_start_on_open_restarts_nothing() {
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
+        draft.start_with = vec!["mysql-8.4".to_owned()];
+        draft.behaviour.start_on_open = !draft.behaviour.start_on_open;
+        let list = changes(&saved, &draft);
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "3 unsaved changes · saving reloads the Web proxy; nothing restarts"
+        );
+    }
+
+    #[test]
+    fn start_on_open_alone_restarts_nothing() {
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
+        draft.behaviour.live_reload = false;
+        draft.behaviour.start_on_open = !draft.behaviour.start_on_open;
+        let list = changes(&saved, &draft);
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "1 unsaved change · nothing restarts now"
         );
     }
 
