@@ -378,63 +378,52 @@ fn is_up(status: ProjectStatus) -> bool {
     matches!(status, ProjectStatus::Running | ProjectStatus::Starting)
 }
 
-/// Returns whether a changed field leaves the running processes alone, as the core's
-/// `needs_restart` decides: start on open, Start with and live reload.
+/// The fields whose save never reaches a process spec or a server config, so a running
+/// project keeps running. Checked in the core:
+/// * `start_on_open`: only the app-start wake and `set_project_start_on_open` read it; no
+///   process spec or server config does.
+/// * `start_with`: only the start routines read it (`wake/status.rs`, `api/mod.rs`); the
+///   running processes do not change.
+/// * `live_reload`: only `services/proxy.rs` (`has_live_reload`) and the watch in
+///   `engine/live_reload.rs` read it; the route is written again and the proxy reloads.
+/// * `proxy_read_timeout`: only `services/proxy.rs` writes it, into the route.
+///
+/// Every other field, including domain, aliases, web root, environment, On start commands and
+/// keep window open, counts as restarting: the button may overstate, never understate.
+const SAVE_WITHOUT_RESTART_FIELDS: [&str; 4] = [
+    "start_on_open",
+    "start_with",
+    "live_reload",
+    "proxy_read_timeout",
+];
+
+/// Returns whether a changed field is in [`SAVE_WITHOUT_RESTART_FIELDS`].
 ///
 /// * `field` - the field name used in [`changes`].
 fn restarts_nothing(field: &str) -> bool {
-    matches!(field, "start_on_open" | "start_with" | "live_reload")
+    SAVE_WITHOUT_RESTART_FIELDS.contains(&field)
 }
 
-/// Returns whether saving the changes restarts something of the running project: its
-/// processes, php-cgi or its Nginx. It is the one rule behind both the footer text
-/// ([`save_note`]) and the Save button label ([`save_label`]), following design updates BX 4:
-/// settings that only reload the Web proxy (General and Proxy fields, live reload) or are used
-/// later (start on open, Start with) restart nothing.
+/// Returns whether saving the changes may restart something of the running project. It is the
+/// one rule behind both the footer text ([`save_note`]) and the Save button label
+/// ([`save_label`]): only changes that are all in [`SAVE_WITHOUT_RESTART_FIELDS`] restart
+/// nothing.
 ///
-/// * `saved` - the saved project.
-/// * `draft` - the edited copy.
 /// * `changes` - the changes of the draft.
 ///
-/// Returns `true` when saving restarts something of the project.
-fn save_restarts_something(saved: &Project, draft: &Project, changes: &[Change]) -> bool {
-    if changes.iter().all(|change| restarts_nothing(change.field)) {
-        return false;
-    }
-    let web_server_changed = match (&saved.runtime, &draft.runtime) {
-        (Runtime::Php(old), Runtime::Php(new)) => old.web_server.kind != new.web_server.kind,
-        _ => false,
-    };
-    if web_server_changed
-        || is_changed(changes, "run_in")
-        || is_changed(changes, "url_rewriting")
-        || changes.iter().any(|change| {
-            change.tab == ProjectTab::Php
-                || matches!(change.field, "php" | "workers" | "fastcgi_port")
-        })
-    {
-        return true;
-    }
-    !changes.iter().all(|change| {
-        matches!(change.tab, ProjectTab::General | ProjectTab::Proxy)
-            || restarts_nothing(change.field)
-    })
+/// Returns `true` when saving may restart something of the project.
+fn save_restarts_something(changes: &[Change]) -> bool {
+    !changes.iter().all(|change| restarts_nothing(change.field))
 }
 
-/// Returns the label of the Save button: "Save and restart" only when the project is up and
-/// the save restarts something of it, otherwise "Save".
+/// Returns the label of the Save button: "Save and restart" only when the project is up
+/// (running or starting, which the core restarts whole) and the save may restart something of
+/// it, otherwise "Save".
 ///
 /// * `view` - the project as the core shows it.
-/// * `saved` - the saved project.
-/// * `draft` - the edited copy.
 /// * `changes` - the changes of the draft.
-pub fn save_label(
-    view: &ProjectView,
-    saved: &Project,
-    draft: &Project,
-    changes: &[Change],
-) -> &'static str {
-    if is_up(view.status) && save_restarts_something(saved, draft, changes) {
+pub fn save_label(view: &ProjectView, changes: &[Change]) -> &'static str {
+    if is_up(view.status) && save_restarts_something(changes) {
         "Save and restart"
     } else {
         "Save"
@@ -467,10 +456,9 @@ pub fn save_note(
         }
         return text;
     }
-    // Live reload only writes the proxy route again and starts or ends the watch (design
-    // updates BX 4).
-    if !save_restarts_something(saved, draft, changes) {
-        if !changes.iter().all(|change| restarts_nothing(change.field)) {
+    // Live reload and the read timeout only write the proxy route again (design updates BX 4).
+    if !save_restarts_something(changes) {
+        if is_changed(changes, "proxy_read_timeout") {
             return format!("{count} · saving reloads the Web proxy; nothing else restarts");
         }
         if is_changed(changes, "live_reload") {
@@ -940,7 +928,7 @@ fn footer(
                 )
             };
             let has_changes = !changes.is_empty();
-            let save_label = save_label(view, &saved, &draft, &changes);
+            let save_label = save_label(view, &changes);
             pen::text_and_buttons(
                 ui,
                 |ui| {
@@ -1205,7 +1193,22 @@ mod live_reload_note_tests {
     /// The label of the Save button for the draft, as the page draws it.
     fn label_for(view: &ProjectView, saved: &Project, draft: &Project) -> &'static str {
         let list = changes(saved, draft);
-        save_label(view, saved, draft, &list)
+        save_label(view, &list)
+    }
+
+    /// A running Node or Bun project of the fixtures and a copy of it.
+    fn running_js_project() -> (ProjectView, Project, Project) {
+        let snapshot = crate::dev::fixtures::snapshot("1.3");
+        let mut view = snapshot
+            .projects
+            .iter()
+            .find(|view| matches!(view.project.runtime, Runtime::Js(_)))
+            .unwrap()
+            .clone();
+        view.status = ProjectStatus::Running;
+        let saved = view.project.clone();
+        let draft = saved.clone();
+        (view, saved, draft)
     }
 
     #[test]
@@ -1225,11 +1228,53 @@ mod live_reload_note_tests {
     }
 
     #[test]
-    fn the_label_is_save_for_general_and_proxy_changes_only() {
+    fn the_label_is_save_for_the_proxy_read_timeout_only() {
         let (view, saved, mut draft, _) = running_with_the_switch_on();
         draft.behaviour.live_reload = false;
         draft.proxy_read_timeout_secs += 10;
+        assert_eq!(label_for(&view, &saved, &draft), "Save");
+    }
+
+    #[test]
+    fn the_label_is_save_and_restart_for_an_alias_on_a_php_project() {
+        let (view, saved, mut draft, _) = running_with_the_switch_on();
+        draft.behaviour.live_reload = false;
         draft.aliases.push("extra.localhost".to_owned());
+        assert_eq!(label_for(&view, &saved, &draft), "Save and restart");
+    }
+
+    #[test]
+    fn the_label_is_save_and_restart_for_a_domain_on_a_php_project() {
+        let (view, saved, mut draft, _) = running_with_the_switch_on();
+        draft.behaviour.live_reload = false;
+        draft.domain = "renamed.localhost".to_owned();
+        assert_eq!(label_for(&view, &saved, &draft), "Save and restart");
+    }
+
+    #[test]
+    fn the_label_is_save_and_restart_for_a_web_root_on_a_php_project() {
+        let (view, saved, mut draft, _) = running_with_the_switch_on();
+        draft.behaviour.live_reload = false;
+        draft.web_root = "public".to_owned();
+        assert_eq!(label_for(&view, &saved, &draft), "Save and restart");
+    }
+
+    #[test]
+    fn the_label_is_save_and_restart_for_an_alias_on_a_node_project() {
+        let (view, saved, mut draft) = running_js_project();
+        draft.aliases.push("shop.test".to_owned());
+        assert_eq!(label_for(&view, &saved, &draft), "Save and restart");
+    }
+
+    #[test]
+    fn the_label_is_save_and_restart_for_a_starting_project() {
+        let (mut view, saved, mut draft, _) = running_with_the_switch_on();
+        view.status = ProjectStatus::Starting;
+        draft.behaviour.live_reload = false;
+        draft.behaviour.restart_on_crash = !draft.behaviour.restart_on_crash;
+        assert_eq!(label_for(&view, &saved, &draft), "Save and restart");
+        let (mut view, saved, draft, _) = running_with_the_switch_on();
+        view.status = ProjectStatus::Starting;
         assert_eq!(label_for(&view, &saved, &draft), "Save");
     }
 
