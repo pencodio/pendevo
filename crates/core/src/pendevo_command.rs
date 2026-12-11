@@ -72,6 +72,11 @@ Node.js by other means.
   added by itself. A clone into a parked folder needs no `pendevo create`: wait
   a few seconds, then `pendevo describe --json` in it. Park or unpark folders
   (`pendevo park`, `pendevo unpark`) only when the user asked.
+- Live reload (`pendevo live`, \"live_reload\" in `pendevo describe`): when it
+  is on for a PHP project, an edited page updates by itself, so do not ask the
+  user to reload. Turn it on or off (`pendevo live on|off`) only when the user
+  asked. To check a build run `pendevo npm run build`; do not edit built CSS
+  (style.css, *.min.css), change its source and let the build write it.
 - Passwords and keys are hidden (••••••) in `pendevo describe` and
   `pendevo db create`, and \"secrets_hidden\" is true. To put a login into the
   project's .env, use `pendevo db create --write-env`, which writes the real

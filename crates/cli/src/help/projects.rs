@@ -44,6 +44,7 @@ Usage: pendevo describe [project] [--show-secrets] [--json]
   \"problems\": [{\"code\", \"severity\" (problem, note), \"text\", \"found\", \"hint\"}],
   \"folder\", \"parked\": {\"folder\", \"found\", \"new\", \"changed\"},
   \"web_root\", \"url_rewriting\": {\"setting\", \"mode\", \"reason\"},
+  \"live_reload\", \"hints\", \"watch_script\" (see pendevo help live),
   \"runtime\", \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
   \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
@@ -115,6 +116,40 @@ Usage: pendevo launch [project] [--json]
 Examples:
   pendevo launch
   pendevo launch shop
+"
+        .to_owned(),
+        "live" => "\
+pendevo live: live reload of a PHP project. While the project runs and live reload
+is on, PenDevo watches its folder and the open pages update by themselves: a
+changed .css file swaps in without a reload, a changed .php, .js, .twig, .html or
+.ini file reloads the page. Only on the project's own domains, never through a
+share. Turning it on or off is the switch on the project page's Behaviour tab.
+
+Usage: pendevo live [on|off] [project] [--json]
+  Without on or off: print the setting and where it stands.
+  Without a project: the project of the current folder.
+  A Node.js or Bun project is refused (exit code 1): its dev server reloads its
+  pages itself.
+  Saving is refused (exit code 1) when the project was changed elsewhere at the
+  same time; run it again.
+  AI tools: with live reload on, an edited page updates by itself, so do not ask
+  the user to reload. Turn it on or off only when the user asked. To check a build
+  run pendevo npm run build; do not edit built CSS (style.css, *.min.css), change
+  its source and let the build write it.
+
+--json result: {\"name\", \"live_reload\", \"state\" (watching, waiting, no_proxy,
+  off), \"connected\" (pages open now), \"hints\", \"watch_script\": {\"script\",
+  \"command\", \"has_node\"}, \"message\"}
+watching: the folder is watched; waiting: it starts when the project runs;
+no_proxy: the Web proxy is not running, so pages get no live reload. hints are
+sentences about cache plugins and the like that may hide a change, and
+watch_script is a package.json script that builds the CSS (add it to On start in
+the project page); both are empty or null while live reload is off.
+
+Examples:
+  pendevo live
+  pendevo live on shop
+  pendevo live off --json
 "
         .to_owned(),
         "logs" => "\
@@ -315,7 +350,8 @@ Next: pendevo start (or restart) when it was stopped, then pendevo describe
   \"builds\": [{{\"component\", \"version\", \"folder\"}}], \"web_server\", \"domain\",
   \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\",
   \"url_rewriting\" (auto, front-controller or files-only; null for Node.js and
-  Bun), \"install\", \"processes\", \"changed\", \"message\"}}; \"changed\" names
+  Bun), \"live_reload\" (null for Node.js and Bun; change it with pendevo live),
+  \"install\", \"processes\", \"changed\", \"message\"}}; \"changed\" names
   each setting as the project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
 
 Examples:

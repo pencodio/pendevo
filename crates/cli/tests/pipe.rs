@@ -394,7 +394,7 @@ fn without_a_running_app_the_command_says_what_to_do() {
     );
     // Printed on one line, and short enough for an AI tool to read in one call.
     assert_eq!(map.out.trim_end().lines().count(), 1);
-    assert!(map.out.len() < 20_000, "{} bytes", map.out.len());
+    assert!(map.out.len() < 22_000, "{} bytes", map.out.len());
     let one = run_with("help db create --json", &setup).json();
     assert_eq!(one["result"]["command"], "db create");
     assert!(
@@ -1008,6 +1008,66 @@ fn create_refuses_foreign_folders_and_a_node_app_without_a_script() {
     assert!(ran.err.contains("--command"), "{}", ran.err);
     let ran = engine.run_in("create --dry-run --command node --json", bare);
     assert_eq!(ran.code, exit::OK, "{}{}", ran.out, ran.err);
+}
+
+/// Roadmap 43.6: `pendevo live` prints the setting, turns it on and off through the save, and
+/// `describe` and `config` show the same `live_reload`.
+#[test]
+fn live_prints_and_switches_live_reload_and_describe_and_config_agree() {
+    let engine = start("live");
+    let off = engine.run_in("live", engine.shop());
+    assert_eq!(off.code, exit::OK, "{}{}", off.out, off.err);
+    assert_eq!(off.out, "Live reload is off for shop.\n");
+
+    let on = engine.run_in("live on --json", engine.shop());
+    assert_eq!(on.code, exit::OK, "{}{}", on.out, on.err);
+    let result = on.json()["result"].clone();
+    assert_eq!(result["name"], "shop");
+    assert_eq!(result["live_reload"], true);
+    assert_eq!(result["state"], "waiting");
+    assert_eq!(result["connected"], 0);
+    assert_eq!(result["hints"], serde_json::json!([]));
+    assert_eq!(
+        result["message"],
+        "Turned live reload on. Live reload is on for shop: it starts when shop runs."
+    );
+    // The same setting, read by the other commands (and saved: the file says so too).
+    let details = engine.run_in("describe shop --json", engine.root.clone());
+    assert_eq!(details.json()["result"]["live_reload"], true);
+    let config = engine.run_in("config shop --json", engine.root.clone());
+    assert_eq!(config.json()["result"]["live_reload"], true);
+    let text = engine.run_in("config shop", engine.root.clone());
+    assert!(text.out.contains("Live reload    on"), "{}", text.out);
+    let text = engine.run_in("describe shop", engine.root.clone());
+    assert!(text.out.contains("Live reload    on"), "{}", text.out);
+
+    let again = engine.run_in("live on shop", engine.root.clone());
+    assert_eq!(again.code, exit::OK, "{}{}", again.out, again.err);
+    assert!(
+        again
+            .out
+            .starts_with("Nothing changed: live reload was on already."),
+        "{}",
+        again.out
+    );
+
+    let off = engine.run_in("live off shop", engine.root.clone());
+    assert_eq!(off.code, exit::OK, "{}{}", off.out, off.err);
+    assert_eq!(
+        off.out,
+        "Turned live reload off. Live reload is off for shop.\n"
+    );
+    let config = engine.run_in("config shop --json", engine.root.clone());
+    assert_eq!(config.json()["result"]["live_reload"], false);
+
+    let missing = engine.run_in("live on nope --json", engine.root.clone());
+    assert_eq!(
+        missing.code,
+        exit::NOT_FOUND,
+        "{}{}",
+        missing.out,
+        missing.err
+    );
 }
 
 #[test]

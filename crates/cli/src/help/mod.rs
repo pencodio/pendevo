@@ -27,6 +27,9 @@ Commands:
   poweroff              Stop every project, database and service (--yes); PenDevo
                         stays open, and so does a project started from a terminal
   launch [project]      Open a project in the browser
+  live [on|off] [project]
+                        Live reload of a PHP project: its open pages update by
+                        themselves when its files change
   logs [name]           The last log lines of a project, a database or a service
   create                Add the current folder as a project, or create one from a
                         template (--template); --dry-run shows the choices first
@@ -169,7 +172,7 @@ Examples (in a project folder):
 
 /// Every help topic, in the order `pendevo help --json` lists them: each command, each db and
 /// components command, and `ai`.
-pub const TOPICS: [&str; 42] = [
+pub const TOPICS: [&str; 43] = [
     "list",
     "describe",
     "start",
@@ -177,6 +180,7 @@ pub const TOPICS: [&str; 42] = [
     "restart",
     "poweroff",
     "launch",
+    "live",
     "logs",
     "create",
     "config",
@@ -229,6 +233,7 @@ pub fn help_topic(word: &str) -> Option<&'static str> {
         "restart" => "restart",
         "poweroff" => "poweroff",
         "launch" => "launch",
+        "live" => "live",
         "logs" | "log" => "logs",
         "exec" => "exec",
         "php" => "php",

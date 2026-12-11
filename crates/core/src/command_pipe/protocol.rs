@@ -183,6 +183,13 @@ pub enum Request {
         changes: ConfigChanges,
         timeout_secs: u64,
     },
+    /// Live reload of a PHP project (`pendevo live`, roadmap 43.6): its setting and state, or
+    /// the switch turned on or off as the Behaviour tab's switch and Save do.
+    Live {
+        project: String,
+        /// `Some(true)` turns it on, `Some(false)` off; `None` only reads the state.
+        on: Option<bool>,
+    },
     /// Delete a project as Delete in the app does (stopped first when it runs) and wait until
     /// it is gone.
     DeleteProject {
@@ -476,6 +483,8 @@ pub enum Answer {
     Created(Box<CreatePlan>),
     /// A project's settings after `pendevo config`.
     Config(Box<ProjectConfig>),
+    /// Live reload of a project after `pendevo live`.
+    Live(Box<LiveStatus>),
     /// A project that was deleted.
     ProjectDeleted(DeletedProject),
     /// The parked folders, after `pendevo parked`, `park` or `unpark`.
@@ -962,6 +971,10 @@ pub struct ProjectConfig {
     /// `files-only`, roadmap 37.7); `None` for a Node.js or Bun project.
     #[serde(default)]
     pub url_rewriting: Option<String>,
+    /// The Live reload switch of a PHP project (roadmap 43.6); `None` for a Node.js or Bun
+    /// project, whose dev server reloads its pages itself.
+    #[serde(default)]
+    pub live_reload: Option<bool>,
     pub install: Vec<String>,
     /// The app processes, as `name: command`.
     pub processes: Vec<String>,
@@ -1194,6 +1207,17 @@ pub struct ProjectDetails {
     /// for a Node.js or Bun project.
     #[serde(default)]
     pub url_rewriting: Option<UrlRewritingUse>,
+    /// The Live reload switch of a PHP project (roadmap 43.6); `None` for a Node.js or Bun
+    /// project.
+    #[serde(default)]
+    pub live_reload: Option<bool>,
+    /// The hints of live reload (design updates BX 6) as sentences, only while the switch is
+    /// on.
+    #[serde(default)]
+    pub hints: Vec<String>,
+    /// The watch script the project could run on start (BX 5); `None` when there is none.
+    #[serde(default)]
+    pub watch_script: Option<WatchScriptUse>,
     /// `php`, `node` or `bun`.
     pub runtime: String,
     /// The addresses through the Web proxy: the domain first, then each alias.
@@ -1219,6 +1243,37 @@ pub struct ProjectDetails {
     /// `<data>\\logs\\<project>`.
     pub log_folder: PathBuf,
     pub logs: Vec<LogPath>,
+}
+
+/// A `package.json` script that builds the CSS while the project runs, as `pendevo describe`
+/// and `pendevo live` give it (design updates BX 5, 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchScriptUse {
+    /// The script's name: `watch`, `dev` or `start`.
+    pub script: String,
+    /// The command that runs it: `npm run watch`.
+    pub command: String,
+    /// The project has a Node.js version, so PenDevo can add the process to On start.
+    pub has_node: bool,
+}
+
+/// Live reload of a PHP project, for `pendevo live` (design updates BX 11).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveStatus {
+    pub name: String,
+    /// The saved switch.
+    pub live_reload: bool,
+    /// `watching`, `waiting` (it starts when the project runs), `no_proxy` (the Web proxy
+    /// or PenDevo's listener does not run) or `off`.
+    pub state: String,
+    /// How many pages have a live reload stream open now.
+    pub connected: usize,
+    /// The hints of design updates BX 6 as sentences; empty while the switch is off.
+    pub hints: Vec<String>,
+    /// The watch script of BX 5, while the switch is on.
+    pub watch_script: Option<WatchScriptUse>,
+    /// What was done and where it stands, in a sentence.
+    pub message: String,
 }
 
 /// A deleted project, for `pendevo delete` (roadmap 39.6).

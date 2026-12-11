@@ -89,6 +89,7 @@ pub(crate) fn note(command: &Command) -> Option<String> {
             "the change (and any download it needs)",
             "`pendevo config` shows the settings".to_owned(),
         ),
+        Command::Live { .. } => ("the change", "`pendevo live` shows the state".to_owned()),
         Command::Delete { .. } => (
             "the delete",
             "`pendevo list` shows it once it is gone".to_owned(),

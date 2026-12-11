@@ -25,7 +25,7 @@ use crate::command_pipe::databases::{
 };
 use crate::command_pipe::parked::{park, parked_list, unpark};
 use crate::command_pipe::projects::{
-    create_choices, create_project, delete_project, project_config,
+    create_choices, create_project, delete_project, project_config, project_live,
 };
 use crate::command_pipe::protocol::{
     Answer, Failure, FailureKind, Hello, LogEntry, LogLines, PROTOCOL, Progress, Reply, ReplyLine,
@@ -516,6 +516,9 @@ pub(super) fn answer_with_progress(
             progress,
         )
         .map(|config| Answer::Config(Box::new(config))),
+        Request::Live { project, on } => {
+            project_live(core, &snapshot, &project, on).map(|status| Answer::Live(Box::new(status)))
+        }
         Request::DeleteProject {
             permanent,
             project,

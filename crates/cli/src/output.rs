@@ -3,10 +3,10 @@
 
 use pendevo_core::command_pipe::protocol::{
     BackupList, CatalogCheck, ComponentList, ControlOutcome, CreateChoices, CreatePlan,
-    DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LogEntry,
-    NewDatabase, ParkedList, ParkedUse, PlannedService, ProjectConfig, ProjectDetails,
+    DatabaseList, DatabaseTaskOutcome, ExtensionList, Hello, InstalledBuild, List, LiveStatus,
+    LogEntry, NewDatabase, ParkedList, ParkedUse, PlannedService, ProjectConfig, ProjectDetails,
     ProjectProblem, RescanOutcome, ShareOutcome, TargetKind, UpdateOffer, UpdateStatus,
-    UrlRewritingUse,
+    UrlRewritingUse, WatchScriptUse,
 };
 use pendevo_core::databases::safety::size_text;
 use pendevo_core::update::age::BuildAge;
@@ -281,6 +281,15 @@ pub fn describe(details: &ProjectDetails) -> String {
     overview.push(("Web root", details.web_root.display().to_string()));
     if let Some(rewriting) = &details.url_rewriting {
         overview.push(("URL rewriting", url_rewriting_text(rewriting)));
+    }
+    if let Some(on) = details.live_reload {
+        overview.push(("Live reload", on_off(on).to_owned()));
+    }
+    for hint in &details.hints {
+        overview.push(("Live reload hint", hint.clone()));
+    }
+    if let Some(script) = &details.watch_script {
+        overview.push(("Watch script", watch_script_text(script)));
     }
     let ports: Vec<String> = details
         .ports
@@ -1243,6 +1252,43 @@ pub fn create_choices(choices: &CreateChoices) -> String {
     text
 }
 
+/// Returns `on` or `off`.
+///
+/// * `on` - the switch.
+fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
+/// Returns the line that names a project's watch script (design updates BX 5).
+///
+/// * `script` - the script the project could run on start.
+fn watch_script_text(script: &WatchScriptUse) -> String {
+    let next = if script.has_node {
+        "add it to On start so your CSS is built while the project runs"
+    } else {
+        "pick a Node.js version first, then add it to On start"
+    };
+    format!(
+        "{} (package.json has a {} script; {next})",
+        script.command, script.script
+    )
+}
+
+/// Returns the text of `pendevo live`: what was done and where live reload stands, then the
+/// hints and the watch script.
+///
+/// * `status` - the answer.
+pub fn live(status: &LiveStatus) -> String {
+    let mut text = format!("{}\n", status.message);
+    for hint in &status.hints {
+        text.push_str(&format!("Hint: {hint}\n"));
+    }
+    if let Some(script) = &status.watch_script {
+        text.push_str(&format!("Watch script: {}\n", watch_script_text(script)));
+    }
+    text
+}
+
 /// Returns the text of `pendevo config`.
 ///
 /// * `config` - the answer.
@@ -1302,6 +1348,9 @@ pub fn config(config: &ProjectConfig) -> String {
     ));
     if let Some(setting) = &config.url_rewriting {
         rows.push(("URL rewriting", setting.clone()));
+    }
+    if let Some(on) = config.live_reload {
+        rows.push(("Live reload", on_off(on).to_owned()));
     }
     rows.push((
         "Install",
@@ -1569,6 +1618,38 @@ mod tests {
         );
     }
 
+    /// `pendevo live` prints the sentence, then each hint and the watch script.
+    #[test]
+    fn live_prints_the_sentence_the_hints_and_the_watch_script() {
+        let mut status = LiveStatus {
+            name: "blog".to_owned(),
+            live_reload: true,
+            state: "watching".to_owned(),
+            connected: 1,
+            hints: vec!["Autoptimize is installed. Turn it off while you work.".to_owned()],
+            watch_script: Some(WatchScriptUse {
+                script: "dev".to_owned(),
+                command: "pnpm dev".to_owned(),
+                has_node: false,
+            }),
+            message: "Live reload is on for blog: watching the folder, connected to a browser."
+                .to_owned(),
+        };
+        assert_eq!(
+            live(&status),
+            "Live reload is on for blog: watching the folder, connected to a browser.\n\
+             Hint: Autoptimize is installed. Turn it off while you work.\n\
+             Watch script: pnpm dev (package.json has a dev script; pick a Node.js version \
+             first, then add it to On start)\n"
+        );
+        status.hints.clear();
+        status.watch_script = None;
+        assert_eq!(
+            live(&status),
+            "Live reload is on for blog: watching the folder, connected to a browser.\n"
+        );
+    }
+
     #[test]
     fn a_share_prints_its_url_warnings_and_how_to_stop_it() {
         let outcome = ShareOutcome {
@@ -1639,6 +1720,13 @@ mod tests {
                 mode: "front-controller".to_owned(),
                 reason: "Laravel detected".to_owned(),
             }),
+            live_reload: Some(true),
+            hints: vec!["Autoptimize is installed. It may send its own copies.".to_owned()],
+            watch_script: Some(WatchScriptUse {
+                script: "watch".to_owned(),
+                command: "npm run watch".to_owned(),
+                has_node: true,
+            }),
             runtime: "php".to_owned(),
             urls: vec![
                 "http://shop.localhost/".to_owned(),
@@ -1698,19 +1786,23 @@ mod tests {
         };
         assert_eq!(
             describe(&details),
-            "Project        shop\n\
-             Status         running\n\
-             Runtime        php\n\
-             URLs           http://shop.localhost/\n\
-             \x20              http://admin.shop.localhost/\n\
-             Direct URL     http://127.0.0.1:18080/\n\
-             Folder         D:\\www\\shop\n\
-             Web root       D:\\www\\shop\\public\n\
-             URL rewriting  Send to index.php (Auto: Laravel detected)\n\
-             Ports          18080 (web server)\n\
-             \x20              19100 (php-cgi)\n\
-             Start with     mysql-8.4\n\
-             Log folder     D:\\PenDevo\\data\\logs\\shop\n\
+            "Project           shop\n\
+             Status            running\n\
+             Runtime           php\n\
+             URLs              http://shop.localhost/\n\
+             \x20                 http://admin.shop.localhost/\n\
+             Direct URL        http://127.0.0.1:18080/\n\
+             Folder            D:\\www\\shop\n\
+             Web root          D:\\www\\shop\\public\n\
+             URL rewriting     Send to index.php (Auto: Laravel detected)\n\
+             Live reload       on\n\
+             Live reload hint  Autoptimize is installed. It may send its own copies.\n\
+             Watch script      npm run watch (package.json has a watch script; add it to On \
+             start so your CSS is built while the project runs)\n\
+             Ports             18080 (web server)\n\
+             \x20                 19100 (php-cgi)\n\
+             Start with        mysql-8.4\n\
+             Log folder        D:\\PenDevo\\data\\logs\\shop\n\
              \n\
              Needs a look\n\
              \x20 PHP 8.4.28 does not fit composer.json\n\
@@ -1798,6 +1890,8 @@ mod tests {
         // Nothing needs a look: an empty array and no part in the text.
         let clean = ProjectDetails {
             problems: Vec::new(),
+            hints: Vec::new(),
+            watch_script: None,
             ..details
         };
         assert_eq!(

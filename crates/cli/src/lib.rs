@@ -36,8 +36,8 @@ use crate::logs::{follow_logs, run_exec, run_logs};
 use crate::run_components::{refresh, run_components, run_ext};
 use crate::run_db::run_db;
 use crate::run_projects::{
-    run_config, run_control, run_create, run_delete, run_describe, run_launch, run_list, run_park,
-    run_parked, run_poweroff, run_share, run_stop_share,
+    run_config, run_control, run_create, run_delete, run_describe, run_launch, run_list, run_live,
+    run_park, run_parked, run_poweroff, run_share, run_stop_share,
 };
 use crate::update::{run_version, update};
 
@@ -318,6 +318,7 @@ fn execute(invocation: &Invocation, setup: &Setup, err: &mut dyn Write) -> Resul
         Command::Config { project, changes } => {
             run_config(invocation, project.as_deref(), changes, setup, err)
         }
+        Command::Live { on, project } => run_live(invocation, *on, project.as_deref(), setup, err),
         Command::Delete { project, permanent } => {
             run_delete(invocation, project.as_deref(), *permanent, setup, err)
         }

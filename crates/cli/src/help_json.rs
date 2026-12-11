@@ -776,6 +776,7 @@ mod tests {
             },
             Command::Create(_) => "create",
             Command::Config { .. } => "config",
+            Command::Live { .. } => "live",
             Command::Delete { .. } => "delete",
             Command::Parked => "parked",
             Command::Park { .. } => "park",
@@ -1066,8 +1067,8 @@ mod tests {
     fn the_map_is_short_enough_for_one_call() {
         let text = document().to_string();
         assert!(
-            text.len() < 20_000,
-            "pendevo help --json is {} bytes; keep it under 20 KB",
+            text.len() < 22_000,
+            "pendevo help --json is {} bytes; keep it under 22 KB",
             text.len()
         );
         let document = document();

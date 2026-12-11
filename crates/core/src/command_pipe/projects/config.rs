@@ -10,8 +10,8 @@ use super::{
 };
 use crate::api::{Command, CoreHandle, ProjectStatus, ProjectView, Snapshot};
 use crate::catalog::ComponentKind;
-use crate::command_pipe::answers::runtime_word;
 use crate::command_pipe::answers::{describe, find_project, project_status_word, proxy_url};
+use crate::command_pipe::answers::{live_reload_use, runtime_word};
 use crate::command_pipe::components::refresh_missing;
 use crate::command_pipe::protocol::{ConfigChanges, Failure, Progress, ProjectConfig};
 use crate::command_pipe::refused;
@@ -61,6 +61,7 @@ fn config_of(
             Runtime::Php(_) => Some(project.url_rewriting.word().to_owned()),
             Runtime::Js(_) => None,
         },
+        live_reload: live_reload_use(view),
         install: install_words(&project.commands, Some(&project.folder)),
         processes: process_lines(&project.commands),
         changed,

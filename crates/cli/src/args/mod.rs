@@ -184,6 +184,13 @@ pub enum Command {
         project: Option<String>,
         changes: ConfigChanges,
     },
+    /// Print live reload's state for a PHP project, or turn it on or off (roadmap 43.6);
+    /// `project: None` is the project of the current folder.
+    Live {
+        /// `Some(true)` for `on`, `Some(false)` for `off`, `None` only prints.
+        on: Option<bool>,
+        project: Option<String>,
+    },
     /// The parked folders, with the projects each gives (roadmap 39.2).
     Parked,
     /// Park a folder: each of its subfolders becomes a project; `None` is the current
@@ -251,6 +258,7 @@ impl Command {
             Command::Ext { action, .. } => action.word(),
             Command::Create(_) => "create",
             Command::Config { .. } => "config",
+            Command::Live { .. } => "live",
             Command::Delete { .. } => "delete",
             Command::Parked => "parked",
             Command::Park { .. } => "park",
@@ -573,9 +581,12 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             None => Err(usage(format!("There is no command \"{group} {sub}\"."))),
         };
     }
+    let is_live = first.eq_ignore_ascii_case("live");
     let name = match rest {
         [] => None,
         [name] => Some((*name).to_owned()),
+        // `pendevo live on shop` takes the switch and the project.
+        [_, _, ..] if is_live => None,
         [_, extra, ..] => {
             return Err(usage(format!(
                 "`pendevo {first}` takes at most one name; \"{extra}\" is one too many."
@@ -622,6 +633,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, UsageError> {
             command
         }
         "launch" => Command::Launch { project: name },
+        "live" => parse_live(rest).map_err(usage)?,
         "logs" | "log" => Command::Logs {
             name,
             follow,
@@ -724,10 +736,102 @@ fn control(
     Ok(Command::Control { action, name, all })
 }
 
+/// Reads the words after `pendevo live`: an optional `on` or `off`, then an optional project.
+///
+/// * `words` - the words after the command word.
+///
+/// Returns the command, or what is wrong with the words.
+fn parse_live(words: &[&str]) -> Result<Command, String> {
+    let switch_of = |word: &str| match word.to_lowercase().as_str() {
+        "on" => Some(true),
+        "off" => Some(false),
+        _ => None,
+    };
+    match words {
+        [] => Ok(Command::Live {
+            on: None,
+            project: None,
+        }),
+        [word] => match switch_of(word) {
+            Some(on) => Ok(Command::Live {
+                on: Some(on),
+                project: None,
+            }),
+            None => Ok(Command::Live {
+                on: None,
+                project: Some((*word).to_owned()),
+            }),
+        },
+        [word, project] => match switch_of(word) {
+            Some(on) => Ok(Command::Live {
+                on: Some(on),
+                project: Some((*project).to_owned()),
+            }),
+            None => Err(format!(
+                "`pendevo live` takes on or off first, then the project: `pendevo live on \
+                 {project}`, not \"{word}\"."
+            )),
+        },
+        [_, _, extra, ..] => Err(format!(
+            "`pendevo live` takes at most on or off and one project; \"{extra}\" is one too \
+             many."
+        )),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use test_support::read;
+
+    /// `pendevo live [on|off] [project]` (roadmap 43.6, design updates BX 11).
+    #[test]
+    fn live_reads_the_switch_and_the_project() {
+        let live = |line: &str| read(line).unwrap().command;
+        assert_eq!(
+            live("live"),
+            Command::Live {
+                on: None,
+                project: None
+            }
+        );
+        assert_eq!(
+            live("live blog"),
+            Command::Live {
+                on: None,
+                project: Some("blog".to_owned())
+            }
+        );
+        assert_eq!(
+            live("live on"),
+            Command::Live {
+                on: Some(true),
+                project: None
+            }
+        );
+        assert_eq!(
+            live("live OFF blog --json"),
+            Command::Live {
+                on: Some(false),
+                project: Some("blog".to_owned())
+            }
+        );
+        assert_eq!(
+            live("live --help"),
+            Command::Help {
+                topic: Some("live")
+            }
+        );
+        // The switch comes first, and nothing else goes with the command.
+        let wrong = read("live blog on").unwrap_err();
+        assert!(wrong.message.contains("on or off first"), "{wrong}");
+        let many = read("live on blog extra").unwrap_err();
+        assert!(many.message.contains("\"extra\" is one too many"), "{many}");
+        for line in ["live on --timeout 5", "live --yes", "live --all"] {
+            assert!(read(line).is_err(), "{line}");
+        }
+        assert_eq!(read("live").unwrap().command.word(), "live");
+    }
 
     #[test]
     fn no_command_is_help() {

@@ -285,6 +285,32 @@ pub(crate) fn run_config(
     })
 }
 
+/// Carries out `pendevo live`: prints live reload's state for a PHP project, or turns it on or
+/// off as the Behaviour tab's switch does (roadmap 43.6).
+///
+/// * `invocation` - the command line.
+/// * `on` - `Some(true)` for `on`, `Some(false)` for `off`, `None` only prints.
+/// * `project` - the project named, or `None` for the project of the current folder.
+/// * `setup` - the pipe, the current folder and where the app is.
+/// * `err` - stderr, for progress lines.
+pub(crate) fn run_live(
+    invocation: &Invocation,
+    on: Option<bool>,
+    project: Option<&str>,
+    setup: &Setup,
+    err: &mut dyn Write,
+) -> Result<Done, Failed> {
+    ensure_app(setup, invocation.json, err)?;
+    let project = project_or_folder(setup, project)?;
+    let Answer::Live(status) = ask(setup, &Request::Live { project, on })? else {
+        return Err(unexpected());
+    };
+    Ok(Done {
+        text: output::live(&status),
+        result: to_json(&status),
+    })
+}
+
 /// Carries out `pendevo delete`: removes a project from PenDevo. In a parked folder its code
 /// folder goes to the Recycle Bin, or with `--permanent` is deleted for good; elsewhere it is
 /// kept. Databases stay (roadmap 39.6).

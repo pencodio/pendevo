@@ -5,12 +5,13 @@
 use std::path::Path;
 
 use crate::api::{
-    InstanceView, LogFile, ProcessState, ProjectStatus, ProjectView, SharedService, Snapshot,
+    InstanceView, LiveHint, LiveState, LogFile, ProcessState, ProjectStatus, ProjectView,
+    SharedService, Snapshot,
 };
 use crate::command_pipe::protocol::{
-    BuildUse, DatabaseLogin, Failure, FailureKind, InstanceSummary, LinkedDatabase, List, LogEntry,
-    LogPath, ParkedUse, PortUse, ProjectDetails, ProjectProblem, ProjectSummary, ServiceSummary,
-    TargetKind, UrlRewritingUse,
+    BuildUse, DatabaseLogin, Failure, FailureKind, InstanceSummary, LinkedDatabase, List,
+    LiveStatus, LogEntry, LogPath, ParkedUse, PortUse, ProjectDetails, ProjectProblem,
+    ProjectSummary, ServiceSummary, TargetKind, UrlRewritingUse, WatchScriptUse,
 };
 use crate::databases::connection::{Login, login_for, url as connection_url};
 use crate::databases::instance::Instance;
@@ -333,6 +334,9 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         parked: parked_use(snapshot, view),
         web_root: project.web_root_path(),
         url_rewriting: url_rewriting_use(view),
+        live_reload: live_reload_use(view),
+        hints: live_hint_lines(view),
+        watch_script: watch_script_use(view),
         runtime: runtime_word(&project.runtime).to_owned(),
         urls,
         direct_url: direct_url(project),
@@ -390,6 +394,117 @@ pub fn url_rewriting_use(view: &ProjectView) -> Option<UrlRewritingUse> {
             mode: found.mode.word().to_owned(),
             reason: found.reason.clone(),
         },
+    })
+}
+
+/// Returns the Live reload switch of a project as `pendevo describe`, `config` and `live` give
+/// it (roadmap 43.6).
+///
+/// * `view` - the project's view.
+///
+/// Returns `None` for a Node.js or Bun project, whose dev server reloads its pages itself.
+pub fn live_reload_use(view: &ProjectView) -> Option<bool> {
+    match view.project.runtime {
+        Runtime::Php(_) => Some(view.project.behaviour.live_reload),
+        Runtime::Js(_) => None,
+    }
+}
+
+/// Returns the hints of live reload as sentences (design updates BX 6), only while the
+/// project's switch is on.
+///
+/// * `view` - the project's view.
+pub fn live_hint_lines(view: &ProjectView) -> Vec<String> {
+    let Some(live) = &view.live else {
+        return Vec::new();
+    };
+    if !view.project.behaviour.live_reload {
+        return Vec::new();
+    }
+    live.hints.iter().map(LiveHint::sentence).collect()
+}
+
+/// Returns the watch script the project could run on start (design updates BX 5), only while
+/// the project's switch is on.
+///
+/// * `view` - the project's view.
+pub fn watch_script_use(view: &ProjectView) -> Option<WatchScriptUse> {
+    let live = view.live.as_ref()?;
+    if !view.project.behaviour.live_reload {
+        return None;
+    }
+    let offer = live.watch_script.as_ref()?;
+    Some(WatchScriptUse {
+        script: offer.script.clone(),
+        command: offer.command.clone(),
+        has_node: offer.has_node,
+    })
+}
+
+/// Returns where live reload of a PHP project stands, from its saved switch and the engine's
+/// live view. The switch is read from the project itself, so an answer built right after a
+/// save never shows the old state.
+///
+/// * `view` - the project's view.
+///
+/// Returns the state and how many pages are connected.
+fn live_state_of(view: &ProjectView) -> (LiveState, usize) {
+    if !view.project.behaviour.live_reload {
+        return (LiveState::Off, 0);
+    }
+    match &view.live {
+        Some(live) if live.state != LiveState::Off => (live.state, live.connected),
+        _ => (LiveState::Waiting, 0),
+    }
+}
+
+/// Returns what `pendevo live` answers: the switch, where it stands, the hints and the watch
+/// script of a PHP project (design updates BX 11).
+///
+/// * `view` - the project's view, read after any change.
+/// * `lead` - what the command did, put before the sentence about the state: "Turned live
+///   reload on."; `None` when it only reads.
+///
+/// Returns the status, or a refusal for a Node.js or Bun project.
+pub fn live_status(view: &ProjectView, lead: Option<&str>) -> Result<LiveStatus, Failure> {
+    let name = view.name().to_owned();
+    let Some(live_reload) = live_reload_use(view) else {
+        return Err(Failure::new(
+            FailureKind::Refused,
+            format!(
+                "Live reload is for PHP projects; {name}'s dev server reloads its pages itself."
+            ),
+        ));
+    };
+    let (state, connected) = live_state_of(view);
+    let sentence = match state {
+        LiveState::Off => format!("Live reload is off for {name}."),
+        LiveState::Waiting => {
+            format!("Live reload is on for {name}: it starts when {name} runs.")
+        }
+        LiveState::NoProxy => format!(
+            "Live reload is on for {name}: the Web proxy is not running, so pages get no live \
+             reload."
+        ),
+        LiveState::Watching if connected > 0 => {
+            format!("Live reload is on for {name}: watching the folder, connected to a browser.")
+        }
+        LiveState::Watching => {
+            format!("Live reload is on for {name}: watching the folder, no page open yet.")
+        }
+    };
+    let message = match lead {
+        Some(lead) => format!("{lead} {sentence}"),
+        None => sentence,
+    };
+    Ok(LiveStatus {
+        name,
+        live_reload,
+        state: state.word().to_owned(),
+        connected,
+        hints: live_hint_lines(view),
+        watch_script: watch_script_use(view),
+        message,
     })
 }
 
@@ -1077,6 +1192,121 @@ pub(crate) mod tests {
         assert_eq!(
             copy_url(&redis, None, true).1,
             "redis://:secret@127.0.0.1:6380"
+        );
+    }
+
+    /// A PHP project's view with live reload as the engine would show it.
+    ///
+    /// * `switch` - the saved switch.
+    /// * `state` - the live view's state.
+    /// * `connected` - the pages connected.
+    fn live_view(switch: bool, state: LiveState, connected: usize) -> ProjectView {
+        let mut view = project("blog", ProjectStatus::Running);
+        view.project.behaviour.live_reload = switch;
+        view.live = Some(crate::api::LiveView {
+            state,
+            connected,
+            hints: vec![LiveHint {
+                title: "Autoptimize is installed.".to_owned(),
+                text: vec![crate::api::HintPiece::plain("Turn it off while you work.")],
+            }],
+            watch_script: Some(crate::api::WatchScriptOffer {
+                script: "watch".to_owned(),
+                command: "npm run watch".to_owned(),
+                has_node: true,
+            }),
+        });
+        view
+    }
+
+    /// `pendevo live` says where live reload stands in the words of design updates BX 11.
+    #[test]
+    fn live_status_says_where_live_reload_stands() {
+        let said = |view: &ProjectView| live_status(view, None).unwrap();
+        let watching = said(&live_view(true, LiveState::Watching, 2));
+        assert_eq!(watching.state, "watching");
+        assert_eq!(watching.connected, 2);
+        assert_eq!(
+            watching.message,
+            "Live reload is on for blog: watching the folder, connected to a browser."
+        );
+        assert_eq!(
+            said(&live_view(true, LiveState::Watching, 0)).message,
+            "Live reload is on for blog: watching the folder, no page open yet."
+        );
+        let waiting = said(&live_view(true, LiveState::Waiting, 0));
+        assert_eq!(waiting.state, "waiting");
+        assert_eq!(
+            waiting.message,
+            "Live reload is on for blog: it starts when blog runs."
+        );
+        let no_proxy = said(&live_view(true, LiveState::NoProxy, 0));
+        assert_eq!(no_proxy.state, "no_proxy");
+        assert!(no_proxy.message.contains("Web proxy is not running"));
+        let off = said(&live_view(false, LiveState::Off, 0));
+        assert_eq!(off.state, "off");
+        assert!(!off.live_reload);
+        assert_eq!(off.message, "Live reload is off for blog.");
+        // A lead says what the command did.
+        let lead = live_status(
+            &live_view(false, LiveState::Off, 0),
+            Some("Turned live reload off."),
+        )
+        .unwrap();
+        assert_eq!(
+            lead.message,
+            "Turned live reload off. Live reload is off for blog."
+        );
+    }
+
+    /// Right after a save the engine's live view may still show the old state: the answer
+    /// follows the saved switch.
+    #[test]
+    fn live_status_follows_the_saved_switch_over_a_stale_live_view() {
+        let just_on = live_status(&live_view(true, LiveState::Off, 0), None).unwrap();
+        assert_eq!(just_on.state, "waiting");
+        let just_off = live_status(&live_view(false, LiveState::Watching, 3), None).unwrap();
+        assert_eq!(just_off.state, "off");
+        assert_eq!(just_off.connected, 0);
+    }
+
+    /// The hints and the watch script show only while the switch is on.
+    #[test]
+    fn live_hints_and_the_watch_script_show_only_while_the_switch_is_on() {
+        let on = live_status(&live_view(true, LiveState::Watching, 1), None).unwrap();
+        assert_eq!(
+            on.hints,
+            ["Autoptimize is installed. Turn it off while you work."]
+        );
+        assert_eq!(on.watch_script.unwrap().command, "npm run watch");
+        let off = live_view(false, LiveState::Off, 0);
+        let status = live_status(&off, None).unwrap();
+        assert!(status.hints.is_empty());
+        assert!(status.watch_script.is_none());
+        assert!(live_hint_lines(&off).is_empty());
+        assert!(watch_script_use(&off).is_none());
+    }
+
+    /// A Node.js or Bun project has no switch: `describe` and `config` give null, and
+    /// `pendevo live` refuses with the message of design updates BX 11.
+    #[test]
+    fn a_node_project_has_no_live_reload() {
+        let mut view = project("shop-next", ProjectStatus::Running);
+        view.project.runtime = Runtime::Js(crate::project::JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        assert_eq!(live_reload_use(&view), None);
+        let refusal = live_status(&view, None).unwrap_err();
+        assert_eq!(refusal.kind, FailureKind::Refused);
+        assert_eq!(
+            refusal.message,
+            "Live reload is for PHP projects; shop-next's dev server reloads its pages itself."
+        );
+        assert_eq!(
+            live_reload_use(&project("blog", ProjectStatus::Stopped)),
+            Some(false)
         );
     }
 

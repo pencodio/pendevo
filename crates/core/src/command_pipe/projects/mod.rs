@@ -13,12 +13,14 @@
 
 mod config;
 mod create;
+mod live;
 mod plan;
 mod plan_create;
 mod versions;
 
 pub(super) use self::config::project_config;
 pub(super) use self::create::{create_project, install_release};
+pub(super) use self::live::project_live;
 pub(crate) use self::plan_create::plan_parked;
 pub(super) use self::versions::create_choices;
 
