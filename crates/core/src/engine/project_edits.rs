@@ -898,6 +898,82 @@ impl Core {
             format!("{name} has its start command. Press Start to run it."),
         );
     }
+
+    /// Adds the watch script of a PHP project to On start (the blue bar's Add to On start,
+    /// design updates BX 5): a process named after the script and the package install before
+    /// start. Saves the project and says what it runs from its next start; a running project
+    /// is not restarted.
+    ///
+    /// * `name` - the project.
+    pub(super) fn add_watch_script(&mut self, name: &ProjectId) {
+        let Some(index) = self.project_index(name) else {
+            return;
+        };
+        let entry = &self.projects[index];
+        let Some(found) = entry.found_watch_script() else {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("{name} has no watch script to add."),
+            );
+            return;
+        };
+        let has_node = matches!(&entry.project.runtime, Runtime::Php(php) if php.node.is_some());
+        if !has_node {
+            self.notify(
+                NoticeLevel::Warning,
+                format!("Pick a Node.js version for {name} on the Runtime tab first."),
+            );
+            return;
+        }
+        let mut project = entry.project.clone();
+        if !project.commands.install.contains(&InstallStep::Node) {
+            project.commands.install.push(InstallStep::Node);
+        }
+        let process_name = unused_process_name(&project, &found.script);
+        project.commands.processes.push(ProcessCommand {
+            name: process_name,
+            command: found.command.clone(),
+            auto_restart: false,
+        });
+        project.mark_changed_by_owner();
+        if let Err(error) = project::save(self.paths.data(), &project) {
+            self.notify(NoticeLevel::Error, error.to_string());
+            return;
+        }
+        self.projects[index].project = project;
+        self.projects[index].read_folder();
+        self.check_project_at(index);
+        self.dirty = true;
+        self.notify(
+            NoticeLevel::Success,
+            format!("{name} runs {} from its next start.", found.command),
+        );
+    }
+}
+
+/// Returns a process name for a new On start process that no process of the project has.
+///
+/// * `project` - the project.
+/// * `wanted` - the name to use when it is free; a number is added when it is not.
+fn unused_process_name(project: &Project, wanted: &str) -> String {
+    let taken = |name: &str| {
+        project
+            .commands
+            .processes
+            .iter()
+            .any(|process| process.name == name)
+    };
+    if !taken(wanted) {
+        return wanted.to_owned();
+    }
+    let mut number = 2;
+    loop {
+        let name = format!("{wanted}-{number}");
+        if !taken(&name) {
+            return name;
+        }
+        number += 1;
+    }
 }
 
 /// Returns why a saved change of a project's runtime is refused, as `pendevo config` refuses
@@ -1556,6 +1632,125 @@ mod tests {
         assert!(ps1.contains("NPM_CONFIG_PREFIX"));
         let cmd = std::fs::read_to_string(scripts.join("activate.cmd")).unwrap();
         assert!(cmd.contains(&format!("set \"PORT={port}\"")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Creates a blank PHP project with a `package.json` and returns its place in the list.
+    fn php_project_with_package(
+        core: &mut Core,
+        root: &std::path::Path,
+        node: Option<&str>,
+        package_json: &str,
+    ) -> (ProjectId, usize) {
+        let folder = root.join("www").join("theme-site");
+        let php_request = RuntimeRequest::Php {
+            php: "8.4.15".to_owned(),
+            web_server: WebServerKind::Nginx,
+            web_server_version: "1.30.8".to_owned(),
+            node: node.map(str::to_owned),
+        };
+        core.create_project(request("theme-site", &folder, php_request));
+        wait_for_creation(core);
+        std::fs::write(folder.join("package.json"), package_json).unwrap();
+        let name = ProjectId::new("theme-site").unwrap();
+        let index = core.project_index(&name).expect("the project is listed");
+        core.projects[index].read_folder();
+        (name, index)
+    }
+
+    #[test]
+    fn add_to_on_start_saves_the_watch_process_and_the_install_step() {
+        let root = test_root("watch-add");
+        let mut core = test_core(&root);
+        let (name, index) = php_project_with_package(
+            &mut core,
+            &root,
+            Some("24.11.0"),
+            r#"{"scripts":{"watch":"sass --watch a:b","build":"sass a:b"}}"#,
+        );
+        let offer = core.projects[index].watch_script_offer().expect("a bar");
+        assert_eq!(offer.script, "watch");
+        assert_eq!(offer.command, "npm run watch");
+        assert!(offer.has_node);
+
+        core.add_watch_script(&name);
+        let saved = project::load_all(core.paths.data())
+            .0
+            .into_iter()
+            .find(|project| project.name == name)
+            .unwrap();
+        assert_eq!(saved.commands.processes.len(), 1);
+        assert_eq!(saved.commands.processes[0].name, "watch");
+        assert_eq!(saved.commands.processes[0].command, "npm run watch");
+        assert!(saved.commands.install.contains(&InstallStep::Node));
+        // On start runs it now, so the bar is gone and a second click adds nothing.
+        assert!(core.projects[index].watch_script_offer().is_none());
+        core.add_watch_script(&name);
+        assert_eq!(core.projects[index].project.commands.processes.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_project_without_node_shows_the_bar_but_adds_nothing() {
+        let root = test_root("watch-no-node");
+        let mut core = test_core(&root);
+        let (name, index) = php_project_with_package(
+            &mut core,
+            &root,
+            None,
+            r#"{"scripts":{"watch":"sass --watch a:b"}}"#,
+        );
+        let offer = core.projects[index].watch_script_offer().expect("a bar");
+        assert!(!offer.has_node);
+        let install_before = core.projects[index].project.commands.install.clone();
+        core.add_watch_script(&name);
+        assert!(core.projects[index].project.commands.processes.is_empty());
+        assert_eq!(
+            core.projects[index].project.commands.install,
+            install_before
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_laravel_project_and_a_vite_dev_script_get_no_bar() {
+        let root = test_root("watch-none");
+        let mut core = test_core(&root);
+        let (_, index) = php_project_with_package(
+            &mut core,
+            &root,
+            Some("24.11.0"),
+            r#"{"scripts":{"watch":"sass --watch a:b"}}"#,
+        );
+        core.projects[index].project.template = Template::Laravel;
+        core.projects[index].read_folder();
+        assert!(core.projects[index].watch_script_offer().is_none());
+
+        core.projects[index].project.template = Template::Blank;
+        std::fs::write(
+            core.projects[index].project.folder.join("package.json"),
+            r#"{"scripts":{"dev":"vite"}}"#,
+        )
+        .unwrap();
+        core.projects[index].read_folder();
+        assert!(core.projects[index].watch_script_offer().is_none());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_live_view_carries_the_folder_hints() {
+        let root = test_root("watch-hints");
+        let mut core = test_core(&root);
+        let (_, index) = php_project_with_package(&mut core, &root, None, "{}");
+        assert!(core.projects[index].live_hints().is_empty());
+        let folder = core.projects[index].project.folder.clone();
+        std::fs::create_dir_all(folder.join("wp-content/plugins/wp-rocket")).unwrap();
+        core.projects[index].read_folder();
+        let view = core
+            .live_view(index, crate::api::ProjectStatus::Running)
+            .expect("a PHP project has a live view");
+        assert_eq!(view.hints.len(), 1);
+        assert_eq!(view.hints[0].title, "WP Rocket is installed.");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

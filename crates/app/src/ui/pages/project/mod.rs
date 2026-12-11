@@ -655,7 +655,7 @@ pub fn show(
                 ProjectTab::Node => other::node(ui, state, view),
                 ProjectTab::Environment => other::environment(ui, state),
                 ProjectTab::Proxy => other::proxy(ui, state, view),
-                ProjectTab::Behaviour => behaviour::show(ui, state, view, snapshot),
+                ProjectTab::Behaviour => behaviour::show(ui, state, view, snapshot, core),
             }
         });
 }

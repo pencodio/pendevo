@@ -218,6 +218,9 @@ pub enum Command {
     ReinstallDependencies(ProjectId),
     /// Save the suggested start command (Use this).
     UseSuggestion(ProjectId),
+    /// Add the project's watch script and its package install to On start and save (the blue
+    /// bar of the Behaviour tab, design updates BX 5).
+    AddWatchScript(ProjectId),
     OpenTerminal(ProjectId),
     /// Delete the project's `public/hot` file, left from a Vite dev server that stopped
     /// (Remove public/hot). Only that file inside the project folder is deleted.

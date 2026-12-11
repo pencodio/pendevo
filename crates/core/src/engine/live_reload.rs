@@ -279,7 +279,8 @@ impl Core {
         Some(LiveView {
             state,
             connected: self.live.hub.connected(name),
-            hints: Vec::new(),
+            hints: self.projects[index].live_hints(),
+            watch_script: self.projects[index].watch_script_offer(),
         })
     }
 

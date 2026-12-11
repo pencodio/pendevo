@@ -1382,6 +1382,7 @@ impl Core {
             Command::ReassignPorts(name) => self.reassign_project_ports(&name),
             Command::ReinstallDependencies(name) => self.reinstall_dependencies(&name),
             Command::UseSuggestion(name) => self.use_suggestion(&name),
+            Command::AddWatchScript(name) => self.add_watch_script(&name),
             Command::OpenTerminal(name) => self.open_project_terminal(&name),
             Command::RemoveViteHot(name) => self.remove_vite_hot(&name),
             Command::WriteActivateScripts(name) => self.write_activate(&name),

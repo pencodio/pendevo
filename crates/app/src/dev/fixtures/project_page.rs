@@ -3,8 +3,9 @@
 
 use pendevo_core::api::ProjectStatus;
 use pendevo_core::api::{
-    Hint, InstalledComponent, LiveHint, LiveState, LiveView, PeclOffer, PhpExtension, ProcessKind,
-    ProcessState, ProjectView, Snapshot, Task, TaskKind, TaskState, TerminalWindow,
+    Hint, HintPiece, InstalledComponent, LiveHint, LiveState, LiveView, PeclOffer, PhpExtension,
+    ProcessKind, ProcessState, ProjectView, Snapshot, Task, TaskKind, TaskState, TerminalWindow,
+    WatchScriptOffer,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::project::{RunIn, Runtime, Template, UrlRewriting};
@@ -155,6 +156,11 @@ fn live_reload(snapshot: &mut Snapshot, screen: &str) {
                 state: LiveState::Watching,
                 connected: 1,
                 hints: Vec::new(),
+                watch_script: Some(WatchScriptOffer {
+                    script: "watch".to_owned(),
+                    command: "npm run watch".to_owned(),
+                    has_node: true,
+                }),
             },
         )
     } else {
@@ -165,10 +171,16 @@ fn live_reload(snapshot: &mut Snapshot, screen: &str) {
                 connected: 0,
                 hints: vec![LiveHint {
                     title: "Page cache found.".to_owned(),
-                    text: "The folder cache\\page holds cached pages. While System - Page Cache is on, \
-                           Joomla sends those copies and a change may not show. Turn it off while you work."
-                        .to_owned(),
+                    text: vec![
+                        HintPiece::plain("The folder "),
+                        HintPiece::code("cache\\page"),
+                        HintPiece::plain(
+                            " holds cached pages. While System - Page Cache is on, Joomla sends those \
+                             copies and a change may not show. Turn it off while you work.",
+                        ),
+                    ],
                 }],
+                watch_script: None,
             },
         )
     };

@@ -3,14 +3,16 @@
 //! The Behaviour tab (spec: Project settings → Behaviour and Run in a terminal window): where
 //! app processes run, the terminal window, what happens after a crash and when PenDevo opens.
 
-use eframe::egui::{Margin, Ui};
-use pendevo_core::api::{LiveHint, LiveState, LiveView, ProjectView, Snapshot};
-use pendevo_core::project::RunIn;
+use eframe::egui::{self, CornerRadius, Margin, Ui};
+use pendevo_core::api::{
+    Command, CoreHandle, LiveHint, LiveState, LiveView, ProjectView, Snapshot, WatchScriptOffer,
+};
+use pendevo_core::project::{ProjectId, RunIn};
 
 use crate::app::UiState;
 use crate::ui::pages::project::form::{self, BEHAVIOUR_ROW, RowStatus};
 use crate::ui::pages::project::{changes, is_changed};
-use crate::ui::pen::{self, DotStyle, Segment};
+use crate::ui::pen::{self, ButtonSize, DotStyle, PenButton, Segment};
 use crate::ui::theme::theme;
 
 /// Draws the Behaviour tab.
@@ -19,7 +21,14 @@ use crate::ui::theme::theme;
 /// * `state` - the UI state with the draft.
 /// * `view` - the project.
 /// * `snapshot` - for the terminal from Settings.
-pub fn show(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &Snapshot) {
+/// * `core` - receives the command of the watch script bar.
+pub fn show(
+    ui: &mut Ui,
+    state: &mut UiState,
+    view: &ProjectView,
+    snapshot: &Snapshot,
+    core: &CoreHandle,
+) {
     let theme = theme();
     // Only a PHP project has a live view, and so the Live reload row (design updates BX 4).
     let subtitle = if view.live.is_some() {
@@ -60,6 +69,8 @@ pub fn show(ui: &mut Ui, state: &mut UiState, view: &ProjectView, snapshot: &Sna
                         &mut behaviour.live_reload,
                         saved.behaviour.live_reload,
                         live,
+                        &view.project.name,
+                        core,
                     )
                 },
             )
@@ -264,7 +275,16 @@ fn status_line(saved_on: bool, draft_on: bool, live: &LiveView) -> Option<(LiveD
 /// * `switch_on` - the switch in the draft, changed by a click.
 /// * `saved_on` - the saved setting.
 /// * `live` - the live view of the project.
-fn live_reload_content(ui: &mut Ui, switch_on: &mut bool, saved_on: bool, live: &LiveView) {
+/// * `project` - the project, for the watch script bar.
+/// * `core` - receives the command of the watch script bar.
+fn live_reload_content(
+    ui: &mut Ui,
+    switch_on: &mut bool,
+    saved_on: bool,
+    live: &LiveView,
+    project: &ProjectId,
+    core: &CoreHandle,
+) {
     let theme = theme();
     // The lines of this row are as high as their content, not as high as a control.
     ui.spacing_mut().interact_size.y = 16.0;
@@ -315,26 +335,99 @@ fn live_reload_content(ui: &mut Ui, switch_on: &mut bool, saved_on: bool, live: 
         ],
     );
     if *switch_on {
+        if let Some(offer) = &live.watch_script {
+            watch_script_bar(ui, offer, project, core);
+        }
         for hint in &live.hints {
             live_hint_box(ui, hint);
         }
     }
 }
 
-/// Draws one amber hint box of the Live reload row (1.3vb): the bold title, then its text.
+/// Returns the text of the blue watch script bar (design updates BX 5) as (text, mono) pieces.
+///
+/// * `offer` - the watch script found in `package.json`.
+/// * `project` - the project's name.
+fn watch_bar_parts(offer: &WatchScriptOffer, project: &str) -> Vec<(String, bool)> {
+    let mut parts = vec![
+        (
+            format!("package.json has a {} script. Add ", offer.script),
+            false,
+        ),
+        (offer.command.clone(), true),
+        (
+            format!(" to On start, so your CSS is built while {project} runs."),
+            false,
+        ),
+    ];
+    if !offer.has_node {
+        parts.push((
+            " Pick a Node.js version on the Runtime tab first.".to_owned(),
+            false,
+        ));
+    }
+    parts
+}
+
+/// Draws the blue watch script bar of the Live reload row (1.3v): what `package.json` offers
+/// and, when the project has a Node.js version, the button that adds it to On start.
+///
+/// * `ui` - the row's middle column.
+/// * `offer` - the watch script found in `package.json`.
+/// * `project` - the project.
+/// * `core` - receives the command of the button.
+fn watch_script_bar(ui: &mut Ui, offer: &WatchScriptOffer, project: &ProjectId, core: &CoreHandle) {
+    let theme = theme();
+    let parts = watch_bar_parts(offer, project.as_str());
+    let spans: Vec<(&str, egui::FontId, egui::Color32)> = parts
+        .iter()
+        .map(|(text, mono)| {
+            let font = if *mono {
+                theme.mono(12.0)
+            } else {
+                theme.body(12.0)
+            };
+            (text.as_str(), font, theme.primary_dark)
+        })
+        .collect();
+    let mut add = false;
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::text_and_buttons(
+                ui,
+                |ui| {
+                    if offer.has_node {
+                        add = ui
+                            .add(PenButton::primary("Add to On start").size(ButtonSize::Small))
+                            .clicked();
+                    }
+                },
+                |ui| {
+                    pen::spans(ui, &spans);
+                },
+            );
+        });
+    if add {
+        core.send(Command::AddWatchScript(project.clone()));
+    }
+}
+
+/// Draws one amber hint box of the Live reload row (1.3vb): the bold title, then its text with
+/// folder names in mono.
 ///
 /// * `ui` - where to draw.
 /// * `hint` - the hint.
 fn live_hint_box(ui: &mut Ui, hint: &LiveHint) {
-    let theme = theme();
-    pen::warn_box(Margin::symmetric(14, 10)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            pen::text(ui, hint.title.as_str(), theme.bold(12.0), theme.warn_text);
-            pen::wrapped(ui, hint.text.as_str(), theme.body(12.0), theme.warn_text);
-        });
-    });
+    let parts: Vec<(&str, bool)> = hint
+        .text
+        .iter()
+        .map(|piece| (piece.text.as_str(), piece.code))
+        .collect();
+    form::warning(ui, hint.title.as_str(), &parts);
 }
 
 #[cfg(test)]
@@ -347,7 +440,46 @@ mod tests {
             state,
             connected,
             hints: Vec::new(),
+            watch_script: None,
         }
+    }
+
+    #[test]
+    fn the_watch_bar_names_the_script_the_command_and_the_project() {
+        let offer = WatchScriptOffer {
+            script: "dev".to_owned(),
+            command: "pnpm dev".to_owned(),
+            has_node: true,
+        };
+        let parts = watch_bar_parts(&offer, "blog-wp");
+        let text: String = parts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            text,
+            "package.json has a dev script. Add pnpm dev to On start, so your CSS is built while \
+             blog-wp runs."
+        );
+        let code: Vec<&str> = parts
+            .iter()
+            .filter(|(_, mono)| *mono)
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert_eq!(code, ["pnpm dev"]);
+    }
+
+    #[test]
+    fn a_project_without_node_is_told_to_pick_a_version_first() {
+        let offer = WatchScriptOffer {
+            script: "watch".to_owned(),
+            command: "npm run watch".to_owned(),
+            has_node: false,
+        };
+        let text: String = watch_bar_parts(&offer, "blog-wp")
+            .iter()
+            .map(|(text, _)| text.as_str())
+            .collect();
+        assert!(
+            text.ends_with("while blog-wp runs. Pick a Node.js version on the Runtime tab first.")
+        );
     }
 
     #[test]

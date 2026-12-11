@@ -26,7 +26,9 @@ use crate::runtime::project::{
     PlannedInstall, ProjectRunner, StartOutcome, StartStep, safe_file_name,
 };
 use crate::settings::WebServerKind;
-use crate::templates::detect::{PackageManager, detect, framework_name, suggest_command};
+use crate::templates::detect::{
+    PackageManager, WatchScript, detect, framework_name, runs_script, suggest_command, watch_script,
+};
 
 /// Why a start failed, for the project's error line.
 #[derive(Debug)]
@@ -84,6 +86,13 @@ pub(super) struct ProjectEntry {
     pub wrong_port: Option<Port>,
     /// The framework read from `package.json` ("Next.js"), for Node and Bun projects.
     framework: Option<String>,
+    /// The hints of design updates BX 6 the folder gave at its last read (roadmap 43.5); empty
+    /// for Node.js and Bun projects.
+    live_hints: Vec<crate::api::LiveHint>,
+    /// The script that could build the CSS while the project runs, as the last folder read
+    /// found it (design updates BX 5); `None` when there is none, On start runs it, or the
+    /// project is not a PHP project or is a Laravel one.
+    watch_script: Option<WatchScript>,
     /// An Xdebug download for this PHP build folder ended while the project was starting or
     /// stopping; the switch or restart is applied once it is idle again.
     pub xdebug_pending: Option<std::path::PathBuf>,
@@ -130,6 +139,8 @@ impl ProjectEntry {
             terminal_process: None,
             wrong_port: None,
             framework: None,
+            live_hints: Vec::new(),
+            watch_script: None,
             xdebug_pending: None,
             waiting: None,
             failed_link: None,
@@ -169,11 +180,7 @@ impl ProjectEntry {
         let mut scripts = Vec::new();
         let mut engines_node = None;
         if let Some(package) = &package {
-            for name in &detected.scripts {
-                if let Some(command) = package["scripts"][name.as_str()].as_str() {
-                    scripts.push((name.clone(), command.to_owned()));
-                }
-            }
+            scripts = detected.scripts.clone();
             engines_node = package["engines"]["node"].as_str().map(str::to_owned);
         }
         self.folder = FolderInfo {
@@ -203,6 +210,7 @@ impl ProjectEntry {
             });
         }
         self.has_htaccess = self.project.web_root_path().join(".htaccess").is_file();
+        self.read_live_hints(&detected);
         self.url_rewriting = match &self.project.runtime {
             Runtime::Php(_) => {
                 Some(crate::project_check::url_rewriting::url_rewriting_in_effect(&self.project))
@@ -365,6 +373,56 @@ impl ProjectEntry {
         } else {
             Phase::Stopping
         };
+    }
+
+    /// Reads what live reload shows from the folder (roadmap 43.5): the hints of design updates
+    /// BX 6 and the watch script of BX 5. A Node.js or Bun project has neither, and a Laravel
+    /// project has no watch script (its owner runs Vite himself).
+    ///
+    /// * `detected` - what [`detect`] found in the project folder.
+    fn read_live_hints(&mut self, detected: &crate::templates::detect::Detected) {
+        self.live_hints = Vec::new();
+        self.watch_script = None;
+        if !matches!(self.project.runtime, Runtime::Php(_)) {
+            return;
+        }
+        self.live_hints = crate::live::hints::folder_hints(&self.project.web_root_path());
+        if self.project.template == crate::project::Template::Laravel {
+            return;
+        }
+        let Some(found) = watch_script(detected) else {
+            return;
+        };
+        let already_runs = self
+            .project
+            .commands
+            .processes
+            .iter()
+            .any(|process| runs_script(&process.command, &found.script));
+        if !already_runs {
+            self.watch_script = Some(found);
+        }
+    }
+
+    /// Returns the hints the folder gave at its last read (design updates BX 6).
+    pub(super) fn live_hints(&self) -> Vec<crate::api::LiveHint> {
+        self.live_hints.clone()
+    }
+
+    /// Returns the watch script bar of the Behaviour tab (design updates BX 5), or `None`.
+    pub(super) fn watch_script_offer(&self) -> Option<crate::api::WatchScriptOffer> {
+        let found = self.watch_script.as_ref()?;
+        let has_node = matches!(&self.project.runtime, Runtime::Php(php) if php.node.is_some());
+        Some(crate::api::WatchScriptOffer {
+            script: found.script.clone(),
+            command: found.command.clone(),
+            has_node,
+        })
+    }
+
+    /// Returns the watch script found at the last folder read, for the command that adds it.
+    pub(super) fn found_watch_script(&self) -> Option<WatchScript> {
+        self.watch_script.clone()
     }
 
     /// Returns the suggested start command (with `{port}` in it), if there is one.

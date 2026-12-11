@@ -13,6 +13,7 @@
 
 pub mod batch;
 pub mod changes;
+pub mod hints;
 pub mod watch;
 
 use std::collections::HashMap;

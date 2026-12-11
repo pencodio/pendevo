@@ -122,9 +122,26 @@ pub struct LiveView {
     /// How many pages of the project have a live reload stream open now; a tab that shares
     /// another tab's stream is not counted.
     pub connected: usize,
-    /// The hints that stop "I edited it but nothing changed" (BX 6), only while the switch is
-    /// on; read from the folder (roadmap 43.5).
+    /// The hints that stop "I edited it but nothing changed" (BX 6), read from the folder
+    /// (roadmap 43.5). The Behaviour tab and the command show them only while the switch is on.
     pub hints: Vec<LiveHint>,
+    /// The watch script the project could run on start (BX 5); `None` when there is none, On
+    /// start already runs it, or the project is a Laravel one. Read from the folder
+    /// (roadmap 43.5).
+    pub watch_script: Option<WatchScriptOffer>,
+}
+
+/// The blue bar of the Behaviour tab (1.3v): a `package.json` script that builds the CSS while
+/// the project runs, and the command that adds it to On start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchScriptOffer {
+    /// The script's name: `watch`, `dev` or `start`.
+    pub script: String,
+    /// The command that runs it with the folder's package manager: `npm run watch`.
+    pub command: String,
+    /// Whether the project has a Node.js version, so the button can add the process. Without
+    /// one the bar says to pick a version on the Runtime tab first.
+    pub has_node: bool,
 }
 
 impl LiveView {
@@ -169,14 +186,54 @@ impl LiveState {
 pub struct LiveHint {
     /// The bold first sentence: "Autoptimize is installed."
     pub title: String,
-    /// The rest: "When it is active it sends its own copies of CSS and JS, …"
+    /// The rest in pieces, so a folder name can be drawn in mono: "When it is active it
+    /// sends its own copies of CSS and JS, …"
+    pub text: Vec<HintPiece>,
+}
+
+/// A piece of a hint's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintPiece {
     pub text: String,
+    /// Draw it in mono, as a folder or file name.
+    pub code: bool,
+}
+
+impl HintPiece {
+    /// Returns a piece of plain text.
+    ///
+    /// * `text` - the text.
+    pub fn plain(text: &str) -> HintPiece {
+        HintPiece {
+            text: text.to_owned(),
+            code: false,
+        }
+    }
+
+    /// Returns a piece in mono.
+    ///
+    /// * `text` - the text.
+    pub fn code(text: &str) -> HintPiece {
+        HintPiece {
+            text: text.to_owned(),
+            code: true,
+        }
+    }
 }
 
 impl LiveHint {
+    /// Returns the text of the hint without its title.
+    pub fn text_line(&self) -> String {
+        let mut line = String::new();
+        for piece in &self.text {
+            line.push_str(&piece.text);
+        }
+        line
+    }
+
     /// Returns the whole hint as one line, for the command.
     pub fn sentence(&self) -> String {
-        format!("{} {}", self.title, self.text)
+        format!("{} {}", self.title, self.text_line())
     }
 }
 
