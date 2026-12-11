@@ -1919,7 +1919,7 @@ Owner, 2026-12-09: the app is brought in line with the spec where the guide foun
 
 Asked by the owner on 2026-12-11. When a file of a running PHP project changes, the open pages
 of that project update by themselves: a stylesheet swaps in, anything else reloads the page.
-The points marked *(open)* wait for the owner's decision (roadmap 43, decisions).
+The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
 
 1. **What changes do.** Only these files count, by name:
    - `.css`: the page swaps that stylesheet without a reload (item 9). Scroll, form input and
@@ -1929,21 +1929,21 @@ The points marked *(open)* wait for the owner's decision (roadmap 43, decisions)
      DOM morphing.
    - Anything else (`.scss`, `.map`, images, other `.json` …) does nothing: only the built
      `.css` matters, whoever built it.
-   Changes are gathered until the folder has been quiet for 200 ms *(open: decision 5)*; the
+   Changes are gathered until the folder has been quiet for 200 ms; the
    timer starts again at every change, and a batch is sent at the latest 2 s after its first
    change, so a build that writes for long still updates. One batch is one message. A batch
    with any reload file reloads the page once and swaps nothing. Many files written by one
    build give one update.
-2. **Which projects.** PHP projects only *(open: decision 2)*; a Node.js or Bun project has no
+2. **Which projects.** PHP projects only; a Node.js or Bun project has no
    switch (its dev server has its own hot reload through the proxy). The switch is stored per
-   project (`behaviour.live_reload`). Projects made before milestone 43 load with it off
-   *(open: decision 1)*. New projects: on for WordPress, Joomla, and Blank or Existing folder
-   on PHP; off for Laravel *(open: decision 1)*. `pendevo create` uses the same default.
+   project (`behaviour.live_reload`). Projects made before milestone 43 load with it off.
+   New projects: on for WordPress, Joomla, and Blank or Existing folder on PHP; off for
+   Laravel. `pendevo create` uses the same default.
 3. **When it runs.** Only while the project runs (Running; not Starting, Stopped, Crashed or
    in a terminal), the switch is on, and the Web proxy and PenDevo's wake listener run. It
    works on every local domain of the project (its domain, aliases and their `.localhost`
-   twins), over https and plain http, in admin pages too (`/wp-admin`, `/administrator`)
-   *(open: decision 3)*. Never through a share: a share visitor's page never gets the script.
+   twins), over https and plain http, in admin pages too (`/wp-admin`, `/administrator`).
+   Never through a share: a share visitor's page never gets the script.
 4. **Project page, Behaviour tab (1.3v, 1.3vb).** A PHP project's tab starts with the row
    **Live reload**; the subtitle reads "Live reload, how the app processes run and when the
    project starts." (Node.js and Bun projects keep "How the app processes run and when the
@@ -2056,8 +2056,8 @@ The points marked *(open)* wait for the owner's decision (roadmap 43, decisions)
     inside it is watched). No scan of the tree at start (the owner runs PenDevo from an HDD).
     - Left out, at any depth: `node_modules`, `.git`, `vendor`, `.idea`, `.vscode`, `cache`,
       `tmp`, `logs`; from the project folder or the web root: `wp-content/uploads`,
-      `wp-content/cache`, `administrator/cache` *(open: decision 6 adds `storage`,
-      `bootstrap/cache`, `var` and `wp-content/upgrade`)*. A fixed list; the user cannot
+      `wp-content/cache`, `administrator/cache`, `storage`,
+      `bootstrap/cache`, `var` and `wp-content/upgrade`. A fixed list; the user cannot
       edit it.
     - Windows reporting a full buffer counts as "something changed": one reload after the
       quiet time.

@@ -2204,23 +2204,20 @@ Decisions (owner, 2026-12-11):
   stream with a small stack, at most 64 streams; a file in five reload batches in a row is
   left out (pages that write files on each load).
 
-Decisions still open (the plan follows the recommendation until the owner answers):
+Decided by the owner on 2026-12-11 (every recommendation taken):
 1. Default of the switch: on for new WordPress, Joomla and PHP Blank or Existing folder
-   projects, off for Laravel (Vite reloads it), off for existing projects (recommended); or
-   on for every new PHP project; or always off.
-2. Which projects get the switch: PHP projects only (recommended; Node.js and Bun dev servers
-   have their own hot reload through the proxy), or every project.
-3. Admin pages (`/wp-admin`, `/administrator`) also reload (recommended; the editor's own
-   "leave page?" question still guards unsaved posts), or the script is left out there.
-4. Where the switch lives: first row of the Behaviour tab (recommended, 1.3v and 1.3vb), or
-   the General tab, or the project row's ··· menu.
-5. Quiet time: 200 ms with a 2 s cap (recommended), or 150 ms, or 300 ms.
-6. Left-out folders: add `storage`, `bootstrap/cache`, `var` and `wp-content/upgrade` to the
-   owner's list (recommended: Laravel writes compiled views to `storage/framework/views/*.php`
-   on page loads, which would reload forever), or keep the list as given.
-7. `pendevo help --json` size: the new command and fields take it over 20 KB (milestone 22's
-   limit). Raise the limit to 22 KB (recommended), or use `pendevo config --live-reload
-   on|off` instead of a new `pendevo live` command and trim other help to stay under 20 KB.
+   projects, off for Laravel (Vite reloads it), off for existing projects.
+2. Only PHP projects get the switch (Node.js and Bun dev servers have their own hot reload
+   through the proxy).
+3. Admin pages (`/wp-admin`, `/administrator`) also reload (the editor's own "leave page?"
+   question still guards unsaved posts).
+4. The switch is the first row of the Behaviour tab (1.3v and 1.3vb).
+5. Quiet time: 200 ms with a 2 s cap.
+6. Left-out folders also include `storage`, `bootstrap/cache`, `var` and `wp-content/upgrade`
+   (Laravel writes compiled views to `storage/framework/views/*.php` on page loads, which
+   would reload forever).
+7. `pendevo help --json` may grow to 22 KB (milestone 22's limit was 20 KB), so the command
+   is `pendevo live on|off`.
 
 | Step | What | Status |
 |---|---|---|
@@ -2229,7 +2226,7 @@ Decisions still open (the plan follows the recommendation until the owner answer
 | 43.3 | **The watch and the batches** (`pendevo-coder`). A recursive watch of the project folder (its own `notify` watcher, BX 10) while the project runs with the switch on and the proxy and listener run; ends on Stop, crash, switch off, and before a move, rename or delete (with `folders_to_watch`'s rule). Filter (kinds, left-out folders), quiet time and cap, a full buffer as one reload, file → URL path by the web root, the loop guard, the stale `.min.css` notice, the run id changes with each Running. The snapshot gets a live view per project (state, connected, hints) for the app and the command. Files: `crates/core/src/live/`, `engine/` (start, stop, save, delete, move), `api/projects.rs`. Unit tests with a fake clock for batching, the filter and URL mapping, the loop guard; a test that the watched folder can be renamed while watched | Planned |
 | 43.4 | **The Behaviour tab** (`pendevo-coder-sonnet`). The Live reload row of 1.3v and 1.3vb for PHP projects (switch, changed and Undo, status line, note, hint boxes), the new subtitle, the footer text of BX 4 (`save_note`). Fixtures and previews `1.3v` and `1.3vb`; compare with the renders. Files: `ui/pages/project/behaviour.rs`, `mod.rs`, `crates/app/src/dev/fixtures/` | Planned |
 | 43.5 | **The watch script** (`pendevo-coder-sonnet`). `detect` keeps the script commands; the watch script rule of BX 5 in the core (PHP projects, not Laravel), a command that adds the process and the install step, saves and answers with the notice; the blue bar and its button on the Behaviour tab; the folder hints of BX 6 read in `read_folder`. Files: `templates/detect.rs`, `engine/projects.rs`, `engine/project_edits.rs`, `api/commands.rs`, `behaviour.rs`. Unit tests for the script choice and the hints. After 43.4 (same file) | Planned |
-| 43.6 | **The command** (`pendevo-coder-sonnet`). `pendevo live [on\|off] [project]` per BX 11 (or the form of decision 7), through the save with its base (roadmap 42.4); `live_reload` in `describe` and `config` (text and JSON); help, `help --json` and its size test (decision 7), the help/parser match test, the AI rules. Files: `crates/cli/src/args/`, `help/`, `output.rs`, `run_projects.rs`, `crates/core/src/command_pipe/`, `pendevo_command.rs`. After 43.3 (the live view) | Planned |
+| 43.6 | **The command** (`pendevo-coder-sonnet`). `pendevo live [on\|off] [project]` per BX 11, through the save with its base (roadmap 42.4); `live_reload` in `describe` and `config` (text and JSON); help, `help --json` and its size test (limit raised to 22 KB, decision 7), the help/parser match test, the AI rules. Files: `crates/cli/src/args/`, `help/`, `output.rs`, `run_projects.rs`, `crates/core/src/command_pipe/`, `pendevo_command.rs`. After 43.3 (the live view) | Planned |
 | 43.7 | **Real test** (`pendevo-coder`). `real_live_reload.rs` with a new `crates/core/tests/assets/live-reload-check.js` (from `hot-reload-check.js`): a PHP project behind the proxy on the test ports (18000, 18443), its page with two stylesheets (`/css/site.css?ver=1`, `/css/other.css`) and `ob_gzhandler` output. In headless Edge: a CSS change swaps without a navigation and the page mark stays; a PHP change reloads once; five CSS files and one PHP file written together give one reload; three CSS files give one update; on HTTPS and on plain HTTP with a `.test` suffix (resolver rules); two tabs both update over one stream; Stop leaves the page waiting (no start page, the project stays stopped) and Start reloads it once; switch off gives `event: off` and a new load without the script; a request with a share route's host and `Cf-Ray` gets no script and no stream. About 6 to 10 minutes a run (PHP and Nginx downloads the first time); no clicks from the owner | Planned |
 | 43.8 | **User guide** (`pendevo-docs`): live reload in the project page chapter, the watch script, the hints, `pendevo live` in the command chapter. Last | Planned |
 
