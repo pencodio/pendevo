@@ -449,6 +449,10 @@ pub struct Behaviour {
     /// Restart app processes after a crash (not available in Terminal window mode).
     pub restart_on_crash: bool,
     pub start_on_open: bool,
+    /// Live reload (design updates BX): the open pages of a running PHP project update when
+    /// its files change. Off for projects saved before milestone 43; a new project gets
+    /// [`crate::templates::choices::default_live_reload`].
+    pub live_reload: bool,
 }
 
 impl Default for Behaviour {
@@ -458,6 +462,7 @@ impl Default for Behaviour {
             keep_window_open: true,
             restart_on_crash: false,
             start_on_open: false,
+            live_reload: false,
         }
     }
 }
@@ -1464,6 +1469,28 @@ pub(crate) mod tests {
         assert!(text.contains("\"kind\": \"php\""), "{text}");
         let back: Project = serde_json::from_str(&text).unwrap();
         assert_eq!(back, project);
+    }
+
+    /// Design updates BX 2: a project saved before milestone 43 has no `live_reload` and
+    /// loads with it off; a saved switch comes back on.
+    #[test]
+    fn live_reload_loads_off_from_older_project_files() {
+        let mut project = php_project("shop", 8080, 9100);
+        project.behaviour.start_on_open = true;
+        let mut value = serde_json::to_value(&project).unwrap();
+        let behaviour = value
+            .get_mut("behaviour")
+            .and_then(serde_json::Value::as_object_mut)
+            .unwrap();
+        assert!(behaviour.remove("live_reload").is_some());
+        let older: Project = serde_json::from_value(value).unwrap();
+        assert!(!older.behaviour.live_reload);
+        assert!(older.behaviour.start_on_open);
+
+        project.behaviour.live_reload = true;
+        let text = serde_json::to_string(&project).unwrap();
+        let back: Project = serde_json::from_str(&text).unwrap();
+        assert!(back.behaviour.live_reload);
     }
 
     #[test]

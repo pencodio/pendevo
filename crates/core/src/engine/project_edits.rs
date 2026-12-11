@@ -84,15 +84,20 @@ pub(super) fn needs_reinstall(bin: &std::path::Path, old: &Runtime, new: &Runtim
 }
 
 /// Returns whether a saved change affects the running services, so a running project must
-/// restart. Only "start when PenDevo opens" changes nothing that runs.
+/// restart. "Start when PenDevo opens" changes nothing that runs, and live reload only
+/// rewrites the proxy route ([`changes_route`]; design updates BX 4).
 ///
 /// * `old` - the saved project.
 /// * `new` - the project being saved.
+///
+/// Returns `true` when a running project must restart.
 pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
     let mut old = old.clone();
     let mut new = new.clone();
     old.behaviour.start_on_open = false;
     new.behaviour.start_on_open = false;
+    old.behaviour.live_reload = false;
+    new.behaviour.live_reload = false;
     old.needs_reinstall = false;
     new.needs_reinstall = false;
     // Start with is used at the next start; the running processes do not change.
@@ -101,15 +106,19 @@ pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
     old != new
 }
 
-/// Returns whether a saved change changes the project's proxy route.
+/// Returns whether a saved change changes the project's proxy route. Live reload counts:
+/// its lines are in the route (design updates BX 7).
 ///
 /// * `old` - the saved project.
 /// * `new` - the project being saved.
+///
+/// Returns `true` when the proxy must write the route again and reload.
 pub(super) fn changes_route(old: &Project, new: &Project) -> bool {
     old.domain != new.domain
         || old.aliases != new.aliases
         || old.backend_port() != new.backend_port()
         || old.proxy_read_timeout_secs != new.proxy_read_timeout_secs
+        || old.behaviour.live_reload != new.behaviour.live_reload
 }
 
 /// What a create worker needs, moved to its thread.
@@ -1082,6 +1091,24 @@ mod tests {
         let (text, _, total) = describe_create(CreateStep::RemovingFiles);
         assert_eq!(text, "Removing the files it made…");
         assert_eq!(total, None);
+    }
+
+    /// Design updates BX 4: switching live reload rewrites the proxy route and restarts
+    /// nothing; a change that restarts still does with the switch changed alongside.
+    #[test]
+    fn live_reload_reloads_the_proxy_and_restarts_nothing() {
+        let old = crate::project::tests::php_project("blog", 8080, 9100);
+        let mut switched = old.clone();
+        switched.behaviour.live_reload = true;
+        assert!(!needs_restart(&old, &switched));
+        assert!(changes_route(&old, &switched));
+        assert!(!needs_restart(&switched, &old));
+        assert!(changes_route(&switched, &old));
+
+        assert!(!changes_route(&old, &old));
+        let mut other = switched;
+        other.behaviour.restart_on_crash = true;
+        assert!(needs_restart(&old, &other));
     }
 
     #[test]

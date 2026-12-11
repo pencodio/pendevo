@@ -328,6 +328,11 @@ pub fn project_changes(
     );
     let (before, after) = (&old.behaviour, &new.behaviour);
     list.add(
+        "Behaviour › Live reload",
+        on_off(before.live_reload),
+        on_off(after.live_reload),
+    );
+    list.add(
         "Behaviour › Run in",
         run_in_word(before.run_in),
         run_in_word(after.run_in),
@@ -834,6 +839,7 @@ mod tests {
         new.php.memory_limit = Some("1G".to_owned());
         new.domain = "shop2.localhost".to_owned();
         new.behaviour.start_on_open = !old.behaviour.start_on_open;
+        new.behaviour.live_reload = !old.behaviour.live_reload;
         new.php.extensions.insert("intl".to_owned(), true);
         new.xdebug = !old.xdebug;
         new.needs_reinstall = !old.needs_reinstall;
@@ -850,6 +856,7 @@ mod tests {
                 "PHP › memory_limit",
                 "PHP › extension intl",
                 "Proxy › URL rewriting",
+                "Behaviour › Live reload",
                 "Behaviour › Start when PenDevo opens",
             ],
             "Xdebug and the reinstall mark are not settings of the page"

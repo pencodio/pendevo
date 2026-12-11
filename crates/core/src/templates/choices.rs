@@ -176,6 +176,26 @@ pub fn suggested_start_with(template: Template, instances: &[(String, Engine)]) 
     Vec::new()
 }
 
+/// Returns whether a new project starts with live reload on (design updates BX 2): on for
+/// WordPress, Joomla, and Blank or Existing folder on PHP; off for Laravel (Vite reloads its
+/// pages) and for every Node.js or Bun project (their dev servers have their own hot
+/// reload). New project and `pendevo create` both get it through
+/// [`build_project`](crate::templates::build_project).
+///
+/// * `template` - the template.
+/// * `is_php` - the project runs on PHP.
+///
+/// Returns `true` when the switch starts on.
+pub fn default_live_reload(template: Template, is_php: bool) -> bool {
+    if !is_php {
+        return false;
+    }
+    match template {
+        Template::WordPress | Template::Joomla | Template::Blank | Template::Existing => true,
+        Template::Laravel | Template::NextJs | Template::Nuxt | Template::Vite => false,
+    }
+}
+
 /// One build a new project can get: an installed build, or a release to download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinChoice {

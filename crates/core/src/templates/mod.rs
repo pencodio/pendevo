@@ -395,7 +395,10 @@ pub fn build_project(
         commands,
         proxy_read_timeout_secs: 300,
         url_rewriting: Default::default(),
-        behaviour: Behaviour::default(),
+        behaviour: Behaviour {
+            live_reload: choices::default_live_reload(new.template, is_php),
+            ..Behaviour::default()
+        },
         xdebug: false,
         needs_reinstall: false,
         parked: None,
@@ -1052,6 +1055,48 @@ mod tests {
 
         let blank_node = build(&new_project("landing", Template::Blank, node_choice())).unwrap();
         assert!(blank_node.commands.processes.is_empty());
+    }
+
+    /// Design updates BX 2: live reload starts on for new WordPress, Joomla, and Blank or
+    /// Existing folder projects on PHP; off for Laravel and every Node.js or Bun project.
+    #[test]
+    fn new_php_projects_get_live_reload_except_laravel() {
+        let php_on = [
+            Template::WordPress,
+            Template::Joomla,
+            Template::Blank,
+            Template::Existing,
+        ];
+        for template in php_on {
+            let project = build(&new_project("site", template, php_choice(None))).unwrap();
+            assert!(project.behaviour.live_reload, "{template:?} on PHP");
+        }
+        let laravel = build(&new_project(
+            "shop",
+            Template::Laravel,
+            php_choice(Some("24.11.1")),
+        ))
+        .unwrap();
+        assert!(!laravel.behaviour.live_reload);
+        for template in [
+            Template::Blank,
+            Template::Existing,
+            Template::NextJs,
+            Template::Nuxt,
+            Template::Vite,
+        ] {
+            let project = build(&new_project("web", template, node_choice())).unwrap();
+            assert!(!project.behaviour.live_reload, "{template:?} on Node.js");
+        }
+        // The rest of Behaviour keeps its defaults.
+        let blog = build(&new_project("blog", Template::WordPress, php_choice(None))).unwrap();
+        assert_eq!(
+            Behaviour {
+                live_reload: false,
+                ..blog.behaviour
+            },
+            Behaviour::default()
+        );
     }
 
     /// Security review M3: a saved Next.js command that is still the old default gets

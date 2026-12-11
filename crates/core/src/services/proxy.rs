@@ -316,6 +316,11 @@ pub fn site_conf(
     values.insert("share_guard", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     values.insert("wake", wake_lines(folders, project, listen, backend_key));
+    values.insert("live_page", live_page_lines(project, listen));
+    values.insert(
+        "live_stream",
+        live_stream_lines(project, listen, backend_key),
+    );
     values.insert("connect_timeout", wake_connect_timeout(listen));
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
@@ -374,14 +379,7 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         try_files /{page} =404;
     }}
     location ^~ {prefix} {{
-        proxy_pass http://127.0.0.1:{wake};
-        proxy_http_version 1.1;
-        proxy_set_header Host $http_host;
-        proxy_set_header Connection \"\";
-        proxy_set_header {key_header} \"{key}\";
-        proxy_set_header {project_header} \"{name}\";
-        proxy_set_header {scheme_header} $scheme;
-        proxy_read_timeout 30s;
+{pass}        proxy_read_timeout 30s;
     }}
     error_page 502 504 @pendevo_start;
     location @pendevo_start {{
@@ -400,12 +398,105 @@ fn wake_lines(folders: &ProxyFolders, project: &Project, listen: &Listen, key: &
         starting = crate::wake::STARTING_PATH,
         fallback_header = FALLBACK_HEADER,
         prefix = crate::wake::PATH_PREFIX,
+        pass = wake_pass_lines(wake, project, key),
+        html = slashed(&folders.html()),
+        page = crate::wake::START_PAGE_FILE,
+    )
+}
+
+/// Returns the lines of a location that sends its requests to PenDevo's wake listener with
+/// the proxy key, the project's name and the scheme the browser used.
+///
+/// * `wake` - the wake listener's port.
+/// * `project` - the project.
+/// * `key` - the proxy key, from [`backend_key`].
+///
+/// Returns the lines, each indented for a location and ending in a new line.
+fn wake_pass_lines(wake: Port, project: &Project, key: &str) -> String {
+    format!(
+        "        proxy_pass http://127.0.0.1:{wake};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header Connection \"\";
+        proxy_set_header {key_header} \"{key}\";
+        proxy_set_header {project_header} \"{name}\";
+        proxy_set_header {scheme_header} $scheme;
+",
         key_header = BACKEND_KEY_HEADER,
         project_header = crate::wake::PROJECT_HEADER,
         scheme_header = crate::wake::SCHEME_HEADER,
         name = project.name,
-        html = slashed(&folders.html()),
-        page = crate::wake::START_PAGE_FILE,
+    )
+}
+
+/// Returns whether a project's local route carries live reload (design updates BX 3, 7): a
+/// PHP project with the switch on, while PenDevo's wake listener runs. Share and Adminer
+/// routes never ask.
+///
+/// * `project` - the project.
+/// * `listen` - the ports, with the wake listener's.
+///
+/// Returns `true` when the route gets the live reload lines.
+fn has_live_reload(project: &Project, listen: &Listen) -> bool {
+    let is_php = matches!(project.runtime, Runtime::Php(_));
+    is_php && project.behaviour.live_reload && listen.wake.is_some()
+}
+
+/// Returns the live reload lines of a project route's `location /` (design updates BX 6, 7):
+/// the backend is asked for uncompressed answers, so `sub_filter` can add the page script
+/// before `</head>` of HTML pages, and `.css` and `.js` answers get `Cache-Control: no-cache`
+/// (`$pendevo_live_cache_control` in `nginx-proxy.conf`) while every other answer keeps the
+/// backend's header. The start page of a stopped project is served from another location and
+/// is not touched. Empty when [`has_live_reload`] is false.
+///
+/// * `project` - the project.
+/// * `listen` - the ports, with the wake listener's.
+///
+/// Returns the lines, each ending in a new line, or an empty text.
+fn live_page_lines(project: &Project, listen: &Listen) -> String {
+    if !has_live_reload(project, listen) {
+        return String::new();
+    }
+    format!(
+        "        # Live reload: uncompressed pages get the page script; .css and .js are
+        # asked again on each load, other answers keep the backend's Cache-Control.
+        proxy_set_header Accept-Encoding \"\";
+        sub_filter '</head>' '<script src=\"{script}\" defer></script></head>';
+        sub_filter_once on;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control $pendevo_live_cache_control always;
+",
+        script = crate::wake::LIVE_SCRIPT_PATH,
+    )
+}
+
+/// Returns the live reload stream's location of a project route (design updates BX 7, 8):
+/// to the wake listener like the rest of `/__pendevo/`, but unbuffered and with a read
+/// timeout of an hour, so each event reaches the page at once and an open stream is not
+/// cut. Empty when [`has_live_reload`] is false.
+///
+/// * `project` - the project.
+/// * `listen` - the ports, with the wake listener's.
+/// * `key` - the proxy key, from [`backend_key`].
+///
+/// Returns the lines, each ending in a new line, or an empty text.
+fn live_stream_lines(project: &Project, listen: &Listen, key: &str) -> String {
+    let Some(wake) = listen.wake else {
+        return String::new();
+    };
+    if !has_live_reload(project, listen) {
+        return String::new();
+    }
+    format!(
+        "
+    # Live reload: the event stream of the open pages.
+    location = {stream} {{
+{pass}        proxy_buffering off;
+        proxy_read_timeout 1h;
+    }}
+",
+        stream = crate::wake::LIVE_STREAM_PATH,
+        pass = wake_pass_lines(wake, project, key),
     )
 }
 
@@ -590,6 +681,9 @@ pub fn extra_route_conf(
     values.insert("backend_key", String::new());
     values.insert("wake", String::new());
     values.insert("connect_timeout", String::new());
+    // Live reload is for the project's own domains only (design updates BX 3).
+    values.insert("live_page", String::new());
+    values.insert("live_stream", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
 }
 
@@ -685,6 +779,9 @@ pub fn share_route_conf(
     // A share never starts a project (roadmap 40.3): a stopped one gives a plain 502.
     values.insert("wake", String::new());
     values.insert("connect_timeout", String::new());
+    // Live reload is for the project's own domains only (design updates BX 3).
+    values.insert("live_page", String::new());
+    values.insert("live_stream", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     match project.runtime {
         Runtime::Js(_) => {
@@ -1118,6 +1215,123 @@ mod tests {
                 .join("sites")
                 .join("shop-next.share.conf")
         );
+    }
+
+    /// Design updates BX 3, 7: a PHP project with live reload on gets the page script, the
+    /// stream location and the Cache-Control rule in its local route while the wake listener
+    /// runs; its share route, Adminer's route, a Node.js project and a route without the
+    /// wake listener never do.
+    #[test]
+    fn live_reload_lines_are_only_in_the_local_php_route() {
+        let paths = fixture_paths();
+        let folders = ProxyFolders::of(&paths);
+        let with_wake = Listen {
+            wake: Some(Port(49200)),
+            ..Listen::http(Port(80), true)
+        };
+        let mut php = php_project("blog-wp", 8081, 9104);
+        php.behaviour.live_reload = true;
+        let route = site_conf(&folders, &php, &with_wake, "test-key").unwrap();
+        insta::assert_snapshot!("proxy_site_php_live", route);
+        assert!(route.contains("        proxy_set_header Accept-Encoding \"\";\n"));
+        assert!(route.contains(
+            "        sub_filter '</head>' '<script src=\"/__pendevo/live.js\" defer></script></head>';\n"
+        ));
+        assert!(route.contains("    location = /__pendevo/live {\n"));
+        assert!(route.contains("        proxy_buffering off;\n        proxy_read_timeout 1h;\n"));
+        assert!(
+            route
+                .contains("        add_header Cache-Control $pendevo_live_cache_control always;\n")
+        );
+        // The script and the Cache-Control rule are in `location /`, before the start page's
+        // locations, which keep their own headers.
+        let page_end = route.find("\n    }\n").unwrap();
+        assert!(route.find("sub_filter").unwrap() < page_end);
+        assert!(route.find("proxy_hide_header Cache-Control").unwrap() < page_end);
+        assert_eq!(route.matches("sub_filter '").count(), 1);
+
+        let mut off = php.clone();
+        off.behaviour.live_reload = false;
+        let route_off = site_conf(&folders, &off, &with_wake, "test-key").unwrap();
+        assert!(!route_off.contains("sub_filter"));
+        assert!(!route_off.contains("Accept-Encoding"));
+        assert!(!route_off.contains("/__pendevo/live"));
+        assert!(!route_off.contains("Cache-Control $pendevo_live_cache_control"));
+
+        let without_wake =
+            site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap();
+        assert!(!without_wake.contains("sub_filter"));
+        assert!(!without_wake.contains("__pendevo"));
+
+        let mut node = php.clone();
+        node.runtime = Runtime::Js(JsRuntime {
+            engine: JsEngine::Node,
+            version: "24.22.3".to_owned(),
+            app_port: Port(3000),
+        });
+        let node_route = site_conf(&folders, &node, &with_wake, "test-key").unwrap();
+        assert!(!node_route.contains("sub_filter"));
+        assert!(!node_route.contains("/__pendevo/live"));
+
+        let share = share_route_conf(
+            &folders,
+            &php,
+            &["calm-river-1234.trycloudflare.com".to_owned()],
+            &with_wake,
+            "test-key",
+        )
+        .unwrap();
+        assert!(!share.contains("sub_filter"));
+        assert!(!share.contains("__pendevo"));
+        assert!(!share.contains("Accept-Encoding"));
+
+        let adminer = ExtraRoute {
+            name: "adminer".to_owned(),
+            domain: "adminer.localhost".to_owned(),
+            backend_port: Port(8082),
+        };
+        let adminer_route = extra_route_conf(&folders, &adminer, &with_wake).unwrap();
+        assert!(!adminer_route.contains("sub_filter"));
+        assert!(!adminer_route.contains("__pendevo"));
+    }
+
+    /// The `$pendevo_live_cache_control` map of the main template: `.css` and `.js` (any
+    /// case, the query is not part of `$uri`) get `no-cache`; every other path keeps the
+    /// backend's own header.
+    #[test]
+    fn live_reload_asks_again_only_for_css_and_js() {
+        let start = MAIN_TEMPLATE
+            .find("map $uri $pendevo_live_cache_control {")
+            .expect("the map is in the template");
+        let body = &MAIN_TEMPLATE[start..];
+        let body = &body[..body.find('}').unwrap()];
+        assert!(body.contains("default $upstream_http_cache_control;"));
+        let line = body
+            .lines()
+            .find(|line| line.contains("\"no-cache\""))
+            .unwrap();
+        let pattern = line.trim().split('"').nth(1).unwrap();
+        let pattern = pattern.strip_prefix("~*").unwrap();
+        let pattern = regex::RegexBuilder::new(pattern)
+            .case_insensitive(true)
+            .build()
+            .unwrap();
+        for path in [
+            "/wp-content/themes/x/style.css",
+            "/media/templates/site/cassiopeia/js/template.JS",
+            "/a.min.css",
+        ] {
+            assert!(pattern.is_match(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/index.php",
+            "/style.css.map",
+            "/img/logo.png",
+            "/json",
+        ] {
+            assert!(!pattern.is_match(path), "{path}");
+        }
     }
 
     #[test]

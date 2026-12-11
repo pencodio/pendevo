@@ -42,6 +42,14 @@ pub const PATH_PREFIX: &str = "/__pendevo/";
 /// opens it to follow a start; on ready the page goes to `/`.
 pub const STARTING_PATH: &str = "/__pendevo/starting";
 
+/// The live reload page script on a project's domain (design updates BX 7, 8): the Web proxy
+/// adds a `<script>` for it to the pages of a PHP project with live reload on.
+pub const LIVE_SCRIPT_PATH: &str = "/__pendevo/live.js";
+
+/// The live reload event stream on a project's domain (design updates BX 7, 8). Its route
+/// location sends it to the listener unbuffered, with a long read timeout.
+pub const LIVE_STREAM_PATH: &str = "/__pendevo/live";
+
 /// The header in which the Web proxy names the project of a request.
 pub const PROJECT_HEADER: &str = "X-PenDevo-Project";
 
