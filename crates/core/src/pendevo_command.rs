@@ -75,8 +75,9 @@ Node.js by other means.
 - Live reload (`pendevo live`, \"live_reload\" in `pendevo describe`): when it
   is on for a PHP project, an edited page updates by itself, so do not ask the
   user to reload. Turn it on or off (`pendevo live on|off`) only when the user
-  asked. To check a build run `pendevo npm run build`; do not edit built CSS
-  (style.css, *.min.css), change its source and let the build write it.
+  asked. If package.json builds the CSS (a build or watch script), check a build
+  with `pendevo npm run build` and edit the source files, not the files the build
+  writes.
 - Passwords and keys are hidden (••••••) in `pendevo describe` and
   `pendevo db create`, and \"secrets_hidden\" is true. To put a login into the
   project's .env, use `pendevo db create --write-env`, which writes the real

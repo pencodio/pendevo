@@ -127,15 +127,16 @@ share. Turning it on or off is the switch on the project page's Behaviour tab.
 
 Usage: pendevo live [on|off] [project] [--json]
   Without on or off: print the setting and where it stands.
-  Without a project: the project of the current folder.
+  Without a project: the project of the current folder. A project named on or off
+  is read as the switch: run the command from its folder instead.
   A Node.js or Bun project is refused (exit code 1): its dev server reloads its
   pages itself.
   Saving is refused (exit code 1) when the project was changed elsewhere at the
   same time; run it again.
   AI tools: with live reload on, an edited page updates by itself, so do not ask
-  the user to reload. Turn it on or off only when the user asked. To check a build
-  run pendevo npm run build; do not edit built CSS (style.css, *.min.css), change
-  its source and let the build write it.
+  the user to reload. Turn it on or off only when the user asked. If package.json
+  builds the CSS (a build or watch script), check a build with pendevo npm run
+  build and edit the source files, not the files the build writes.
 
 --json result: {\"name\", \"live_reload\", \"state\" (watching, waiting, no_proxy,
   off), \"connected\" (pages open now), \"hints\", \"watch_script\": {\"script\",

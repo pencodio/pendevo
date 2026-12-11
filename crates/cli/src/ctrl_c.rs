@@ -89,6 +89,7 @@ pub(crate) fn note(command: &Command) -> Option<String> {
             "the change (and any download it needs)",
             "`pendevo config` shows the settings".to_owned(),
         ),
+        Command::Live { on: None, .. } => return None,
         Command::Live { .. } => ("the change", "`pendevo live` shows the state".to_owned()),
         Command::Delete { .. } => (
             "the delete",
@@ -162,6 +163,8 @@ mod tests {
         assert!(start.contains("`pendevo list`"), "{start}");
         let install = note(&command("components install node 22")).unwrap();
         assert!(install.contains("the download goes on"), "{install}");
+        let live = note(&command("live on shop")).unwrap();
+        assert!(live.contains("the change goes on"), "{live}");
     }
 
     #[test]
@@ -180,6 +183,8 @@ mod tests {
             "db backups",
             "version",
             "parked",
+            "live",
+            "live shop",
         ] {
             assert_eq!(note(&command(line)), None, "{line}");
         }
