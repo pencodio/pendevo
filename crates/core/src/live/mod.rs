@@ -7,6 +7,13 @@
 //! `hello` with the run id), [`LiveHub::publish_change`] for each batch of changed files, and
 //! [`LiveHub::publish_off`] when the switch is turned off. At most [`MAX_STREAMS`] streams are
 //! open at once, over all projects.
+//!
+//! The watch of a project folder ([`watch`]) gathers changed files into batches ([`batch`])
+//! after sorting them by kind and folder ([`changes`]) and publishes them here (roadmap 43.3).
+
+pub mod batch;
+pub mod changes;
+pub mod watch;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};

@@ -654,10 +654,15 @@ impl Core {
         let route = changes_route(&old, &changed);
         let environment_changed =
             old.runtime != changed.runtime || old.environment != changed.environment;
+        let switched_off = old.behaviour.live_reload && !changed.behaviour.live_reload;
         let name = changed.name.clone();
         self.projects[index].project = changed;
         self.projects[index].read_folder();
         self.check_project_at(index);
+        if switched_off {
+            // The open pages stop listening before the route loses its script.
+            self.live_switched_off(name.as_str());
+        }
         self.sync_folder_watch();
         self.rescan_installed();
         let text = if restart {

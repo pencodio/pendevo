@@ -108,6 +108,76 @@ pub struct ProjectView {
     /// A Delete of a project in a parked folder that moves or deletes its code folder now, or
     /// that the Recycle Bin refused (roadmap 39.6); `None` otherwise.
     pub code_removal: Option<CodeRemoval>,
+    /// Live reload of a PHP project (roadmap 43, design updates BX); `None` for Node.js and
+    /// Bun projects, which have no switch.
+    pub live: Option<LiveView>,
+}
+
+/// Live reload of a PHP project as the Behaviour tab (1.3v, 1.3vb) and `pendevo live` show
+/// it (design updates BX 4 and 11).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LiveView {
+    /// Where it stands, from the saved setting.
+    pub state: LiveState,
+    /// How many pages of the project have a live reload stream open now; a tab that shares
+    /// another tab's stream is not counted.
+    pub connected: usize,
+    /// The hints that stop "I edited it but nothing changed" (BX 6), only while the switch is
+    /// on; read from the folder (roadmap 43.5).
+    pub hints: Vec<LiveHint>,
+}
+
+impl LiveView {
+    /// Returns whether at least one page is connected while the folder is watched (the green
+    /// status line).
+    pub fn is_connected(&self) -> bool {
+        self.state == LiveState::Watching && self.connected > 0
+    }
+}
+
+/// Where live reload of a project stands (design updates BX 3 and 11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LiveState {
+    /// The saved switch is off.
+    #[default]
+    Off,
+    /// The switch is on; the watch starts when the project runs.
+    Waiting,
+    /// The project runs, but the Web proxy or PenDevo's wake listener does not, so pages get
+    /// no live reload.
+    NoProxy,
+    /// The project folder is watched and changes go to the open pages.
+    Watching,
+}
+
+impl LiveState {
+    /// Returns the word `pendevo live --json` gives for it: `off`, `waiting`, `no_proxy` or
+    /// `watching`.
+    pub fn word(self) -> &'static str {
+        match self {
+            LiveState::Off => "off",
+            LiveState::Waiting => "waiting",
+            LiveState::NoProxy => "no_proxy",
+            LiveState::Watching => "watching",
+        }
+    }
+}
+
+/// One hint of design updates BX 6, such as "**Autoptimize is installed.** When it is active
+/// it sends its own copies of CSS and JS, …".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiveHint {
+    /// The bold first sentence: "Autoptimize is installed."
+    pub title: String,
+    /// The rest: "When it is active it sends its own copies of CSS and JS, …"
+    pub text: String,
+}
+
+impl LiveHint {
+    /// Returns the whole hint as one line, for the command.
+    pub fn sentence(&self) -> String {
+        format!("{} {}", self.title, self.text)
+    }
 }
 
 /// Returns whether Delete moves a project's code folder away (roadmap 39.6): the folder is in

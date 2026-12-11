@@ -150,6 +150,7 @@ pub(super) fn view(project: Project, status: ProjectStatus) -> ProjectView {
         http: Default::default(),
         problems: Vec::new(),
         code_removal: None,
+        live: None,
         project,
         status,
         processes: Vec::new(),

@@ -16,6 +16,9 @@ mod http_wait;
 mod https;
 mod instances;
 mod links;
+mod live_reload;
+#[cfg(test)]
+mod live_reload_tests;
 #[cfg(test)]
 mod live_tests;
 mod meilisearch;
@@ -429,6 +432,7 @@ pub fn start_with_recycle_bin(
         update_checks: false,
         recycle_bin: Some(recycle_bin),
         wake_port: None,
+        live_hub: None,
     };
     spawn_engine(paths, repaint, run)
 }
@@ -452,6 +456,7 @@ fn start_engine(
         update_checks,
         recycle_bin: None,
         wake_port: None,
+        live_hub: None,
     };
     spawn_engine(paths, repaint, run)
 }
@@ -481,6 +486,7 @@ fn spawn_engine(paths: Paths, repaint: Repaint, mut run: EngineRun) -> std::io::
     });
     // The live reload streams of the open pages read this hub (roadmap 43.2).
     let live_hub = Arc::new(crate::live::LiveHub::new());
+    run.live_hub = Some(Arc::clone(&live_hub));
     let wake = match crate::wake::WakeListener::start(handle.clone(), key, live_hub) {
         Ok(listener) => Some(listener),
         Err(error) => {
@@ -540,6 +546,9 @@ struct EngineRun {
     update_checks: bool,
     /// Another Recycle Bin than Windows' (tests, roadmap 39.6).
     recycle_bin: Option<Arc<dyn crate::recycle_bin::RecycleBin>>,
+    /// The live reload hub the wake listener reads, set by [`spawn_engine`]; `None` keeps the
+    /// engine's own.
+    live_hub: Option<Arc<crate::live::LiveHub>>,
     /// The wake listener's port, set by [`spawn_engine`].
     wake_port: Option<crate::ports::Port>,
 }
@@ -598,6 +607,9 @@ fn load_and_run(
         core.recycle_bin = bin;
     }
     core.wake_port = run.wake_port;
+    if let Some(hub) = run.live_hub {
+        core.live.hub = hub;
+    }
     if !gate.finish_load() {
         tracing::info!(
             "{}; the window closed during the start, so nothing was started",
@@ -782,6 +794,8 @@ struct Core {
     last_terminal_scan: Instant,
     /// When the `public/hot` files of running PHP projects were last looked at.
     last_hot_scan: Instant,
+    /// Live reload: the hub, each PHP project's run and the watches of their folders.
+    live: live_reload::LiveReload,
     /// Watches project folders for package.json.
     folder_watch: folder_watch::FolderWatch,
     /// Where Delete moves the code folder of a project in a parked folder (roadmap 39.6).
@@ -975,6 +989,8 @@ impl Core {
         let clock = Arc::new(SleepAwareClock::new());
         let limit = u64::from(settings.max_log_size_mb) * 1024 * 1024;
         let folder_watch = folder_watch::FolderWatch::new(events.clone());
+        let live =
+            live_reload::LiveReload::new(Arc::new(crate::live::LiveHub::new()), events.clone());
         let log_watcher = LogWatcher::start(limit);
         // PenDevo's own log follows the same limit while it runs (roadmap 41.7).
         log_watcher.watch(&paths.app_log(), Rotation::CopyTruncate);
@@ -1039,6 +1055,7 @@ impl Core {
             last_full: Instant::now(),
             last_terminal_scan: Instant::now(),
             last_hot_scan: Instant::now(),
+            live,
             folder_watch,
             recycle_bin: default_recycle_bin(),
             wake_port: None,
@@ -1167,6 +1184,7 @@ impl Core {
                 self.scan_hot_files();
                 self.last_hot_scan = Instant::now();
             }
+            self.sync_live_reload();
             self.publish_if_changed();
         }
     }
@@ -1900,6 +1918,7 @@ impl Core {
         }
         text.push_str(&self.proxy.signature());
         text.push_str(&self.mailpit.signature());
+        text.push_str(&self.live.signature());
         text
     }
 
@@ -2065,6 +2084,7 @@ mod tests {
             update_checks: false,
             recycle_bin: None,
             wake_port: None,
+            live_hub: None,
         };
         load_and_run(paths, run, Arc::clone(&slot), repaint, &gate, &receiver);
 

@@ -155,10 +155,13 @@ fn same_folder(first: &Path, second: &Path) -> bool {
 }
 
 impl Core {
-    /// Watches the folders of the current projects and the parked folders.
+    /// Watches the folders of the current projects and the parked folders, and brings the
+    /// live reload watches in line too, so neither holds a code folder that is moved or
+    /// deleted next.
     pub(super) fn sync_folder_watch(&mut self) {
         let folders = self.folders_to_watch();
         self.folder_watch.sync(&folders);
+        self.sync_live_reload();
     }
 
     /// Returns the folders the watch holds: each project folder (never its web root or

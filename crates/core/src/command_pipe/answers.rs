@@ -784,6 +784,7 @@ pub(crate) mod tests {
             http: Default::default(),
             problems: Vec::new(),
             code_removal: None,
+            live: None,
             project: php_project(name, 8080, 9100),
             status,
             processes: Vec::new(),

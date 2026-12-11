@@ -405,6 +405,12 @@ impl ProjectEntry {
         text
     }
 
+    /// Returns the project's status from its own state, as the list shows it apart from a
+    /// place in the start order.
+    pub(super) fn current_status(&self) -> ProjectStatus {
+        self.status(&self.statuses())
+    }
+
     /// Returns the project's status as the list shows it.
     ///
     /// * `statuses` - its services' states.
@@ -1404,6 +1410,7 @@ impl Core {
                 entry.start_port.as_ref(),
             ),
             code_removal: entry.code_removal.clone(),
+            live: self.live_view(index, status),
         }
     }
 

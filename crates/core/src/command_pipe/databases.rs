@@ -1368,6 +1368,7 @@ mod tests {
             http: Default::default(),
             problems: Vec::new(),
             code_removal: None,
+            live: None,
             project,
             status: ProjectStatus::Stopped,
             processes: Vec::new(),
