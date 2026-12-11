@@ -139,6 +139,7 @@ step, `MT` manual-test, `README`, or a code path under `crates/`.
 - Environment tab: key=value pairs for every process [SPEC l.60] → projects.md#project-page
 - Proxy tab: proxy_read_timeout (300 s); URL rewriting (Auto / Send to index.php / Files only) on Nginx PHP projects; "Apache reads .htaccess" on Apache [DU §BB] → projects.md#url-rewriting
 - Behaviour tab: run in PenDevo (logs) or in a Terminal window, **Keep the window open**, **After a crash: restart automatically**, **When PenDevo opens: start this project** [SPEC l.62, 1.3f] → projects.md#behaviour-tab
+- Live reload row (PHP projects): switch, status line, watch script bar, cache-plugin hints, stale .min.css notice, defaults per template [BX, R 43] → projects.md#live-reload
 - Switch PHP version regenerates php.ini and warns if composer.json requires a PHP the new one does not satisfy [SPEC l.75] → projects.md#versions-and-builds
 - Switch Apache and Nginx: same backend port, route unchanged; `.htaccess` warning when moving to Nginx; `apache.override.conf` / `nginx.override.conf` [SPEC l.76] → projects.md#change-versions
 - Switch Node.js or Bun: major change or Node.js ↔ Bun marks "dependencies need reinstall"; warns against `.nvmrc`, `.node-version`, `engines.node` [SPEC l.77, l.108] → projects.md#change-versions
@@ -292,6 +293,7 @@ step, `MT` manual-test, `README`, or a code path under `crates/`.
 - Secrets hidden in `describe` and `db create` unless `--show-secrets`, and always in the instance URLs of `list`; `secrets_hidden` in JSON → command.md#secrets
 - Opens PenDevo in the tray when it is not running; refuses an elevated terminal; never asks a question [R 22.2, 42.11] → command.md#when-pendevo-is-not-running
 - `pendevo help ai` rules for AI tools; `pendevo help --json` → command.md#help-for-ai-tools
+- `pendevo live [on|off] [project]`; `live_reload` in `describe` and `config` [BX 11, R 43.6] → command.md#live
 - `pendevo create` reads a repository (PHP, extensions, Node.js, package manager, Apache, databases, Redis, Meilisearch, Mailpit) and says where each choice came from (`--dry-run`) [R 22.9] → command.md#create
 - Destructive commands need `--yes`; no command asks a question [help text] → command.md#options
 

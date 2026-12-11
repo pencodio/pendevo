@@ -503,6 +503,81 @@ On **Apache** the control is gone and the tab says "Apache reads .htaccess", bec
 - **Window**: the terminal that is used comes from **Settings** › **General** › **Terminal**. The box "Keep the window open after the app exits, so the error stays readable" works only in Terminal window mode.
 - **After a crash**: the box **Restart automatically**. "At most 3 restarts a minute; after that the app stays crashed and waits for you." It is not available in Terminal window mode, where the window stays open on the error instead.
 - **When PenDevo opens**: the box **Start this project**. It is the same option as **Start when PenDevo opens** in an open row. See [Start order](#start-order).
+- **Live reload** (PHP projects only): the first row of the tab. See [Live reload](#live-reload).
+
+On a PHP project the tab's subtitle reads "Live reload, how the app processes run and when the project starts." A Node.js or Bun project has no **Live reload** row and keeps the shorter subtitle "How the app processes run and when the project starts."
+
+#### Live reload
+
+<a id="live-reload"></a>[Live reload](README.md#live-reload) updates the pages you have open in your browser when you change a file of a running PHP project, so you do not press F5. Example: you save `style.css` in your WordPress theme and the open page shows the new colours at once, with your scroll position and half-typed form fields untouched.
+
+![The Live reload row on a running project](images/project-live-reload.png)
+
+**What a change does.** PenDevo looks at the file's name only:
+
+| File | What the open pages do |
+|---|---|
+| `.css` | Swap that stylesheet. The page does not reload. |
+| `.js`, `.php`, `.twig`, `.html`, `.ini` (Joomla language files), `theme.json`, `joomla.asset.json` | Reload once, as if you pressed F5. |
+| Anything else: `.scss`, `.map`, images, other `.json` files | Nothing. |
+
+Only the finished `.css` file counts, whoever made it. PenDevo does not compile Sass or any other source: your own build does that, and PenDevo only tells the page that the `.css` file changed (see [The watch script](#live-reload-watch-script)).
+
+PenDevo waits until the folder has been quiet for 200 ms before it tells the pages, and tells them at the latest 2 seconds after the first change, so a long build still updates. A build that writes many files gives one update. If the batch holds any file that reloads the page, the page reloads once and swaps nothing.
+
+**Which projects have it.** PHP projects only. A Node.js or Bun project has no switch, because its dev server reloads its pages itself. The switch is saved per project:
+
+- A new WordPress, Joomla, or Blank or Existing folder project on PHP starts with it **on**. `pendevo create` does the same.
+- A new Laravel project starts with it **off**: you run Vite yourself (see [Laravel](#laravel)).
+- A project you made before live reload existed has it **off**. Turn it on when you want it.
+
+**The row.** **Live reload** has a switch, "Reload the open pages when files change", with the **changed** tag and **Undo** like the other rows. Under it, while the saved setting is on, one line says where it stands:
+
+| Line | Meaning |
+|---|---|
+| "Watching the folder · connected to a browser" (green dot) | At least one page is open and listening. |
+| "Watching the folder · no page open yet" (grey dot) | PenDevo watches, but no page is open. |
+| "Starts when the project runs" (grey dot) | The project is not running. |
+| "The Web proxy is not running, so pages get no live reload" (amber dot) | Start the Web proxy on the **Services** page. |
+| "Starts watching the folder when you save" (grey dot) | You switched it on and did not save yet. |
+
+Saving only this row on a running project reads "1 unsaved change · saving reloads the Web proxy; nothing restarts". It is true: the project does not restart, and your pages stay open.
+
+**When it works.** Only while the project is **Running**, the switch is on, and the [Web proxy](README.md#web-proxy) runs. It works on every local name of the project (the domain, the [aliases](README.md#alias) and their [`.localhost` twins](README.md#localhost-twin)), over `https` and plain `http`, and in admin pages too (`/wp-admin`, `/administrator`). WordPress and Joomla still ask "Leave page?" before they reload an editor with unsaved changes.
+
+- **Never through a share.** A [share](#sharing) visitor's page never gets the script and never listens.
+- **A stopped project stays stopped.** When you press **Stop**, an open page waits. It does not show the start page and does not start the project. When the project runs again, the page reloads once. The same happens after PenDevo itself restarts.
+- **Every open tab updates.** Tabs of one site in one browser share one connection.
+- **Nothing shows on the page.** There is no badge. Once, when the page connects, the browser console (F12) says "PenDevo live reload is on: CSS changes swap in, other changes reload the page."
+
+**What PenDevo watches.** One watch on the project folder. PenDevo reads no folder tree when the project starts, so a slow hard disk does not wait. These folders are left out, and you cannot change the list:
+
+- at any depth: `node_modules`, `.git`, `vendor`, `.idea`, `.vscode`, `cache`, `tmp`, `logs`;
+- from the project folder or the web root: `wp-content/uploads`, `wp-content/cache`, `administrator/cache`, `storage`, `bootstrap/cache`, `var`, `wp-content/upgrade`.
+
+If Windows reports that too many changes came at once, PenDevo reloads the page once. A page that writes a file each time it loads would reload forever, so when the same file is in five reload batches in a row, each less than 2 seconds after the previous reload, PenDevo ignores that file until the project starts again, and a Warning notice says: "Live reload now ignores wp-content/wflogs/config.php in blog-wp: it changes each time the page loads."
+
+**How the page gets the script.** While the switch is on, the Web proxy adds one `<script>` line before `</head>` of each HTML page of the project, and asks the project's web server for uncompressed answers (so Joomla's Gzip page compression turns itself off while live reload is on). It also sends `Cache-Control: no-cache` for the project's `.css` and `.js` files, so a reload asks for them again; the browser gets a short "not changed" answer when nothing changed. Other answers keep the header the project sent. A page the project sends compressed anyway, a page without `</head>`, and a page whose [Content-Security-Policy](README.md#csp) forbids scripts or connections to its own site get no live reload, and nothing else changes. `script-src 'self'` works.
+
+<a id="live-reload-watch-script"></a>**The watch script.** PenDevo never builds your CSS. If your theme builds it from Sass or Tailwind with `npm run watch`, that command must run while the project runs. When the project's `package.json` has such a script, the row shows a blue bar with a button:
+
+![The Live reload row with a hint](images/project-live-reload-on.png)
+
+(The picture shows the row with an amber hint box. The blue bar looks like this: "package.json has a watch script. Add `npm run watch` to On start, so your CSS is built while blog-wp runs." with the button **Add to On start**.)
+
+**Add to On start** adds the command as an [On start](README.md#on-start-commands) process, named after the script and with its output in the **Logs** tab, adds the package install before start, and saves. PenDevo then says "blog-wp runs npm run watch from its next start." A running project is not restarted: the process starts the next time the project starts. Nothing is added unless you press the button.
+
+PenDevo looks for, in this order: a `watch` script; else a `dev` script whose command does not run `vite` (a Vite dev server is not a file builder); else a `start` script that runs `wp-scripts start`. The bar shows only when On start has no process that runs that script yet. The command follows the package manager of the folder: `npm run watch`, `pnpm watch` or `yarn watch`; for the other two scripts the bar says "a dev script" or "a start script". A project with no Node.js version shows the bar without the button and adds "Pick a Node.js version on the Runtime tab first." Laravel projects get no bar.
+
+**Hints.** While the switch is on, small notices explain why a change may not show:
+
+- **Cache and minify plugins** (an amber box under the note): "**Autoptimize is installed.** When it is active it sends its own copies of CSS and JS, and a change may not show. Turn it off while you work." The same text appears for WP Rocket and LiteSpeed Cache (WordPress, found in `wp-content/plugins`) and for JCH Optimize (Joomla, `plugins/system/jchoptimize`). On Joomla, a `cache\page` folder that holds files gives "**Page cache found.** The folder `cache\page` holds cached pages. While System - Page Cache is on, Joomla sends those copies and a change may not show. Turn it off while you work." PenDevo reads the folder when the project starts, when its window gets focus, and when a watched file changes.
+- **A stale `.min.css`.** A [minified](README.md#minified) file is the same stylesheet with the spaces removed, such as `style.min.css` next to `style.css`. Many themes load `style.min.css` when debug is off. If `style.css` changed but the `style.min.css` beside it is older, a Warning notice appears once per file in a PenDevo session: "blog-wp: style.css changed, but style.min.css next to it is older. A page that loads style.min.css shows no change: turn on debug, or build style.min.css too." In the page, when a changed stylesheet matches none that the page loads but a `.min` one of the same name is loaded, the browser console says: "PenDevo live reload: style.css changed, but this page loads style.min.css. Turn on debug (WordPress: SCRIPT_DEBUG; Joomla: Debug System) or build style.min.css too." To turn on debug, add `define( 'SCRIPT_DEBUG', true );` to WordPress's `wp-config.php`, or set **Debug System** to Yes in Joomla's Global Configuration, so the page loads `style.css`.
+- When no loaded stylesheet matches a changed `.css` file (for example a Laravel file in `resources/css`, outside the web root), the page fetches every stylesheet of its own site again.
+
+At most 64 live reload connections are open at once. One more page is told to try again and does so after 30 seconds.
+
+**Turning it off.** Switch it off and save: the watch ends and open pages stop listening. You can also run `pendevo live off` (see [`pendevo live`](command.md#live)).
 
 #### Terminal window
 

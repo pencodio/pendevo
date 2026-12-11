@@ -11,10 +11,10 @@ You write PHP or web code on Windows. You may know PHP, Composer and npm well, b
 | Page | What it covers | Status |
 |---|---|---|
 | [Getting started](getting-started.md) | Download and SHA-256 check, "Windows protected your PC", first start, the data folder, a first project, updates | Written (23.2) |
-| [Projects](projects.md) | The rules when you create a project, templates, the project page, domains and aliases, local HTTPS, parked folders, the project check, Start with, sharing | Written (23.3) |
+| [Projects](projects.md) | The rules when you create a project, templates, the project page, live reload, domains and aliases, local HTTPS, parked folders, the project check, Start with, sharing | Written (23.3) |
 | [Databases and other instances](databases.md) | MySQL, MariaDB, PostgreSQL, MongoDB, Redis, Meilisearch: instances, users, backups, restore, Adminer, Mailpit | Written (23.4) |
 | [Components, services, Terminal PATH, the tray and Settings](components-services-settings.md) | Install and remove builds, the Web proxy and Mailpit, Terminal PATH, the tray, each Settings tab | Written (23.5) |
-| [The `pendevo` command](command.md) | What the command is for, how to turn it on, each subcommand with an example, `--json`, `--yes`, `--timeout`, the exit codes and error kinds, how secrets are kept out, Copy AI rules | Written (23.6) |
+| [The `pendevo` command](command.md) | What the command is for, how to turn it on, each subcommand with an example (including `pendevo live`), `--json`, `--yes`, `--timeout`, the exit codes and error kinds, how secrets are kept out, Copy AI rules | Written (23.6) |
 | [Adding by hand](adding-by-hand.md) | Copying builds into `bin`, the folders PenDevo recognises, builds that need attention, older PHP and Node.js builds, `catalog.extra.json`, PHP extensions from PECL, imagick, removing what you added | Written (23.7) |
 | [Troubleshooting](troubleshooting.md) | A port in use, a project that does not start, certificate warnings, components that need attention, folder warnings, the `pendevo` command that cannot reach PenDevo, sleep, a slow hard disk, where the logs are, Copy diagnostics | Written (23.8) |
 
@@ -61,6 +61,8 @@ You write PHP or web code on Windows. You may know PHP, Composer and npm well, b
 <a id="composer"></a>**Composer**: PHP's package manager. Example: `composer install` reads `composer.json` and fills `vendor\`.
 
 <a id="corepack"></a>**corepack**: Node.js' tool that provides pnpm and yarn. Example: a project with `"packageManager": "pnpm@9"` gets pnpm through corepack.
+
+<a id="csp"></a>**Content-Security-Policy (CSP)**: a header a page can send that tells the browser which scripts and connections it may use. Example: `script-src 'self'` lets a page run scripts from its own site only; a page whose policy forbids PenDevo's [live reload](#live-reload) script gets no live reload.
 
 <a id="data-folder"></a>**Data folder**: `<root>\data`, where PenDevo keeps builds, settings, logs and databases. Example: `D:\PenDevo\data`, with the builds, backups and logs inside.
 
@@ -110,6 +112,8 @@ You write PHP or web code on Windows. You may know PHP, Composer and npm well, b
 
 <a id="junction"></a>**Junction**: a Windows folder link; PenDevo puts junctions in `<data>\path` and puts that folder on your PATH. Example: `<data>\path\php` points to `bin\php\php-8.4.16-nts-Win32-vs17-x64`, so a new PHP build needs no change to PATH.
 
+<a id="live-reload"></a>**Live reload**: the open pages of a running PHP project update by themselves when you change a file. Example: saving `style.css` swaps the stylesheet in the open page without a reload; saving `index.php` reloads the page. See [Live reload](projects.md#live-reload).
+
 <a id="local-https-local-ca"></a><a id="local-https"></a><a id="local-ca"></a>**Local HTTPS / local CA**: a certificate authority PenDevo makes and Windows trusts, so `https://shop.localhost` has no warning. Example: after **Set up HTTPS**, `https://shop.localhost` opens without a browser warning.
 
 <a id="localhost-twin"></a>**`.localhost` twin**: the `.localhost` name that answers beside a custom-suffix name. Example: `shop.localhost` beside `shop.test`.
@@ -123,6 +127,8 @@ You write PHP or web code on Windows. You may know PHP, Composer and npm well, b
 <a id="mailpit"></a>**Mailpit**: a local mail inbox that catches mail from PHP's `mail()`. Example: SMTP port 1025, inbox on 8025.
 
 <a id="master-key"></a>**Master key (Meilisearch)**: the key every request needs. Example: `MEILISEARCH_KEY` in `.env`.
+
+<a id="minified"></a>**Minified file (`.min.css`)**: a copy of a stylesheet or script with the spaces and line breaks removed. Example: `style.min.css` is the small copy of `style.css`; a page that loads it does not show a change you make to `style.css`.
 
 <a id="moved-elsewhere"></a>**Moved-elsewhere ("Changed elsewhere")**: a page you edit was changed by another page or by the `pendevo` command meanwhile. Example: you have unsaved edits on a project's page while `pendevo config` changes its PHP; a band offers **Keep my edits** or **Load the new values**.
 
@@ -223,6 +229,8 @@ You write PHP or web code on Windows. You may know PHP, Composer and npm well, b
 <a id="version-list"></a>**Version list**: the versions of a component that PenDevo can install, kept in PenDevo until you press **Check for new versions**. Example: a new PHP release shows in the PHP list after a check has found it.
 
 <a id="vite-hmr-public-hot"></a><a id="vite"></a><a id="hmr"></a><a id="public-hot"></a>**Vite / HMR / `public/hot`**: the dev server and its hot reload; Laravel writes `public/hot` while Vite runs. Example: while `npm run dev` runs in a Laravel project, `public/hot` exists and pages load their assets from Vite.
+
+<a id="watch-script"></a>**Watch script**: a `package.json` script that builds your CSS again each time you save a source file. Example: `npm run watch` turns your `.scss` files into `style.css`; **Add to On start** makes PenDevo run it while the project runs. See [The watch script](projects.md#live-reload-watch-script).
 
 <a id="web-proxy"></a>**Web proxy**: the one Nginx on port 80 that sends each domain to its project. Example: `shop.localhost` goes to port 8080.
 

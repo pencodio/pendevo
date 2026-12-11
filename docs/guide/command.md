@@ -74,6 +74,7 @@ The second line says what PenDevo starts by itself when it opens: the Web proxy 
 | `logs [name]` | The last log lines of a project, a database instance or a service |
 | `create` | Add the current folder as a project, or create one from a template |
 | `config [project]` | Print a project's settings, or change them |
+| `live [on\|off] [project]` | Print or change live reload of a PHP project |
 | `delete [project]` | Delete a project from PenDevo (needs `--yes`) |
 | `parked`, `park [folder]`, `unpark [folder]` | The [parked folders](README.md#parked-folder) |
 | `share [project]` | Share a running project on the internet (needs `--yes`) |
@@ -233,6 +234,34 @@ pendevo config shop --url-rewriting front-controller
 The options are `--php`, `--node`, `--bun`, `--web-server K[@V]`, `--domain`, `--keep-site-address`, `--port`, `--start-with A,B` (`none` for none), `--start-on-open on|off`, `--command` and `--url-rewriting`. A WordPress site whose address is in its database gets `WP_HOME` and `WP_SITEURL` in `wp-config.php` when you change the domain; `--keep-site-address` leaves `wp-config.php` as it is (see [WordPress and the site address](projects.md#wordpress-address)). `--url-rewriting` takes `auto`, `front-controller` (or `index-php`) or `files-only`, and only a PHP project on Nginx. The `--json` result has a `changed` list that names each setting as the project page does, for example "Runtime › PHP: 8.3.28 → 8.4.15". The refusals of `config` are listed in [Changing a project with pendevo config](projects.md#rules-config-command).
 
 A database instance cannot be changed here. It moves to a newer build of the same version line (MySQL 8.4.3 to 8.4.6) in its **Config** on the Databases page. To another line (8.0 to 8.4), add a new instance of that version, then `pendevo db export` from the old one and `pendevo db import` into the new one.
+
+<a id="live"></a>
+### Live reload: live
+
+`pendevo live [on|off] [project]` is the switch of the **Live reload** row on the project page's **Behaviour** tab (see [Live reload](projects.md#live-reload)). While the project runs and live reload is on, PenDevo watches the project's folder and the open pages update by themselves: a changed `.css` file swaps in without a reload, and a changed `.php`, `.js`, `.twig`, `.html` or `.ini` file reloads the page. It works only on the project's own domains, never through a share.
+
+- `pendevo live` prints the setting and where it stands.
+- `pendevo live on` and `pendevo live off` change it, as the switch and **Save** do. The project does not restart; the Web proxy reloads its route. When the project was changed somewhere else at the same moment, the command is refused with exit code 1; run it again.
+- Without a project name, the command uses the project of the current folder. A project named `on` or `off` would read as the switch: run the command from its folder instead.
+- A Node.js or Bun project is refused with exit code 1: "Live reload is for PHP projects; shop-next's dev server reloads its pages itself."
+
+```
+pendevo live
+pendevo live on blog-wp
+pendevo live off --json
+```
+
+The text says one of these (with your project's name):
+
+| Text | Meaning |
+|---|---|
+| Live reload is on for blog-wp: watching the folder, connected to a browser. | At least one page is open and listening. |
+| Live reload is on for blog-wp: watching the folder, no page open yet. | PenDevo watches; no page is open. |
+| Live reload is on for blog-wp: it starts when blog-wp runs. | The project is not running. |
+| Live reload is on for blog-wp: the Web proxy is not running, so pages get no live reload. | Start the Web proxy. |
+| Live reload is off for blog-wp. | The switch is off. |
+
+After `on` or `off` the text starts with "Turned live reload on." or "Turned live reload off." While it is on, the output also lists the hints about cache plugins (see [Hints](projects.md#live-reload)) and, when `package.json` has a build script, the [watch script](README.md#watch-script) that you can add to On start in the project page. The `--json` result is `{"name", "live_reload", "state", "connected", "hints", "watch_script", "message"}`. `state` is `watching`, `waiting` (the project is not running), `no_proxy` or `off`; `connected` is the number of pages open now; `hints` and `watch_script` are empty or `null` while live reload is off. `pendevo describe` and `pendevo config` show the same `live_reload` (`null` for a Node.js or Bun project); `describe` also gives the hints and the watch script. `pendevo create` makes the same default as New project: on for WordPress, Joomla and PHP Blank or Existing folder, off for Laravel.
 
 <a id="delete-parked"></a>
 ### Delete and park: delete, parked, park, unpark
@@ -458,6 +487,7 @@ To get a login into the project's `.env` without ever printing it, use `pendevo 
 - add `--json` to commands and read `ok`, `result` and `error`, and report each entry of `warnings`;
 - run the project's tools through `pendevo` (`pendevo php artisan migrate`, `pendevo composer install`, `pendevo npm run build`);
 - treat exit code 1 with the kind `still_running` as "check before you run it again", and exit code 3 with the kind `elevated` as "ask the user to start PenDevo";
+- know that with [live reload](projects.md#live-reload) on (`live_reload` in `pendevo describe`), an edited page updates by itself, so it does not ask you to reload; turn live reload on or off (`pendevo live on|off`) only when you asked; and, when `package.json` builds the CSS, check a build with `pendevo npm run build` and edit the source files, not the files the build writes;
 - keep secrets out of its answers (see [Secrets](#secrets));
 - **never** run `pendevo share`, `pendevo update --yes` or `pendevo poweroff --yes` unless you asked for it, and ask you before `pendevo db restore`, `pendevo db drop`, `pendevo db import` and `pendevo delete`, adding `--yes` only after you agreed.
 

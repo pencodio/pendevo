@@ -61,6 +61,8 @@ $screens = @(
     @{ Name = "project-tab-node";       Source = "app";  Screen = "1.3c"; Page = "projects.md" },
     @{ Name = "project-tab-logs";       Source = "app";  Screen = "1.3d"; Page = "projects.md" },
     @{ Name = "project-tab-behaviour";  Source = "app";  Screen = "1.3f"; Page = "projects.md" },
+    @{ Name = "project-live-reload";    Source = "app";  Screen = "1.3v";  Page = "projects.md" },
+    @{ Name = "project-live-reload-on"; Source = "app";  Screen = "1.3vb"; Page = "projects.md" },
     @{ Name = "project-tab-proxy";      Source = "app";  Screen = "1.3q"; Page = "projects.md" },
     @{ Name = "project-runtime-start-with"; Source = "app"; Screen = "1.3j"; Page = "projects.md" },
     @{ Name = "on-start-commands";      Source = "app";  Screen = "1.5";  Page = "projects.md" },
