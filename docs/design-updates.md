@@ -1965,12 +1965,16 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
      reloads the Web proxy; nothing restarts". Saving never restarts the project: the proxy
      route is written again and reloaded, and the watch starts or ends.
    - **Save button label (every tab of the project page; owner, 2026-12-11).** The button
-     reads "Save and restart" only when the save restarts something of the running project
-     (its processes, php-cgi or its Nginx); otherwise it reads "Save": for example only Live
-     reload, Start this project or Start with, or only General and Proxy changes that just
-     reload the Web proxy. A stopped project always reads "Save". The label and the footer
-     text come from one rule, the same set the core's `needs_restart` uses, so they never
-     disagree. This wins over the "Save and restart" drawn in 1.3vb and older screens.
+     never reads "Save" when the save restarts something of the running (or starting)
+     project. It reads "Save" only when every change is one that reaches no process and no
+     server config: Live reload, Start this project, Start with and the proxy read timeout.
+     Any other change reads "Save and restart", also where the core may find nothing to
+     restart (overstating is fine, understating is not): a domain, alias or web root reaches
+     the project's Nginx or Apache config, and on a Node.js or Bun project a non-`.localhost`
+     name reaches the dev server's allowed hosts. A stopped project always reads "Save". The
+     label and the footer text come from one list in the app (`SAVE_WITHOUT_RESTART_FIELDS`),
+     so they never disagree. This wins over the "Save and restart" drawn in 1.3vb and older
+     screens.
 5. **The watch script (1.3v).** A PHP project whose `package.json` has a script `watch`, else a
    `dev` script whose command does not run `vite` (a Vite dev server is not a file builder),
    else a `start` script that runs `wp-scripts start`, and whose On start has no process that

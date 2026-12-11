@@ -2240,3 +2240,19 @@ template in Edge (owner, by hand, about 10 minutes with clicks): editing `style.
 without a reload, editing a template `.php` reloads, two tabs both follow, a share link of the
 same project shows no script; the Behaviour tab matches 1.3v and 1.3vb; `pendevo live on|off`
 and the switch agree; the full suite passes; a release build.
+
+### Milestone 43 summary
+
+Built 2026-12-11, waiting for the owner's hand check. A running PHP project with Live reload on
+updates its open pages by itself: the Web proxy adds `/__pendevo/live.js` to each page, the page
+listens on one stream per browser through the wake listener, and a recursive watch of the project
+folder sends batches (200 ms quiet, 2 s cap). A changed `.css` swaps in without a reload; `.js`,
+`.php`, `.twig`, `.html`, `.ini`, `theme.json` and `joomla.asset.json` reload the page once. Never
+through a share. The Behaviour tab has the switch (on by default for new WordPress, Joomla and
+plain PHP projects), its status line, an "Add to On start" bar for a package.json watch script,
+and hints for page-cache and minify plugins; a stale `.min.css` gives a notice. `pendevo live
+on|off` and `describe`/`config` show and change the switch for AI tools. The real test in headless
+Edge passes every check over https and plain http. Also: the project page's Save button reads
+"Save" only when nothing restarts (design updates BX 4). Full suite at the end: 1648 passed, 0
+failed. Left: the owner's hand check with a real WordPress theme and Joomla template (about 10
+minutes); one unexplained `/__pendevo/start` request seen once on a cold Edge start in 43.7.
