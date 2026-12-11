@@ -40,6 +40,7 @@ pub mod exe_warmup;
 pub mod folder_warnings;
 pub mod http_check;
 pub mod leftovers;
+pub mod live;
 pub mod logs;
 pub mod node;
 pub mod nrpt;

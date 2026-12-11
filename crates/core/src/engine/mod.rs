@@ -16,6 +16,8 @@ mod http_wait;
 mod https;
 mod instances;
 mod links;
+#[cfg(test)]
+mod live_tests;
 mod meilisearch;
 mod open;
 mod parked;
@@ -477,7 +479,9 @@ fn spawn_engine(paths: Paths, repaint: Repaint, mut run: EngineRun) -> std::io::
         let folders = crate::services::proxy::ProxyFolders::of(&key_paths);
         crate::services::proxy::backend_key(&folders).ok()
     });
-    let wake = match crate::wake::WakeListener::start(handle.clone(), key) {
+    // The live reload streams of the open pages read this hub (roadmap 43.2).
+    let live_hub = Arc::new(crate::live::LiveHub::new());
+    let wake = match crate::wake::WakeListener::start(handle.clone(), key, live_hub) {
         Ok(listener) => Some(listener),
         Err(error) => {
             tracing::warn!("cannot start the listener of the start page: {error}");

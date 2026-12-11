@@ -160,6 +160,7 @@ fn the_listener_sends_start_from_browser_and_answers_the_status() {
     let published = snapshot(&mut core);
     let (sender, commands) = std::sync::mpsc::channel();
     let handle = CoreHandle::new(sender, Arc::new(RwLock::new(published)));
+    let hub = Arc::new(crate::live::LiveHub::new());
     let key = Some("secret-key-123456");
     let request = |method: &str, path: &str| {
         crate::wake::Request::parse(
@@ -173,18 +174,30 @@ fn the_listener_sends_start_from_browser_and_answers_the_status() {
     };
     let wait = Duration::from_millis(20);
 
-    let status = crate::wake::answer(&request("GET", "/__pendevo/status"), key, &handle, wait);
-    assert_eq!(status.status, 200);
+    let status = crate::wake::answer(
+        &request("GET", "/__pendevo/status"),
+        key,
+        &handle,
+        &hub,
+        wait,
+    );
+    assert_eq!(status.status(), 200);
     assert!(
-        status.body.contains("\"state\":\"stopped\""),
+        status.body().contains("\"state\":\"stopped\""),
         "{}",
-        status.body
+        status.body()
     );
     assert!(commands.try_recv().is_err(), "status started the project");
 
-    let start = crate::wake::answer(&request("POST", "/__pendevo/start"), key, &handle, wait);
-    assert_eq!(start.status, 200, "{}", start.body);
-    assert!(start.body.contains("\"parts\":["), "{}", start.body);
+    let start = crate::wake::answer(
+        &request("POST", "/__pendevo/start"),
+        key,
+        &handle,
+        &hub,
+        wait,
+    );
+    assert_eq!(start.status(), 200, "{}", start.body());
+    assert!(start.body().contains("\"parts\":["), "{}", start.body());
     let sent: Vec<Command> = commands.try_iter().collect();
     assert!(
         matches!(sent.as_slice(), [Command::StartFromBrowser(id)] if *id == ProjectId::new("shop").unwrap()),
@@ -204,6 +217,7 @@ fn plain_http_without_fetch_metadata_needs_its_own_origin() {
     let published = snapshot(&mut core);
     let (sender, commands) = std::sync::mpsc::channel();
     let handle = CoreHandle::new(sender, Arc::new(RwLock::new(published)));
+    let hub = Arc::new(crate::live::LiveHub::new());
     let key = Some("secret-key-123456");
     let wait = Duration::from_millis(20);
     let ask = |method: &str, path: &str, extra: &str| {
@@ -215,7 +229,7 @@ fn plain_http_without_fetch_metadata_needs_its_own_origin() {
             .as_bytes(),
         )
         .unwrap();
-        crate::wake::answer(&request, key, &handle, wait).status
+        crate::wake::answer(&request, key, &handle, &hub, wait).status()
     };
 
     // Refused: another site's Origin, a host that is not the project's, a start without

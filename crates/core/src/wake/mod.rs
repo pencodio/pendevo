@@ -13,6 +13,10 @@
 //!
 //! The listener only reads the engine's snapshot and sends [`Command::StartFromBrowser`]; the
 //! engine starts the project as Start does.
+//!
+//! The same listener serves live reload (roadmap 43.2, design updates BX 8): the page script
+//! [`LIVE_SCRIPT_PATH`] and the event stream [`LIVE_STREAM_PATH`], which reads the
+//! [`LiveHub`] on a thread of its own until the page goes or a write fails.
 
 pub mod status;
 
@@ -23,8 +27,9 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use crate::api::{Command, CoreHandle, ProjectStatus};
+use crate::live::{LiveEvent, LiveHub, Next, Subscription};
 use crate::ports::Port;
-use crate::project::ProjectId;
+use crate::project::{ProjectId, Runtime};
 
 pub use status::{PartState, WakeState, WakeStatus, wake_status, wake_status_at};
 
@@ -69,11 +74,31 @@ const HEADERS_LIMIT: usize = 16 * 1024;
 /// Headers that only a request through a Cloudflare tunnel carries, in lower case.
 const TUNNEL_HEADERS: [&str; 2] = ["cf-connecting-ip", "cf-ray"];
 
+/// How often an open live reload stream writes a comment, so the connection stays open
+/// (design updates BX 8).
+pub const STREAM_KEEP_ALIVE: Duration = Duration::from_secs(15);
+
+/// How long a write to a live reload stream may take before the stream ends.
+const STREAM_WRITE_WAIT: Duration = Duration::from_secs(10);
+
+/// The stack of a live reload stream's thread: it only waits and writes short lines.
+const STREAM_STACK: usize = 64 * 1024;
+
+/// The start of every live reload stream: the head, and the browser's wait before it asks
+/// again after the stream ended (design updates BX 8, 9).
+const STREAM_HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\n\
+     Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Accel-Buffering: no\r\n\
+     Connection: close\r\n\r\nretry: 2000\n\n";
+
+/// The comment line a quiet live reload stream writes.
+const STREAM_COMMENT: &str = ": still here\n\n";
+
 /// The local listener the Web proxy sends `/__pendevo/` to. It runs as long as the engine and
 /// ends when dropped.
 pub struct WakeListener {
     port: Port,
     stop: Arc<AtomicBool>,
+    hub: Arc<LiveHub>,
 }
 
 impl std::fmt::Debug for WakeListener {
@@ -94,15 +119,21 @@ impl WakeListener {
     /// * `core` - the engine's handle: its snapshot and its command channel.
     /// * `key` - reads the proxy key ([`crate::services::proxy::backend_key`]); it is read at
     ///   the first request, when the proxy has written it.
+    /// * `hub` - the live reload hub the event streams read; it is closed with the listener.
     ///
     /// Returns the listener, or why the port could not be opened.
-    pub fn start(core: CoreHandle, key: KeySource) -> std::io::Result<WakeListener> {
+    pub fn start(
+        core: CoreHandle,
+        key: KeySource,
+        hub: Arc<LiveHub>,
+    ) -> std::io::Result<WakeListener> {
         let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))?;
         let port = Port(listener.local_addr()?.port());
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let known_key: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
         let key = Arc::new(key);
+        let listener_hub = Arc::clone(&hub);
         std::thread::Builder::new()
             .name("pendevo-wake".to_owned())
             .spawn(move || {
@@ -116,6 +147,7 @@ impl WakeListener {
                     let core = core.clone();
                     let known_key = Arc::clone(&known_key);
                     let key = Arc::clone(&key);
+                    let hub = Arc::clone(&listener_hub);
                     let _ = std::thread::Builder::new()
                         .name("pendevo-wake-request".to_owned())
                         .spawn(move || {
@@ -123,11 +155,11 @@ impl WakeListener {
                                 Some(found) => Some(found.clone()),
                                 None => key().map(|found| known_key.get_or_init(|| found).clone()),
                             };
-                            serve(stream, current.as_deref(), &core);
+                            serve(stream, current.as_deref(), &core, &hub);
                         });
                 }
             })?;
-        Ok(WakeListener { port, stop })
+        Ok(WakeListener { port, stop, hub })
     }
 
     /// Returns the port the listener runs on.
@@ -139,6 +171,8 @@ impl WakeListener {
 impl Drop for WakeListener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+        // Every open live reload stream ends, so its page asks again (design updates BX 9).
+        self.hub.close();
         // Wakes the waiting accept, which then sees the stop.
         let _ = TcpStream::connect_timeout(
             &SocketAddr::from((Ipv4Addr::LOCALHOST, self.port.0)),
@@ -147,12 +181,14 @@ impl Drop for WakeListener {
     }
 }
 
-/// Reads one request, answers it and closes the connection.
+/// Reads one request, answers it and closes the connection. A live reload stream goes on in a
+/// thread of its own with a small stack.
 ///
 /// * `stream` - the connection from the Web proxy.
 /// * `key` - the proxy key; `None` when it cannot be read, which refuses every request.
 /// * `core` - the engine's handle.
-fn serve(mut stream: TcpStream, key: Option<&str>, core: &CoreHandle) {
+/// * `hub` - the live reload hub.
+fn serve(mut stream: TcpStream, key: Option<&str>, core: &CoreHandle, hub: &Arc<LiveHub>) {
     let _ = stream.set_read_timeout(Some(READ_WAIT));
     let _ = stream.set_write_timeout(Some(READ_WAIT));
     let mut received = Vec::new();
@@ -166,12 +202,67 @@ fn serve(mut stream: TcpStream, key: Option<&str>, core: &CoreHandle) {
             Ok(read) => received.extend_from_slice(&chunk[..read]),
         }
     }
-    let reply = match Request::parse(&received) {
-        Some(request) => answer(&request, key, core, START_WAIT),
-        None => Reply::error(400, "bad request"),
+    let answered = match Request::parse(&received) {
+        Some(request) => answer(&request, key, core, hub, START_WAIT),
+        None => Answer::Reply(Reply::error(400, "bad request")),
     };
-    let _ = stream.write_all(&reply.to_bytes());
-    let _ = stream.flush();
+    match answered {
+        Answer::Reply(reply) => {
+            let _ = stream.write_all(&reply.to_bytes());
+            let _ = stream.flush();
+        }
+        Answer::Stream(subscription) => {
+            let _ = stream.set_write_timeout(Some(STREAM_WRITE_WAIT));
+            // When the thread cannot start, the subscription is dropped with the closure, the
+            // connection closes and the page asks again.
+            let _ = std::thread::Builder::new()
+                .name("pendevo-live-stream".to_owned())
+                .stack_size(STREAM_STACK)
+                .spawn(move || {
+                    write_stream(&mut stream, &subscription, STREAM_KEEP_ALIVE);
+                });
+        }
+    }
+}
+
+/// Writes a live reload stream until the page goes (a write fails), the switch is turned off
+/// or the hub closes (design updates BX 8): the head, `retry: 2000`, a `hello` with the run id
+/// of the moment the stream opened, then each event, and a comment line after each quiet
+/// `keep_alive`.
+///
+/// * `writer` - the connection.
+/// * `subscription` - the stream's place in the hub.
+/// * `keep_alive` - how long the stream may be quiet before it writes a comment.
+pub fn write_stream(writer: &mut impl Write, subscription: &Subscription, keep_alive: Duration) {
+    let hello = LiveEvent::Hello {
+        run: subscription.first_run().to_owned(),
+    };
+    let start = format!("{STREAM_HEAD}{}", hello.to_sse());
+    if write_flushed(writer, &start).is_err() {
+        return;
+    }
+    loop {
+        let (text, is_last) = match subscription.next(keep_alive) {
+            Next::Event(LiveEvent::Off) => (LiveEvent::Off.to_sse(), true),
+            Next::Event(event) => (event.to_sse(), false),
+            Next::Quiet => (STREAM_COMMENT.to_owned(), false),
+            Next::Closed => return,
+        };
+        if write_flushed(writer, &text).is_err() || is_last {
+            return;
+        }
+    }
+}
+
+/// Writes a text and sends it at once.
+///
+/// * `writer` - the connection.
+/// * `text` - the text.
+///
+/// Returns the error when the connection is gone.
+fn write_flushed(writer: &mut impl Write, text: &str) -> std::io::Result<()> {
+    writer.write_all(text.as_bytes())?;
+    writer.flush()
 }
 
 /// A request to the listener: its method, path and headers.
@@ -227,22 +318,74 @@ impl Request {
     }
 }
 
-/// The listener's answer: a status and a JSON body.
+/// What the listener does with a request: answer it at once, or keep it open as a live
+/// reload stream.
+#[derive(Debug)]
+pub enum Answer {
+    /// One answer, after which the connection closes.
+    Reply(Reply),
+    /// A live reload stream for the subscription's project.
+    Stream(Subscription),
+}
+
+impl Answer {
+    /// Returns the HTTP status: 200 for a stream.
+    pub fn status(&self) -> u16 {
+        match self {
+            Answer::Reply(reply) => reply.status,
+            Answer::Stream(_) => 200,
+        }
+    }
+
+    /// Returns the answer's body: empty for a stream.
+    pub fn body(&self) -> &str {
+        match self {
+            Answer::Reply(reply) => &reply.body,
+            Answer::Stream(_) => "",
+        }
+    }
+}
+
+/// The listener's answer: a status, a body and its type.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The `Content-Type` header.
+    pub content_type: &'static str,
+    /// The `Cache-Control` header.
+    pub cache_control: &'static str,
 }
 
 impl Reply {
+    /// Returns a JSON answer that the browser never keeps.
+    ///
+    /// * `status` - the HTTP status.
+    /// * `body` - the JSON text.
+    fn json(status: u16, body: String) -> Reply {
+        Reply {
+            status,
+            body,
+            content_type: "application/json; charset=utf-8",
+            cache_control: "no-store",
+        }
+    }
+
     /// Returns an error answer.
     ///
     /// * `status` - the HTTP status.
     /// * `reason` - a short reason, put in the body.
     fn error(status: u16, reason: &str) -> Reply {
+        Reply::json(status, serde_json::json!({ "error": reason }).to_string())
+    }
+
+    /// Returns the live reload page script (design updates BX 8), asked again on each load.
+    fn script() -> Reply {
         Reply {
-            status,
-            body: serde_json::json!({ "error": reason }).to_string(),
+            status: 200,
+            body: crate::live::PAGE_SCRIPT.to_owned(),
+            content_type: "text/javascript; charset=utf-8",
+            cache_control: "no-cache",
         }
     }
 
@@ -254,13 +397,16 @@ impl Reply {
             403 => "Forbidden",
             404 => "Not Found",
             405 => "Method Not Allowed",
+            503 => "Service Unavailable",
             _ => "Error",
         };
         format!(
-            "HTTP/1.1 {} {reason}\r\nContent-Type: application/json; charset=utf-8\r\n\
-             Cache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n\
+            "HTTP/1.1 {} {reason}\r\nContent-Type: {}\r\n\
+             Cache-Control: {}\r\nX-Content-Type-Options: nosniff\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{}",
             self.status,
+            self.content_type,
+            self.cache_control,
             self.body.len(),
             self.body
         )
@@ -268,59 +414,103 @@ impl Reply {
     }
 }
 
-/// Answers one request (design updates BL 1, 6): only the Web proxy, with the key, for a
-/// same-origin request that did not come through a tunnel.
+/// Answers one request (design updates BL 1, 6, BX 8): only the Web proxy, with the key, for
+/// a same-origin request that did not come through a tunnel.
 ///
 /// * `request` - the request.
 /// * `key` - the proxy key; `None` refuses everything.
 /// * `core` - the engine's handle.
+/// * `hub` - the live reload hub, for a stream.
 /// * `start_wait` - how long a start waits for the engine to take it.
 ///
-/// Returns the answer.
+/// Returns the answer, or the live reload stream to keep open.
 pub fn answer(
     request: &Request,
     key: Option<&str>,
     core: &CoreHandle,
+    hub: &Arc<LiveHub>,
     start_wait: Duration,
-) -> Reply {
+) -> Answer {
     let Some(key) = key else {
-        return Reply::error(403, "forbidden");
+        return Answer::Reply(Reply::error(403, "forbidden"));
     };
     let sent = request
         .header(crate::services::proxy::BACKEND_KEY_HEADER)
         .unwrap_or_default();
     if !same_text(sent, key) {
-        return Reply::error(403, "forbidden");
+        return Answer::Reply(Reply::error(403, "forbidden"));
     }
     if TUNNEL_HEADERS
         .iter()
         .any(|header| request.header(header).is_some())
     {
-        return Reply::error(403, "not through a share");
+        return Answer::Reply(Reply::error(403, "not through a share"));
     }
     let Some(name) = request
         .header(PROJECT_HEADER)
         .and_then(|name| ProjectId::new(name).ok())
     else {
-        return Reply::error(404, "no project");
+        return Answer::Reply(Reply::error(404, "no project"));
     };
     let action = request.path.strip_prefix(PATH_PREFIX).unwrap_or_default();
     if !is_same_origin(request, core, name.as_str(), action) {
-        return Reply::error(403, "same-origin only");
+        return Answer::Reply(Reply::error(403, "same-origin only"));
     }
-    match (request.method.as_str(), action) {
+    let reply = match (request.method.as_str(), action) {
         ("POST", "start") => {
             if wake_status(&core.snapshot(), name.as_str()).is_none() {
-                return Reply::error(404, "no project");
+                return Answer::Reply(Reply::error(404, "no project"));
             }
             core.send(Command::StartFromBrowser(name.clone()));
             wait_for_start(core, name.as_str(), start_wait);
             status_reply(core, name.as_str())
         }
         ("GET", "status") => status_reply(core, name.as_str()),
-        (_, "start" | "status") => Reply::error(405, "method not allowed"),
+        ("GET", LIVE_SCRIPT_ACTION) => {
+            if !has_live_reload(&core.snapshot(), name.as_str()) {
+                return Answer::Reply(Reply::error(404, "live reload is off"));
+            }
+            Reply::script()
+        }
+        ("GET", LIVE_STREAM_ACTION) => {
+            if !has_live_reload(&core.snapshot(), name.as_str()) {
+                return Answer::Reply(Reply::error(404, "live reload is off"));
+            }
+            match LiveHub::subscribe(hub, name.as_str()) {
+                Some(subscription) => return Answer::Stream(subscription),
+                None => Reply::error(503, "too many live reload streams"),
+            }
+        }
+        (_, "start" | "status" | LIVE_SCRIPT_ACTION | LIVE_STREAM_ACTION) => {
+            Reply::error(405, "method not allowed")
+        }
         _ => Reply::error(404, "not found"),
-    }
+    };
+    Answer::Reply(reply)
+}
+
+/// [`LIVE_SCRIPT_PATH`] after [`PATH_PREFIX`].
+const LIVE_SCRIPT_ACTION: &str = "live.js";
+
+/// [`LIVE_STREAM_PATH`] after [`PATH_PREFIX`].
+const LIVE_STREAM_ACTION: &str = "live";
+
+/// Tells whether a project's pages may have live reload (design updates BX 2, 8): a PHP
+/// project with the switch on. Whether it runs does not matter: a stream stays open while
+/// the project is stopped.
+///
+/// * `snapshot` - the engine's snapshot.
+/// * `name` - the project.
+///
+/// Returns `false` for an unknown project.
+fn has_live_reload(snapshot: &crate::api::Snapshot, name: &str) -> bool {
+    snapshot
+        .projects
+        .iter()
+        .find(|view| view.name() == name)
+        .is_some_and(|view| {
+            matches!(view.project.runtime, Runtime::Php(_)) && view.project.behaviour.live_reload
+        })
 }
 
 /// Tells whether a request came from the project's own page.
@@ -328,8 +518,8 @@ pub fn answer(
 /// A request with Fetch metadata must say `Sec-Fetch-Site: same-origin`. Browsers send no Fetch
 /// metadata to plain http on a suffix other than localhost (design updates BL 13); such a
 /// request must name one of the project's domains as `Host`, and its `Origin` must be its own
-/// scheme and host. Browsers send `Origin` on every POST, so only a GET of the status may come
-/// without one.
+/// scheme and host. Browsers send `Origin` on every POST, so only a GET of the status, the live
+/// reload script or its stream may come without one (design updates BX 8).
 ///
 /// * `request` - the request.
 /// * `core` - the engine's handle, for the project's domains.
@@ -358,7 +548,10 @@ fn is_same_origin(request: &Request, core: &CoreHandle, name: &str, action: &str
             };
             origin.eq_ignore_ascii_case(&format!("{scheme}://{host}"))
         }
-        None => request.method == "GET" && action == "status",
+        None => {
+            request.method == "GET"
+                && matches!(action, "status" | LIVE_SCRIPT_ACTION | LIVE_STREAM_ACTION)
+        }
     }
 }
 
@@ -389,10 +582,10 @@ fn is_project_host(snapshot: &crate::api::Snapshot, name: &str, host: &str) -> b
 /// * `name` - the project.
 fn status_reply(core: &CoreHandle, name: &str) -> Reply {
     match wake_status(&core.snapshot(), name) {
-        Some(status) => Reply {
-            status: 200,
-            body: serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_owned()),
-        },
+        Some(status) => Reply::json(
+            200,
+            serde_json::to_string(&status).unwrap_or_else(|_| "{}".to_owned()),
+        ),
         None => Reply::error(404, "no project"),
     }
 }
