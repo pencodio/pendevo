@@ -1348,7 +1348,7 @@ dependencies = [
 
 [[package]]
 name = "fakesvc"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pendevo-core",
 ]
@@ -2942,7 +2942,7 @@ dependencies = [
 
 [[package]]
 name = "pendevo"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui-phosphor",
@@ -2956,7 +2956,7 @@ dependencies = [
 
 [[package]]
 name = "pendevo-catalog-tool"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pendevo-core",
  "regex",
@@ -2968,7 +2968,7 @@ dependencies = [
 
 [[package]]
 name = "pendevo-cli"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "pendevo-core",
  "serde",
@@ -2978,7 +2978,7 @@ dependencies = [
 
 [[package]]
 name = "pendevo-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "bzip2",
  "flate2",
