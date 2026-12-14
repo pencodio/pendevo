@@ -1942,8 +1942,9 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
 3. **When it runs.** Only while the project runs (Running; not Starting, Stopped, Crashed or
    in a terminal), the switch is on, and the Web proxy and PenDevo's wake listener run. It
    works on every local domain of the project (its domain, aliases and their `.localhost`
-   twins), over https and plain http, in admin pages too (`/wp-admin`, `/administrator`).
-   Never through a share: a share visitor's page never gets the script.
+   twins), over https and plain http. Never through a share: a share visitor's page never
+   gets the script. Never on the paths of item 12 (admin pages by default; owner,
+   2026-12-14, replacing "in admin pages too").
 4. **Project page, Behaviour tab (1.3v, 1.3vb).** A PHP project's tab starts with the row
    **Live reload**; the subtitle reads "Live reload, how the app processes run and when the
    project starts." (Node.js and Bun projects keep "How the app processes run and when the
@@ -2096,3 +2097,23 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
     same `live_reload` (describe also the `hints` and the `watch_script` of item 5). The AI
     rules say: with live reload on, an edited page updates by itself, so do not ask the user
     to reload; turn live reload on or off only when the user asked.
+12. **No live reload on these paths (1.3v, 1.3vb; owner, 2026-12-14; roadmap 44).** A page in
+    an admin area could reload while the user fills in a form, or while the admin itself
+    writes plugin or extension files during an install or update. So each PHP project keeps a
+    list of path prefixes whose pages get no script at all: no CSS swap, no reload.
+    - Stored per project next to the switch. New projects and projects loaded without the
+      list: WordPress `/wp-admin, /wp-login.php`; Joomla `/administrator`; Laravel, Blank
+      and Existing folder empty. `pendevo create` uses the same default.
+    - On the Behaviour tab, under the grey note and only while the switch is on: the label
+      "No live reload on these paths", a one-line mono input (prefixes separated by commas,
+      like Aliases), and the grey hint "Pages whose path starts with one of these get no live
+      reload, so an admin page never reloads while you fill in a form. Separate with commas;
+      add your own admin path, such as /admin." It has the "changed" chip and Undo with the
+      row, and saving it is like saving the switch: the proxy reloads, nothing restarts (it
+      joins `SAVE_WITHOUT_RESTART_FIELDS`).
+    - A prefix matches whole path segments from the start of the URL path (`/admin` matches
+      `/admin` and `/admin/users`, not `/administrator`); `/wp-login.php` matches that file.
+      The query is ignored. The proxy leaves the `sub_filter` out for these paths, so the
+      page is untouched; the stream and the `Cache-Control` rule stay as they are.
+    - Front-end tabs still update when the admin writes files (an installed plugin reloads
+      them once).

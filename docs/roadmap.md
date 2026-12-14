@@ -43,6 +43,7 @@ How work is done here:
 | 40 | Start order on a slow disk: light services first, database instances one at a time, projects last; longer waits; a stopped project starts when its link is opened. Asked on 2026-12-08 | ✅ Done (2026-12-08) |
 | 41 | Fixes found while planning the guide: the app, the core and the CLI made to agree (domains, aliases, default web server, import defaults, permanent delete, twin clash, log size, collation). Asked on 2026-12-09; before 23 | ✅ Done (2026-12-09) |
 | 42 | The app and the `pendevo` command agree, part 2: the differences and risks found by two reviews of the app against the CLI, each checked by a separate agent (safety, edits made at the same time, confirmations, help text, results, paths). Agreed on 2026-12-09; after 41, before 23 | ✅ Done (2026-12-09; 42.13 deferred) |
+| 44 | No live reload on admin paths: a per-project list of path prefixes whose pages get no live reload, with defaults for WordPress and Joomla (design updates BX 12). Asked and drawing approved on 2026-12-14; not started | Planned |
 
 ## Milestone 11: config of each database instance
 
@@ -2256,3 +2257,23 @@ Edge passes every check over https and plain http. Also: the project page's Save
 "Save" only when nothing restarts (design updates BX 4). Full suite at the end: 1648 passed, 0
 failed. Left: the owner's hand check with a real WordPress theme and Joomla template (about 10
 minutes); one unexplained `/__pendevo/start` request seen once on a cold Edge start in 43.7.
+
+## Milestone 44: No live reload on admin paths
+
+Asked by the owner on 2026-12-14, after milestone 43 put live reload in admin pages too. A
+page in `/wp-admin` or `/administrator` could reload while the user fills in a form, or in the
+middle of a plugin or extension install that writes `.php` files. The rule is design updates
+BX 12; the drawings 1.3v and 1.3vb were approved on 2026-12-14. Not started: the owner asked to
+note it and wait.
+
+Scope, still to be split into steps:
+- The setting: a list of path prefixes per PHP project next to `live_reload`, with the
+  defaults of BX 12 for new projects and projects loaded without it; `pendevo create` the same.
+- The proxy route: no `sub_filter` for those prefixes (whole path segments); the stream and the
+  `Cache-Control` rule unchanged; snapshot tests and `nginx -t`.
+- The Behaviour tab: the input of 1.3v and 1.3vb with changed and Undo, in
+  `SAVE_WITHOUT_RESTART_FIELDS`; fixtures and previews compared with the renders.
+- The command: the list in `pendevo live`, `describe` and `config` (text and JSON), and a way
+  to change it from the command (to be decided in the plan).
+- Real test: add to `real_live_reload.rs` a page under an excluded prefix that gets no script.
+- User guide: the field in the live reload part of the project page chapter.
