@@ -545,12 +545,44 @@ PenDevo waits until the folder has been quiet for 200 ms before it tells the pag
 
 Saving only this row on a running project reads "1 unsaved change · saving reloads the Web proxy; nothing restarts". It is true: the project does not restart, and your pages stay open.
 
-**When it works.** Only while the project is **Running**, the switch is on, and the [Web proxy](README.md#web-proxy) runs. It works on every local name of the project (the domain, the [aliases](README.md#alias) and their [`.localhost` twins](README.md#localhost-twin)), over `https` and plain `http`, and in admin pages too (`/wp-admin`, `/administrator`). WordPress and Joomla still ask "Leave page?" before they reload an editor with unsaved changes.
+**When it works.** Only while the project is **Running**, the switch is on, and the [Web proxy](README.md#web-proxy) runs. It works on every local name of the project (the domain, the [aliases](README.md#alias) and their [`.localhost` twins](README.md#localhost-twin)), over `https` and plain `http`. It stays out of the admin pages by default: see [No live reload on these paths](#live-reload-skip-paths). WordPress and Joomla still ask "Leave page?" before they reload an editor with unsaved changes.
 
 - **Never through a share.** A [share](#sharing) visitor's page never gets the script and never listens.
 - **A stopped project stays stopped.** When you press **Stop**, an open page waits. It does not show the start page and does not start the project. When the project runs again, the page reloads once. The same happens after PenDevo itself restarts.
 - **Every open tab updates.** Tabs of one site in one browser share one connection.
 - **Nothing shows on the page.** There is no badge. Once, when the page connects, the browser console (F12) says "PenDevo live reload is on: CSS changes swap in, other changes reload the page."
+
+<a id="live-reload-skip-paths"></a>**No live reload on these paths.** While the switch is on, a second field appears under the note: **No live reload on these paths**. A page whose path starts with one of these gets no live reload at all: no stylesheet swap and no reload. Example: you fill in a long form in `/wp-admin`, or WordPress writes plugin files while it installs an update. A reload in the middle would lose what you typed or cut the install short.
+
+A **path** is the part of the address after the domain: for `https://blog-wp.test/wp-admin/post.php?id=5` it is `/wp-admin/post.php`. A **prefix** is the start of a path: `/wp-admin` is a prefix of that path.
+
+The defaults:
+
+| Project | Paths with no live reload |
+|---|---|
+| WordPress | `/wp-admin`, `/wp-login.php` |
+| Joomla | `/administrator` |
+| Laravel, Blank, Existing folder | none (the field is empty) |
+
+New projects and `pendevo create` get these. A project you made before this field existed gets the default of its template when PenDevo loads it. To add your own admin area, type its prefix in the field, separated by commas from the others, for example `/wp-admin, /wp-login.php, /admin`. The field has the **changed** tag and **Undo** like the other rows, and saving it works like saving the switch: the Web proxy reloads its route and nothing restarts.
+
+How a prefix matches:
+
+- It matches whole parts of the path, from the start. `/admin` covers `/admin` and `/admin/users`, but not `/administrator`.
+- `/wp-login.php` covers that one file.
+- The part after `?` is ignored.
+- Upper and lower case do not matter: Windows opens `/WP-Admin` too.
+- A `/` at the end changes nothing: `/files/` is the same as `/files`.
+- `/` alone matches every page, so it turns live reload off everywhere. Use the switch for that.
+
+**Save** refuses an entry that is not valid and shows an error notice with the entry in it. An entry must:
+
+- start with `/` (otherwise the notice says: "is not a path: a path with no live reload starts with /, for example /admin.");
+- hold only letters, digits and `/ - _ . ~` (so no spaces, `*` or `?`);
+- have no empty part (`//`) and no `..` part;
+- be at most 200 characters long.
+
+Other pages of the project still update when a file changes. When the admin writes files (for example it installs a plugin), the open front-end pages reload once, as they do for any change.
 
 **What PenDevo watches.** One watch on the project folder. PenDevo reads no folder tree when the project starts, so a slow hard disk does not wait. These folders are left out, and you cannot change the list:
 
@@ -559,7 +591,7 @@ Saving only this row on a running project reads "1 unsaved change · saving relo
 
 If Windows reports that too many changes came at once, PenDevo reloads the page once. A page that writes a file each time it loads would reload forever, so when the same file is in five reload batches in a row, each less than 2 seconds after the previous reload, PenDevo ignores that file until the project starts again, and a Warning notice says: "Live reload now ignores wp-content/wflogs/config.php in blog-wp: it changes each time the page loads."
 
-**How the page gets the script.** While the switch is on, the Web proxy adds one `<script>` line before `</head>` of each HTML page of the project, and asks the project's web server for uncompressed answers (so Joomla's Gzip page compression turns itself off while live reload is on). It also sends `Cache-Control: no-cache` for the project's `.css` and `.js` files, so a reload asks for them again; the browser gets a short "not changed" answer when nothing changed. Other answers keep the header the project sent. A page the project sends compressed anyway, a page without `</head>`, and a page whose [Content-Security-Policy](README.md#csp) forbids scripts or connections to its own site get no live reload, and nothing else changes. `script-src 'self'` works.
+**How the page gets the script.** While the switch is on, the Web proxy adds one `<script>` line before `</head>` of each HTML page of the project, and asks the project's web server for uncompressed answers (so Joomla's Gzip page compression turns itself off while live reload is on). It also sends `Cache-Control: no-cache` for the project's `.css` and `.js` files, so a reload asks for them again; the browser gets a short "not changed" answer when nothing changed. Other answers keep the header the project sent. A page under a [path with no live reload](#live-reload-skip-paths), a page the project sends compressed anyway, a page without `</head>`, and a page whose [Content-Security-Policy](README.md#csp) forbids scripts or connections to its own site get no live reload, and nothing else changes. `script-src 'self'` works.
 
 <a id="live-reload-watch-script"></a>**The watch script.** PenDevo never builds your CSS. If your theme builds it from Sass or Tailwind with `npm run watch`, that command must run while the project runs. When the project's `package.json` has such a script, the row shows a blue bar with a button:
 
