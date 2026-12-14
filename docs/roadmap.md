@@ -2266,15 +2266,13 @@ middle of a plugin or extension install that writes `.php` files. The rule is de
 BX 12; the drawings 1.3v and 1.3vb were approved on 2026-12-14. Not started: the owner asked to
 note it and wait.
 
-Scope, still to be split into steps:
-- The setting: a list of path prefixes per PHP project next to `live_reload`, with the
-  defaults of BX 12 for new projects and projects loaded without it; `pendevo create` the same.
-- The proxy route: no `sub_filter` for those prefixes (whole path segments); the stream and the
-  `Cache-Control` rule unchanged; snapshot tests and `nginx -t`.
-- The Behaviour tab: the input of 1.3v and 1.3vb with changed and Undo, in
-  `SAVE_WITHOUT_RESTART_FIELDS`; fixtures and previews compared with the renders.
-- The command: the list shown in `pendevo live`, `describe` and `config` (text and JSON),
-  read only. The command cannot change it (owner, 2026-12-14): the user changes it on the
-  Behaviour tab.
-- Real test: add to `real_live_reload.rs` a page under an excluded prefix that gets no script.
-- User guide: the field in the live reload part of the project page chapter.
+Plan (main chat, 2026-12-14; small enough to need no planner run):
+
+| Step | What | Status |
+|---|---|---|
+| 44.1 | **The setting, the proxy route, the command** (`pendevo-coder`). `Behaviour.live_skip_paths` (a list of path prefixes) next to `live_reload`; the defaults of BX 12 for new projects (`templates/choices.rs`, used by New project and `pendevo create`) and for projects loaded without the field (filled by the project's template after load, so an older WordPress project gets `/wp-admin, /wp-login.php`). Saving it restarts nothing and reloads the route (`needs_restart`, `changes_route`, `setting_changes`). The proxy: pages whose URL path matches a prefix (whole segments; `/admin` not `/administrator`) get no script; the stream and the `Cache-Control` rule unchanged; the coder picks the Nginx form (for example a per-route variable in the `sub_filter` text), checked by `nginx -t` in a test. The command: `pendevo live` prints the list, `--json`, `describe` and `config` give `live_skip_paths`, read only; the help and the AI rules say it is changed on the Behaviour tab. Real test: `real_live_reload.rs` (or `real_live_route.rs`) gets a page under a skipped prefix that has no script while the front page has it. Files: `project.rs`, `templates/choices.rs`, `engine/project_edits.rs`, `setting_changes.rs`, `services/proxy.rs`, `command_pipe/projects/live.rs`, `config.rs`, `crates/cli/src/help/`, `output.rs`, `pendevo_command.rs` | |
+| 44.2 | **The Behaviour tab** (`pendevo-coder-sonnet`). The input of 1.3v and 1.3vb under the note, only while the switch is on, with the row's changed chip and Undo; the field in `SAVE_WITHOUT_RESTART_FIELDS`; fixtures and previews `1.3v` and `1.3vb` compared with the renders. Files: `ui/pages/project/behaviour.rs`, `mod.rs`, `crates/app/src/dev/fixtures/`. After 44.1; reviewed by `pendevo-reviewer` | |
+| 44.3 | **User guide** (`pendevo-docs`): the field in the live reload part of the project page chapter, and the read-only list in the command chapter. Last | |
+
+Done when: the real test of 44.1 passes; the Behaviour tab matches 1.3v and 1.3vb; the full
+suite passes; a release build.
