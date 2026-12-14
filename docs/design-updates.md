@@ -2113,7 +2113,10 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
       joins `SAVE_WITHOUT_RESTART_FIELDS`).
     - A prefix matches whole path segments from the start of the URL path (`/admin` matches
       `/admin` and `/admin/users`, not `/administrator`); `/wp-login.php` matches that file.
-      The query is ignored. The proxy leaves the `sub_filter` out for these paths, so the
+      The query is ignored, the match ignores case (Windows serves `/WP-Admin` too), a
+      trailing `/` is the same path, and `/` alone turns live reload off on every page. An
+      entry must start with `/` and hold only letters, digits and `/ - _ . ~` (no `//`, no
+      `..`, at most 200 characters); Save refuses any other with an error notice. The proxy leaves the `sub_filter` out for these paths, so the
       page is untouched; the stream and the `Cache-Control` rule stay as they are.
     - Front-end tabs still update when the admin writes files (an installed plugin reloads
       them once).
