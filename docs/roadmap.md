@@ -43,7 +43,7 @@ How work is done here:
 | 40 | Start order on a slow disk: light services first, database instances one at a time, projects last; longer waits; a stopped project starts when its link is opened. Asked on 2026-12-08 | ✅ Done (2026-12-08) |
 | 41 | Fixes found while planning the guide: the app, the core and the CLI made to agree (domains, aliases, default web server, import defaults, permanent delete, twin clash, log size, collation). Asked on 2026-12-09; before 23 | ✅ Done (2026-12-09) |
 | 42 | The app and the `pendevo` command agree, part 2: the differences and risks found by two reviews of the app against the CLI, each checked by a separate agent (safety, edits made at the same time, confirmations, help text, results, paths). Agreed on 2026-12-09; after 41, before 23 | ✅ Done (2026-12-09; 42.13 deferred) |
-| 44 | No live reload on admin paths: a per-project list of path prefixes whose pages get no live reload, with defaults for WordPress and Joomla (design updates BX 12). Asked and drawing approved on 2026-12-14; not started | Planned |
+| 44 | No live reload on admin paths: a per-project list of path prefixes whose pages get no live reload, with defaults for WordPress and Joomla (design updates BX 12). Asked and drawing approved on 2026-12-14 | ✅ Done (2026-12-14) |
 
 ## Milestone 11: config of each database instance
 
@@ -2263,8 +2263,7 @@ minutes); one unexplained `/__pendevo/start` request seen once on a cold Edge st
 Asked by the owner on 2026-12-14, after milestone 43 put live reload in admin pages too. A
 page in `/wp-admin` or `/administrator` could reload while the user fills in a form, or in the
 middle of a plugin or extension install that writes `.php` files. The rule is design updates
-BX 12; the drawings 1.3v and 1.3vb were approved on 2026-12-14. Not started: the owner asked to
-note it and wait.
+BX 12; the drawings 1.3v and 1.3vb were approved on 2026-12-14.
 
 Plan (main chat, 2026-12-14; small enough to need no planner run):
 
@@ -2276,3 +2275,18 @@ Plan (main chat, 2026-12-14; small enough to need no planner run):
 
 Done when: the real test of 44.1 passes; the Behaviour tab matches 1.3v and 1.3vb; the full
 suite passes; a release build.
+
+### Milestone 44 summary
+
+Built 2026-12-14. Each PHP project has a list of path prefixes whose pages get no live reload:
+WordPress `/wp-admin, /wp-login.php` and Joomla `/administrator` by default, also for projects
+made before (filled from the template when loaded); Laravel and plain PHP empty. The proxy gives
+those pages no script (whole path segments, case ignored), so an admin form or a plugin install
+is never cut by a reload; the stream and the `Cache-Control` rule are unchanged. The Behaviour
+tab has the input under the note (1.3v, 1.3vb); saving it reloads the Web proxy and restarts
+nothing; Save refuses entries with characters other than letters, digits and `/ - _ . ~`.
+`pendevo live`, `describe` and `config` show the list (`live_skip_paths`) and never change it
+(owner). `real_live_route` checks skipped and kept paths against a real Nginx. Full suite: 1665
+passed, 0 failed; release build made. Left: the owner's hand check in a real WordPress and
+Joomla admin (a page under `/wp-admin` or `/administrator` no longer reloads; the front page
+still does).
