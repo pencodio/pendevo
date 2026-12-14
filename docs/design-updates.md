@@ -2117,3 +2117,7 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
       page is untouched; the stream and the `Cache-Control` rule stay as they are.
     - Front-end tabs still update when the admin writes files (an installed plugin reloads
       them once).
+    - The command shows the list and never changes it (owner, 2026-12-14): `pendevo live`
+      prints "No live reload on: /wp-admin, /wp-login.php" (or "none"), and its `--json`,
+      `describe` and `config` give `"live_skip_paths": [...]`. To change it, the user opens
+      the Behaviour tab; the AI rules say so.

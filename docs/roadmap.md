@@ -2273,7 +2273,8 @@ Scope, still to be split into steps:
   `Cache-Control` rule unchanged; snapshot tests and `nginx -t`.
 - The Behaviour tab: the input of 1.3v and 1.3vb with changed and Undo, in
   `SAVE_WITHOUT_RESTART_FIELDS`; fixtures and previews compared with the renders.
-- The command: the list in `pendevo live`, `describe` and `config` (text and JSON), and a way
-  to change it from the command (to be decided in the plan).
+- The command: the list shown in `pendevo live`, `describe` and `config` (text and JSON),
+  read only. The command cannot change it (owner, 2026-12-14): the user changes it on the
+  Behaviour tab.
 - Real test: add to `real_live_reload.rs` a page under an excluded prefix that gets no script.
 - User guide: the field in the live reload part of the project page chapter.
