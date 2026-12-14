@@ -3,7 +3,8 @@
 //! stand-ins for the project's backend and PenDevo's wake listener: the backend is asked for
 //! uncompressed answers, an HTML page gets the page script once, `.css` and `.js` answers get
 //! `Cache-Control: no-cache` while every other answer keeps the backend's header, the event
-//! stream reaches the page unbuffered, and a share route gets none of it. Only Nginx is
+//! stream reaches the page unbuffered, a page under a path with no live reload (design
+//! updates BX 12) is left as the backend sent it, and a share route gets none of it. Only Nginx is
 //! installed. Uses the proxy port 18040, never the owner's 80 or 443.
 //!
 //! Run with `cargo test -p pendevo-core --test all real_live_route:: -- --ignored --nocapture`.
@@ -103,7 +104,19 @@ static BACKEND_REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// The requests the stand-in wake listener got, newest last.
 static WAKE_REQUESTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// The stand-in PHP backend: a page, a stylesheet, a script and an image, each with its own
+/// The paths the stand-in backend answers with [`PAGE`] besides `/`: admin pages and pages
+/// whose names look like them (design updates BX 12).
+const OTHER_PAGES: [&str; 7] = [
+    "/wp-admin",
+    "/wp-admin/",
+    "/wp-admin/post.php",
+    "/WP-Admin/index.php",
+    "/wp-login.php",
+    "/wp-adminx",
+    "/administrator",
+];
+
+/// The stand-in PHP backend: pages, a stylesheet, a script and an image, each with its own
 /// `Cache-Control`, and 404 for anything else.
 ///
 /// * `request` - the request.
@@ -114,6 +127,7 @@ fn backend_answer(request: &str, stream: &mut TcpStream) {
     let path = path.split('?').next().unwrap_or("/");
     let (status, content_type, cache, body) = match path {
         "/" => ("200 OK", "text/html", Some("private, max-age=5"), PAGE),
+        _ if OTHER_PAGES.contains(&path) => ("200 OK", "text/html", None, PAGE),
         "/style.css" => ("200 OK", "text/css", Some("max-age=3600"), "body{}"),
         "/app.js" => ("200 OK", "text/javascript", None, "let a;"),
         "/logo.png" => ("200 OK", "image/png", Some("max-age=3600"), "png"),
@@ -228,6 +242,7 @@ fn the_live_reload_route_works_in_the_real_nginx() {
     });
     let mut project = blank_project("live-route", &folder, runtime);
     project.behaviour.live_reload = true;
+    project.behaviour.live_skip_paths = vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()];
 
     let proxy = ProxyGuard(ProxyServer::new(&paths, &nginx_dir, PROXY_PORT, clock()));
     proxy.0.set_wake_port(Some(Port(wake_port)));
@@ -271,6 +286,27 @@ fn the_live_reload_route_works_in_the_real_nginx() {
     );
     let asked = last_request_for(&BACKEND_REQUESTS, "/").to_ascii_lowercase();
     assert!(!asked.contains("accept-encoding"), "{asked}");
+
+    // Pages under a path with no live reload are left as the backend sent them (whole
+    // segments, any case, the query ignored); a name that only starts the same way, or the
+    // path in the query, still gets the script.
+    for path in [
+        "/wp-admin",
+        "/wp-admin/",
+        "/wp-admin/post.php?action=edit&post=1",
+        "/WP-Admin/index.php",
+        "/wp-login.php?redirect_to=%2Fwp-admin%2F",
+    ] {
+        let skipped = get(DOMAIN, path);
+        assert!(skipped.starts_with("HTTP/1.1 200"), "{path}: {skipped}");
+        assert!(skipped.contains(PAGE), "{path}: {skipped}");
+        assert!(!skipped.contains("/__pendevo/live.js"), "{path}: {skipped}");
+    }
+    for path in ["/wp-adminx", "/administrator", "/?page=/wp-admin"] {
+        let live = get(DOMAIN, path);
+        assert!(live.starts_with("HTTP/1.1 200"), "{path}: {live}");
+        assert_eq!(live.matches(script).count(), 1, "{path}: {live}");
+    }
 
     // .css and .js are asked again on each load; other answers keep the backend's header.
     let css = get(DOMAIN, "/style.css?ver=6.8");

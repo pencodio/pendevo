@@ -44,7 +44,8 @@ Usage: pendevo describe [project] [--show-secrets] [--json]
   \"problems\": [{\"code\", \"severity\" (problem, note), \"text\", \"found\", \"hint\"}],
   \"folder\", \"parked\": {\"folder\", \"found\", \"new\", \"changed\"},
   \"web_root\", \"url_rewriting\": {\"setting\", \"mode\", \"reason\"},
-  \"live_reload\", \"hints\", \"watch_script\" (see pendevo help live),
+  \"live_reload\", \"live_skip_paths\", \"hints\", \"watch_script\" (see pendevo
+  help live),
   \"runtime\", \"urls\", \"direct_url\", \"url_note\", \"local_url\", \"share_url\",
   \"ports\": [{\"role\", \"port\"}],
   \"builds\": [{\"component\", \"version\", \"folder\"}], \"start_with\",
@@ -124,6 +125,9 @@ is on, PenDevo watches its folder and the open pages update by themselves: a
 changed .css file swaps in without a reload, a changed .php, .js, .twig, .html or
 .ini file reloads the page. Only on the project's own domains, never through a
 share. Turning it on or off is the switch on the project page's Behaviour tab.
+Pages whose path starts with one of the project's paths with no live reload
+(WordPress /wp-admin, /wp-login.php; Joomla /administrator) never get it; the
+command prints that list, and it is changed only on the Behaviour tab.
 
 Usage: pendevo live [on|off] [project] [--json]
   Without on or off: print the setting and where it stands.
@@ -134,13 +138,15 @@ Usage: pendevo live [on|off] [project] [--json]
   Saving is refused (exit code 1) when the project was changed elsewhere at the
   same time; run it again.
   AI tools: with live reload on, an edited page updates by itself, so do not ask
-  the user to reload. Turn it on or off only when the user asked. If package.json
-  builds the CSS (a build or watch script), check a build with pendevo npm run
-  build and edit the source files, not the files the build writes.
+  the user to reload, except on a path with no live reload. Turn it on or off
+  only when the user asked; the paths are changed by the user on the project's
+  Behaviour tab in PenDevo. If package.json builds the CSS (a build or watch
+  script), check a build with pendevo npm run build and edit the source files,
+  not the files the build writes.
 
---json result: {\"name\", \"live_reload\", \"state\" (watching, waiting, no_proxy,
-  off), \"connected\" (pages open now), \"hints\", \"watch_script\": {\"script\",
-  \"command\", \"has_node\"}, \"message\"}
+--json result: {\"name\", \"live_reload\", \"live_skip_paths\", \"state\" (watching,
+  waiting, no_proxy, off), \"connected\" (pages open now), \"hints\",
+  \"watch_script\": {\"script\", \"command\", \"has_node\"}, \"message\"}
 watching: the folder is watched; waiting: it starts when the project runs;
 no_proxy: the Web proxy is not running, so pages get no live reload. hints are
 sentences about cache plugins and the like that may hide a change, and
@@ -352,6 +358,7 @@ Next: pendevo start (or restart) when it was stopped, then pendevo describe
   \"aliases\", \"url\", \"port\", \"start_with\", \"start_on_open\",
   \"url_rewriting\" (auto, front-controller or files-only; null for Node.js and
   Bun), \"live_reload\" (null for Node.js and Bun; change it with pendevo live),
+  \"live_skip_paths\" (null for Node.js and Bun; changed on the Behaviour tab),
   \"install\", \"processes\", \"changed\", \"message\"}}; \"changed\" names
   each setting as the project page does: \"Runtime › PHP: 8.3.28 → 8.4.15\"
 

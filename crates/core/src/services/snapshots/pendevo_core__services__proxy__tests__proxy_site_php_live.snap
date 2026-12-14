@@ -12,6 +12,12 @@ server {
     # Large uploads (extensions, plugins) never get 413 at the proxy.
     client_max_body_size 0;
 
+    # Live reload: the page script, left out on the paths with no live reload.
+    set $pendevo_live_script '<script src="/__pendevo/live.js" defer></script>';
+    if ($uri ~* "^(?:/wp-admin(?:/|$)|/wp-login\.php(?:/|$))") {
+        set $pendevo_live_script '';
+    }
+
     # Redirects keep the address the browser used: a Location on the backend port
     # (or on a .localhost name sent as Host) becomes a path, kept relative.
     absolute_redirect off;
@@ -36,7 +42,7 @@ server {
         # Live reload: uncompressed pages get the page script; .css and .js are
         # asked again on each load, other answers keep the backend's Cache-Control.
         proxy_set_header Accept-Encoding "";
-        sub_filter '</head>' '<script src="/__pendevo/live.js" defer></script></head>';
+        sub_filter '</head>' '$pendevo_live_script</head>';
         sub_filter_once on;
         proxy_hide_header Cache-Control;
         add_header Cache-Control $pendevo_live_cache_control always;

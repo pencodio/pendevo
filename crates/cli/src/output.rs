@@ -285,6 +285,9 @@ pub fn describe(details: &ProjectDetails) -> String {
     if let Some(on) = details.live_reload {
         overview.push(("Live reload", on_off(on).to_owned()));
     }
+    if let Some(paths) = &details.live_skip_paths {
+        overview.push(("No live reload", live_skip_paths_text(paths)));
+    }
     for hint in &details.hints {
         overview.push(("Live reload hint", hint.clone()));
     }
@@ -1274,12 +1277,28 @@ fn watch_script_text(script: &WatchScriptUse) -> String {
     )
 }
 
-/// Returns the text of `pendevo live`: what was done and where live reload stands, then the
-/// hints and the watch script.
+/// Returns the paths with no live reload as one line: "/wp-admin, /wp-login.php", or "none"
+/// (design updates BX 12).
+///
+/// * `paths` - the project's paths with no live reload.
+fn live_skip_paths_text(paths: &[String]) -> String {
+    if paths.is_empty() {
+        "none".to_owned()
+    } else {
+        paths.join(", ")
+    }
+}
+
+/// Returns the text of `pendevo live`: what was done and where live reload stands, the paths
+/// with no live reload, then the hints and the watch script.
 ///
 /// * `status` - the answer.
 pub fn live(status: &LiveStatus) -> String {
     let mut text = format!("{}\n", status.message);
+    text.push_str(&format!(
+        "No live reload on: {}\n",
+        live_skip_paths_text(&status.live_skip_paths)
+    ));
     for hint in &status.hints {
         text.push_str(&format!("Hint: {hint}\n"));
     }
@@ -1351,6 +1370,9 @@ pub fn config(config: &ProjectConfig) -> String {
     }
     if let Some(on) = config.live_reload {
         rows.push(("Live reload", on_off(on).to_owned()));
+    }
+    if let Some(paths) = &config.live_skip_paths {
+        rows.push(("No live reload", live_skip_paths_text(paths)));
     }
     rows.push((
         "Install",
@@ -1618,12 +1640,14 @@ mod tests {
         );
     }
 
-    /// `pendevo live` prints the sentence, then each hint and the watch script.
+    /// `pendevo live` prints the sentence, the paths with no live reload (design updates
+    /// BX 12), then each hint and the watch script.
     #[test]
     fn live_prints_the_sentence_the_hints_and_the_watch_script() {
         let mut status = LiveStatus {
             name: "blog".to_owned(),
             live_reload: true,
+            live_skip_paths: vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()],
             state: "watching".to_owned(),
             connected: 1,
             hints: vec!["Autoptimize is installed. Turn it off while you work.".to_owned()],
@@ -1638,15 +1662,18 @@ mod tests {
         assert_eq!(
             live(&status),
             "Live reload is on for blog: watching the folder, connected to a browser.\n\
+             No live reload on: /wp-admin, /wp-login.php\n\
              Hint: Autoptimize is installed. Turn it off while you work.\n\
              Watch script: pnpm dev (package.json has a dev script; pick a Node.js version \
              first, then add it to On start)\n"
         );
         status.hints.clear();
         status.watch_script = None;
+        status.live_skip_paths.clear();
         assert_eq!(
             live(&status),
-            "Live reload is on for blog: watching the folder, connected to a browser.\n"
+            "Live reload is on for blog: watching the folder, connected to a browser.\n\
+             No live reload on: none\n"
         );
     }
 
@@ -1721,6 +1748,7 @@ mod tests {
                 reason: "Laravel detected".to_owned(),
             }),
             live_reload: Some(true),
+            live_skip_paths: Some(vec!["/admin".to_owned()]),
             hints: vec!["Autoptimize is installed. It may send its own copies.".to_owned()],
             watch_script: Some(WatchScriptUse {
                 script: "watch".to_owned(),
@@ -1796,6 +1824,7 @@ mod tests {
              Web root          D:\\www\\shop\\public\n\
              URL rewriting     Send to index.php (Auto: Laravel detected)\n\
              Live reload       on\n\
+             No live reload    /admin\n\
              Live reload hint  Autoptimize is installed. It may send its own copies.\n\
              Watch script      npm run watch (package.json has a watch script; add it to On \
              start so your CSS is built while the project runs)\n\
@@ -1921,7 +1950,7 @@ mod tests {
         let text = describe(&parked);
         assert!(
             text.contains(
-                "Parked         in D:\\www, added by PenDevo from the folder (new); never \
+                "Parked          in D:\\www, added by PenDevo from the folder (new); never \
                  changed, so it goes away when its folder is deleted; Named api-2: api is used by \
                  D:\\PenDevo\\www\\api\n"
             ),

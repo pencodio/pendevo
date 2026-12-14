@@ -14,7 +14,7 @@ use crate::catalog::ComponentKind;
 use crate::domains;
 use crate::paths::Paths;
 use crate::ports::{NoFreePort, Port, allocate};
-use crate::settings::{PortRanges, SettingsError, WebServerKind, read_json, write_json};
+use crate::settings::{PortRanges, SettingsError, WebServerKind, write_json};
 
 /// Name of the project file inside `<data>\projects\<name>`.
 pub const PROJECT_FILE: &str = "project.json";
@@ -196,6 +196,43 @@ pub fn check_domain_ending(domain: &str, suffix: &str) -> Result<(), String> {
         "{domain} must end in .{suffix} or .localhost: other names never reach PenDevo and get no certificate."
     ))
 }
+
+/// Checks one path prefix of "No live reload on these paths" (design updates BX 12) before
+/// it is saved and written into the proxy route: it starts with `/` and has only letters
+/// a-z and A-Z, digits and `/ - _ . ~`, with no empty or `..` part.
+///
+/// * `path` - the prefix, such as `/wp-admin`.
+///
+/// Returns a message for the user when the prefix is not allowed.
+pub fn validate_live_skip_path(path: &str) -> Result<(), String> {
+    if !path.starts_with('/') {
+        return Err(format!(
+            "\"{path}\" is not a path: a path with no live reload starts with /, for example /admin."
+        ));
+    }
+    let allowed = path.chars().all(|character| {
+        character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '.' | '~')
+    });
+    if !allowed {
+        return Err(format!(
+            "\"{path}\": a path with no live reload has only letters, digits and / - _ . ~ in it."
+        ));
+    }
+    if path.contains("//") || path.split('/').any(|part| part == "..") {
+        return Err(format!(
+            "\"{path}\": a path with no live reload has no empty or .. part."
+        ));
+    }
+    if path.len() > MAX_LIVE_SKIP_PATH_LENGTH {
+        return Err(format!(
+            "\"{path}\": a path with no live reload is at most {MAX_LIVE_SKIP_PATH_LENGTH} characters long."
+        ));
+    }
+    Ok(())
+}
+
+/// The longest prefix [`validate_live_skip_path`] allows.
+const MAX_LIVE_SKIP_PATH_LENGTH: usize = 200;
 
 /// Checks the domain and aliases a project gains: each must end in the suffix set in Settings
 /// or in `.localhost` ([`check_domain_ending`]). Names the saved project already had are not
@@ -453,6 +490,12 @@ pub struct Behaviour {
     /// its files change. Off for projects saved before milestone 43; a new project gets
     /// [`crate::templates::choices::default_live_reload`].
     pub live_reload: bool,
+    /// The URL path prefixes whose pages get no live reload script (design updates BX 12),
+    /// such as `/wp-admin`. A project file saved without the list loads with its template's
+    /// default ([`crate::templates::choices::default_live_skip_paths`], filled by
+    /// [`load_all`]); a saved empty list stays empty. Each entry passes
+    /// [`validate_live_skip_path`].
+    pub live_skip_paths: Vec<String>,
 }
 
 impl Default for Behaviour {
@@ -463,6 +506,7 @@ impl Default for Behaviour {
             restart_on_crash: false,
             start_on_open: false,
             live_reload: false,
+            live_skip_paths: Vec::new(),
         }
     }
 }
@@ -784,6 +828,9 @@ impl Project {
             && php.workers == 0
         {
             return Err("A PHP project needs at least one PHP worker.".to_owned());
+        }
+        for path in &self.behaviour.live_skip_paths {
+            validate_live_skip_path(path)?;
         }
         Ok(())
     }
@@ -1155,7 +1202,7 @@ pub fn load_all(data_dir: &Path) -> (Vec<Project>, Vec<BrokenProject>) {
         if !path.is_file() {
             continue;
         }
-        match read_json::<Project>(&path) {
+        match read_project(&path) {
             Ok(Some(project)) => {
                 // The folder name is the project's identity; a renamed folder is not trusted.
                 if entry.file_name().to_str() == Some(project.name.as_str()) {
@@ -1179,6 +1226,66 @@ pub fn load_all(data_dir: &Path) -> (Vec<Project>, Vec<BrokenProject>) {
     }
     projects.sort_by(|first, second| first.name.cmp(&second.name));
     (projects, broken)
+}
+
+/// Reads one project file. A file saved before milestone 44 has no `live_skip_paths` and
+/// gets its template's default (design updates BX 12), so an older WordPress or Joomla
+/// project leaves its admin pages alone; a saved list, empty or not, is kept.
+///
+/// * `path` - the `project.json`.
+///
+/// Returns the project, `None` when the file does not exist, or why it could not be read.
+fn read_project(path: &Path) -> Result<Option<Project>, SettingsError> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => {
+            return Err(SettingsError::Read {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    match project_from_text(&text) {
+        Ok(project) => Ok(Some(project)),
+        Err(error) => Err(SettingsError::Parse {
+            path: path.to_path_buf(),
+            message: error.to_string(),
+        }),
+    }
+}
+
+/// Whether a project file names `behaviour.live_skip_paths`; the rest of the file is ignored.
+#[derive(Deserialize)]
+struct SavedSkipPaths {
+    #[serde(default)]
+    behaviour: Option<SavedBehaviourSkipPaths>,
+}
+
+/// The `behaviour` part of [`SavedSkipPaths`].
+#[derive(Deserialize)]
+struct SavedBehaviourSkipPaths {
+    #[serde(default)]
+    live_skip_paths: Option<serde::de::IgnoredAny>,
+}
+
+/// Parses the text of a project file and fills a missing `live_skip_paths` with the
+/// template's default (design updates BX 12).
+///
+/// * `text` - the file's JSON.
+///
+/// Returns the project, or the JSON error.
+fn project_from_text(text: &str) -> Result<Project, serde_json::Error> {
+    let mut project: Project = serde_json::from_str(text)?;
+    let saved: SavedSkipPaths = serde_json::from_str(text)?;
+    let has_list = saved
+        .behaviour
+        .is_some_and(|behaviour| behaviour.live_skip_paths.is_some());
+    if !has_list {
+        project.behaviour.live_skip_paths =
+            crate::templates::choices::default_live_skip_paths(project.template);
+    }
+    Ok(project)
 }
 
 /// Saves a project to `<data>\projects\<name>\project.json`.
@@ -1491,6 +1598,104 @@ pub(crate) mod tests {
         let text = serde_json::to_string(&project).unwrap();
         let back: Project = serde_json::from_str(&text).unwrap();
         assert!(back.behaviour.live_reload);
+    }
+
+    /// Design updates BX 12: a project file saved before milestone 44 has no
+    /// `live_skip_paths` and loads with its template's default, so an older WordPress or
+    /// Joomla project leaves its admin pages alone; a saved list, also an empty one, is kept.
+    #[test]
+    fn live_skip_paths_load_with_the_template_default_only_when_missing() {
+        let without_list = |template: Template| -> String {
+            let mut project = php_project("blog", 8080, 9100);
+            project.template = template;
+            let mut value = serde_json::to_value(&project).unwrap();
+            let behaviour = value
+                .get_mut("behaviour")
+                .and_then(serde_json::Value::as_object_mut)
+                .unwrap();
+            assert!(behaviour.remove("live_skip_paths").is_some());
+            serde_json::to_string(&value).unwrap()
+        };
+        let wordpress = project_from_text(&without_list(Template::WordPress)).unwrap();
+        assert_eq!(
+            wordpress.behaviour.live_skip_paths,
+            ["/wp-admin", "/wp-login.php"]
+        );
+        let joomla = project_from_text(&without_list(Template::Joomla)).unwrap();
+        assert_eq!(joomla.behaviour.live_skip_paths, ["/administrator"]);
+        let laravel = project_from_text(&without_list(Template::Laravel)).unwrap();
+        assert!(laravel.behaviour.live_skip_paths.is_empty());
+
+        // A saved empty list stays empty, a saved list comes back as it was.
+        let mut emptied = php_project("blog", 8080, 9100);
+        emptied.template = Template::WordPress;
+        let text = serde_json::to_string(&emptied).unwrap();
+        assert!(text.contains("\"live_skip_paths\":[]"), "{text}");
+        assert!(
+            project_from_text(&text)
+                .unwrap()
+                .behaviour
+                .live_skip_paths
+                .is_empty()
+        );
+        emptied.behaviour.live_skip_paths = vec!["/admin".to_owned()];
+        let text = serde_json::to_string(&emptied).unwrap();
+        assert_eq!(
+            project_from_text(&text).unwrap().behaviour.live_skip_paths,
+            ["/admin"]
+        );
+
+        // Through `load_all`, as PenDevo reads its projects at start.
+        let data =
+            std::env::temp_dir().join(format!("pendevo-live-skip-load-{}", std::process::id()));
+        let folder = data.join("projects").join("blog");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(PROJECT_FILE), without_list(Template::WordPress)).unwrap();
+        let (loaded, broken) = load_all(&data);
+        let _ = std::fs::remove_dir_all(&data);
+        assert!(broken.is_empty(), "{broken:?}");
+        assert_eq!(
+            loaded[0].behaviour.live_skip_paths,
+            ["/wp-admin", "/wp-login.php"]
+        );
+    }
+
+    /// Design updates BX 12: a prefix is written into the proxy route, so only a plain path
+    /// is saved; anything else is refused with a message.
+    #[test]
+    fn live_skip_paths_are_checked_before_they_are_saved() {
+        for path in ["/", "/admin", "/wp-login.php", "/a/b_c-d.e~f/", "/Admin2"] {
+            assert_eq!(validate_live_skip_path(path), Ok(()), "{path}");
+        }
+        for path in [
+            "",
+            "admin",
+            " /admin",
+            "/my admin",
+            "/admin;",
+            "/admin'",
+            "/admin\"",
+            "/admin{",
+            "/admin}",
+            "/admin$",
+            "/admin\\x",
+            "/admin?x=1",
+            "/admin#x",
+            "/admin,/x",
+            "/adm(in)",
+            "/caf\u{e9}",
+            "//admin",
+            "/a/../b",
+            "/admin\n",
+        ] {
+            assert!(validate_live_skip_path(path).is_err(), "{path:?}");
+        }
+        assert!(validate_live_skip_path(&format!("/{}", "a".repeat(200))).is_err());
+
+        let mut project = php_project("blog", 8080, 9100);
+        project.behaviour.live_skip_paths = vec!["/wp-admin".to_owned(), "/x;".to_owned()];
+        let message = project.validate().unwrap_err();
+        assert!(message.contains("\"/x;\""), "{message}");
     }
 
     #[test]

@@ -975,6 +975,10 @@ pub struct ProjectConfig {
     /// project, whose dev server reloads its pages itself.
     #[serde(default)]
     pub live_reload: Option<bool>,
+    /// The paths of a PHP project whose pages get no live reload (design updates BX 12),
+    /// changed only on the Behaviour tab; `None` for a Node.js or Bun project.
+    #[serde(default)]
+    pub live_skip_paths: Option<Vec<String>>,
     pub install: Vec<String>,
     /// The app processes, as `name: command`.
     pub processes: Vec<String>,
@@ -1211,6 +1215,10 @@ pub struct ProjectDetails {
     /// project.
     #[serde(default)]
     pub live_reload: Option<bool>,
+    /// The paths of a PHP project whose pages get no live reload (design updates BX 12);
+    /// `None` for a Node.js or Bun project.
+    #[serde(default)]
+    pub live_skip_paths: Option<Vec<String>>,
     /// The hints of live reload (design updates BX 6) as sentences, only while the switch is
     /// on.
     #[serde(default)]
@@ -1263,6 +1271,10 @@ pub struct LiveStatus {
     pub name: String,
     /// The saved switch.
     pub live_reload: bool,
+    /// The paths whose pages get no live reload (design updates BX 12); changed only on the
+    /// project's Behaviour tab.
+    #[serde(default)]
+    pub live_skip_paths: Vec<String>,
     /// `watching`, `waiting` (it starts when the project runs), `no_proxy` (the Web proxy
     /// or PenDevo's listener does not run) or `off`.
     pub state: String,

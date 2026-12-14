@@ -316,6 +316,7 @@ pub fn site_conf(
     values.insert("share_guard", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
     values.insert("wake", wake_lines(folders, project, listen, backend_key));
+    values.insert("live_skip", live_skip_lines(project, listen));
     values.insert("live_page", live_page_lines(project, listen));
     values.insert(
         "live_stream",
@@ -442,9 +443,85 @@ fn has_live_reload(project: &Project, listen: &Listen) -> bool {
     is_php && project.behaviour.live_reload && listen.wake.is_some()
 }
 
+/// The route variable that holds the page script tag, or nothing on the paths with no live
+/// reload (design updates BX 12).
+const LIVE_SCRIPT_VARIABLE: &str = "$pendevo_live_script";
+
+/// Returns the server-level live reload lines of a project route (design updates BX 7, 12):
+/// [`LIVE_SCRIPT_VARIABLE`] gets the page script tag, and an empty text when the URL path
+/// starts with one of the project's paths with no live reload, so those pages are left as
+/// the backend sent them. `$uri` has no query and is already decoded and tidied by Nginx; the
+/// match ignores case, as the project's files on Windows do. Entries that fail
+/// [`crate::project::validate_live_skip_path`] (a hand-edited project file) are left out,
+/// never written. Empty when [`has_live_reload`] is false.
+///
+/// * `project` - the project.
+/// * `listen` - the ports, with the wake listener's.
+///
+/// Returns the lines, each ending in a new line, or an empty text.
+fn live_skip_lines(project: &Project, listen: &Listen) -> String {
+    if !has_live_reload(project, listen) {
+        return String::new();
+    }
+    let mut lines = format!(
+        "    # Live reload: the page script, left out on the paths with no live reload.
+    set {variable} '<script src=\"{script}\" defer></script>';
+",
+        variable = LIVE_SCRIPT_VARIABLE,
+        script = crate::wake::LIVE_SCRIPT_PATH,
+    );
+    if let Some(pattern) = live_skip_pattern(&project.behaviour.live_skip_paths) {
+        lines.push_str(&format!(
+            "    if ($uri ~* \"{pattern}\") {{
+        set {variable} '';
+    }}
+",
+            variable = LIVE_SCRIPT_VARIABLE,
+        ));
+    }
+    lines.push('\n');
+    lines
+}
+
+/// Returns the regular expression that matches a URL path starting with one of the paths
+/// with no live reload, on whole path segments (design updates BX 12): `/admin` matches
+/// `/admin` and `/admin/users`, not `/administrator`; `/admin/` is read as `/admin`, and `/`
+/// matches every page. Every character but letters, digits and `/ - _ ~` (none of them
+/// special in an expression) is escaped, so a path is always read as plain text.
+///
+/// * `paths` - the project's paths with no live reload.
+///
+/// Returns the expression, or `None` when no valid path is listed.
+fn live_skip_pattern(paths: &[String]) -> Option<String> {
+    let mut choices: Vec<String> = Vec::new();
+    for path in paths {
+        if crate::project::validate_live_skip_path(path).is_err() {
+            continue;
+        }
+        let mut escaped = String::new();
+        for character in path.trim_end_matches('/').chars() {
+            let plain =
+                character.is_ascii_alphanumeric() || matches!(character, '/' | '-' | '_' | '~');
+            if !plain {
+                escaped.push('\\');
+            }
+            escaped.push(character);
+        }
+        escaped.push_str("(?:/|$)");
+        if !choices.contains(&escaped) {
+            choices.push(escaped);
+        }
+    }
+    if choices.is_empty() {
+        return None;
+    }
+    Some(format!("^(?:{})", choices.join("|")))
+}
+
 /// Returns the live reload lines of a project route's `location /` (design updates BX 6, 7):
 /// the backend is asked for uncompressed answers, so `sub_filter` can add the page script
-/// before `</head>` of HTML pages, and `.css` and `.js` answers get `Cache-Control: no-cache`
+/// ([`LIVE_SCRIPT_VARIABLE`], empty on the paths with no live reload of BX 12) before
+/// `</head>` of HTML pages, and `.css` and `.js` answers get `Cache-Control: no-cache`
 /// (`$pendevo_live_cache_control` in `nginx-proxy.conf`) while every other answer keeps the
 /// backend's header. The start page of a stopped project is served from another location and
 /// is not touched. Empty when [`has_live_reload`] is false.
@@ -461,12 +538,12 @@ fn live_page_lines(project: &Project, listen: &Listen) -> String {
         "        # Live reload: uncompressed pages get the page script; .css and .js are
         # asked again on each load, other answers keep the backend's Cache-Control.
         proxy_set_header Accept-Encoding \"\";
-        sub_filter '</head>' '<script src=\"{script}\" defer></script></head>';
+        sub_filter '</head>' '{variable}</head>';
         sub_filter_once on;
         proxy_hide_header Cache-Control;
         add_header Cache-Control $pendevo_live_cache_control always;
 ",
-        script = crate::wake::LIVE_SCRIPT_PATH,
+        variable = LIVE_SCRIPT_VARIABLE,
     )
 }
 
@@ -682,6 +759,7 @@ pub fn extra_route_conf(
     values.insert("wake", String::new());
     values.insert("connect_timeout", String::new());
     // Live reload is for the project's own domains only (design updates BX 3).
+    values.insert("live_skip", String::new());
     values.insert("live_page", String::new());
     values.insert("live_stream", String::new());
     render("nginx-site.conf", SITE_TEMPLATE, &values)
@@ -780,6 +858,7 @@ pub fn share_route_conf(
     values.insert("wake", String::new());
     values.insert("connect_timeout", String::new());
     // Live reload is for the project's own domains only (design updates BX 3).
+    values.insert("live_skip", String::new());
     values.insert("live_page", String::new());
     values.insert("live_stream", String::new());
     values.insert("backend_key", backend_key_line(project, backend_key));
@@ -1231,12 +1310,21 @@ mod tests {
         };
         let mut php = php_project("blog-wp", 8081, 9104);
         php.behaviour.live_reload = true;
+        php.behaviour.live_skip_paths = vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()];
         let route = site_conf(&folders, &php, &with_wake, "test-key").unwrap();
         insta::assert_snapshot!("proxy_site_php_live", route);
         assert!(route.contains("        proxy_set_header Accept-Encoding \"\";\n"));
         assert!(route.contains(
-            "        sub_filter '</head>' '<script src=\"/__pendevo/live.js\" defer></script></head>';\n"
+            "    set $pendevo_live_script '<script src=\"/__pendevo/live.js\" defer></script>';\n"
         ));
+        assert!(route.contains(
+            "    if ($uri ~* \"^(?:/wp-admin(?:/|$)|/wp-login\\.php(?:/|$))\") {\n        set $pendevo_live_script '';\n    }\n"
+        ));
+        assert!(route.contains("        sub_filter '</head>' '$pendevo_live_script</head>';\n"));
+        // The variable is set at the server level, before `location /` uses it.
+        assert!(
+            route.find("set $pendevo_live_script").unwrap() < route.find("location /").unwrap()
+        );
         assert!(route.contains("    location = /__pendevo/live {\n"));
         assert!(route.contains("        proxy_buffering off;\n        proxy_read_timeout 1h;\n"));
         assert!(
@@ -1245,7 +1333,9 @@ mod tests {
         );
         // The script and the Cache-Control rule are in `location /`, before the start page's
         // locations, which keep their own headers.
-        let page_end = route.find("\n    }\n").unwrap();
+        let page_start = route.find("    location / {").unwrap();
+        let page_end = page_start + route[page_start..].find("\n    }\n").unwrap();
+        assert!(route.find("sub_filter").unwrap() > page_start);
         assert!(route.find("sub_filter").unwrap() < page_end);
         assert!(route.find("proxy_hide_header Cache-Control").unwrap() < page_end);
         assert_eq!(route.matches("sub_filter '").count(), 1);
@@ -1257,6 +1347,15 @@ mod tests {
         assert!(!route_off.contains("Accept-Encoding"));
         assert!(!route_off.contains("/__pendevo/live"));
         assert!(!route_off.contains("Cache-Control $pendevo_live_cache_control"));
+        assert!(!route_off.contains("$pendevo_live_script"));
+
+        // No paths listed: the script on every page, and no `if`.
+        let mut every_page = php.clone();
+        every_page.behaviour.live_skip_paths.clear();
+        let route_every = site_conf(&folders, &every_page, &with_wake, "test-key").unwrap();
+        assert!(route_every.contains("    set $pendevo_live_script '"));
+        assert!(!route_every.contains("if ($uri"));
+        assert!(route_every.contains("'$pendevo_live_script</head>'"));
 
         let without_wake =
             site_conf(&folders, &php, &Listen::http(Port(80), true), "test-key").unwrap();
@@ -1284,6 +1383,7 @@ mod tests {
         assert!(!share.contains("sub_filter"));
         assert!(!share.contains("__pendevo"));
         assert!(!share.contains("Accept-Encoding"));
+        assert!(!share.contains("$pendevo_live_script"));
 
         let adminer = ExtraRoute {
             name: "adminer".to_owned(),
@@ -1293,6 +1393,71 @@ mod tests {
         let adminer_route = extra_route_conf(&folders, &adminer, &with_wake).unwrap();
         assert!(!adminer_route.contains("sub_filter"));
         assert!(!adminer_route.contains("__pendevo"));
+    }
+
+    /// Design updates BX 12: the paths with no live reload match whole path segments from
+    /// the start of the URL path, any case; dots are plain text; an entry that is not a
+    /// valid path is never written.
+    #[test]
+    fn live_skip_paths_match_whole_segments() {
+        let paths: Vec<String> = ["/wp-admin", "/wp-login.php", "/admin", "/files/"]
+            .iter()
+            .map(|path| (*path).to_owned())
+            .collect();
+        let pattern = live_skip_pattern(&paths).unwrap();
+        assert_eq!(
+            pattern,
+            "^(?:/wp-admin(?:/|$)|/wp-login\\.php(?:/|$)|/admin(?:/|$)|/files(?:/|$))"
+        );
+        let matcher = regex::RegexBuilder::new(&pattern)
+            .case_insensitive(true)
+            .build()
+            .unwrap();
+        for path in [
+            "/wp-admin",
+            "/wp-admin/",
+            "/wp-admin/post.php",
+            "/WP-Admin/edit.php",
+            "/wp-login.php",
+            "/admin",
+            "/admin/users",
+            "/files",
+            "/files/a.html",
+        ] {
+            assert!(matcher.is_match(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/administrator",
+            "/administrator/index.php",
+            "/wp-adminx",
+            "/wp-loginXphp",
+            "/wp-login.php5",
+            "/blog/wp-admin",
+            "/filesx",
+            "/index.php",
+        ] {
+            assert!(!matcher.is_match(path), "{path}");
+        }
+        let everything = live_skip_pattern(&["/".to_owned()]).unwrap();
+        let everything = regex::Regex::new(&everything).unwrap();
+        assert!(everything.is_match("/"));
+        assert!(everything.is_match("/index.php"));
+
+        // Every page when the list is empty; a bad entry is left out, never written.
+        assert_eq!(live_skip_pattern(&[]), None);
+        let bad = vec![
+            "/x\"; return 200 \"".to_owned(),
+            "admin".to_owned(),
+            "/a}".to_owned(),
+        ];
+        assert_eq!(live_skip_pattern(&bad), None);
+        let mut mixed = bad;
+        mixed.push("/administrator".to_owned());
+        assert_eq!(
+            live_skip_pattern(&mixed).as_deref(),
+            Some("^(?:/administrator(?:/|$))")
+        );
     }
 
     /// The `$pendevo_live_cache_control` map of the main template: `.css` and `.js` (any

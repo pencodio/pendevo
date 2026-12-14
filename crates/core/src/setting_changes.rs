@@ -333,6 +333,11 @@ pub fn project_changes(
         on_off(after.live_reload),
     );
     list.add(
+        "Behaviour › No live reload on these paths",
+        or_word(&before.live_skip_paths.join(", "), "none"),
+        or_word(&after.live_skip_paths.join(", "), "none"),
+    );
+    list.add(
         "Behaviour › Run in",
         run_in_word(before.run_in),
         run_in_word(after.run_in),
@@ -840,6 +845,7 @@ mod tests {
         new.domain = "shop2.localhost".to_owned();
         new.behaviour.start_on_open = !old.behaviour.start_on_open;
         new.behaviour.live_reload = !old.behaviour.live_reload;
+        new.behaviour.live_skip_paths = vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()];
         new.php.extensions.insert("intl".to_owned(), true);
         new.xdebug = !old.xdebug;
         new.needs_reinstall = !old.needs_reinstall;
@@ -857,6 +863,7 @@ mod tests {
                 "PHP › extension intl",
                 "Proxy › URL rewriting",
                 "Behaviour › Live reload",
+                "Behaviour › No live reload on these paths",
                 "Behaviour › Start when PenDevo opens",
             ],
             "Xdebug and the reinstall mark are not settings of the page"
@@ -870,6 +877,14 @@ mod tests {
             SettingChange::new("PHP › extension intl", "default", "on")
         );
         assert_eq!(changes[1].to_string(), "PHP › memory_limit: default → 1G");
+        assert_eq!(
+            changes[5],
+            SettingChange::new(
+                "Behaviour › No live reload on these paths",
+                "none",
+                "/wp-admin, /wp-login.php"
+            )
+        );
     }
 
     #[test]

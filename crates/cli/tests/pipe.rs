@@ -207,14 +207,14 @@ fn list_and_describe_print_tables_and_json() {
     let details = engine.run_in("describe", inside.clone());
     assert_eq!(details.code, exit::OK, "{}{}", details.out, details.err);
     assert!(
-        details.out.starts_with("Project        shop\n"),
+        details.out.starts_with("Project         shop\n"),
         "{}",
         details.out
     );
     assert!(
         details
             .out
-            .contains("Direct URL     http://127.0.0.1:18080/"),
+            .contains("Direct URL      http://127.0.0.1:18080/"),
         "{}",
         details.out
     );
@@ -222,7 +222,7 @@ fn list_and_describe_print_tables_and_json() {
     assert!(
         details
             .out
-            .contains("URL rewriting  Files only (Auto: no front controller found)"),
+            .contains("URL rewriting   Files only (Auto: no front controller found)"),
         "{}",
         details.out
     );
@@ -1011,19 +1011,24 @@ fn create_refuses_foreign_folders_and_a_node_app_without_a_script() {
 }
 
 /// Roadmap 43.6: `pendevo live` prints the setting, turns it on and off through the save, and
-/// `describe` and `config` show the same `live_reload`.
+/// `describe` and `config` show the same `live_reload` and `live_skip_paths` (design updates
+/// BX 12: a Blank project has none).
 #[test]
 fn live_prints_and_switches_live_reload_and_describe_and_config_agree() {
     let engine = start("live");
     let off = engine.run_in("live", engine.shop());
     assert_eq!(off.code, exit::OK, "{}{}", off.out, off.err);
-    assert_eq!(off.out, "Live reload is off for shop.\n");
+    assert_eq!(
+        off.out,
+        "Live reload is off for shop.\nNo live reload on: none\n"
+    );
 
     let on = engine.run_in("live on --json", engine.shop());
     assert_eq!(on.code, exit::OK, "{}{}", on.out, on.err);
     let result = on.json()["result"].clone();
     assert_eq!(result["name"], "shop");
     assert_eq!(result["live_reload"], true);
+    assert_eq!(result["live_skip_paths"], serde_json::json!([]));
     assert_eq!(result["state"], "waiting");
     assert_eq!(result["connected"], 0);
     assert_eq!(result["hints"], serde_json::json!([]));
@@ -1034,12 +1039,22 @@ fn live_prints_and_switches_live_reload_and_describe_and_config_agree() {
     // The same setting, read by the other commands (and saved: the file says so too).
     let details = engine.run_in("describe shop --json", engine.root.clone());
     assert_eq!(details.json()["result"]["live_reload"], true);
+    assert_eq!(
+        details.json()["result"]["live_skip_paths"],
+        serde_json::json!([])
+    );
     let config = engine.run_in("config shop --json", engine.root.clone());
     assert_eq!(config.json()["result"]["live_reload"], true);
+    assert_eq!(
+        config.json()["result"]["live_skip_paths"],
+        serde_json::json!([])
+    );
     let text = engine.run_in("config shop", engine.root.clone());
-    assert!(text.out.contains("Live reload    on"), "{}", text.out);
+    assert!(text.out.contains("Live reload     on"), "{}", text.out);
+    assert!(text.out.contains("No live reload  none"), "{}", text.out);
     let text = engine.run_in("describe shop", engine.root.clone());
-    assert!(text.out.contains("Live reload    on"), "{}", text.out);
+    assert!(text.out.contains("Live reload     on"), "{}", text.out);
+    assert!(text.out.contains("No live reload  none"), "{}", text.out);
 
     let again = engine.run_in("live on shop", engine.root.clone());
     assert_eq!(again.code, exit::OK, "{}{}", again.out, again.err);
@@ -1055,7 +1070,7 @@ fn live_prints_and_switches_live_reload_and_describe_and_config_agree() {
     assert_eq!(off.code, exit::OK, "{}{}", off.out, off.err);
     assert_eq!(
         off.out,
-        "Turned live reload off. Live reload is off for shop.\n"
+        "Turned live reload off. Live reload is off for shop.\nNo live reload on: none\n"
     );
     let config = engine.run_in("config shop --json", engine.root.clone());
     assert_eq!(config.json()["result"]["live_reload"], false);

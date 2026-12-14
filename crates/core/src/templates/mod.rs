@@ -397,6 +397,7 @@ pub fn build_project(
         url_rewriting: Default::default(),
         behaviour: Behaviour {
             live_reload: choices::default_live_reload(new.template, is_php),
+            live_skip_paths: choices::default_live_skip_paths(new.template),
             ..Behaviour::default()
         },
         xdebug: false,
@@ -1093,10 +1094,43 @@ mod tests {
         assert_eq!(
             Behaviour {
                 live_reload: false,
+                live_skip_paths: Vec::new(),
                 ..blog.behaviour
             },
             Behaviour::default()
         );
+    }
+
+    /// Design updates BX 12: a new WordPress project gets no live reload on `/wp-admin` and
+    /// `/wp-login.php`, a Joomla project on `/administrator`, every other template none.
+    #[test]
+    fn new_projects_get_the_admin_paths_without_live_reload() {
+        let blog = build(&new_project("blog", Template::WordPress, php_choice(None))).unwrap();
+        assert_eq!(
+            blog.behaviour.live_skip_paths,
+            ["/wp-admin", "/wp-login.php"]
+        );
+        let site = build(&new_project("site", Template::Joomla, php_choice(None))).unwrap();
+        assert_eq!(site.behaviour.live_skip_paths, ["/administrator"]);
+        let shop = build(&new_project(
+            "shop",
+            Template::Laravel,
+            php_choice(Some("24.11.1")),
+        ))
+        .unwrap();
+        assert!(shop.behaviour.live_skip_paths.is_empty());
+        for template in [Template::Blank, Template::Existing] {
+            let project = build(&new_project("web", template, php_choice(None))).unwrap();
+            assert!(project.behaviour.live_skip_paths.is_empty(), "{template:?}");
+        }
+        for path in blog
+            .behaviour
+            .live_skip_paths
+            .iter()
+            .chain(&site.behaviour.live_skip_paths)
+        {
+            assert_eq!(crate::project::validate_live_skip_path(path), Ok(()));
+        }
     }
 
     /// Security review M3: a saved Next.js command that is still the old default gets

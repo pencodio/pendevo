@@ -11,7 +11,7 @@ use super::{
 use crate::api::{Command, CoreHandle, ProjectStatus, ProjectView, Snapshot};
 use crate::catalog::ComponentKind;
 use crate::command_pipe::answers::{describe, find_project, project_status_word, proxy_url};
-use crate::command_pipe::answers::{live_reload_use, runtime_word};
+use crate::command_pipe::answers::{live_reload_use, live_skip_paths_use, runtime_word};
 use crate::command_pipe::components::refresh_missing;
 use crate::command_pipe::protocol::{ConfigChanges, Failure, Progress, ProjectConfig};
 use crate::command_pipe::refused;
@@ -62,6 +62,7 @@ fn config_of(
             Runtime::Js(_) => None,
         },
         live_reload: live_reload_use(view),
+        live_skip_paths: live_skip_paths_use(view),
         install: install_words(&project.commands, Some(&project.folder)),
         processes: process_lines(&project.commands),
         changed,

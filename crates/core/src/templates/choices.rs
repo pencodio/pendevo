@@ -196,6 +196,28 @@ pub fn default_live_reload(template: Template, is_php: bool) -> bool {
     }
 }
 
+/// Returns the URL path prefixes whose pages get no live reload in a new project, and in a
+/// project file saved without the list (design updates BX 12): WordPress `/wp-admin` and
+/// `/wp-login.php`, Joomla `/administrator`, none for the other templates. New project and
+/// `pendevo create` both get it through [`build_project`](crate::templates::build_project).
+///
+/// * `template` - the template.
+///
+/// Returns the prefixes, each starting with `/`.
+pub fn default_live_skip_paths(template: Template) -> Vec<String> {
+    let paths: &[&str] = match template {
+        Template::WordPress => &["/wp-admin", "/wp-login.php"],
+        Template::Joomla => &["/administrator"],
+        Template::Blank
+        | Template::Existing
+        | Template::Laravel
+        | Template::NextJs
+        | Template::Nuxt
+        | Template::Vite => &[],
+    };
+    paths.iter().map(|path| (*path).to_owned()).collect()
+}
+
 /// One build a new project can get: an installed build, or a release to download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PinChoice {

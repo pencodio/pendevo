@@ -335,6 +335,7 @@ pub fn describe(snapshot: &Snapshot, name: &str) -> Result<ProjectDetails, Failu
         web_root: project.web_root_path(),
         url_rewriting: url_rewriting_use(view),
         live_reload: live_reload_use(view),
+        live_skip_paths: live_skip_paths_use(view),
         hints: live_hint_lines(view),
         watch_script: watch_script_use(view),
         runtime: runtime_word(&project.runtime).to_owned(),
@@ -406,6 +407,20 @@ pub fn url_rewriting_use(view: &ProjectView) -> Option<UrlRewritingUse> {
 pub fn live_reload_use(view: &ProjectView) -> Option<bool> {
     match view.project.runtime {
         Runtime::Php(_) => Some(view.project.behaviour.live_reload),
+        Runtime::Js(_) => None,
+    }
+}
+
+/// Returns the paths with no live reload of a project as `pendevo describe`, `config` and
+/// `live` give them (design updates BX 12). The command only shows them; they are changed on
+/// the project's Behaviour tab.
+///
+/// * `view` - the project's view.
+///
+/// Returns `None` for a Node.js or Bun project, which has no live reload.
+pub fn live_skip_paths_use(view: &ProjectView) -> Option<Vec<String>> {
+    match view.project.runtime {
+        Runtime::Php(_) => Some(view.project.behaviour.live_skip_paths.clone()),
         Runtime::Js(_) => None,
     }
 }
@@ -500,6 +515,7 @@ pub fn live_status(view: &ProjectView, lead: Option<&str>) -> Result<LiveStatus,
     Ok(LiveStatus {
         name,
         live_reload,
+        live_skip_paths: view.project.behaviour.live_skip_paths.clone(),
         state: state.word().to_owned(),
         connected,
         hints: live_hint_lines(view),
@@ -1307,6 +1323,22 @@ pub(crate) mod tests {
         assert_eq!(
             live_reload_use(&project("blog", ProjectStatus::Stopped)),
             Some(false)
+        );
+        assert_eq!(live_skip_paths_use(&view), None);
+    }
+
+    /// Design updates BX 12: `pendevo live`, `describe` and `config` show the paths with no
+    /// live reload of a PHP project, also while the switch is off.
+    #[test]
+    fn live_answers_show_the_paths_with_no_live_reload() {
+        let mut view = live_view(false, LiveState::Off, 0);
+        view.project.behaviour.live_skip_paths =
+            vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()];
+        let status = live_status(&view, None).unwrap();
+        assert_eq!(status.live_skip_paths, ["/wp-admin", "/wp-login.php"]);
+        assert_eq!(
+            live_skip_paths_use(&view),
+            Some(vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()])
         );
     }
 

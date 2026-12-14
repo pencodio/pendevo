@@ -74,8 +74,11 @@ Node.js by other means.
   (`pendevo park`, `pendevo unpark`) only when the user asked.
 - Live reload (`pendevo live`, \"live_reload\" in `pendevo describe`): when it
   is on for a PHP project, an edited page updates by itself, so do not ask the
-  user to reload. Turn it on or off (`pendevo live on|off`) only when the user
-  asked. If package.json builds the CSS (a build or watch script), check a build
+  user to reload. Pages under \"live_skip_paths\" (admin pages such as
+  /wp-admin) never update by themselves; the command cannot change that list:
+  the user changes it on the project's Behaviour tab in PenDevo. Turn live
+  reload on or off (`pendevo live on|off`) only when the user asked. If
+  package.json builds the CSS (a build or watch script), check a build
   with `pendevo npm run build` and edit the source files, not the files the build
   writes.
 - Passwords and keys are hidden (••••••) in `pendevo describe` and

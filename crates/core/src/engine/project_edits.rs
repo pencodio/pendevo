@@ -84,8 +84,8 @@ pub(super) fn needs_reinstall(bin: &std::path::Path, old: &Runtime, new: &Runtim
 }
 
 /// Returns whether a saved change affects the running services, so a running project must
-/// restart. "Start when PenDevo opens" changes nothing that runs, and live reload only
-/// rewrites the proxy route ([`changes_route`]; design updates BX 4).
+/// restart. "Start when PenDevo opens" changes nothing that runs, and live reload and its
+/// paths only rewrite the proxy route ([`changes_route`]; design updates BX 4, 12).
 ///
 /// * `old` - the saved project.
 /// * `new` - the project being saved.
@@ -98,6 +98,8 @@ pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
     new.behaviour.start_on_open = false;
     old.behaviour.live_reload = false;
     new.behaviour.live_reload = false;
+    old.behaviour.live_skip_paths.clear();
+    new.behaviour.live_skip_paths.clear();
     old.needs_reinstall = false;
     new.needs_reinstall = false;
     // Start with is used at the next start; the running processes do not change.
@@ -106,8 +108,8 @@ pub(super) fn needs_restart(old: &Project, new: &Project) -> bool {
     old != new
 }
 
-/// Returns whether a saved change changes the project's proxy route. Live reload counts:
-/// its lines are in the route (design updates BX 7).
+/// Returns whether a saved change changes the project's proxy route. Live reload and its
+/// paths count: their lines are in the route (design updates BX 7, 12).
 ///
 /// * `old` - the saved project.
 /// * `new` - the project being saved.
@@ -119,6 +121,7 @@ pub(super) fn changes_route(old: &Project, new: &Project) -> bool {
         || old.backend_port() != new.backend_port()
         || old.proxy_read_timeout_secs != new.proxy_read_timeout_secs
         || old.behaviour.live_reload != new.behaviour.live_reload
+        || old.behaviour.live_skip_paths != new.behaviour.live_skip_paths
 }
 
 /// What a create worker needs, moved to its thread.
@@ -1197,6 +1200,19 @@ mod tests {
         let mut other = switched;
         other.behaviour.restart_on_crash = true;
         assert!(needs_restart(&old, &other));
+    }
+
+    /// Design updates BX 12: changing the paths without live reload rewrites the proxy route
+    /// and restarts nothing.
+    #[test]
+    fn live_skip_paths_reload_the_proxy_and_restart_nothing() {
+        let old = crate::project::tests::php_project("blog", 8080, 9100);
+        let mut changed = old.clone();
+        changed.behaviour.live_skip_paths = vec!["/wp-admin".to_owned()];
+        assert!(!needs_restart(&old, &changed));
+        assert!(changes_route(&old, &changed));
+        assert!(!needs_restart(&changed, &old));
+        assert!(changes_route(&changed, &old));
     }
 
     #[test]
