@@ -49,7 +49,15 @@ pub fn show(
             RowStatus::None
         }
     };
+    let status_of_any = |names: &[&str]| {
+        if names.iter().any(|name| is_changed(&current, name)) {
+            RowStatus::Changed("Undo")
+        } else {
+            RowStatus::None
+        }
+    };
     let behaviour = &mut draft.behaviour;
+    let fields = &mut page.fields;
     let app_name = view
         .framework
         .clone()
@@ -62,11 +70,15 @@ pub fn show(
                 BEHAVIOUR_ROW,
                 true,
                 "Live reload",
-                status_of("live_reload"),
+                status_of_any(&["live_reload", "live_skip_paths"]),
                 |ui| {
+                    let skip_text = fields
+                        .entry("live_skip_paths")
+                        .or_insert_with(|| behaviour.live_skip_paths.join(", "));
                     live_reload_content(
                         ui,
                         &mut behaviour.live_reload,
+                        (&mut behaviour.live_skip_paths, skip_text),
                         saved.behaviour.live_reload,
                         live,
                         &view.project.name,
@@ -213,7 +225,11 @@ pub fn show(
         Some("keep_window_open") => behaviour.keep_window_open = old.keep_window_open,
         Some("restart_on_crash") => behaviour.restart_on_crash = old.restart_on_crash,
         Some("start_on_open") => behaviour.start_on_open = old.start_on_open,
-        Some("live_reload") => behaviour.live_reload = old.live_reload,
+        Some("live_reload") => {
+            behaviour.live_reload = old.live_reload;
+            behaviour.live_skip_paths = old.live_skip_paths.clone();
+            fields.remove("live_skip_paths");
+        }
         _ => {}
     }
 }
@@ -273,6 +289,7 @@ fn status_line(saved_on: bool, draft_on: bool, live: &LiveView) -> Option<(LiveD
 ///
 /// * `ui` - the row's middle column.
 /// * `switch_on` - the switch in the draft, changed by a click.
+/// * `skip_paths` - the skipped paths in the draft and the text being typed for them.
 /// * `saved_on` - the saved setting.
 /// * `live` - the live view of the project.
 /// * `project` - the project, for the watch script bar.
@@ -280,6 +297,7 @@ fn status_line(saved_on: bool, draft_on: bool, live: &LiveView) -> Option<(LiveD
 fn live_reload_content(
     ui: &mut Ui,
     switch_on: &mut bool,
+    skip_paths: (&mut Vec<String>, &mut String),
     saved_on: bool,
     live: &LiveView,
     project: &ProjectId,
@@ -335,6 +353,7 @@ fn live_reload_content(
         ],
     );
     if *switch_on {
+        skip_paths_field(ui, skip_paths.0, skip_paths.1);
         if let Some(offer) = &live.watch_script {
             watch_script_bar(ui, offer, project, core);
         }
@@ -342,6 +361,59 @@ fn live_reload_content(
             live_hint_box(ui, hint);
         }
     }
+}
+
+/// Splits the text of the skipped paths field on commas: each entry trimmed, empty ones dropped.
+/// The core checks the entries when the project is saved.
+///
+/// * `text` - what was typed.
+fn split_skip_paths(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Draws the "No live reload on these paths" label, its input and its hint (1.3v, 1.3vb).
+///
+/// * `ui` - the row's middle column.
+/// * `paths` - the skipped paths in the draft, set from `text` when it is edited.
+/// * `text` - the text of the input.
+fn skip_paths_field(ui: &mut Ui, paths: &mut Vec<String>, text: &mut String) {
+    let theme = theme();
+    ui.add_space(2.0);
+    pen::text(
+        ui,
+        "No live reload on these paths",
+        theme.body(13.0),
+        theme.ink,
+    );
+    let width = ui.available_width();
+    if form::text_field(
+        ui,
+        "No live reload on these paths",
+        text,
+        width,
+        true,
+        false,
+    )
+    .changed()
+    {
+        *paths = split_skip_paths(text);
+    }
+    form::note_with_code(
+        ui,
+        &[
+            (
+                "Pages whose path starts with one of these get no live reload, so an admin page never \
+                 reloads while you fill in a form. Separate with commas; add your own admin path, such as ",
+                false,
+            ),
+            ("/admin", true),
+            (".", false),
+        ],
+    );
 }
 
 /// Returns the text of the blue watch script bar (design updates BX 5) as (text, mono) pieces.
@@ -435,6 +507,15 @@ mod tests {
             hints: Vec::new(),
             watch_script: None,
         }
+    }
+
+    #[test]
+    fn the_skipped_paths_text_is_split_on_commas() {
+        assert_eq!(
+            split_skip_paths(" /wp-admin ,/wp-login.php,, "),
+            ["/wp-admin", "/wp-login.php"]
+        );
+        assert!(split_skip_paths("  ").is_empty());
     }
 
     #[test]

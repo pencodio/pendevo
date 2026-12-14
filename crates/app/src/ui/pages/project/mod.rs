@@ -360,6 +360,11 @@ pub fn changes(saved: &Project, draft: &Project) -> Vec<Change> {
         ProjectTab::Behaviour,
         "live_reload",
     );
+    add(
+        old_behaviour.live_skip_paths != new_behaviour.live_skip_paths,
+        ProjectTab::Behaviour,
+        "live_skip_paths",
+    );
     list
 }
 
@@ -386,14 +391,16 @@ fn is_up(status: ProjectStatus) -> bool {
 ///   running processes do not change.
 /// * `live_reload`: only `services/proxy.rs` (`has_live_reload`) and the watch in
 ///   `engine/live_reload.rs` read it; the route is written again and the proxy reloads.
+/// * `live_skip_paths`: only `services/proxy.rs` reads it, into the route, like `live_reload`.
 /// * `proxy_read_timeout`: only `services/proxy.rs` writes it, into the route.
 ///
 /// Every other field, including domain, aliases, web root, environment, On start commands and
 /// keep window open, counts as restarting: the button may overstate, never understate.
-const SAVE_WITHOUT_RESTART_FIELDS: [&str; 4] = [
+const SAVE_WITHOUT_RESTART_FIELDS: [&str; 5] = [
     "start_on_open",
     "start_with",
     "live_reload",
+    "live_skip_paths",
     "proxy_read_timeout",
 ];
 
@@ -461,7 +468,7 @@ pub fn save_note(
         if is_changed(changes, "proxy_read_timeout") {
             return format!("{count} · saving reloads the Web proxy; nothing else restarts");
         }
-        if is_changed(changes, "live_reload") {
+        if is_changed(changes, "live_reload") || is_changed(changes, "live_skip_paths") {
             return format!("{count} · saving reloads the Web proxy; nothing restarts");
         }
         if changes.iter().all(|change| change.field == "start_with") {
@@ -1209,6 +1216,18 @@ mod live_reload_note_tests {
         let saved = view.project.clone();
         let draft = saved.clone();
         (view, saved, draft)
+    }
+
+    #[test]
+    fn the_skipped_paths_are_a_change_that_restarts_nothing() {
+        let (view, saved, mut draft, _) = running_with_the_switch_on();
+        draft.behaviour.live_reload = false;
+        draft.behaviour.live_skip_paths.push("/admin".to_owned());
+        let list = changes(&saved, &draft);
+        assert_eq!(list.len(), 1);
+        assert!(is_changed(&list, "live_skip_paths"));
+        assert!(!save_restarts_something(&list));
+        assert_eq!(label_for(&view, &saved, &draft), "Save");
     }
 
     #[test]

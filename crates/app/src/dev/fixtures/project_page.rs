@@ -188,6 +188,11 @@ fn live_reload(snapshot: &mut Snapshot, screen: &str) {
         if view.name() == name {
             view.status = ProjectStatus::Running;
             view.project.behaviour.live_reload = screen == "1.3v";
+            view.project.behaviour.live_skip_paths = if screen == "1.3v" {
+                vec!["/wp-admin".to_owned(), "/wp-login.php".to_owned()]
+            } else {
+                vec!["/administrator".to_owned()]
+            };
             view.live = Some(live.clone());
         }
     }
