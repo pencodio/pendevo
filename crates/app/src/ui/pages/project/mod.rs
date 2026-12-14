@@ -1220,7 +1220,7 @@ mod live_reload_note_tests {
 
     #[test]
     fn the_skipped_paths_are_a_change_that_restarts_nothing() {
-        let (view, saved, mut draft, _) = running_with_the_switch_on();
+        let (view, saved, mut draft, components) = running_with_the_switch_on();
         draft.behaviour.live_reload = false;
         draft.behaviour.live_skip_paths.push("/admin".to_owned());
         let list = changes(&saved, &draft);
@@ -1228,6 +1228,10 @@ mod live_reload_note_tests {
         assert!(is_changed(&list, "live_skip_paths"));
         assert!(!save_restarts_something(&list));
         assert_eq!(label_for(&view, &saved, &draft), "Save");
+        assert_eq!(
+            save_note(&view, &saved, &draft, &list, &components),
+            "1 unsaved change · saving reloads the Web proxy; nothing restarts"
+        );
     }
 
     #[test]

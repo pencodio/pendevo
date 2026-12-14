@@ -367,6 +367,8 @@ fn live_reload_content(
 /// The core checks the entries when the project is saved.
 ///
 /// * `text` - what was typed.
+///
+/// Returns the entries in order.
 fn split_skip_paths(text: &str) -> Vec<String> {
     text.split(',')
         .map(str::trim)
