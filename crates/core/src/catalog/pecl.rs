@@ -586,7 +586,6 @@ mod tests {
             assert_eq!(build.dll_in_zip(), "php_mongodb.dll");
         }
         assert!(build_for("mongodb", "7.3.33").is_none());
-        assert!(build_for("redis", "8.6.0").is_none());
     }
 
     /// A GitHub zip of the mongodb driver holds the DLL under its own long name, with the

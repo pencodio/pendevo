@@ -156,7 +156,7 @@ An entry with the same component, version and processor as one in the list repla
 <a id="pecl-extensions"></a>
 ## PHP extensions from PECL
 
-A PHP [extension](README.md#extension) is a DLL that PHP loads from the `ext` folder of its build. The **Extensions** card in a project's **PHP** tab lists every file `ext\php_<name>.dll` of the project's PHP build with a tick box (see [Extensions](projects.md#extensions)). PenDevo installs four extensions from [PECL](README.md#pecl) itself: `redis`, `apcu`, `imagick` and `mongodb`, with a SHA-256 that it carries, for the PHP series it has a build for (7.4 to 8.5 for `redis`, 7.4 to 8.6 for the others). By hand you can add any other extension, or one of these for a PHP that is not covered: for example PHP 7.3.33 or an older series, or a series so new that PenDevo's list has no build for it yet. PECL publishes its Windows builds at `https://downloads.php.net/~windows/pecl/releases/`.
+A PHP [extension](README.md#extension) is a DLL that PHP loads from the `ext` folder of its build. The **Extensions** card in a project's **PHP** tab lists every file `ext\php_<name>.dll` of the project's PHP build with a tick box (see [Extensions](projects.md#extensions)). PenDevo installs four extensions from [PECL](README.md#pecl) itself: `redis`, `apcu`, `imagick` and `mongodb`, with a SHA-256 that it carries, for the PHP series it has a build for (7.4 to 8.6). By hand you can add any other extension, or one of these for a PHP that is not covered: for example PHP 7.3.33 or an older series, or a series so new that PenDevo's list has no build for it yet. PECL publishes its Windows builds at `https://downloads.php.net/~windows/pecl/releases/`.
 
 ### Pick the right file
 
