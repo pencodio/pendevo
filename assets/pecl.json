@@ -66,6 +66,15 @@
       "host": "php_net"
     },
     {
+      "extension": "redis",
+      "version": "6.3.0",
+      "series": "8.6",
+      "file_name": "php_redis-6.3.0-8.6-nts-vs18-x64.zip",
+      "sha256": "7acfaf2e0f554111120f9139c8cfe51373e37939d32620d9f8bdfffe87824b67",
+      "size_bytes": 896025,
+      "host": "php_net"
+    },
+    {
       "extension": "apcu",
       "version": "5.1.28",
       "series": "7.4",
