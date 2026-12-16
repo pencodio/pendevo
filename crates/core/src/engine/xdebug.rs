@@ -695,6 +695,7 @@ mod tests {
     fn a_failed_download_stays_failed_after_a_late_cancel() {
         let failed = download_end::<()>(Err(XdebugError::NoBuild {
             php: "8.4".to_owned(),
+            arch: "x64",
         }));
         assert!(
             matches!(failed, Err(TaskState::Failed { .. })),
