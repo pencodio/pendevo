@@ -8,7 +8,9 @@
     "update --drop-dead-links" (assets/catalog.json, pecl.json, lifecycle.json, templates.json),
     checks that only assets/*.json files changed, then runs the catalog tests: PenDevo core's
     catalog:: and templates:: tests and the catalog tool's own tests (its parsers and the data
-    files).
+    files). Last it runs the config tests of every catalog version (Apache, Nginx, MySQL, PHP,
+    Redis) with INSTA_UPDATE=unseen: a new version gets its config snapshot written, while an
+    existing snapshot that no longer matches still fails the tests.
 
     The tool writes every file it could update even when a page could not be read; such a page
     is always reported (page_error=true, exit code 2), never hidden.
@@ -17,7 +19,7 @@
     is printed as key=value lines and, with -ResultPath, appended to that file (the workflow
     passes $env:GITHUB_OUTPUT):
       changed=true|false             assets/*.json data files changed
-      changed_files=<a,b>            the changed data files
+      changed_files=<a,b>            the changed data files and the new config snapshots
       page_error=true|false          a page or source could not be read (tool exit 2)
       tool_failed=true|false         the tool stopped (exit 1) or left dead links (exit 3)
       unexpected_changes=true|false  a file other than assets/*.json changed
@@ -149,7 +151,18 @@ try {
     $coreTests = $LASTEXITCODE
     & rustup run $toolchain cargo test --locked -p pendevo-catalog-tool
     $toolTests = $LASTEXITCODE
-    $testsFailed = ($coreTests -ne 0 -or $toolTests -ne 0)
+
+    Write-Host 'Running the config tests of every catalog version'
+    $beforeConfigTests = @(Get-ChangedFiles)
+    $env:INSTA_UPDATE = 'unseen'
+    & rustup run $toolchain cargo test --locked -p pendevo-core --lib -- for_every_catalog_version
+    $configTests = $LASTEXITCODE
+    Remove-Item Env:INSTA_UPDATE
+    $snapshotPattern = '^crates/core/src/(services|runtime)/snapshots/[^/]+\.snap$'
+    $newSnapshots = @(Get-ChangedFiles | Where-Object {
+        $beforeConfigTests -notcontains $_ -and $_ -match $snapshotPattern
+    })
+    $testsFailed = ($coreTests -ne 0 -or $toolTests -ne 0 -or $configTests -ne 0)
 
     # The tool writes no summary when it stops early (exit 1); say so instead.
     if (-not (Test-Path $SummaryPath)) {
@@ -168,14 +181,20 @@ try {
         $notes += "### The catalog tests failed`n`n"
         if ($coreTests -ne 0) { $notes += "- ``cargo test -p pendevo-core --lib -- catalog:: templates::```n" }
         if ($toolTests -ne 0) { $notes += "- ``cargo test -p pendevo-catalog-tool```n" }
+        if ($configTests -ne 0) { $notes += "- ``cargo test -p pendevo-core --lib -- for_every_catalog_version`` (a config snapshot no longer matches)`n" }
         $notes += "`nSee the run log.`n`n"
+    }
+    if ($newSnapshots.Count -gt 0) {
+        $notes += "### New config snapshots`n`n"
+        foreach ($path in $newSnapshots) { $notes += "- ``$path```n" }
+        $notes += "`n"
     }
     if ($notes -ne '') { Write-Utf8 $SummaryPath $notes -Append }
 
     $word = @{ $true = 'true'; $false = 'false' }
     $result = @(
         "changed=$($word[$changedData.Count -gt 0])",
-        "changed_files=$($changedData -join ',')",
+        "changed_files=$(($changedData + $newSnapshots) -join ',')",
         "page_error=$($word[$pageError])",
         "tool_failed=$($word[$toolFailed])",
         "unexpected_changes=$($word[$unexpected.Count -gt 0])",

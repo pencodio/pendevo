@@ -19,7 +19,13 @@ pinned by hand with `scripts/pin-component.ps1`.
 2. checks that only `assets/*.json` files changed;
 3. runs the catalog tests: `cargo test -p pendevo-core --lib -- catalog:: templates::` and
    `cargo test -p pendevo-catalog-tool` (the parsers, with the saved pages in
-   `crates/catalog-tool/samples`, and the data files).
+   `crates/catalog-tool/samples`, and the data files);
+4. runs the config tests of every catalog version (`cargo test -p pendevo-core --lib --
+   for_every_catalog_version`, with `INSTA_UPDATE=unseen`): a new Apache, Nginx, MySQL, PHP or
+   Redis version gets its config snapshot written in `crates/core/src/services/snapshots` or
+   `crates/core/src/runtime/snapshots`, and the new snapshots go to the pull request with the data
+   files. An existing snapshot that no longer matches still fails the tests: that is a config
+   change, not a new version.
 
 What happens next:
 

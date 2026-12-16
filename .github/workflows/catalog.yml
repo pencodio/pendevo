@@ -1,7 +1,8 @@
 # Keeps the catalog data files up to date (roadmap 36.7, docs/catalog-updates.md). Every Monday
 # early (UTC) and on demand from the Actions tab, it runs scripts/update-catalog.ps1 (the same
 # script a PC can run): the catalog tool updates assets/catalog.json, pecl.json, lifecycle.json
-# and templates.json from the official sources, then the catalog tests run.
+# and templates.json from the official sources, then the catalog tests run. A new Apache, Nginx,
+# MySQL, PHP or Redis version gets its config snapshot written and added to the pull request.
 # - Data files changed and the tests pass: the change is pushed to the bot branch catalog/update
 #   and a pull request is opened (or the open one updated) with the tool's summary as its body.
 #   The owner reviews and merges by hand.
@@ -9,9 +10,9 @@
 #   opened (or the open one gets a comment) with the summary and the run link, and the run fails.
 #   Data files the tool could still update go to the pull request as well when the tests pass.
 # - Nothing changed and nothing went wrong: nothing happens.
-# It never merges, tags, builds or releases anything. Only assets/*.json may change; any other
-# changed file stops the run. Needs the repo setting Settings > Actions > General > "Allow GitHub
-# Actions to create and approve pull requests".
+# It never merges, tags, builds or releases anything. Only assets/*.json and new config snapshots
+# may change; any other changed file stops the run. Needs the repo setting Settings > Actions >
+# General > "Allow GitHub Actions to create and approve pull requests".
 name: Catalog
 
 on:
@@ -67,7 +68,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $files = @($env:CHANGED_FILES -split ',' | Where-Object { $_ -ne '' })
           foreach ($path in $files) {
-            if ($path -notmatch '^assets/[^/]+\.json$') { throw "Not a data file: $path" }
+            $isData = $path -match '^assets/[^/]+\.json$'
+            $isSnapshot = $path -match '^crates/core/src/(services|runtime)/snapshots/[^/]+\.snap$'
+            if (-not $isData -and -not $isSnapshot) { throw "Not a data file or config snapshot: $path" }
           }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
