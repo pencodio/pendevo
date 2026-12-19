@@ -88,70 +88,70 @@
     },
     {
       "kind": "php",
-      "version": "8.2.36",
+      "version": "8.2.37",
       "build": "NTS x64 VS16",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-8.2.36-nts-Win32-vs16-x64.zip",
-        "https://windows.php.net/downloads/releases/archives/php-8.2.36-nts-Win32-vs16-x64.zip"
+        "https://windows.php.net/downloads/releases/php-8.2.37-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.2.37-nts-Win32-vs16-x64.zip"
       ],
-      "sha256": "0b541b7e9db3c55b9324f3f1f30f084a340657d1b57ca4f7a3acaca6b2e8a799",
-      "size": 33785611,
+      "sha256": "bd1a97d7330c7d4561a20cd632b8b52241570d63e191015451549062f724d4e7",
+      "size": 33837548,
       "archive": "zip",
       "lts": false,
       "support_until": "2026-12-31"
     },
     {
       "kind": "php",
-      "version": "8.3.37",
+      "version": "8.3.38",
       "build": "NTS x64 VS16",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-8.3.37-nts-Win32-vs16-x64.zip",
-        "https://windows.php.net/downloads/releases/archives/php-8.3.37-nts-Win32-vs16-x64.zip"
+        "https://windows.php.net/downloads/releases/php-8.3.38-nts-Win32-vs16-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.3.38-nts-Win32-vs16-x64.zip"
       ],
-      "sha256": "38808a798485e1c0938dfcce7e942131415fc6c7834f83a5a85a4c4edb5539d6",
-      "size": 34185054,
+      "sha256": "609140c75d5a7af995ab350be3f5a0013940b9c36bfb5d7396ce11c94a50ca03",
+      "size": 34236006,
       "archive": "zip",
       "lts": false,
       "support_until": "2027-12-31"
     },
     {
       "kind": "php",
-      "version": "8.4.28",
+      "version": "8.4.29",
       "build": "NTS x64 VS17",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-8.4.28-nts-Win32-vs17-x64.zip",
-        "https://windows.php.net/downloads/releases/archives/php-8.4.28-nts-Win32-vs17-x64.zip"
+        "https://windows.php.net/downloads/releases/php-8.4.29-nts-Win32-vs17-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.4.29-nts-Win32-vs17-x64.zip"
       ],
-      "sha256": "c1f9280588b7b6ad7b518969022f0b0175f106fab9d0639ad0e4ce7cd47ac1ed",
-      "size": 35384096,
+      "sha256": "ed349675f2a8d34dd19867285465ee594e24157c4969c1fe7538366892f0eaa6",
+      "size": 35368468,
       "archive": "zip",
       "lts": false,
       "support_until": "2028-12-31"
     },
     {
       "kind": "php",
-      "version": "8.5.13",
+      "version": "8.5.14",
       "build": "NTS x64 VS17",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-8.5.13-nts-Win32-vs17-x64.zip",
-        "https://windows.php.net/downloads/releases/archives/php-8.5.13-nts-Win32-vs17-x64.zip"
+        "https://windows.php.net/downloads/releases/php-8.5.14-nts-Win32-vs17-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.5.14-nts-Win32-vs17-x64.zip"
       ],
-      "sha256": "4ae6c72bc0ca4f6b8f3e9b107874bae0135699f3aabe6c26a1f6103d040eea97",
-      "size": 36399949,
+      "sha256": "4cebe0d74f4945e2713062466d5d7cd32c50868ea38bc5606fe95360d582d8ae",
+      "size": 36385587,
       "archive": "zip",
       "lts": false,
       "support_until": "2029-12-31"
     },
     {
       "kind": "php",
-      "version": "8.6.0",
+      "version": "8.6.1",
       "build": "NTS x64 VS18",
       "urls": [
-        "https://windows.php.net/downloads/releases/php-8.6.0-nts-Win32-vs18-x64.zip",
-        "https://windows.php.net/downloads/releases/archives/php-8.6.0-nts-Win32-vs18-x64.zip"
+        "https://windows.php.net/downloads/releases/php-8.6.1-nts-Win32-vs18-x64.zip",
+        "https://windows.php.net/downloads/releases/archives/php-8.6.1-nts-Win32-vs18-x64.zip"
       ],
-      "sha256": "d4783fffe1f4ab072600daff1622a7a2df936957a787a338c59e3dbd4d846d98",
-      "size": 39660643,
+      "sha256": "48dc7691fd204713785e348f1556abf799524ef53694d5b237de388342dbe397",
+      "size": 39562772,
       "archive": "zip",
       "lts": false,
       "support_until": "2030-12-31"
@@ -785,19 +785,6 @@
     },
     {
       "kind": "bun",
-      "version": "1.4.3",
-      "build": "windows x64",
-      "urls": [
-        "https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-windows-x64.zip"
-      ],
-      "sha256": "0bf84e808552beea67bf1202a287a35c6c825d837b287b3f8e9dd513dba35d3d",
-      "size": 44639930,
-      "archive": "zip",
-      "lts": false,
-      "end_of_life": false
-    },
-    {
-      "kind": "bun",
       "version": "1.3.14",
       "build": "windows x64",
       "urls": [
@@ -839,13 +826,26 @@
       "archived": true
     },
     {
+      "kind": "bun",
+      "version": "1.5.0",
+      "build": "windows x64",
+      "urls": [
+        "https://github.com/oven-sh/bun/releases/download/bun-v1.5.0/bun-windows-x64.zip"
+      ],
+      "sha256": "a0d14cdac6a3b97cb232fa0786fd371f2634241067e3e6b7f0ed73dcb3054511",
+      "size": 81664439,
+      "archive": "zip",
+      "lts": false,
+      "end_of_life": false
+    },
+    {
       "kind": "node",
-      "version": "26.15.0",
+      "version": "26.15.1",
       "build": "win x64",
       "urls": [
-        "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip"
+        "https://nodejs.org/dist/v26.15.1/node-v26.15.1-win-x64.zip"
       ],
-      "sha256": "879421a4c4fc4c77a55c8e12ac1e1dadb3c4d4a52292d89d86a853468ba97f53",
+      "sha256": "d2547f11d5f9b9d227c73ae32ce7c47ea9acfdf1fe77421268909c5e0c37de1e",
       "size": null,
       "archive": "zip",
       "lts": true,
@@ -1126,13 +1126,13 @@
     },
     {
       "kind": "cloudflared",
-      "version": "2026.11.2",
+      "version": "2026.12.2",
       "build": "windows amd64",
       "urls": [
-        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.2/cloudflared-windows-amd64.exe"
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.12.2/cloudflared-windows-amd64.exe"
       ],
-      "sha256": "555b46c85582461d189cac30d14ad05480d612613801be9f110b8ce08c5b2113",
-      "size": 55470800,
+      "sha256": "6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264",
+      "size": 56006800,
       "archive": "file",
       "file_name": "cloudflared.exe",
       "lts": false,
@@ -1140,13 +1140,13 @@
     },
     {
       "kind": "cloudflared",
-      "version": "2026.11.1",
+      "version": "2026.12.1",
       "build": "windows amd64",
       "urls": [
-        "https://github.com/cloudflare/cloudflared/releases/download/2026.11.1/cloudflared-windows-amd64.exe"
+        "https://github.com/cloudflare/cloudflared/releases/download/2026.12.1/cloudflared-windows-amd64.exe"
       ],
-      "sha256": "341deda3db5ec498a0482254d6c38c0b7cf01a30c37bb5dd95d2216d08955e35",
-      "size": 55483112,
+      "sha256": "a2d069c637a199e208a83fc38247ae7cccd128d90d2335ed74f31224cb83db3b",
+      "size": 55949712,
       "archive": "file",
       "file_name": "cloudflared.exe",
       "lts": false,
@@ -1173,13 +1173,13 @@
     },
     {
       "kind": "meilisearch",
-      "version": "1.60.1",
+      "version": "1.60.2",
       "build": "windows amd64",
       "urls": [
-        "https://github.com/meilisearch/meilisearch/releases/download/v1.60.1/meilisearch-windows-amd64.exe"
+        "https://github.com/meilisearch/meilisearch/releases/download/v1.60.2/meilisearch-windows-amd64.exe"
       ],
-      "sha256": "86ce09b09df50a0705bf4872c7c09e554122af1f2b9d0ff3ccbd92370ae6e2b3",
-      "size": 351623168,
+      "sha256": "30420749cf7b1f571f8225a56288871b8c33e2b7fb7e7f36ef2c138880c7e12f",
+      "size": 351625728,
       "archive": "file",
       "file_name": "meilisearch.exe",
       "lts": false,
@@ -1201,13 +1201,13 @@
     },
     {
       "kind": "adminer",
-      "version": "6.3.0",
+      "version": "6.3.3",
       "build": "All drivers, all languages",
       "urls": [
-        "https://github.com/vrana/adminer/releases/download/v6.3.0/adminer-6.3.0.php"
+        "https://github.com/vrana/adminer/releases/download/v6.3.3/adminer-6.3.3.php"
       ],
-      "sha256": "641e1a31e8cc333a309e202ef9446e1fd38c2069ed5f9ee509b80d70089d0503",
-      "size": 584036,
+      "sha256": "3ee6992bb46e04472c8f1d6e9282791a753b9db5c01182145fc763720795b24b",
+      "size": 593945,
       "archive": "file",
       "file_name": "adminer.php",
       "lts": false,

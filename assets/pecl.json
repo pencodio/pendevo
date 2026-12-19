@@ -249,58 +249,58 @@
     },
     {
       "extension": "mongodb",
-      "version": "2.5.10",
+      "version": "2.6.0",
       "series": "8.2",
-      "file_name": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.zip",
-      "sha256": "f2caff1e5b3e3c03281ed86676855094e6d02ba8e10144fa3f843b3d100a4c58",
-      "size_bytes": 3608384,
+      "file_name": "php_mongodb-2.6.0-8.2-nts-vs16-x86_64.zip",
+      "sha256": "b5cf517ac4d3a0be0bcaebdce42fb6e9d2add8deed9b4806030d42a7b662ec41",
+      "size_bytes": 3641258,
       "host": "github",
       "repository": "mongodb/mongo-php-driver",
-      "dll": "php_mongodb-2.5.10-8.2-nts-vs16-x86_64.dll"
+      "dll": "php_mongodb-2.6.0-8.2-nts-vs16-x86_64.dll"
     },
     {
       "extension": "mongodb",
-      "version": "2.5.10",
+      "version": "2.6.0",
       "series": "8.3",
-      "file_name": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.zip",
-      "sha256": "c4c63a6f1571ad61647e5f980bc6bec276ceb32625717d88fe35b4ea5cfbd910",
-      "size_bytes": 3629021,
+      "file_name": "php_mongodb-2.6.0-8.3-nts-vs16-x86_64.zip",
+      "sha256": "531f818ccb5f3b3db43521efc954d494697cac248740049ba3f74d1874145b3c",
+      "size_bytes": 3648207,
       "host": "github",
       "repository": "mongodb/mongo-php-driver",
-      "dll": "php_mongodb-2.5.10-8.3-nts-vs16-x86_64.dll"
+      "dll": "php_mongodb-2.6.0-8.3-nts-vs16-x86_64.dll"
     },
     {
       "extension": "mongodb",
-      "version": "2.5.10",
+      "version": "2.6.0",
       "series": "8.4",
-      "file_name": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.zip",
-      "sha256": "5764842f1b01335a5777f326c922689a82a6a997566f9275317f85ae4e69ab11",
-      "size_bytes": 5257631,
+      "file_name": "php_mongodb-2.6.0-8.4-nts-vs17-x86_64.zip",
+      "sha256": "935c5ecb6025ca0334f19a01521b51abaa37147fa69bca82c67e7c734f6c4bd5",
+      "size_bytes": 5338345,
       "host": "github",
       "repository": "mongodb/mongo-php-driver",
-      "dll": "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.dll"
+      "dll": "php_mongodb-2.6.0-8.4-nts-vs17-x86_64.dll"
     },
     {
       "extension": "mongodb",
-      "version": "2.5.10",
+      "version": "2.6.0",
       "series": "8.5",
-      "file_name": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.zip",
-      "sha256": "0cc076e8b334233351b8ae11864f03f1d9a04dead81511603c44733128c2abc4",
-      "size_bytes": 5331114,
+      "file_name": "php_mongodb-2.6.0-8.5-nts-vs17-x86_64.zip",
+      "sha256": "74dd79442cb1662c918812c05bfafabfb5821f815e518d64039df68c9c37d00f",
+      "size_bytes": 5341980,
       "host": "github",
       "repository": "mongodb/mongo-php-driver",
-      "dll": "php_mongodb-2.5.10-8.5-nts-vs17-x86_64.dll"
+      "dll": "php_mongodb-2.6.0-8.5-nts-vs17-x86_64.dll"
     },
     {
       "extension": "mongodb",
-      "version": "2.5.10",
+      "version": "2.6.0",
       "series": "8.6",
-      "file_name": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.zip",
-      "sha256": "f2c86940c038b65c0e5580fe2a6e85ccff317504334e435db5ea9aca21915920",
-      "size_bytes": 5329510,
+      "file_name": "php_mongodb-2.6.0-8.6-nts-vs18-x86_64.zip",
+      "sha256": "b61fd10e5ed661db86f55d583dc86ccb5535fd5f1261468a604e0dd0891904ea",
+      "size_bytes": 5315723,
       "host": "github",
       "repository": "mongodb/mongo-php-driver",
-      "dll": "php_mongodb-2.5.10-8.6-nts-vs18-x86_64.dll"
+      "dll": "php_mongodb-2.6.0-8.6-nts-vs18-x86_64.dll"
     }
   ]
 }
