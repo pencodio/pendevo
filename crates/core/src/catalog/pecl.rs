@@ -557,32 +557,29 @@ mod tests {
         assert!(build_for("xdebug", "8.4.15").is_none());
     }
 
-    /// The mongodb driver: 2.5.10 from its GitHub releases for PHP 8.1 to 8.6, whose zips name
-    /// the DLL after the zip, and 1.20.1 from the PECL folder for PHP 7.4 and 8.0.
+    /// The mongodb driver: from its GitHub releases for PHP 8.1 to 8.6, whose zips name the DLL
+    /// after the zip, and from the PECL folder for PHP 7.4 and 8.0.
     #[test]
     fn mongodb_comes_from_github_from_php_8_1_and_from_the_pecl_folder_below() {
         for series in ["8.1", "8.2", "8.3", "8.4", "8.5", "8.6"] {
             let build = build_for("mongodb", &format!("{series}.0")).unwrap();
-            assert_eq!(build.version, "2.5.10");
             assert!(build.file_name.ends_with("-x86_64.zip"));
             assert_eq!(
                 build.url(),
                 format!(
-                    "https://github.com/mongodb/mongo-php-driver/releases/download/2.5.10/{}",
-                    build.file_name
+                    "https://github.com/mongodb/mongo-php-driver/releases/download/{}/{}",
+                    build.version, build.file_name
                 )
             );
             assert_eq!(build.dll_in_zip(), build.file_name.replace(".zip", ".dll"));
         }
         for series in ["7.4", "8.0"] {
             let build = build_for("mongodb", series).unwrap();
-            assert_eq!(build.version, "1.20.1");
             assert_eq!(build.host, PeclHost::PhpNet);
-            assert!(
-                build.url().starts_with(
-                    "https://downloads.php.net/~windows/pecl/releases/mongodb/1.20.1/"
-                )
-            );
+            assert!(build.url().starts_with(&format!(
+                "https://downloads.php.net/~windows/pecl/releases/mongodb/{}/",
+                build.version
+            )));
             assert_eq!(build.dll_in_zip(), "php_mongodb.dll");
         }
         assert!(build_for("mongodb", "7.3.33").is_none());
@@ -596,21 +593,17 @@ mod tests {
             std::env::temp_dir().join(format!("pendevo-pecl-mongodb-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        let build = build_for("mongodb", "8.4.15").unwrap();
         let zip_path = root.join("mongodb.zip");
         let mut writer = zip::ZipWriter::new(std::fs::File::create(&zip_path).unwrap());
         let options = zip::write::SimpleFileOptions::default();
-        for name in [
-            "LICENSE",
-            "LICENSE.txt",
-            "php_mongodb-2.5.10-8.4-nts-vs17-x86_64.dll",
-        ] {
+        for name in ["LICENSE", "LICENSE.txt", build.dll_in_zip().as_str()] {
             writer.start_file(name, options).unwrap();
             writer.write_all(b"x").unwrap();
         }
         writer.finish().unwrap();
         let php_dir = root.join("php");
         let cancel = AtomicBool::new(false);
-        let build = build_for("mongodb", "8.4.15").unwrap();
         let dll = unpack(
             &zip_path,
             "mongodb",

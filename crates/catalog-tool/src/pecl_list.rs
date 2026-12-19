@@ -448,6 +448,8 @@ mod tests {
     const FOLDER: &str = include_str!("../samples/pecl-redis.html");
     const VERSION: &str = include_str!("../samples/pecl-redis-6.3.0.html");
     const DRIVER: &str = include_str!("../samples/github-mongo-php-driver.json");
+    /// Newer than any version in assets/pecl.json, which the catalog workflow rewrites.
+    const NEWER: &str = "99.0.0";
 
     #[test]
     fn the_newest_stable_version_and_its_nts_x64_builds_are_read() {
@@ -485,24 +487,25 @@ mod tests {
     fn a_build_is_taken_only_when_newer_or_a_new_series_from_the_same_host() {
         let document = parse(include_str!("../../../assets/pecl.json")).unwrap();
         let redis = pinned(&document, "redis");
-        assert!(!wanted(&redis, "8.4", "6.3.0", false), "already pinned");
-        assert!(wanted(&redis, "8.4", "6.4.0", false));
-        assert!(wanted(&redis, "8.6", "6.4.0", false), "a new series");
+        let redis_84 = redis.iter().find(|build| build.series == "8.4").unwrap();
         assert!(
-            !wanted(&redis, "7.3", "6.4.0", false),
+            !wanted(&redis, "8.4", &redis_84.version, false),
+            "already pinned"
+        );
+        assert!(wanted(&redis, "8.4", NEWER, false));
+        assert!(wanted(&redis, "8.6", NEWER, false), "a new series");
+        assert!(
+            !wanted(&redis, "7.3", NEWER, false),
             "older than the oldest pinned"
         );
         let mongodb = pinned(&document, "mongodb");
+        assert!(!wanted(&mongodb, "8.4", NEWER, false), "pinned from GitHub");
+        assert!(wanted(&mongodb, "8.4", NEWER, true));
         assert!(
-            !wanted(&mongodb, "8.4", "2.6.0", false),
-            "pinned from GitHub"
-        );
-        assert!(wanted(&mongodb, "8.4", "2.6.0", true));
-        assert!(
-            !wanted(&mongodb, "8.7", "2.6.0", false),
+            !wanted(&mongodb, "8.7", NEWER, false),
             "new series come from GitHub"
         );
-        assert!(wanted(&mongodb, "8.7", "2.6.0", true));
+        assert!(wanted(&mongodb, "8.7", NEWER, true));
     }
 
     #[test]
@@ -511,37 +514,39 @@ mod tests {
         let mut report = Report::default();
         let entry = php_net_entry(
             "redis",
-            "6.4.0",
+            NEWER,
             "8.4",
-            "php_redis-6.4.0-8.4-nts-vs17-x64.zip",
+            "php_redis-99.0.0-8.4-nts-vs17-x64.zip",
             &"a".repeat(64),
             10,
         );
-        put(&mut document, "redis", "8.4", entry, "6.4.0", &mut report);
+        put(&mut document, "redis", "8.4", entry, NEWER, &mut report);
         let entry = php_net_entry(
             "redis",
-            "6.4.0",
+            NEWER,
             "8.6",
-            "php_redis-6.4.0-8.6-nts-vs18-x64.zip",
+            "php_redis-99.0.0-8.6-nts-vs18-x64.zip",
             &"b".repeat(64),
             11,
         );
-        put(&mut document, "redis", "8.6", entry, "6.4.0", &mut report);
+        put(&mut document, "redis", "8.6", entry, NEWER, &mut report);
         let redis = pinned(&document, "redis");
         assert_eq!(redis.len(), 8);
-        assert_eq!(redis[5].version, "6.4.0");
+        assert_eq!(redis[5].version, NEWER);
         assert_eq!(redis[7].series, "8.6");
         assert_eq!(redis[7].index, 7, "after the last redis build");
         assert_eq!(report.changes.len(), 2);
         let links = links(&document);
         assert_eq!(
             links[5].2,
-            "https://downloads.php.net/~windows/pecl/releases/redis/6.4.0/php_redis-6.4.0-8.4-nts-vs17-x64.zip"
+            "https://downloads.php.net/~windows/pecl/releases/redis/99.0.0/php_redis-99.0.0-8.4-nts-vs17-x64.zip"
         );
         assert!(
-            links.last().unwrap().2.starts_with(
-                "https://github.com/mongodb/mongo-php-driver/releases/download/2.5.10/"
-            )
+            links
+                .last()
+                .unwrap()
+                .2
+                .starts_with("https://github.com/mongodb/mongo-php-driver/releases/download/")
         );
     }
 }
