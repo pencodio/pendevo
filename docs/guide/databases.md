@@ -538,11 +538,10 @@ Under the instance header, the connection strip shows how to connect: `127.0.0.1
 
 | Button | Engines | What it does |
 |---|---|---|
-| **Copy URL** | all | Copies the connection URL. |
+| **Copy ▾** | all but Meilisearch | A menu: **Address** copies `127.0.0.1:<port>`, **URL** the connection URL, and on Redis with a password **Password** the password. |
 | **HeidiSQL** | MySQL, MariaDB, PostgreSQL | Opens [HeidiSQL](README.md#heidisql) with this connection. **Install HeidiSQL** opens its download page when it is not installed. Needs a running instance ("Start the instance first"). |
 | **Adminer** | MySQL, MariaDB, PostgreSQL | Opens [Adminer](README.md#adminer) in your browser, signed in as this user. **Adminer ↓** downloads it first (about 0.5 MB; you see "Downloading Adminer · 60%" with Cancel). |
 | **Open in Compass** | MongoDB 7.0 and later | Opens [MongoDB Compass](README.md#compass). **Get Compass** opens the download page when it is not installed. Older MongoDB shows "Compass needs MongoDB 7.0 or newer." |
-| **Copy password** | Redis with a password | Copies the password. |
 
 Adminer is a web page that PenDevo starts for you on first click, on your newest PHP, at `adminer.<suffix>` (for example `adminer.localhost`, see the [domain suffix](README.md#domain-suffix)). It opens only from PenDevo's button: another browser tab gets "Open Adminer from PenDevo (Databases › Adminer)." It signs in only to PenDevo's own instances. Manage its build in [Components](components-services-settings.md).
 
@@ -555,7 +554,7 @@ Adminer is a web page that PenDevo starts for you on first click, on your newest
 <a id="redis"></a>
 ## Redis
 
-Redis keeps keys, not databases and users. The page has a **Keys** card instead of the Databases and Users cards. It says "Projects connect with the address and password above." or, without a password, "...with the address above; there is no password. Set one in Config." A project reads the password from `REDIS_PASSWORD`; **Copy password** copies it. Persistence is RDB by default; **Append-only file (AOF)** writes every change, and **Off** keeps nothing after a stop.
+Redis keeps keys, not databases and users. The page has a **Keys** card instead of the Databases and Users cards. It says "Projects connect with the address and password above." or, without a password, "...with the address above; there is no password. Set one in Config." A project reads the password from `REDIS_PASSWORD`; **Copy ▾ › Password** copies it. Persistence is RDB by default; **Append-only file (AOF)** writes every change, and **Off** keeps nothing after a stop.
 
 <a id="mongodb"></a>
 ## MongoDB

@@ -215,9 +215,8 @@ fn copy_menu(
         .id(egui::Id::unique(("copy-menu", instance)))
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .align(egui::RectAlign::BOTTOM_START)
+        .align(egui::RectAlign::BOTTOM_END)
         .gap(6.0)
-        // The items, the 4-point padding and the border, as the design's CSS box.
         .width(search::KEY_MENU_WIDTH + 10.0)
         .frame(pen::popup_frame(Margin::same(4)))
         .show(|ui| {

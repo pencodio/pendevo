@@ -202,7 +202,7 @@ step, `MT` manual-test, `README`, or a code path under `crates/`.
 - Statuses: Initializing, Starting, Restarting, Restoring (Meilisearch restore), Running, Stopping, Stopped, Crashed [DU §X] → databases.md#instances
 - Long starts: wait up to 20 minutes while the process lives; then stopped, not crashed; "Starting · 2:31"; Stop works at any time [DU §AZ, R 36.10] → databases.md#start-order-on-a-slow-disk
 - Databases list: one line per instance, group headers per engine (fold state remembered in `databases_folded`), engine filter chips from 6 instances [DU §AP] → databases.md#instances
-- Instance page: header info line, connection strip (address, login, Copy URL, Adminer, HeidiSQL, Compass, Copy password, Copy key, Open dashboard) (Copy .env is on each database row, not in the strip) [DU §BD] → databases.md#adminer-and-tools
+- Instance page: header info line, connection strip (address, login, Copy ▾ with Address, URL and the Redis password, Adminer, HeidiSQL, Compass, Copy URL, Copy key and Open dashboard on Meilisearch) (Copy .env is on each database row, not in the strip) [DU §BD] → databases.md#adminer-and-tools
 - Databases table: name, size, users, last backup; Creating and Dropping rows; icon buttons for Backup, Drop, Delete user [DU §AL] → databases.md#create-and-drop
 - Create database: name, charset (utf8mb4), collation (utf8mb4_unicode_ci), optional user with all privileges, generated password New/Copy [SPEC 2.3; `Command::CreateDatabase`] → databases.md#create-and-drop
 - Drop database: typed name, red **Drop**, no backup is made (see Rules); refused while a project uses it [DU §BV; `Command::DropDatabase`] → databases.md#create-and-drop
