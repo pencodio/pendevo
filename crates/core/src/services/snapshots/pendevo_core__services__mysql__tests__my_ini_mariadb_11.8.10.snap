@@ -18,19 +18,19 @@ max_connections=151
 disable-log-bin
 # SELECT ... INTO OUTFILE and LOAD DATA INFILE work only in this folder, so SQL (an
 # imported file, say) cannot write files anywhere else on this computer.
-secure_file_priv="D:/PenDevo/data/run/mysql-files/mariadb-11.8"
+secure_file_priv="D:/PenDevoFixture/data/run/mysql-files/mariadb-11.8"
 
 # The override file is read here, so its values win over the ones above.
-!include D:/PenDevo/data/etc/instances/mariadb-11.8/my.override.ini
+!include D:/PenDevoFixture/data/etc/instances/mariadb-11.8/my.override.ini
 
 # Kept by PenDevo: read after the override, so it cannot change them.
 [mysqld]
-basedir="D:/PenDevo/data/bin/mariadb/11.8.10"
-datadir="D:/PenDevo/data/databases/mariadb-11.8"
+basedir="D:/PenDevoFixture/data/bin/mariadb/11.8.10"
+datadir="D:/PenDevoFixture/data/databases/mariadb-11.8"
 port=3312
 bind-address=127.0.0.1
-log-error="D:/PenDevo/data/logs/instances/mariadb-11.8/mysql-error.log"
-pid-file="D:/PenDevo/data/run/mariadb-11.8.pid"
+log-error="D:/PenDevoFixture/data/logs/instances/mariadb-11.8/mysql-error.log"
+pid-file="D:/PenDevoFixture/data/run/mariadb-11.8.pid"
 
 [client]
 host=127.0.0.1

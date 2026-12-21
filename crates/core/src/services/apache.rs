@@ -303,10 +303,8 @@ mod tests {
         assert!(text.contains("DocumentRoot \"D:/PenDevo/www/joomla-demo/public\""));
         assert!(text.contains("LimitRequestBody 268435456"));
         assert!(!text.contains("mod_autoindex"));
-        assert!(
-            text.contains(
-                "ErrorLog \"D:/PenDevo/data/logs/projects/joomla-demo/apache-error.log\""
-            )
-        );
+        assert!(text.contains(
+            "ErrorLog \"D:/PenDevoFixture/data/logs/projects/joomla-demo/apache-error.log\""
+        ));
     }
 }

@@ -9,13 +9,13 @@ net:
   bindIp: 127.0.0.1
   maxIncomingConnections: 65536
 storage:
-  dbPath: "D:/PenDevo/data/databases/mongodb-8.3"
+  dbPath: "D:/PenDevoFixture/data/databases/mongodb-8.3"
   wiredTiger:
     engineConfig:
       cacheSizeGB: 1.0
 systemLog:
   destination: file
-  path: "D:/PenDevo/data/logs/instances/mongodb-8.3/mongod.log"
+  path: "D:/PenDevoFixture/data/logs/instances/mongodb-8.3/mongod.log"
   logAppend: true
 security:
   authorization: disabled

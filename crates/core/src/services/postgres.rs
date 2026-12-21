@@ -256,20 +256,20 @@ mod tests {
         postgres.config.log_min_duration_statement = 500;
         let text = postgres_conf(&paths, &postgres).unwrap();
         let include = text
-            .find("\ninclude_if_exists 'D:/PenDevo/data/etc/instances/postgresql-18/postgresql.override.conf'\n")
+            .find("\ninclude_if_exists 'D:/PenDevoFixture/data/etc/instances/postgresql-18/postgresql.override.conf'\n")
             .unwrap();
         for field in [
             "\nshared_buffers = 1GB\n",
             "\nwork_mem = 16MB\n",
             "\nmax_connections = 250\n",
             "\nlog_min_duration_statement = 500\n",
-            "\ninclude_if_exists 'D:/PenDevo/data/databases/postgresql-18/postgresql.conf'\n",
+            "\ninclude_if_exists 'D:/PenDevoFixture/data/databases/postgresql-18/postgresql.conf'\n",
         ] {
             assert!(text.find(field).unwrap() < include, "{field}");
         }
         for kept in [
-            "\ndata_directory = 'D:/PenDevo/data/databases/postgresql-18'\n",
-            "\nhba_file = 'D:/PenDevo/data/etc/instances/postgresql-18/pg_hba.conf'\n",
+            "\ndata_directory = 'D:/PenDevoFixture/data/databases/postgresql-18'\n",
+            "\nhba_file = 'D:/PenDevoFixture/data/etc/instances/postgresql-18/pg_hba.conf'\n",
             "\nport = 5433\n",
             "\nlisten_addresses = '127.0.0.1'\n",
             "\nlogging_collector = off\n",
@@ -279,12 +279,12 @@ mod tests {
         }
         let newer = postgres_conf(&paths, &instance("19.0", 5434)).unwrap();
         let hosts = newer
-            .find("\nhosts_file = 'D:/PenDevo/data/databases/postgresql-19/pg_hosts.conf'\n")
+            .find("\nhosts_file = 'D:/PenDevoFixture/data/databases/postgresql-19/pg_hosts.conf'\n")
             .unwrap();
         assert!(
             hosts
                 > newer
-                    .find("\ninclude_if_exists 'D:/PenDevo/data/etc")
+                    .find("\ninclude_if_exists 'D:/PenDevoFixture/data/etc")
                     .unwrap()
         );
         postgres.config.work_mem = "lots".to_owned();

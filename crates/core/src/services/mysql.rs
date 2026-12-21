@@ -279,7 +279,7 @@ mod tests {
         assert!(!mariadb.contains("\nmysqlx="));
         assert!(!mariadb.contains("mysqlx-bind-address"));
         assert!(mariadb.contains("on MariaDB 11.4.14."));
-        assert!(mariadb.contains("basedir=\"D:/PenDevo/data/bin/mariadb/11.4.14\""));
+        assert!(mariadb.contains("basedir=\"D:/PenDevoFixture/data/bin/mariadb/11.4.14\""));
     }
 
     #[test]
@@ -289,9 +289,11 @@ mod tests {
         mysql.config.sql_mode = "NO_ENGINE_SUBSTITUTION\"\n".to_owned();
         let text = my_ini(&paths, &mysql).unwrap();
         assert!(text.contains("sql_mode=\"NO_ENGINE_SUBSTITUTION\"\n"));
-        assert!(text.contains("datadir=\"D:/PenDevo/data/databases/mysql-8.4\""));
+        assert!(text.contains("datadir=\"D:/PenDevoFixture/data/databases/mysql-8.4\""));
         assert!(
-            text.contains("\nsecure_file_priv=\"D:/PenDevo/data/run/mysql-files/mysql-8.4\"\n")
+            text.contains(
+                "\nsecure_file_priv=\"D:/PenDevoFixture/data/run/mysql-files/mysql-8.4\"\n"
+            )
         );
         mysql.config.innodb_buffer_pool_size = "lots".to_owned();
         assert!(my_ini(&paths, &mysql).is_err());
@@ -306,7 +308,7 @@ mod tests {
         mysql.config.max_connections = 500;
         let text = my_ini(&paths, &mysql).unwrap();
         let include = text
-            .find("\n!include D:/PenDevo/data/etc/instances/mysql-8.4/my.override.ini\n")
+            .find("\n!include D:/PenDevoFixture/data/etc/instances/mysql-8.4/my.override.ini\n")
             .unwrap();
         for field in [
             "\ninnodb_buffer_pool_size=1G\n",

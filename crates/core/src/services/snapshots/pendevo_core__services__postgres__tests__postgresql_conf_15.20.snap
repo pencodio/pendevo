@@ -7,7 +7,7 @@ expression: text
 # own in postgresql.override.conf next to this file.
 
 # The defaults initdb chose for this data folder (time zone, locale, WAL size).
-include_if_exists 'D:/PenDevo/data/databases/postgresql-15/postgresql.conf'
+include_if_exists 'D:/PenDevoFixture/data/databases/postgresql-15/postgresql.conf'
 
 shared_buffers = 128MB
 work_mem = 4MB
@@ -16,13 +16,13 @@ log_min_duration_statement = -1
 log_line_prefix = '%m [%p] %q%u@%d '
 
 # The override file is read here, so its values win over the ones above.
-include_if_exists 'D:/PenDevo/data/etc/instances/postgresql-15/postgresql.override.conf'
+include_if_exists 'D:/PenDevoFixture/data/etc/instances/postgresql-15/postgresql.override.conf'
 
 # Kept by PenDevo: read after the override, so it cannot change them. PenDevo also passes
 # the port and listen_addresses on the command line, which wins over ALTER SYSTEM.
-data_directory = 'D:/PenDevo/data/databases/postgresql-15'
-hba_file = 'D:/PenDevo/data/etc/instances/postgresql-15/pg_hba.conf'
-ident_file = 'D:/PenDevo/data/databases/postgresql-15/pg_ident.conf'
+data_directory = 'D:/PenDevoFixture/data/databases/postgresql-15'
+hba_file = 'D:/PenDevoFixture/data/etc/instances/postgresql-15/pg_hba.conf'
+ident_file = 'D:/PenDevoFixture/data/databases/postgresql-15/pg_ident.conf'
 # hosts_file: PostgreSQL 15 has no SNI hosts file
 port = 5437
 listen_addresses = '127.0.0.1'

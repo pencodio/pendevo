@@ -18,20 +18,20 @@ max_connections=151
 disable-log-bin
 # SELECT ... INTO OUTFILE and LOAD DATA INFILE work only in this folder, so SQL (an
 # imported file, say) cannot write files anywhere else on this computer.
-secure_file_priv="D:/PenDevo/data/run/mysql-files/mysql-8.4"
+secure_file_priv="D:/PenDevoFixture/data/run/mysql-files/mysql-8.4"
 
 # The override file is read here, so its values win over the ones above.
-!include D:/PenDevo/data/etc/instances/mysql-8.4/my.override.ini
+!include D:/PenDevoFixture/data/etc/instances/mysql-8.4/my.override.ini
 
 # Kept by PenDevo: read after the override, so it cannot change them.
 [mysqld]
-basedir="D:/PenDevo/data/bin/mysql/8.4.13"
-datadir="D:/PenDevo/data/databases/mysql-8.4"
+basedir="D:/PenDevoFixture/data/bin/mysql/8.4.13"
+datadir="D:/PenDevoFixture/data/databases/mysql-8.4"
 port=3307
 bind-address=127.0.0.1
 loose-mysqlx-bind-address=127.0.0.1
-log-error="D:/PenDevo/data/logs/instances/mysql-8.4/mysql-error.log"
-pid-file="D:/PenDevo/data/run/mysql-8.4.pid"
+log-error="D:/PenDevoFixture/data/logs/instances/mysql-8.4/mysql-error.log"
+pid-file="D:/PenDevoFixture/data/run/mysql-8.4.pid"
 
 [client]
 host=127.0.0.1

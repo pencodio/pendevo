@@ -552,7 +552,7 @@ pub(crate) mod tests_support {
     use crate::paths::Paths;
 
     pub(crate) fn fixture_paths() -> Paths {
-        Paths::at(Path::new("D:\\PenDevo"))
+        Paths::at(Path::new("D:\\PenDevoFixture"))
     }
 
     /// A PHP install with the usual Windows extensions, Apache 2.4.71 with its usual modules,

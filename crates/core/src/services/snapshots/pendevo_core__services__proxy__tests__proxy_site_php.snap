@@ -38,7 +38,7 @@ server {
     # A stopped project: a page load gets PenDevo's start page, which starts it through
     # PenDevo; every other request keeps a plain 502.
     location = /__pendevo/starting {
-        root "D:/PenDevo/data/proxy/html";
+        root "D:/PenDevoFixture/data/proxy/html";
         default_type text/html;
         add_header Cache-Control "no-store" always;
         add_header X-PenDevo-Fallback "start page" always;
@@ -62,7 +62,7 @@ server {
         if ($pendevo_start_answer = 504) {
             return 504;
         }
-        root "D:/PenDevo/data/proxy/html";
+        root "D:/PenDevoFixture/data/proxy/html";
         add_header Cache-Control "no-store" always;
         add_header X-PenDevo-Fallback $pendevo_start_fallback always;
         try_files /pendevo-start.html =502;
