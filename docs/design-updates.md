@@ -2125,3 +2125,13 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
       prints "No live reload on: /wp-admin, /wp-login.php" (or "none"), and its `--json`,
       `describe` and `config` give `"live_skip_paths": [...]`. To change it, the user opens
       the Behaviour tab; the AI rules say so.
+
+## BY. Databases page: a red Remove instance button and the Copy menu of the strip (2.8, 2.8b, 2.8c, 2.1c, 2.1cr, 2.1cv, 2.1cw; owner, 2026-12-21)
+
+1. **Remove instance is a red button (2.8, 2.8b, 2.8c, 2.8d, 2.8m, 2.8s).** In the footer of Instance config, the red text link at the bottom left becomes a danger button (the red filled button of 2.9's Delete) with the label "Remove instance", no ellipsis. It stays in the same place, still opens Remove instance (2.9) over the dialog, and the note ("Used on the next start." or "Saving restarts this instance.") stays next to it.
+2. **Copy ▾ menu on the connection strip (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cv, 2.1cw).** For MySQL, MariaDB, PostgreSQL, MongoDB and Redis, the Copy URL button of the strip (BD) becomes "Copy ▾". Its menu has the items below, each a bold name over a grey line, drawn like the Copy key menu of Meilisearch (BG.3). Only one menu is open at a time; a click on an item copies it and closes the menu, a click outside closes it.
+   - **Address**: grey line 127.0.0.1:<port>; copies exactly that.
+   - **URL**: grey line the masked URL (as the info mark's tooltip shows it); copies the real URL, with the password in clear, as Copy URL did.
+   - **Password** (Redis with a password only): grey line ••••••; copies the password. The separate Copy password button of the Redis strip is gone.
+3. The Meilisearch strip keeps Copy URL, Copy .env and Copy key ▾ (BD, BG). The project page's Connection details (1.3j) are not part of this change.
+4. Preview screens: 2.1cv (MySQL) and 2.1cw (Redis with a password) show the menu open with its first item hovered.

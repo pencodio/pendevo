@@ -159,7 +159,7 @@ The fields, with their defaults:
 | Meilisearch | **Master key** | on |
 | | max_indexing_memory, max_indexing_threads | empty (the engine decides) |
 
-At the bottom, **Save and restart** (when the instance runs) or **Save** stores the fields. The note says "Saving restarts this instance." or "Used on the next start." After a save you see "Saved the config of {name}. It restarts now." or "...It is used on the next start." If you save while the instance is starting or stopping, the message is "{name} is busy. Save the config again once it has started or stopped." The red link **Remove instance…** is explained in [Remove an instance](#remove-instance).
+At the bottom, **Save and restart** (when the instance runs) or **Save** stores the fields. The note says "Saving restarts this instance." or "Used on the next start." After a save you see "Saved the config of {name}. It restarts now." or "...It is used on the next start." If you save while the instance is starting or stopping, the message is "{name} is busy. Save the config again once it has started or stopped." The red button **Remove instance** is explained in [Remove an instance](#remove-instance).
 
 If the config changes somewhere else while the dialog is open, a band offers **Keep my edits** or **Load the new values**.
 
@@ -201,7 +201,7 @@ PenDevo reads the file after the fields on every start and **never changes it**.
 <a id="remove-instance"></a>
 ## Remove an instance
 
-Press the red **Remove instance…** link in the config dialog.
+Press the red **Remove instance** button in the config dialog.
 
 ![The Remove instance dialog: what is deleted and what is kept.](images/remove-instance.png)
 

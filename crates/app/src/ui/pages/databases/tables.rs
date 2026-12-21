@@ -774,7 +774,7 @@ fn user_row(ui: &mut Ui, user: &str, access: &str) -> Rect {
 }
 
 /// Draws the Keys card of a Redis instance, which has no databases or users to manage; its
-/// address and Copy password are in the connection strip above (design updates BD).
+/// address and the password (Copy menu) are in the connection strip above (design updates BD).
 ///
 /// * `ui` - the detail area.
 /// * `view` - the instance.

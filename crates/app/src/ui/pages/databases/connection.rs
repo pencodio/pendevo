@@ -1,20 +1,22 @@
-// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cu, 2.1m: the connection details behind Copy URL and Copy .env,
+// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cu, 2.1cv, 2.1cw, 2.1m: the connection details behind Copy URL and Copy .env,
 // and the connection strip under an instance's header (2.1cu: the Meilisearch strip in search.rs).
 
 //! Connection details of a database: which user connects, and the URL and `.env` lines a
 //! project puts in its config. They live in the core, so the `pendevo db create` command
 //! prints the same lines as Copy .env. Also the connection strip under an instance's header
-//! (design updates BD): the address and login with the 127.0.0.1 hint in an info mark, Copy
-//! URL, Adminer and HeidiSQL, on MongoDB the Compass link, on Redis Copy password; the frame
-//! and the address the Meilisearch strip shares.
+//! (design updates BD, BY): the address and login with the 127.0.0.1 hint in an info mark, the
+//! Copy menu (Address, URL, on Redis Password), Adminer and HeidiSQL, on MongoDB the Compass
+//! link; the frame and the address the Meilisearch strip shares.
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Pos2, Sense, Ui, Vec2};
+use egui_phosphor::regular as icon;
 use pendevo_core::api::{
     Command, CoreHandle, InstanceView, OpenTarget, ProcessState, Snapshot, Task, TaskKind,
     TaskState,
 };
 use pendevo_core::catalog::ComponentKind;
 use pendevo_core::databases::admin::Access;
+use pendevo_core::databases::connection::MASK;
 use pendevo_core::databases::instance::{Engine, major};
 use pendevo_core::databases::tools::{COMPASS_DOWNLOAD, HEIDISQL_DOWNLOAD, adminer_domain};
 
@@ -49,12 +51,15 @@ pub enum StripTip {
     /// The open Copy key menu of a Meilisearch instance, its Master key item drawn as
     /// hovered.
     KeyMenu,
+    /// The open Copy menu of the other engines' strip, its first item drawn as hovered.
+    CopyMenu,
 }
 
 /// Draws the connection strip of an instance (design updates BD): `127.0.0.1:<port> · <login>`
-/// with the info mark, Copy URL, and for the SQL engines Adminer and HeidiSQL (Install
-/// HeidiSQL when it is missing) with the Adminer download on a second line; for MongoDB the
-/// Compass link; for Redis Copy password. A Meilisearch instance gets its own strip.
+/// with the info mark, the Copy ▾ menu (Address, URL and, on Redis with a password,
+/// Password), and for the SQL engines Adminer and HeidiSQL (Install HeidiSQL when it is
+/// missing) with the Adminer download on a second line; for MongoDB the Compass link. A
+/// Meilisearch instance gets its own strip.
 ///
 /// * `ui` - the detail area, under the header.
 /// * `state` - the UI state: the cancelled tasks and the tooltip the preview pins.
@@ -122,20 +127,31 @@ pub fn strip(
                     compass_link(ui, core, view, database.as_deref(), compass, pinned_tip);
                     ui.add_space(4.0);
                 }
+                let mut items = vec![
+                    CopyItem {
+                        title: "Address",
+                        shown: format!("127.0.0.1:{}", instance.port.0),
+                        copied: format!("127.0.0.1:{}", instance.port.0),
+                    },
+                    CopyItem {
+                        title: "URL",
+                        shown: shown_url.clone(),
+                        copied: url(
+                            instance,
+                            &login_for(instance, database.as_deref(), true),
+                            database.as_deref(),
+                        ),
+                    },
+                ];
                 if is_redis && let Some(secret) = instance.config.password.as_ref() {
-                    let copy = PenButton::new("Copy password").size(ButtonSize::Row);
-                    if ui.add(copy).clicked() {
-                        ui.ctx().copy_text(secret.reveal().unwrap_or_default());
-                    }
+                    items.push(CopyItem {
+                        title: "Password",
+                        shown: MASK.to_owned(),
+                        copied: secret.reveal().unwrap_or_default(),
+                    });
                 }
-                if ui
-                    .add(PenButton::new("Copy URL").size(ButtonSize::Row))
-                    .clicked()
-                {
-                    let login = login_for(instance, database.as_deref(), true);
-                    ui.ctx()
-                        .copy_text(url(instance, &login, database.as_deref()));
-                }
+                let highlight = pinned == Some(StripTip::CopyMenu);
+                copy_menu(ui, state, &instance.name, &items, highlight);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let login = login.then_some(label.as_str());
                     let pinned_tip = pinned == Some(StripTip::Address);
@@ -148,6 +164,79 @@ pub fn strip(
             adminer_progress(ui, core, task, &mut state.cancelling);
         }
     });
+}
+
+/// One item of the strip's Copy menu.
+struct CopyItem {
+    /// The bold name.
+    title: &'static str,
+    /// The grey line under the name: the value, with a password masked.
+    shown: String,
+    /// What a click puts on the clipboard.
+    copied: String,
+}
+
+/// Draws Copy ▾ and, while it is open, its menu under it (design updates BY.2, 2.1cv): each
+/// item a bold name over a grey line, drawn as the Copy key menu's items. Choosing an item
+/// copies its value and closes the menu; a click outside closes it too.
+///
+/// * `ui` - the strip's line, right to left.
+/// * `state` - the UI state: which instance's menu is open.
+/// * `instance` - the instance's name.
+/// * `items` - the menu's items, top to bottom.
+/// * `highlight_first` - draw the first item as hovered (design preview only).
+fn copy_menu(
+    ui: &mut Ui,
+    state: &mut UiState,
+    instance: &str,
+    items: &[CopyItem],
+    highlight_first: bool,
+) {
+    let was_open = state.databases.copy_menu.as_deref() == Some(instance);
+    let button = ui.add(
+        PenButton::new("Copy")
+            .size(ButtonSize::Row)
+            .trailing_icon(icon::CARET_DOWN)
+            .selected(was_open),
+    );
+    if button.clicked() {
+        state.databases.copy_menu = if was_open {
+            None
+        } else {
+            Some(instance.to_owned())
+        };
+    }
+    let mut open = state.databases.copy_menu.as_deref() == Some(instance);
+    if !open {
+        return;
+    }
+    let mut picked = None;
+    egui::Popup::from_response(&button)
+        .id(egui::Id::unique(("copy-menu", instance)))
+        .open_bool(&mut open)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .align(egui::RectAlign::BOTTOM_START)
+        .gap(6.0)
+        // The items, the 4-point padding and the border, as the design's CSS box.
+        .width(search::KEY_MENU_WIDTH + 10.0)
+        .frame(pen::popup_frame(Margin::same(4)))
+        .show(|ui| {
+            ui.set_width(search::KEY_MENU_WIDTH);
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (position, item) in items.iter().enumerate() {
+                let highlight = highlight_first && position == 0;
+                if search::key_item(ui, item.title, &item.shown, true, highlight) {
+                    picked = Some(item.copied.clone());
+                }
+            }
+        });
+    if let Some(text) = picked {
+        ui.ctx().copy_text(text);
+        open = false;
+    }
+    if !open {
+        state.databases.copy_menu = None;
+    }
 }
 
 /// Draws HeidiSQL, or Install HeidiSQL when HeidiSQL is missing.

@@ -216,7 +216,7 @@ step, `MT` manual-test, `README`, or a code path under `crates/`.
 - Import runs as a chosen user of the database (never root, postgres, pendevo_admin or an all-databases user) [DU §BE, R 34.5] → databases.md#import-and-restore
 - Warning box when a running project uses the instance during Import, Restore or Drop [DU §BS.1] → databases.md#import-and-restore
 - Instance Config dialog: MySQL/MariaDB (innodb_buffer_pool_size, max_allowed_packet, max_connections, sql_mode), Redis (maxmemory, policy, persistence, password), PostgreSQL (shared_buffers, work_mem, max_connections, log_min_duration_statement), MongoDB (Authentication, cacheSizeGB, maxIncomingConnections, slowOpThresholdMs), Meilisearch (Master key, max_indexing_memory, max_indexing_threads); override file per instance; Build field within the same version line [DU §L, §N.6, §AI, §AO, §Z; `SetInstanceConfig`, `OpenInstanceOverride`] → databases.md#config
-- Remove instance…: typed name, names linked projects, deletes the data folder, keeps backups [DU §AE.5, §BR.1] → databases.md#instances
+- Remove instance: typed name, names linked projects, deletes the data folder, keeps backups [DU §AE.5, §BR.1] → databases.md#instances
 - Set instance Start when PenDevo opens; set a project's Start with [`SetInstanceStartOnOpen`, `SetProjectStartWith`] → databases.md#instances
 - Adminer (MySQL, MariaDB, PostgreSQL): own build, started on first click on the newest PHP, route `adminer.<suffix>`, signs in only to PenDevo instances [SPEC l.155, DU §K.5, §BF.3; `OpenAdminer`] → databases.md#adminer-and-tools
 - HeidiSQL button when installed, otherwise **Install HeidiSQL** [SPEC l.155; `OpenHeidiSql`] → databases.md#adminer-and-tools

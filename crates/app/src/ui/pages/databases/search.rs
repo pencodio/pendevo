@@ -37,13 +37,13 @@ const REASON_COLUMN: f32 = 174.0;
 const SIZE_COLUMN: f32 = 312.0;
 
 /// Width of the Copy key menu's items, as the design's CSS sets it (design updates BG.3).
-const KEY_MENU_WIDTH: f32 = 330.0;
+pub(super) const KEY_MENU_WIDTH: f32 = 330.0;
 
 /// How far the Copy key menu's right edge is right of the button's (design 2.1cu).
 const KEY_MENU_PAST_BUTTON: f32 = 120.0;
 
 /// Space around the text of a Copy key menu item.
-const KEY_ITEM_PADDING: Vec2 = Vec2::new(10.0, 7.0);
+pub(super) const KEY_ITEM_PADDING: Vec2 = Vec2::new(10.0, 7.0);
 
 /// The grey line of Copy key › Master key.
 const MASTER_KEY_LINE: &str = "For server code and the dashboard (MEILISEARCH_KEY in Copy .env). Keep it out of front-end code.";
@@ -394,7 +394,13 @@ fn search_key_line(view: &InstanceView) -> (&str, bool) {
 /// * `highlight` - draw it as hovered without a pointer (design preview only).
 ///
 /// Returns whether it was chosen.
-fn key_item(ui: &mut Ui, title: &str, line: &str, enabled: bool, highlight: bool) -> bool {
+pub(super) fn key_item(
+    ui: &mut Ui,
+    title: &str,
+    line: &str,
+    enabled: bool,
+    highlight: bool,
+) -> bool {
     let theme = theme();
     let width = ui.available_width();
     let (title_color, line_color) = if enabled {

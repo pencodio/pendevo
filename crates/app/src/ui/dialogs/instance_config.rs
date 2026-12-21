@@ -4,8 +4,8 @@
 //! version line, while it is stopped), the few options of one database instance, each with a
 //! "changed" chip and Reset, the Redis password, MongoDB's Authentication switch,
 //! Meilisearch's Master key switch, and the
-//! button that opens the instance's override file for everything else. Saving restarts a running instance. Remove instance…
-//! at the bottom left opens Remove instance (2.9) over it.
+//! button that opens the instance's override file for everything else. Saving restarts a running instance. Remove instance
+//! (a red button) at the bottom left opens Remove instance (2.9) over it.
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Pos2, Rect, Sense, Ui, Vec2};
 use pendevo_core::api::{
@@ -20,7 +20,7 @@ use pendevo_core::setting_changes::instance_changes;
 use crate::app::{Dialog, UiState};
 use crate::ui::dialogs::{self, FIELD_HEIGHT, Part, db_form};
 use crate::ui::pages::project::form;
-use crate::ui::pen::{self, PenButton, Segment};
+use crate::ui::pen::{self, ButtonKind, PenButton, Segment};
 use crate::ui::theme::theme;
 use crate::ui::widgets::outside_changes::{self, Choice, OutsideChange};
 
@@ -358,7 +358,10 @@ pub fn show(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
-                if remove_link(ui).clicked() {
+                if ui
+                    .add(PenButton::new("Remove instance").kind(ButtonKind::Danger))
+                    .clicked()
+                {
                     remove = true;
                 }
                 match &request {
@@ -399,34 +402,6 @@ pub fn show(
         return;
     }
     state.dialogs.instance_config = Some(form);
-}
-
-/// Draws the red "Remove instance…" link of the footer.
-///
-/// * `ui` - the footer's left part.
-///
-/// Returns the link's response.
-fn remove_link(ui: &mut Ui) -> egui::Response {
-    let theme = theme();
-    let galley = ui.painter().layout_no_wrap(
-        "Remove instance…".to_owned(),
-        theme.body(13.0),
-        theme.error_text,
-    );
-    let (rect, response) = ui.allocate_exact_size(galley.size(), egui::Sense::click());
-    if response.hovered() {
-        ui.painter().line_segment(
-            [
-                egui::pos2(rect.left(), rect.bottom()),
-                egui::pos2(rect.right(), rect.bottom()),
-            ],
-            egui::Stroke::new(1.0, theme.error_text),
-        );
-    }
-    ui.painter().galley(rect.min, galley, theme.error_text);
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .accessible_name("Remove instance…")
 }
 
 /// The builds the Build field offers, and the note next to it.

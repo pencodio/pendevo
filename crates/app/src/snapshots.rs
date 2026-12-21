@@ -1818,8 +1818,8 @@ fn screen_2_1cm_databases_connection_strip_mongodb() {
     check("2.1cm");
 }
 
-/// The strip of Redis with a password: Copy password moved from the Keys card (design
-/// updates BD).
+/// The strip of Redis with a password: the Copy menu has the Password item (design updates
+/// BD, BY.2).
 #[test]
 fn screen_2_1cr_databases_connection_strip_redis() {
     check("2.1cr");
@@ -1844,6 +1844,19 @@ fn screen_2_1ct_databases_connection_strip_meilisearch_nokey() {
 #[test]
 fn screen_2_1cu_databases_meilisearch_search_key() {
     check("2.1cu");
+}
+
+/// The strip of MySQL with the Copy menu open: Address and URL (design updates BY.2).
+#[test]
+fn screen_2_1cv_databases_connection_strip_copy_menu() {
+    check("2.1cv");
+}
+
+/// The strip of Redis with a password and the Copy menu open: Address, URL and Password
+/// (design updates BY.2).
+#[test]
+fn screen_2_1cw_databases_connection_strip_copy_menu_redis() {
+    check("2.1cw");
 }
 
 /// A click on a group header folds the group and saves the folded groups; a click on an

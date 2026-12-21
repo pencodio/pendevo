@@ -747,6 +747,7 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
 /// their screen selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
 /// MongoDB without Compass; 2.1cr runs Redis with a password; 2.1cs and 2.1ct run
 /// Meilisearch with the master key on and off, and 2.1cu with it on, its Copy key menu open.
+/// 2.1cv is 2.1c and 2.1cw is 2.1cr, each with the strip's Copy menu open.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number; other screens get nothing.
@@ -754,7 +755,7 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
 fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if !matches!(
         screen,
-        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu"
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" | "2.1cv" | "2.1cw"
     ) {
         return;
     }
@@ -809,7 +810,7 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
             }
         }
         "2.1cu" => key_on_notice(snapshot, now),
-        "2.1cr" => {
+        "2.1cr" | "2.1cw" => {
             if let Some(view) = snapshot
                 .instances
                 .iter_mut()

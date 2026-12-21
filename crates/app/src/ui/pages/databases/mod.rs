@@ -76,6 +76,9 @@ pub struct DatabasesState {
     pub preview_scroll: Option<f32>,
     /// The Meilisearch instance whose Copy key menu is open (design updates BG.3).
     pub key_menu: Option<String>,
+    /// The instance whose Copy menu of the connection strip is open (Copy ▾: Address, URL
+    /// and, on Redis, Password).
+    pub copy_menu: Option<String>,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
