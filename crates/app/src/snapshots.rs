@@ -1870,6 +1870,38 @@ fn screen_2_1ir_databases_instance_names_redis() {
     check("2.1ir");
 }
 
+/// The row menu of the lowest database opens above its button, inside the window; opening
+/// another row's menu closes it, and choosing an item closes the menu (design updates BZ.4).
+#[test]
+fn the_row_copy_menu_opens_upward_without_room_below_and_only_one_is_open() {
+    use egui_kittest::kittest::Queryable;
+
+    let (mut harness, _receiver) = harness_with_commands("2.1cb", fixtures::snapshot("2.1cb"));
+    harness.run_steps(4);
+    harness.get_by_label("Copy wp_multisite").click();
+    harness.run_steps(4);
+    let button = harness.get_by_label("Copy wp_multisite").rect();
+    let lowest_item = harness.get_by_label("User").rect();
+    assert!(
+        lowest_item.bottom() <= button.top(),
+        "{lowest_item:?} {button:?}"
+    );
+
+    harness.get_by_label("Copy magento").click();
+    harness.run_steps(4);
+    assert_eq!(harness.query_all_by_label("Database name").count(), 1);
+    let button = harness.get_by_label("Copy magento").rect();
+    let first_item = harness.get_by_label(".env lines").rect();
+    assert!(
+        first_item.top() >= button.bottom(),
+        "{first_item:?} {button:?}"
+    );
+
+    harness.get_by_label("Database name").click();
+    harness.run_steps(4);
+    assert!(harness.query_by_label("Database name").is_none());
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).
