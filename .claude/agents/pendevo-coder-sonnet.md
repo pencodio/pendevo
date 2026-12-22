@@ -65,8 +65,7 @@ Rules:
     build.ps1 `test -p pendevo-core --test all real_x:: -- --ignored --nocapture`. Running real
     tests from more than one file at once needs `--test-threads=1`: they share one process now.
 - You are the only one running tests while you work; never start two test runs at once.
-- Commit when the step passes: a one-line message, no Co-Authored-By or any other watermark,
-  with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.
+- Commit when the step passes, with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.
   Never push, amend or skip hooks.
 - Never kill PenDevo processes by image name (`taskkill /IM pendevo.exe`): the owner may have
   their own PenDevo open. Close only the process you started, by its PID.

@@ -26,8 +26,7 @@ Steps:
    It builds, runs the release and update-contract checks and leaves the files in `target\dist\`.
    Never upload these files.
 7. Commit the version change (`Cargo.toml`, `Cargo.lock`, and `oldest-kept-build.txt` if
-   changed): a one-line message such as "Version 0.1.2", no Co-Authored-By or any other
-   watermark, with the repo's local git identity; check `git log -1 --format="%an <%ae>"`.
+   changed) with a message such as "Version 0.1.2" and the repo's local git identity; check `git log -1 --format="%an <%ae>"`.
 
 Rules:
 - Build and test only through `scripts\build.ps1` or the release scripts above, never cargo
