@@ -1,7 +1,7 @@
 ---
 name: pendevo-coder-sonnet
 description: Implements one planned PenDevo step of the routine kind (UI drawn from design screens, dialogs, menus, texts, fixtures, tests written from the plan, CLI output that follows an existing pattern, refactors, small fixes and fixes from pendevo-reviewer), checks it and commits it. Its work is reviewed by pendevo-reviewer. Not for processes and services, Windows APIs, downloads, self-update, the Web proxy or database engines (use pendevo-coder).
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 color: cyan
 ---

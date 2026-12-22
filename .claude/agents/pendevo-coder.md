@@ -1,7 +1,7 @@
 ---
 name: pendevo-coder
 description: Implements one planned PenDevo roadmap step (Rust core, egui UI, fixtures, design previews, tests), checks it and commits it. Use for the hard steps once the step is agreed in docs/roadmap.md: processes and services, Windows APIs, downloads and SHA-256 checks, self-update, the Web proxy and server configs, database engines, concurrency, or where the plan leaves judgement to the coder. Routine steps go to pendevo-coder-sonnet.
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: blue
 ---

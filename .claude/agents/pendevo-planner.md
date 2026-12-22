@@ -1,7 +1,7 @@
 ---
 name: pendevo-planner
 description: Plans one PenDevo milestone before any code: surveys the code and documents, writes the milestone's plan in docs/roadmap.md and its rules in docs/design-updates.md, adds the missing design screens, splits the work into steps with a suggested coder for each, and lists the decisions the owner must make. Use at the start of a roadmap milestone; not for code.
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: purple
 ---

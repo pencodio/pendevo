@@ -1,7 +1,7 @@
 ---
 name: pendevo-docs
 description: Writes and checks PenDevo's documentation (the user guide in docs/guide/, the README, feature and rule lists) from the code and the design documents. Use for documentation steps in docs/roadmap.md, such as milestone 23; not for code changes.
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 color: green
 ---

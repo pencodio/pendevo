@@ -1,7 +1,7 @@
 ---
 name: pendevo-reviewer
 description: Reviews one PenDevo commit range (mainly work by pendevo-coder-sonnet) against docs/roadmap.md, docs/design-updates.md, the design screens and the repo rules, and returns a ranked list of findings. Read-only: it never edits, commits, builds or runs tests.
-model: claude-opus-5-5
+model: opus
 effort: medium
 color: red
 ---

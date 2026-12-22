@@ -1,7 +1,7 @@
 ---
 name: pendevo-release
 description: Prepares a PenDevo release up to the tag (version bump, full test suite, the real self-update test from the oldest kept build, a local packaging check) and reports. Use when the owner asks for a release; it never tags, pushes or publishes.
-model: claude-sonnet-5-5
+model: sonnet
 effort: medium
 color: yellow
 ---
