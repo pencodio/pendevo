@@ -2080,6 +2080,36 @@ fn an_instance_is_named_by_its_own_name() {
     }
 }
 
+/// An instance name too long for the Instance column of Import into a database is cut to
+/// the column and shown in full on hover.
+#[test]
+fn a_long_instance_name_is_cut_to_the_column_of_import_database() {
+    use egui_kittest::kittest::Queryable;
+
+    use crate::app::Dialog;
+
+    let name = "shop-mmmmmmmmmmwwwwwwwwwwmmmmmmmmmmwwwww".to_owned();
+    let mut snapshot = fixtures::snapshot("2.1");
+    for view in &mut snapshot.instances {
+        if view.instance.name == "mysql-8.4" {
+            view.instance.name = name.clone();
+        }
+    }
+    let (mut harness, _receiver) = harness_with_commands("2.1", snapshot);
+    // Away from Databases, whose page title would be a second label with the name.
+    harness
+        .state_mut()
+        .state
+        .navigate(crate::app::Page::Projects);
+    harness.state_mut().state.dialog = Some(Dialog::ImportDatabase(name.clone(), None));
+    harness.run_steps(4);
+    let shown = harness.get_by_label(&name);
+    assert!(shown.rect().width() <= 270.0, "{}", shown.rect().width());
+    shown.hover();
+    harness.run_steps(8);
+    assert_eq!(harness.query_all_by_label(&name).count(), 2);
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

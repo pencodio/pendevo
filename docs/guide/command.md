@@ -313,7 +313,7 @@ Put the options before the tool: `--project NAME` names the project, and `--php`
 | Command | What it does |
 |---|---|
 | `db list [instance]` | The databases of each instance, with their size. A stopped instance says how to start it. |
-| `db create <name>` | Create a database and a user that gets it; print the host, port, database, user, password, URL and the `.env` lines of **Copy .env**. `--user`, `--password` (otherwise PenDevo makes one), `--no-user`, `--charset` and `--collation` (MySQL and MariaDB only), `--write-env`. |
+| `db create <name>` | Create a database and a user that gets it; print the host, port, database, user, password, URL and the lines of **Copy › .env lines** on the database's row. `--user`, `--password` (otherwise PenDevo makes one), `--no-user`, `--charset` and `--collation` (MySQL and MariaDB only), `--write-env`. |
 | `db drop <name> --yes` | Drop a database. No backup is made and it cannot be undone. |
 | `db backup <name>` | Back a database up into `<data>\backups\<instance>` and print the file. |
 | `db backups [name]` | PenDevo's backups, newest first, with their kind (Manual, Before drop, Before import, Before restore), size and path. `--delete FILE --yes` deletes one. |

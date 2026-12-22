@@ -612,13 +612,13 @@ fn body(ui: &mut Ui, form: &mut Form, view: &InstanceView) -> bool {
         ui.vertical(|ui| {
             ui.set_width(column);
             dialogs::label(ui, "Instance");
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(column, FIELD_HEIGHT), Sense::hover());
-            ui.painter().text(
-                egui::pos2(rect.left(), rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                &view.instance.name,
-                theme().body(13.0),
-                theme().ink2,
+            ui.allocate_ui_with_layout(
+                Vec2::new(column, FIELD_HEIGHT),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.set_min_size(Vec2::new(column, FIELD_HEIGHT));
+                    pen::text(ui, &view.instance.name, theme().body(13.0), theme().ink2);
+                },
             );
         });
     });

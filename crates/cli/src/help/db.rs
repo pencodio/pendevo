@@ -29,7 +29,7 @@ Examples:
             "\
 pendevo db create: create a database with a user that gets it, as Create
 database in PenDevo does, and print how to connect: host, port, database, user,
-password, URL and the .env lines of Copy .env.
+password, URL and the lines of Copy › .env lines on the database's row.
 
 Usage: pendevo db create <name> [--instance I] [--user U] [--password P]
                          [--no-user] [--charset C] [--collation C] [--write-env]
@@ -52,7 +52,7 @@ Usage: pendevo db create <name> [--instance I] [--user U] [--password P]
   --show-secrets   print the password; without it it is hidden (shown as
                    ••••••, also in the URL and the .env lines); --write-env
                    always writes the real one
-  With --no-user the details are those of the user Copy .env picks.
+  With --no-user the details are those of the user Copy › .env lines picks.
 {DB_INSTANCE}{DB_TIMEOUT}
 --json result: {{\"instance\", \"engine\", \"host\", \"port\", \"database\", \"user\",
   \"password\", \"url\", \"env_lines\", \"env\" ({{\"file\", \"from_example\",

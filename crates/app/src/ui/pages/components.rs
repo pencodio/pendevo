@@ -1307,7 +1307,7 @@ fn build_detail(build: &InstalledComponent) -> String {
 /// wrong, size, Open folder and Remove.
 ///
 /// * `ui` - the list.
-/// * `snapshot` - instances and the catalog.
+/// * `snapshot` - the builds and the catalog.
 /// * `core` - for Open folder, Remove and Get it.
 /// * `build` - the build.
 fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &InstalledComponent) {
@@ -1417,7 +1417,7 @@ fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &Instal
 /// Draws the Used by cell: chips and names, or what is wrong with the build.
 ///
 /// * `ui` - the list.
-/// * `snapshot` - instances and the catalog.
+/// * `snapshot` - the builds and the catalog.
 /// * `core` - for Get it.
 /// * `build` - the build.
 /// * `cell` - the column.

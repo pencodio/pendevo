@@ -470,7 +470,7 @@ pub fn database_list(list: &DatabaseList) -> String {
 }
 
 /// Returns the text of `pendevo db create`: what was done, how to connect, and the `.env`
-/// lines of Copy .env.
+/// lines of Copy › .env lines.
 ///
 /// * `created` - the new database.
 pub fn new_database(created: &NewDatabase) -> String {
@@ -487,7 +487,7 @@ pub fn new_database(created: &NewDatabase) -> String {
         ("Password", or_dash(created.password.clone())),
         ("URL", created.url.clone()),
     ]));
-    text.push_str("\n.env lines (as Copy .env gives them):\n");
+    text.push_str("\n.env lines (as Copy › .env lines gives them):\n");
     text.push_str(&created.env_lines);
     if !created.env_lines.ends_with('\n') {
         text.push('\n');
@@ -2223,7 +2223,7 @@ mod tests {
              Password  Xy12\n\
              URL       mysql://shop:Xy12@127.0.0.1:3307/shop\n\
              \n\
-             .env lines (as Copy .env gives them):\n\
+             .env lines (as Copy › .env lines gives them):\n\
              DB_HOST=127.0.0.1\n\
              DB_PORT=3307\n"
         );
