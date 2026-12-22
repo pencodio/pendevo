@@ -1888,9 +1888,7 @@ Owner, 2026-12-09: the app is brought in line with the spec where the guide foun
    another Web proxy port in Settings › Web and domains."
 5. **Texts that said something old.**
    - Create user, Create user on PostgreSQL and Edit access (2.4, 2.4p, 2.4pa, 2.5, 2.5p): the
-     grey line under Privileges reads "The one set PenDevo gives. Edit access changes the
-     databases later." instead of "Read-only and custom privileges come after the MVP." (the
-     design files keep the old line).
+     grey line under Privileges is gone (CA).
    - The Databases page with no instance (2.1n, a preview variant): "Add a MySQL, MariaDB,
      PostgreSQL, MongoDB, Redis or Meilisearch instance. Each one has its own port and data
      folder." The box is 400 × 170.
@@ -2163,3 +2161,10 @@ It replaces AP.1's line, BD's login and info mark, and BY.2; where older 2.1 scr
    its tooltip gives the engine and version. When the chips do not all fit, a long name is cut
    with "…" and the tooltip starts with the full name. The Web proxy and Mailpit chips do not
    change. Where older screens show the version, this section wins.
+
+## CA. Privileges is a line of text (2.4, 2.4p, 2.4pa, 2.5, 2.5p; owner, 2026-12-23)
+
+In Create user and Edit access, Privileges is no longer a dropdown, because it had only one
+choice and looked broken. Under the label "Privileges" stands plain text, 13 px in `ink`:
+"All privileges on the ticked databases", or on MongoDB "Read and write on the ticked
+databases". The grey line under it is gone.

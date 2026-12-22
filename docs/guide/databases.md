@@ -332,9 +332,9 @@ Press **+ Create user**.
 | **User name** | Lowercase letters, digits and `_`. |
 | **Password** | Made for you. **New** makes another, **Copy** copies it. Or type your own. |
 | **Databases this user can use** | Tick databases, or tick "All databases, including new ones". Each row shows its size. With none, it says "This instance has no databases yet." |
-| **Privileges** | One choice: "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked databases". |
+| **Privileges** | Not a choice, only a line that says what the user gets: "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked databases". |
 
-The grey line under it says "The one set PenDevo gives. Edit access changes the databases later." There is no read-only choice.
+There is no read-only choice. **Edit access** changes the databases later.
 
 What PenDevo runs depends on the engine: MySQL and MariaDB run `CREATE USER` for `127.0.0.1` and `localhost`, then `GRANT ALL ON db.*`; unticking a database later runs `REVOKE`. PostgreSQL runs `CREATE ROLE x LOGIN` and `GRANT ALL ON DATABASE`. "All databases" on PostgreSQL gives `CREATEDB` plus `pg_read_all_data` and `pg_write_all_data`, but not superuser. MongoDB runs `createUser` in `admin` with `readWrite` on the database, or `readWriteAnyDatabase`. Projects sign in with `?authSource=admin`, which **Copy ▾ › URL** adds.
 

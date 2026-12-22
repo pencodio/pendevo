@@ -1,7 +1,7 @@
 // 2.2 to 2.7: parts the database dialogs share.
 
 //! Parts of the database dialogs (spec: 2.3 to 2.7): the instance dropdown, the password
-//! field with New and Copy, the checklist of databases and the Privileges dropdown.
+//! field with New and Copy, the checklist of databases and the Privileges line.
 
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use pendevo_core::api::{DatabaseInfo, InstanceView, ProcessState, Snapshot};
@@ -310,35 +310,19 @@ fn paint_check(ui: &Ui, rect: Rect, ticked: bool, enabled: bool) {
     pen::paint_checkbox(ui.painter(), box_rect, ticked, enabled);
 }
 
-/// Draws the Privileges dropdown (one choice in the MVP) and its note.
+/// Draws the privileges the user gets, as text.
 ///
 /// * `ui` - where to draw.
 /// * `engine` - the instance's engine; MongoDB users get read and write.
 pub fn privileges(ui: &mut Ui, engine: Engine) {
     let theme = theme();
-    let choice = if engine == Engine::Mongodb {
+    let given = if engine == Engine::Mongodb {
         "Read and write on the ticked databases"
     } else {
         "All privileges on the ticked databases"
     };
     dialogs::label(ui, "Privileges");
-    let width = ui.available_width();
-    let mut only = 0;
-    form::select_sized(
-        ui,
-        "Privileges",
-        &mut only,
-        &[choice.to_owned()],
-        width,
-        FIELD_HEIGHT,
-    );
-    ui.add_space(6.0);
-    pen::text(
-        ui,
-        "The one set PenDevo gives. Edit access changes the databases later.",
-        theme.body(12.0),
-        theme.muted,
-    );
+    pen::text(ui, given, theme.body(13.0), theme.ink);
 }
 
 /// Draws a choice as a card with a radio button, a bold title and a grey description; the
