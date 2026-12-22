@@ -303,7 +303,7 @@ PenDevo remembers the status tab, the filters and the sort for the next start. W
 
 ![The Filter popup](images/project-list-filter.png)
 
-Each row shows a status dot, the name, the domain, the runtime, the web server (or the framework for a Node.js or Bun project), the status and the actions. A window wider than 1400 points also shows **Port** and **On start** columns. A double click on the empty part of a row opens the project page. A strip above the list, **Services**, shows a chip for every database instance, the Web proxy and Mailpit, with a **Manage** link. The line at the bottom of the window shows the latest notable event.
+Each row shows a status dot, the name, the domain, the runtime, the web server (or the framework for a Node.js or Bun project), the status and the actions. A window wider than 1400 points also shows **Port** and **On start** columns. A double click on the empty part of a row opens the project page. A strip above the list, **Services**, shows a chip for every database instance, the Web proxy and Mailpit, with a **Manage** link. An instance's chip shows its name, such as "shop-db · :3307"; point at it for the engine and version. The line at the bottom of the window shows the latest notable event.
 
 The status words are **Not set up**, **Starting**, **Running**, **Stopping**, **Stopped**, **Crashed** and **Running in terminal**. A project whose build was deleted shows its build as missing, for example "PHP 8.4.15 missing", with an **Install** button. See [Versions and builds](#change-versions).
 

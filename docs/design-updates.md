@@ -2157,4 +2157,9 @@ It replaces AP.1's line, BD's login and info mark, and BY.2; where older 2.1 scr
    port); the linked databases in Delete project; and the list of what still runs in Quit
    PenDevo? and the update confirmation. Used by on the Components page, and the hover of its
    greyed Remove, name the instance the same way ("blog, shop-db"). Where older screens still
-   show the version, this section wins. Remove instance keeps the name with the version in brackets.
+   show the version, this section wins.
+7. **The Services strip on the Projects page** (1.1, 1.1h; owner, 2026-12-23): an instance's
+   chip shows its own name ("shop-db · :3307", "blog-db · stopped") instead of "MySQL 8.4";
+   its tooltip gives the engine and version. When the chips do not all fit, a long name is cut
+   with "…" and the tooltip starts with the full name. The Web proxy and Mailpit chips do not
+   change. Where older screens show the version, this section wins. Remove instance keeps the name with the version in brackets.

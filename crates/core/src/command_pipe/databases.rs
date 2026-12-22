@@ -499,8 +499,8 @@ pub(super) fn create_database(
     }
 }
 
-/// Returns a new database with how a project connects to it, as Copy .env gives it: as the
-/// user made with it, or else as the user Copy .env picks.
+/// Returns a new database with how a project connects to it, as Copy › .env lines gives it: as the
+/// user made with it, or else as the user Copy › .env lines picks.
 ///
 /// * `view` - the instance after the database was made.
 /// * `database` - the database.

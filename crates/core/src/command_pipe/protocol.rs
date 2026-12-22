@@ -1069,7 +1069,7 @@ pub struct DatabaseEntry {
     pub size_bytes: u64,
 }
 
-/// A new database and how a project connects to it, as Copy .env gives it.
+/// A new database and how a project connects to it, as Copy › .env lines gives it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewDatabase {
     pub instance: String,
@@ -1083,7 +1083,7 @@ pub struct NewDatabase {
     pub password: Option<String>,
     /// The connection URL with the user and password.
     pub url: String,
-    /// The `.env` lines of Copy .env, one per line.
+    /// The `.env` lines of Copy › .env lines, one per line.
     pub env_lines: String,
     /// The project's `.env` that `--write-env` wrote.
     #[serde(default)]
