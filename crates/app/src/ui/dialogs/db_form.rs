@@ -310,7 +310,7 @@ fn paint_check(ui: &Ui, rect: Rect, ticked: bool, enabled: bool) {
     pen::paint_checkbox(ui.painter(), box_rect, ticked, enabled);
 }
 
-/// Draws the privileges the user gets, as text.
+/// Draws the privileges the user gets, as bold text in a blue box.
 ///
 /// * `ui` - where to draw.
 /// * `engine` - the instance's engine; MongoDB users get read and write.
@@ -322,7 +322,14 @@ pub fn privileges(ui: &mut Ui, engine: Engine) {
         "All privileges on the ticked databases"
     };
     dialogs::label(ui, "Privileges");
-    pen::text(ui, given, theme.body(13.0), theme.ink);
+    egui::Frame::new()
+        .fill(theme.primary_tint)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            pen::text(ui, given, theme.bold(13.0), theme.primary_dark);
+        });
 }
 
 /// Draws a choice as a card with a radio button, a bold title and a grey description; the

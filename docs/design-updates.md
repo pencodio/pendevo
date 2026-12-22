@@ -2162,9 +2162,10 @@ It replaces AP.1's line, BD's login and info mark, and BY.2; where older 2.1 scr
    with "…" and the tooltip starts with the full name. The Web proxy and Mailpit chips do not
    change. Where older screens show the version, this section wins.
 
-## CA. Privileges is a line of text (2.4, 2.4p, 2.4pa, 2.5, 2.5p; owner, 2026-12-23)
+## CA. Privileges is a highlighted line (2.4, 2.4p, 2.4pa, 2.5, 2.5p; owner, 2026-12-23)
 
 In Create user and Edit access, Privileges is no longer a dropdown, because it had only one
-choice and looked broken. Under the label "Privileges" stands plain text, 13 px in `ink`:
+choice and looked broken. Under the label "Privileges" stands a full-width box in
+`primary_tint` (radius 8, padding 10 × 12) with one line, 13 px SemiBold in `primary_dark`:
 "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked
 databases". The grey line under it is gone.

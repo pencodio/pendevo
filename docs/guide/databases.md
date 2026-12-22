@@ -332,7 +332,7 @@ Press **+ Create user**.
 | **User name** | Lowercase letters, digits and `_`. |
 | **Password** | Made for you. **New** makes another, **Copy** copies it. Or type your own. |
 | **Databases this user can use** | Tick databases, or tick "All databases, including new ones". Each row shows its size. With none, it says "This instance has no databases yet." |
-| **Privileges** | Not a choice, only a line that says what the user gets: "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked databases". |
+| **Privileges** | Not a choice: a blue box that says what the user gets: "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked databases". |
 
 There is no read-only choice. **Edit access** changes the databases later.
 
