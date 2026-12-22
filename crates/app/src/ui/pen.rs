@@ -455,6 +455,17 @@ pub fn colored_chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> R
     response
 }
 
+/// Returns how wide `tag` draws a label.
+///
+/// * `ui` - for measuring the text.
+/// * `text` - the label.
+pub fn tag_width(ui: &Ui, text: &str) -> f32 {
+    let galley =
+        ui.painter()
+            .layout_no_wrap(text.to_owned(), theme().body(11.0), Color32::PLACEHOLDER);
+    (galley.size().x + 12.0).round()
+}
+
 /// Draws a small tag such as "changed" or "auto": 18 points high, 11 pt text.
 ///
 /// * `ui` - where to draw.
@@ -468,7 +479,7 @@ pub fn tag(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
     let galley = ui
         .painter()
         .layout_no_wrap(text.to_owned(), theme.body(11.0), color);
-    let size = Vec2::new((galley.size().x + 12.0).round(), 18.0);
+    let size = Vec2::new(tag_width(ui, text), 18.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let painter = ui.painter();

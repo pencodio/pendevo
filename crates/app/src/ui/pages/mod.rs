@@ -22,6 +22,10 @@ use crate::app::{Page, UiState};
 /// * `snapshot` - the core's snapshot.
 /// * `core` - for sending commands.
 pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle) {
+    // A menu left open on Databases does not come back with the page.
+    if !matches!(state.page, Page::Databases) {
+        state.databases.close_menus();
+    }
     match &state.page {
         Page::Projects => projects::list::show(ui, state, snapshot, core),
         Page::Project(name, tab) => {

@@ -493,7 +493,7 @@ pub(super) fn address(ui: &mut Ui, port: u16, url: &str) {
         .left();
     ui.add_space(2.0);
     let mark = info_mark(ui);
-    // The tooltip opens under the address's left edge, not under the mark (design 2.1c).
+    // The tooltip opens under the address's left edge, not under the mark.
     let anchor = egui::Rect::from_min_max(
         Pos2::new(start, mark.rect.top()),
         Pos2::new(mark.rect.right(), mark.rect.bottom() + 4.0),

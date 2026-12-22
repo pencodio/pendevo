@@ -477,7 +477,7 @@ Passwords are hidden. Add --show-secrets to print them.
 
 With `--json` the field names stay the same. A hidden password is the mask text, a password that does not exist stays `null`, URLs and `.env` lines carry the mask where the password was, and the result has `"secrets_hidden": true` (`false` with `--show-secrets`).
 
-To get a login into the project's `.env` without ever printing it, use `pendevo db create --write-env`: it writes the real password into the file. The buttons **Copy .env**, **Copy URL** and **Copy key** in PenDevo copy the real values, and `--show-secrets` is for the moment when a tool really needs the password itself (for a config file that PenDevo does not write). An AI tool must never repeat it in its answer.
+To get a login into the project's `.env` without ever printing it, use `pendevo db create --write-env`: it writes the real password into the file. In PenDevo, the **Copy ▾** menu of a database row (and **Copy .env**, **Copy URL** and **Copy key** on Meilisearch) copies the real values, and `--show-secrets` is for the moment when a tool really needs the password itself (for a config file that PenDevo does not write). An AI tool must never repeat it in its answer.
 <a id="help-for-ai-tools"></a>
 ## Help for AI tools
 

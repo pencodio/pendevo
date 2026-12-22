@@ -1902,6 +1902,83 @@ fn the_row_copy_menu_opens_upward_without_room_below_and_only_one_is_open() {
     assert!(harness.query_by_label("Database name").is_none());
 }
 
+/// A running MariaDB instance's name shows whole beside its buttons at 1100 points; only a
+/// name that does not fit is cut, and it ends before the buttons.
+#[test]
+fn the_page_title_is_cut_only_when_the_instance_name_does_not_fit() {
+    use egui_kittest::kittest::Queryable;
+    use pendevo_core::api::{InstanceStatus, ProcessState};
+
+    for (name, fits) in [("mariadb-11.8", true), ("old-customer-website-copy", false)] {
+        let mut snapshot = fixtures::snapshot("2.1g");
+        for view in &mut snapshot.instances {
+            if view.instance.name == "mariadb-11.8" {
+                view.instance.name = name.to_owned();
+                view.state = ProcessState::Running;
+                view.status = InstanceStatus::Running;
+            }
+        }
+        let (mut harness, _receiver) = harness_with_commands("2.1g", snapshot);
+        harness.state_mut().state.databases.selected = Some(name.to_owned());
+        harness.run_steps(4);
+        let natural = harness.ctx.fonts_mut(|fonts| {
+            let font = crate::ui::theme::theme().bold(20.0);
+            let text = name.to_owned();
+            fonts
+                .layout_no_wrap(text, font, egui::Color32::BLACK)
+                .size()
+                .x
+        });
+        // The list's line has the same name, so the title is the one right of the list.
+        let title = harness
+            .query_all_by_label(name)
+            .map(|node| node.rect())
+            .find(|rect| rect.left() > 410.0)
+            .expect("the page has a title");
+        let buttons_left = harness.get_by_label("Root password").rect().left();
+        assert_eq!(title.width() >= natural - 1.0, fits, "{name}: {title:?}");
+        assert!(title.right() < buttons_left, "{name}: {title:?}");
+    }
+}
+
+/// A menu left open is closed after leaving the page and after selecting another instance,
+/// for a database row and for Copy key.
+#[test]
+fn copy_menus_do_not_come_back_after_leaving_the_page_or_the_instance() {
+    use egui_kittest::kittest::Queryable;
+
+    for (screen, menu_item) in [("2.1id", "Database name"), ("2.1cu", "Search key")] {
+        let (mut harness, _receiver) = harness_with_commands(screen, fixtures::snapshot(screen));
+        harness.run_steps(4);
+        harness.get_by_label(menu_item);
+        harness
+            .state_mut()
+            .state
+            .navigate(crate::app::Page::Projects);
+        harness.run_steps(4);
+        harness
+            .state_mut()
+            .state
+            .navigate(crate::app::Page::Databases);
+        harness.run_steps(4);
+        assert!(harness.query_by_label(menu_item).is_none(), "{screen}");
+    }
+
+    for (screen, menu_item, instance, other) in [
+        ("2.1id", "Database name", "shop-db", "mysql-8.0"),
+        ("2.1cu", "Search key", "meilisearch-1.59", "mysql-8.0"),
+    ] {
+        let (mut harness, _receiver) = harness_with_commands(screen, fixtures::snapshot(screen));
+        harness.run_steps(4);
+        harness.get_by_label(menu_item);
+        harness.state_mut().state.databases.selected = Some(other.to_owned());
+        harness.run_steps(4);
+        harness.state_mut().state.databases.selected = Some(instance.to_owned());
+        harness.run_steps(4);
+        assert!(harness.query_by_label(menu_item).is_none(), "{screen}");
+    }
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

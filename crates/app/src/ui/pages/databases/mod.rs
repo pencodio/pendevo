@@ -28,8 +28,8 @@ use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, DotStyle, PenButton};
 use crate::ui::theme::theme;
 
-/// Room kept right of the page's title for the state tag and the spinner.
-const TITLE_TAG_ROOM: f32 = 140.0;
+/// Size of the spinner beside the state tag while a restore runs.
+const TITLE_SPINNER: f32 = 14.0;
 
 /// Width of the instance list.
 const LIST_WIDTH: f32 = 210.0;
@@ -85,6 +85,14 @@ pub struct DatabasesState {
     pub row_menu: Option<(String, String)>,
     /// The first item of the open row Copy menu drawn as hovered (design preview only).
     pub preview_menu_highlight: bool,
+}
+
+impl DatabasesState {
+    /// Closes the open Copy menu of a database row and the open Copy key menu.
+    pub fn close_menus(&mut self) {
+        self.row_menu = None;
+        self.key_menu = None;
+    }
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
@@ -763,14 +771,21 @@ fn instance_detail(
     if running_search || state.databases.indexes_asked.as_deref() != Some(name.as_str()) {
         state.databases.indexes_asked = running_search.then(|| name.clone());
     }
-    // Selecting another instance closes the row menu left open on the last one.
-    if state
-        .databases
-        .row_menu
-        .as_ref()
-        .is_some_and(|(instance, _)| instance != &name)
+    // Selecting another instance closes the menu left open on the last one.
+    let menu_instances = [
+        state.databases.key_menu.as_ref(),
+        state
+            .databases
+            .row_menu
+            .as_ref()
+            .map(|(instance, _)| instance),
+    ];
+    if menu_instances
+        .into_iter()
+        .flatten()
+        .any(|instance| instance != &name)
     {
-        state.databases.row_menu = None;
+        state.databases.close_menus();
     }
     if state.databases.backups.instance.as_deref() != Some(name.as_str()) {
         state.databases.backups = BackupsCardState {
@@ -836,15 +851,20 @@ fn instance_detail(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                // A long name is cut, so the state tag stays clear of the buttons.
+                let (word, fill, color) = state_tag(ui, view);
+                let restoring = view.status == InstanceStatus::Restoring;
+                let mut tag_room = ui.spacing().item_spacing.x + pen::tag_width(ui, &word);
+                if restoring {
+                    tag_room += ui.spacing().item_spacing.x + TITLE_SPINNER;
+                }
+                // A name too long to fit is cut, so the state tag stays clear of the buttons.
                 ui.scope(|ui| {
-                    ui.set_max_width((ui.available_width() - TITLE_TAG_ROOM).max(0.0));
+                    ui.set_max_width((ui.available_width() - tag_room).max(0.0));
                     pen::text(ui, &name, theme.bold(20.0), theme.ink);
                 });
-                let (word, fill, color) = state_tag(ui, view);
                 pen::tag(ui, &word, fill, color);
-                if view.status == InstanceStatus::Restoring {
-                    pen::spinner(ui, 14.0, theme.warn_text);
+                if restoring {
+                    pen::spinner(ui, TITLE_SPINNER, theme.warn_text);
                 }
             });
         },

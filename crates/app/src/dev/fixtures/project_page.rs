@@ -327,7 +327,7 @@ pub(super) fn shop_next_logs(view: &mut ProjectView, logs: &std::path::Path, now
             "app" => {
                 process.hint = Some(Hint {
                     text: "The app tried ::1:3307. MySQL listens on 127.0.0.1 only. Set DB_HOST to \
-                           127.0.0.1 in the project's .env (Databases › Copy .env gives the right lines)."
+                           127.0.0.1 in the project's .env (Databases › Copy › .env lines gives the right lines)."
                         .to_owned(),
                     copy: None,
                 });

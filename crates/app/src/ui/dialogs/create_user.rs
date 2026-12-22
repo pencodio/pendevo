@@ -155,7 +155,7 @@ fn mongodb_note(ui: &mut Ui, access: &Access) {
     }
     parts.push((". Projects sign in with ", Part::Plain));
     parts.push(("?authSource=admin", Part::Code));
-    parts.push((", which Copy URL adds.", Part::Plain));
+    parts.push((", which Copy › URL adds.", Part::Plain));
     db_form::note(ui, &parts);
 }
 

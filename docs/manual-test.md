@@ -56,7 +56,7 @@ listed at the end.
 ## C. Databases and services
 
 - [ ] C1. MySQL instance: Start, Stop, Restart; Log opens the Service log dialog.
-- [ ] C2. Create database with a new user; Copy URL and Copy .env give working values.
+- [ ] C2. Create database with a new user; Copy ▾ › URL and Copy ▾ › .env lines give working values.
 - [ ] C3. Users: Edit access (untick a database revokes it), Reset password, Delete.
 - [ ] C4. Root password: set, change; "forgot root" resets it to empty.
 - [ ] C5. Backup, then Drop (name must be typed; a backup is made first).

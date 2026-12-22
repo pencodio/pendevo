@@ -203,7 +203,7 @@ Every log is a plain text file under the `logs` folder of your [data folder](REA
 | What the log shows | The hint says |
 |---|---|
 | An install failed and the log has `node-gyp` | "A package builds a native module with node-gyp, which needs Python and the Visual Studio Build Tools (Desktop development with C++). Install them, then run Reinstall dependencies." |
-| The app tried `::1:{port}` or `[::1]:{port}` of a MySQL instance | "The app tried ::1:{port}. MySQL listens on 127.0.0.1 only. Set DB_HOST to 127.0.0.1 in the project's .env (Databases › Copy .env gives the right lines)." |
+| The app tried `::1:{port}` or `[::1]:{port}` of a MySQL instance | "The app tried ::1:{port}. MySQL listens on 127.0.0.1 only. Set DB_HOST to 127.0.0.1 in the project's .env (Databases › Copy › .env lines gives the right lines)." |
 | A name of your suffix or `.localhost` that did not resolve (`ENOTFOUND`, `getaddrinfo`, `Could not resolve host`) | "This process can't resolve {host}. Use http://127.0.0.1:{port} for calls between projects (··· → Copy internal URL)." See [Calls between projects](projects.md#calls-between-projects). |
 | A lost MySQL connection within 5 minutes after the PC woke up | The hint in [After the PC sleeps](#after-the-pc-sleeps). |
 

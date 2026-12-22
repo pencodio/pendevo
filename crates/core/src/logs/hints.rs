@@ -65,7 +65,7 @@ fn hint_for_line(line: &HintLine, context: &HintContext) -> Option<Hint> {
     if let Some(port) = ipv6_mysql_port(text, &context.mysql_ports) {
         return Some(plain(format!(
             "The app tried ::1:{port}. MySQL listens on 127.0.0.1 only. Set DB_HOST to 127.0.0.1 \
-             in the project's .env (Databases › Copy .env gives the right lines)."
+             in the project's .env (Databases › Copy › .env lines gives the right lines)."
         )));
     }
     if let Some(host) = unresolved_local_name(text, &context.suffixes) {
