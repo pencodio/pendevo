@@ -4,7 +4,7 @@
 //! field with New and Copy, the checklist of databases and the Privileges dropdown.
 
 use eframe::egui::{self, Align2, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
-use pendevo_core::api::{Components, DatabaseInfo, InstanceView, ProcessState, Snapshot};
+use pendevo_core::api::{DatabaseInfo, InstanceView, ProcessState, Snapshot};
 use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::instance::Engine;
 use pendevo_core::databases::secret::generate_password;
@@ -30,16 +30,11 @@ pub fn instance<'a>(snapshot: &'a Snapshot, name: &str) -> Option<&'a InstanceVi
         .find(|view| view.instance.name == name)
 }
 
-/// Returns an instance as the dropdowns show it: "MySQL 8.4 · :3307".
+/// Returns an instance as the dropdowns show it: "shop-db · :3307".
 ///
 /// * `view` - the instance.
-/// * `components` - the installed builds, for the version.
-pub fn instance_choice(view: &InstanceView, components: &Components) -> String {
-    format!(
-        "{} · :{}",
-        format::instance_label(&view.instance, components),
-        view.instance.port.0
-    )
+pub fn instance_choice(view: &InstanceView) -> String {
+    format!("{} · :{}", view.instance.name, view.instance.port.0)
 }
 
 /// Draws a dropdown of the running instances with databases (the SQL engines and MongoDB).
@@ -65,16 +60,13 @@ pub fn instance_select(
         .iter()
         .map(|view| view.instance.name.clone())
         .collect();
-    let mut labels: Vec<String> = views
-        .iter()
-        .map(|view| instance_choice(view, &snapshot.components))
-        .collect();
+    let mut labels: Vec<String> = views.iter().map(|view| instance_choice(view)).collect();
     if !names.contains(selected)
         && let Some(view) = instance(snapshot, selected)
     {
         // A stopped instance stays in the list when it was picked.
         names.push(view.instance.name.clone());
-        labels.push(instance_choice(view, &snapshot.components));
+        labels.push(instance_choice(view));
     }
     let mut index = names.iter().position(|name| name == selected).unwrap_or(0);
     if form::select_sized(ui, "Instance", &mut index, &labels, width, FIELD_HEIGHT)

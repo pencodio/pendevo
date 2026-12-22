@@ -411,7 +411,7 @@ pub fn show(
         |ui, form| {
             let before = form.choices();
             ui.add_enabled_ui(!running, |ui| {
-                create_user = body(ui, form, snapshot, view);
+                create_user = body(ui, form, view);
             });
             // Changing an option while the drop is being confirmed goes back to Import.
             if form.confirm_drop && form.choices() != before {
@@ -560,11 +560,10 @@ pub fn show(
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
-/// * `snapshot` - the instances.
 /// * `view` - the picked instance.
 ///
 /// Returns true when + Create user was clicked.
-fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) -> bool {
+fn body(ui: &mut Ui, form: &mut Form, view: &InstanceView) -> bool {
     let width = ui.available_width();
     let column = ((width - 12.0) / 2.0).floor();
     ui.horizontal_top(|ui| {
@@ -617,7 +616,7 @@ fn body(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, view: &InstanceView) 
             ui.painter().text(
                 egui::pos2(rect.left(), rect.center().y),
                 egui::Align2::LEFT_CENTER,
-                format::instance_label(&view.instance, &snapshot.components),
+                &view.instance.name,
                 theme().body(13.0),
                 theme().ink2,
             );

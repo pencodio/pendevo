@@ -79,10 +79,10 @@ pub fn show(
     instance: &str,
     user: Option<&str>,
 ) {
-    let Some(view) = db_form::instance(snapshot, instance) else {
+    if db_form::instance(snapshot, instance).is_none() {
         dialogs::close(state);
         return;
-    };
+    }
     let mut form = match state.dialogs.reset_password.take() {
         Some(form) if form.instance == instance && form.user.as_deref() == user => form,
         _ => Form::new(instance, user),
@@ -91,7 +91,6 @@ pub fn show(
     let mut save = false;
     let mut cancel = false;
     let mut recover = false;
-    let instance_label = crate::ui::format::instance_label(&view.instance, &snapshot.components);
     let (title, button) = match user {
         Some(_) => ("Reset password", "Reset password"),
         None => ("Root password", "Set password"),
@@ -104,7 +103,7 @@ pub fn show(
         WIDTH,
         &mut form,
         |ui, form| {
-            if body(ui, form, &instance_label) {
+            if body(ui, form, instance) {
                 recover = true;
             }
         },
@@ -142,13 +141,13 @@ pub fn show(
 ///
 /// * `ui` - the dialog body.
 /// * `form` - the form.
-/// * `instance_label` - the instance, "MySQL 8.4".
+/// * `instance` - the instance's name.
 ///
 /// Returns whether Recover root was clicked.
-fn body(ui: &mut Ui, form: &mut Form, instance_label: &str) -> bool {
+fn body(ui: &mut Ui, form: &mut Form, instance: &str) -> bool {
     let theme = theme();
     let user = form.user.clone().unwrap_or_else(|| "root".to_owned());
-    let on = format!(" on {instance_label}");
+    let on = format!(" on {instance}");
     dialogs::paragraph(
         ui,
         &[

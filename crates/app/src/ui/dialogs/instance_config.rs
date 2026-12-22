@@ -318,7 +318,6 @@ pub fn show(
     let running = matches!(view.state, ProcessState::Running | ProcessState::Starting);
     let busy = view.busy.is_some();
     let builds = builds(snapshot, view, running || busy);
-    let instance_label = crate::ui::format::instance_label(&view.instance, &snapshot.components);
     let override_name = view
         .override_file
         .file_name()
@@ -341,7 +340,7 @@ pub fn show(
                 band_choice = outside_changes::show(ui, &form.outside_changes);
                 ui.add_space(14.0);
             }
-            if body(ui, form, &builds, &instance_label, &override_name) {
+            if body(ui, form, &builds, &override_name) {
                 open_override = true;
             }
         },
@@ -553,25 +552,16 @@ fn build_field(ui: &mut Ui, form: &mut Form, builds: &Builds) {
 /// * `ui` - the dialog body.
 /// * `form` - the form.
 /// * `builds` - the builds the Build field offers.
-/// * `instance_label` - the instance, "MySQL 8.4".
 /// * `override_name` - the override file's name.
 ///
 /// Returns whether the override button was clicked.
-fn body(
-    ui: &mut Ui,
-    form: &mut Form,
-    builds: &Builds,
-    instance_label: &str,
-    override_name: &str,
-) -> bool {
+fn body(ui: &mut Ui, form: &mut Form, builds: &Builds, override_name: &str) -> bool {
     let theme = theme();
-    let on = format!(" on {instance_label}");
     dialogs::paragraph(
         ui,
         &[
             ("Instance ", Part::Plain),
             (form.instance.as_str(), Part::Bold),
-            (on.as_str(), Part::Plain),
         ],
         13.0,
         theme.ink,

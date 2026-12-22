@@ -1979,6 +1979,107 @@ fn copy_menus_do_not_come_back_after_leaving_the_page_or_the_instance() {
     }
 }
 
+/// Dialogs and Used by on Components name an instance by its own name, not by its engine and
+/// version (design updates BZ.6): here MySQL 8.4 is called shop-db. Their text is painted
+/// without accessibility nodes, so pictures check it.
+#[test]
+fn an_instance_is_named_by_its_own_name() {
+    use pendevo_core::api::Snapshot;
+    use pendevo_core::catalog::ComponentKind;
+
+    use crate::app::Dialog;
+    use crate::ui::dialogs::service_log::ServiceLog;
+    use crate::ui::dialogs::{create_database, reset_password};
+
+    fn renamed(screen: &str) -> Snapshot {
+        let mut snapshot = fixtures::snapshot(screen);
+        for view in &mut snapshot.instances {
+            if view.instance.name == "mysql-8.4" {
+                view.instance.name = "shop-db".to_owned();
+            }
+        }
+        for view in &mut snapshot.projects {
+            for name in &mut view.project.start_with {
+                if name == "mysql-8.4" {
+                    *name = "shop-db".to_owned();
+                }
+            }
+        }
+        for build in &mut snapshot.components.installed {
+            for name in &mut build.used_by_instances {
+                if name == "mysql-8.4" {
+                    *name = "shop-db".to_owned();
+                }
+            }
+        }
+        snapshot
+    }
+
+    let name = "shop-db".to_owned();
+    let cases = [
+        (
+            "2.1",
+            Some(Dialog::CreateDatabase(name.clone())),
+            "create-database",
+        ),
+        (
+            "2.1",
+            Some(Dialog::InstanceConfig(name.clone())),
+            "instance-config",
+        ),
+        (
+            "2.1",
+            Some(Dialog::RootPassword(name.clone())),
+            "root-password",
+        ),
+        (
+            "2.1",
+            Some(Dialog::ServiceLog(ServiceLog::Instance(name.clone()))),
+            "service-log",
+        ),
+        (
+            "2.1",
+            Some(Dialog::ImportDatabase(name, None)),
+            "import-database",
+        ),
+        ("1.6b", None, "delete-project"),
+        ("quit", None, "quit"),
+        ("3.2", None, "components"),
+    ];
+    let mut results = egui_kittest::SnapshotResults::new();
+    for (screen, dialog, picture) in cases {
+        let size = fixtures::screen_size(screen);
+        let core = CoreHandle::new(
+            std::sync::mpsc::channel().0,
+            Arc::new(RwLock::new(Arc::new(renamed(screen)))),
+        );
+        let mut app = PenDevoApp::from_core(core);
+        fixtures::set_up(screen, &mut app.state);
+        if dialog.is_some() {
+            app.state.dialog = dialog;
+        }
+        // These two dialogs otherwise make up a new random password for every picture.
+        let mut database_form = create_database::Form::new("shop-db");
+        database_form.password = "fixed-password".to_owned();
+        app.state.dialogs.create_database = Some(database_form);
+        let mut password_form = reset_password::Form::new("shop-db", None);
+        password_form.password = "fixed-password".to_owned();
+        app.state.dialogs.reset_password = Some(password_form);
+        if picture == "components" {
+            app.state.components.tab = Some(ComponentKind::Mysql);
+        }
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(size[0], size[1]))
+            .with_pixels_per_point(1.0)
+            .wgpu()
+            .with_context_setup(set_up_test_context)
+            .build_eframe(move |_creation_context| app);
+        harness.run_steps(4);
+        harness.snapshot(format!("shop-db.{picture}"));
+        results.extend(harness.take_snapshot_results());
+    }
+}
+
 /// A click on a group header folds the group and saves the folded groups; a click on an
 /// engine chip shows only that engine's group, and a second click goes back to All (design
 /// updates AP.2, AP.3).

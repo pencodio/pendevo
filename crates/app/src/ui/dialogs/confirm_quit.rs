@@ -61,7 +61,7 @@ pub fn remember(state: &mut UiState, snapshot: &Snapshot, core: &CoreHandle, act
 ///
 /// * `snapshot` - the latest snapshot.
 ///
-/// Returns one line per project, service or task, for example "shop-api", "MySQL 8.4 · :3307"
+/// Returns one line per project, service or task, for example "shop-api", "shop-db · :3307"
 /// or "Installing MySQL 8.4.13 · cancelled on quit".
 pub fn running_items(snapshot: &Snapshot) -> Vec<String> {
     let mut items = dialogs::running_items(snapshot, "cancelled on quit");

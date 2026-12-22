@@ -2149,3 +2149,12 @@ It replaces AP.1's line, BD's login and info mark, and BY.2; where older 2.1 scr
    - a separator line, then **Database name**, **User** and **Password** (grey line ••••••), each copying that one value.
    The user is the first one that can open the database, as before. Password is left out when that user has none; User and Password are left out for MongoDB with authentication off.
 5. The screens 2.1cv and 2.1cw (the strip's menu) are gone.
+6. **Dialogs name an instance by its own name, where they said "MySQL 8.4"** (owner,
+   2026-12-23): the instance dropdown of Create database, Create user and Edit access
+   ("shop-db · :3307"); Instance beside Into database in Import; Instance config, whose first
+   line reads only "Instance shop-db"; Reset password and Root password ("on shop-db"); the
+   title of the server log ("shop-db log", its second line keeps the engine, version and
+   port); the linked databases in Delete project; and the list of what still runs in Quit
+   PenDevo? and the update confirmation. Used by on the Components page, and the hover of its
+   greyed Remove, name the instance the same way ("blog, shop-db"). Where older screens still
+   show the version, this section wins. Remove instance keeps the name with the version in brackets.

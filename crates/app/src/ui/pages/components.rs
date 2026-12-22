@@ -1206,19 +1206,10 @@ fn section_row(ui: &mut Ui, title: &str, attention: bool) {
 /// Returns the names shown in Used by and in Remove's hover: projects, instances and the
 /// Web proxy.
 ///
-/// * `snapshot` - instances, for their names.
 /// * `build` - the build.
-fn users(snapshot: &Snapshot, build: &InstalledComponent) -> Vec<String> {
+fn users(build: &InstalledComponent) -> Vec<String> {
     let mut names = build.used_by_projects.clone();
-    for name in &build.used_by_instances {
-        let label = snapshot
-            .instances
-            .iter()
-            .find(|view| &view.instance.name == name)
-            .map(|view| format::instance_label(&view.instance, &snapshot.components))
-            .unwrap_or_else(|| name.clone());
-        names.push(label);
-    }
+    names.extend(build.used_by_instances.iter().cloned());
     if build.used_by_proxy {
         names.push("Web proxy".to_owned());
     }
@@ -1379,7 +1370,7 @@ fn build_row(ui: &mut Ui, snapshot: &Snapshot, core: &CoreHandle, build: &Instal
             .layout(Layout::right_to_left(Align::Center)),
     );
     actions.spacing_mut().item_spacing.x = 6.0;
-    let names = users(snapshot, build);
+    let names = users(build);
     let removable = !matches!(build.health, Health::NotRecognised { .. });
     if removable {
         let remove = actions
@@ -1532,7 +1523,7 @@ fn used_by_cell(
                 let text = format!("folder name says {says}");
                 left += paint_chip(ui, left, line_y, &text, theme.warn_box, theme.warn_text) + 6.0;
             }
-            let mut names = users(snapshot, build);
+            let mut names = users(build);
             if build.used_by_adminer {
                 names.push("Adminer (open now)".to_owned());
             }

@@ -319,7 +319,7 @@ Settings › General › **When the window is closed** decides what the close bu
 
 ![The dialog Quit PenDevo?](images/quit-pendevo.png)
 
-**Quit PenDevo?** lists what still runs, such as "shop", "MySQL 8.4" or "Web proxy". The text reads "These are still running. Quitting stops them first; MySQL may take a few seconds to shut down. In the tray they keep running." Work that is under way is listed too, with what quitting does to it: for example "Creating project shop · cancelled on quit" or "Setting up HTTPS: waiting for Windows…".
+**Quit PenDevo?** lists what still runs, such as "shop", "mysql-8.4 · :3307" or "Web proxy". The text reads "These are still running. Quitting stops them first; MySQL may take a few seconds to shut down. In the tray they keep running." Work that is under way is listed too, with what quitting does to it: for example "Creating project shop · cancelled on quit" or "Setting up HTTPS: waiting for Windows…".
 
 - **Stop all and quit** stops every project and service, then quits.
 - **Keep running in the tray** hides the window. It shows only when the tray is available.

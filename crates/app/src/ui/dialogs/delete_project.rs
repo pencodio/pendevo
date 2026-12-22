@@ -18,7 +18,6 @@ use pendevo_core::project::ProjectId;
 
 use crate::app::{Page, UiState};
 use crate::ui::dialogs::{self, Part};
-use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, PenButton};
 use crate::ui::theme::theme;
 
@@ -343,7 +342,7 @@ fn body(
     deleted_lines.push(vec![(etc.as_str(), Part::Plain)]);
     deleted_lines.push(vec![(logs.as_str(), Part::Plain)]);
 
-    let linked = linked_labels(view, snapshot);
+    let linked = &view.project.start_with;
     let linked_text = linked.join(", ");
     let mut kept_lines = Vec::new();
     match code {
@@ -448,28 +447,6 @@ fn sentence(reason: &str) -> String {
         text.push('.');
     }
     text
-}
-
-/// Returns the instances the project starts with as the Databases list names them, such as
-/// "MySQL 8.4".
-///
-/// * `view` - the project.
-/// * `snapshot` - the instances and installed builds.
-fn linked_labels(view: &ProjectView, snapshot: &Snapshot) -> Vec<String> {
-    view.project
-        .start_with
-        .iter()
-        .map(|name| {
-            snapshot
-                .instances
-                .iter()
-                .find(|instance| instance.instance.name == *name)
-                .map_or_else(
-                    || name.clone(),
-                    |instance| format::instance_label(&instance.instance, &snapshot.components),
-                )
-        })
-        .collect()
 }
 
 /// Draws a tinted box with a bold title and one line per item.

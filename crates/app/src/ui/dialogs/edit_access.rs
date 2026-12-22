@@ -152,10 +152,7 @@ pub fn show(
                         },
                         |ui| {
                             ui.vertical(|ui| {
-                                let on = format!(
-                                    " on {}",
-                                    db_form::instance_choice(view, &snapshot.components)
-                                );
+                                let on = format!(" on {}", db_form::instance_choice(view));
                                 dialogs::paragraph(
                                     ui,
                                     &[(user, Part::Bold), (on.as_str(), Part::Plain)],

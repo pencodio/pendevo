@@ -757,7 +757,7 @@ pub fn edit_in(
 /// * `cancelled` - what happens to a running task, after its title ("cancelled on quit").
 ///
 /// Returns one line per project, service or task, for example "shop-api" or
-/// "MySQL 8.4 · :3307".
+/// "shop-db · :3307".
 pub fn running_items(snapshot: &Snapshot, cancelled: &str) -> Vec<String> {
     let mut items = Vec::new();
     for view in &snapshot.projects {
@@ -773,8 +773,7 @@ pub fn running_items(snapshot: &Snapshot, cancelled: &str) -> Vec<String> {
         if view.state.is_up() {
             items.push(format!(
                 "{} · :{}",
-                format::instance_label(&view.instance, &snapshot.components),
-                view.instance.port.0
+                view.instance.name, view.instance.port.0
             ));
         }
     }

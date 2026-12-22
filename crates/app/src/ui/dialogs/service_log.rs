@@ -103,10 +103,7 @@ fn shown<'a>(snapshot: &'a Snapshot, which: &ServiceLog) -> Option<Shown<'a>> {
                 .iter()
                 .find(|view| &view.instance.name == name)?;
             Some(Shown {
-                title: format!(
-                    "{} log",
-                    format::instance_label(&view.instance, &snapshot.components)
-                ),
+                title: format!("{} log", view.instance.name),
                 line: format!(
                     "{} {} · 127.0.0.1:{} · {}",
                     format::engine_name(view.instance.engine),
