@@ -271,8 +271,7 @@ pub fn strip(ui: &mut Ui, state: &mut UiState, core: &CoreHandle, view: &Instanc
                     ui.ctx().copy_text(address.clone());
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let pinned_address = pinned == Some(connection::StripTip::Address);
-                    connection::address(ui, instance.port.0, None, &address, pinned_address);
+                    connection::address(ui, instance.port.0, &address);
                     if key.is_none() {
                         ui.add_space(2.0);
                         let chip =
@@ -348,10 +347,17 @@ fn key_menu(
         .show(|ui| {
             ui.set_width(KEY_MENU_WIDTH);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            if key_item(ui, "Master key", MASTER_KEY_LINE, true, highlight_first) {
+            if key_item(
+                ui,
+                "Master key",
+                MASTER_KEY_LINE,
+                true,
+                false,
+                highlight_first,
+            ) {
                 picked = Some(MeilisearchKey::Master);
             }
-            if key_item(ui, "Search key", search_line, search_enabled, false) {
+            if key_item(ui, "Search key", search_line, search_enabled, false, false) {
                 picked = Some(MeilisearchKey::Search);
             }
         });
@@ -384,13 +390,14 @@ fn search_key_line(view: &InstanceView) -> (&str, bool) {
     }
 }
 
-/// Draws one item of the Copy key menu: a bold 13-point name over a grey 12-point line,
-/// wrapped, with the hover fill; greyed when it cannot be chosen.
+/// Draws one item of the Copy key menu or of a database row's Copy menu: a bold 13-point name
+/// over a grey 12-point line, with the hover fill; greyed when it cannot be chosen.
 ///
 /// * `ui` - the menu.
 /// * `title` - the item's name.
 /// * `line` - the line under it.
 /// * `enabled` - whether it can be chosen.
+/// * `one_line` - cut the grey line with "…" instead of wrapping it.
 /// * `highlight` - draw it as hovered without a pointer (design preview only).
 ///
 /// Returns whether it was chosen.
@@ -399,6 +406,7 @@ pub(super) fn key_item(
     title: &str,
     line: &str,
     enabled: bool,
+    one_line: bool,
     highlight: bool,
 ) -> bool {
     let theme = theme();
@@ -410,12 +418,18 @@ pub(super) fn key_item(
     };
     let painter = ui.painter();
     let title_galley = painter.layout_no_wrap(title.to_owned(), theme.bold(13.0), title_color);
-    let line_galley = painter.layout(
+    let mut job = egui::text::LayoutJob::simple(
         line.to_owned(),
         theme.body(12.0),
         line_color,
         width - 2.0 * KEY_ITEM_PADDING.x,
     );
+    if one_line {
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+    }
+    let line_galley = painter.layout_job(job);
     let height = KEY_ITEM_PADDING.y * 2.0 + title_galley.size().y + 2.0 + line_galley.size().y;
     let sense = if enabled {
         Sense::click()

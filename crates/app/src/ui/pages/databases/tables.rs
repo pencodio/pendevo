@@ -1,8 +1,8 @@
-// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1c, 2.1cb, 2.1cm, 2.1cr: the Databases, Users and
+// 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1id: the Databases, Users and
 // Keys cards.
 
-//! The cards in an instance's scrolling frame (spec: 2.1): its databases with Copy URL, Copy
-//! .env, Backup and Drop; its users with their access; and Redis's Keys card. The backups are
+//! The cards in an instance's scrolling frame (spec: 2.1): its databases with Copy, Backup and
+//! Drop; its users with their access; and Redis's Keys card. The backups are
 //! in `backups.rs` and the connection strip above the frame in `connection.rs` (design
 //! updates BD). MongoDB with authentication off has one line instead of the users table.
 
@@ -24,10 +24,6 @@ use crate::ui::pages::databases::backups::{self, running_backup, running_import}
 use crate::ui::pages::databases::connection;
 use crate::ui::pen::{self, ButtonKind, ButtonSize, PenButton};
 use crate::ui::theme::theme;
-
-/// What the tooltip of a MongoDB database's Copy .env says first: the three lines are for
-/// Laravel with mongodb/laravel-mongodb (design updates AI.2).
-const MONGODB_ENV_INTRO: &str = "Copies the lines for Laravel with mongodb/laravel-mongodb:";
 
 /// Height of a table row.
 const ROW_HEIGHT: f32 = 45.0;
@@ -83,6 +79,7 @@ pub fn databases_card(
             ],
         );
         if !running {
+            state.databases.row_menu = None;
             note_row(ui, "Start the instance to see its databases.");
             return;
         }
@@ -334,7 +331,7 @@ fn database_row(
         if database.state == RowState::Dropping {
             return;
         }
-        copy_buttons(ui, state, view, database.name);
+        connection::copy_menu(ui, state, &view.instance, database.name);
     });
     backup_cell(
         ui,
@@ -470,38 +467,6 @@ fn backup_progress(task: &Task) -> String {
             "Getting Database Tools… {}",
             format::megabytes(task.done_bytes)
         ),
-    }
-}
-
-/// Draws Copy .env and Copy URL of a database row, right to left.
-///
-/// * `ui` - the row's buttons, right to left.
-/// * `state` - the UI state: a pinned tooltip of the design preview.
-/// * `view` - the instance.
-/// * `database` - the database.
-fn copy_buttons(ui: &mut Ui, state: &UiState, view: &InstanceView, database: &str) {
-    let mut copy_env = ui.add(PenButton::new("Copy .env").size(ButtonSize::Row));
-    if view.instance.engine == Engine::Mongodb {
-        let shown = connection::login_for(&view.instance, Some(database), false);
-        let lines = connection::env_lines(&view.instance, &shown, database);
-        let pinned = state.databases.preview_env_tip.as_deref() == Some(database);
-        if pinned {
-            copy_env.show_tooltip_ui(|ui| connection::env_tip(ui, MONGODB_ENV_INTRO, &lines));
-        }
-        copy_env = copy_env.on_hover_ui(|ui| connection::env_tip(ui, MONGODB_ENV_INTRO, &lines));
-    }
-    if copy_env.clicked() {
-        let login = connection::login_for(&view.instance, Some(database), true);
-        let lines = connection::env_lines(&view.instance, &login, database);
-        ui.ctx().copy_text(lines);
-    }
-    if ui
-        .add(PenButton::new("Copy URL").size(ButtonSize::Row))
-        .clicked()
-    {
-        let login = connection::login_for(&view.instance, Some(database), true);
-        let url = connection::url(&view.instance, &login, Some(database));
-        ui.ctx().copy_text(url);
     }
 }
 

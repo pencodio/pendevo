@@ -1,8 +1,9 @@
 // 2.1, 2.1p, 2.1m, 2.1mb, 2.1bk, 2.1bkf, 2.1s, 2.1sb, 2.1g, 2.1gf, 2.1t, 2.1c, 2.1cb, 2.1cm,
-// 2.1cr, 2.1cs, 2.1ct, 2.1cu, 2.1n (a preview variant: no instance yet): Databases.
+// 2.1cr, 2.1cs, 2.1ct, 2.1cu, 2.1i, 2.1ig, 2.1id, 2.1ir, 2.1n (a preview variant: no instance
+// yet): Databases.
 
-//! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, one
-//! line each, with an engine filter from six instances up (design updates AP), and the
+//! The Databases page (spec: 2.1): the instances in folding groups by engine on the left, by
+//! name (design updates BZ), with an engine filter from six instances up (design updates AP), and the
 //! selected instance on the right: its header, the connection strip under it (design updates
 //! BD), then its databases, users and backups (design updates AJ) in a scrolling frame; a
 //! Meilisearch instance shows its indexes and dumps instead (design updates AO).
@@ -27,6 +28,9 @@ use crate::ui::format;
 use crate::ui::pen::{self, ButtonKind, DotStyle, PenButton};
 use crate::ui::theme::theme;
 
+/// Room kept right of the page's title for the state tag and the spinner.
+const TITLE_TAG_ROOM: f32 = 140.0;
+
 /// Width of the instance list.
 const LIST_WIDTH: f32 = 210.0;
 
@@ -44,7 +48,8 @@ pub(super) const FRAME_PADDING: i8 = 12;
 pub struct DatabasesState {
     /// The selected instance; the first one when none is.
     pub selected: Option<String>,
-    /// The database whose Copy .env shows its tooltip without a pointer (design preview only).
+    /// The Meilisearch instance whose Copy .env shows its tooltip without a pointer (design
+    /// preview only).
     pub preview_env_tip: Option<String>,
     /// The Backups card of the selected instance.
     pub backups: BackupsCardState,
@@ -76,9 +81,10 @@ pub struct DatabasesState {
     pub preview_scroll: Option<f32>,
     /// The Meilisearch instance whose Copy key menu is open (design updates BG.3).
     pub key_menu: Option<String>,
-    /// The instance whose Copy menu of the connection strip is open (Copy ▾: Address, URL
-    /// and, on Redis, Password).
-    pub copy_menu: Option<String>,
+    /// The instance and database whose row Copy menu is open (design updates BZ.4).
+    pub row_menu: Option<(String, String)>,
+    /// The first item of the open row Copy menu drawn as hovered (design preview only).
+    pub preview_menu_highlight: bool,
 }
 
 /// What the Backups card remembers (design updates AJ). It belongs to one instance and starts
@@ -184,8 +190,14 @@ const GROUPS: [(Engine, &str, &str); 6] = [
 /// The engine filter shows from this many instances up (design updates AP.3).
 const FILTER_FROM: usize = 6;
 
-/// Height of one instance line (design updates AP.1, AP.8, AP.9).
-const ROW_HEIGHT: f32 = 30.0;
+/// Height of one instance line (design updates BZ.1).
+const ROW_HEIGHT: f32 = 42.0;
+
+/// How far the middle of an instance line's first line is below the line's top.
+const NAME_MIDDLE: f32 = 13.0;
+
+/// How far the middle of an instance line's second line is below the line's top.
+const VERSION_MIDDLE: f32 = 29.5;
 
 /// Space between two instance lines, so their fills never touch (design updates AP.9).
 const ROW_GAP: f32 = 2.0;
@@ -504,15 +516,16 @@ fn group_header(ui: &mut Ui, label: &str, views: &[&InstanceView], folded: bool)
     response
 }
 
-/// Draws one instance line in the list: status dot, label and port, with the address and the
-/// database count in its tooltip, indented under its group header (design updates AP.1, AP.8).
+/// Draws one instance line in the list: status dot, name and port, the engine and version under
+/// them, with the address and the database count in its tooltip, indented under its group
+/// header (design updates BZ.1, AP.8).
 ///
 /// * `ui` - the list.
 /// * `state` - the UI state, for the line drawn as hovered and the tooltip shown without a
 ///   pointer in the design preview.
 /// * `view` - the instance.
 /// * `selected` - whether it is the selected one.
-/// * `components` - for the instance label.
+/// * `components` - for the engine and version.
 ///
 /// Returns the line's response.
 fn instance_item(
@@ -524,7 +537,8 @@ fn instance_item(
 ) -> egui::Response {
     let theme = theme();
     let width = ui.available_width();
-    let name = format::instance_label(&view.instance, components);
+    let name = view.instance.name.as_str();
+    let version = format::instance_label(&view.instance, components);
     let (line, _) = ui.allocate_exact_size(Vec2::new(width, ROW_HEIGHT), Sense::hover());
     let rect = line.with_min_x(line.left() + ROW_INDENT);
     let response = ui
@@ -533,7 +547,7 @@ fn instance_item(
             ui.scope_id().with(("instance-line", &view.instance.name)),
             Sense::click(),
         )
-        .accessible_name(&name);
+        .accessible_name(name);
     let preview_hover =
         state.databases.preview_hover.as_deref() == Some(view.instance.name.as_str());
     let fill = if selected {
@@ -548,7 +562,7 @@ fn instance_item(
     if let Some(fill) = fill {
         painter.rect_filled(rect, CornerRadius::same(6), fill);
     }
-    let middle = rect.center().y;
+    let middle = rect.top() + NAME_MIDDLE;
     pen::paint_dot(
         painter,
         Pos2::new(rect.left() + 12.0, middle),
@@ -569,20 +583,21 @@ fn instance_item(
     } else {
         theme.body(13.0)
     };
-    let mut job = egui::text::LayoutJob::simple(
-        name.clone(),
+    paint_cut_text(
+        ui,
+        name,
         font,
         theme.ink,
-        (port_rect.left() - 6.0 - label_left).max(10.0),
+        Pos2::new(label_left, middle),
+        port_rect.left() - 6.0 - label_left,
     );
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    job.wrap.overflow_character = Some('…');
-    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-    ui.painter().galley(
-        Pos2::new(label_left, middle - galley.size().y / 2.0),
-        galley,
-        theme.ink,
+    paint_cut_text(
+        ui,
+        &version,
+        theme.body(11.0),
+        theme.muted,
+        Pos2::new(label_left, rect.top() + VERSION_MIDDLE),
+        rect.right() - 6.0 - label_left,
     );
     let detail = format!(
         "127.0.0.1:{} · {}",
@@ -598,10 +613,39 @@ fn instance_item(
     tooltip.popup = tooltip.popup.align(egui::RectAlign::RIGHT_START).gap(8.0);
     tooltip.show(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(0.0, 2.0);
-        pen::text(ui, &name, theme.bold(12.0), theme.ink);
+        pen::text(ui, name, theme.bold(12.0), theme.ink);
+        pen::text(ui, &version, theme.body(12.0), theme.ink);
         pen::text(ui, &detail, theme.mono(12.0), theme.ink);
     });
     response
+}
+
+/// Paints one line of text, cut with "…".
+///
+/// * `ui` - where to paint.
+/// * `text` - the text.
+/// * `font` - its font.
+/// * `color` - its colour.
+/// * `left_middle` - where its left edge and vertical middle go.
+/// * `width` - the widest it may be.
+fn paint_cut_text(
+    ui: &Ui,
+    text: &str,
+    font: egui::FontId,
+    color: egui::Color32,
+    left_middle: Pos2,
+    width: f32,
+) {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width.max(10.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
+    ui.painter().galley(
+        Pos2::new(left_middle.x, left_middle.y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
 }
 
 /// Returns the colour of an instance's status dot: green running, grey stopped, red crashed,
@@ -719,6 +763,15 @@ fn instance_detail(
     if running_search || state.databases.indexes_asked.as_deref() != Some(name.as_str()) {
         state.databases.indexes_asked = running_search.then(|| name.clone());
     }
+    // Selecting another instance closes the row menu left open on the last one.
+    if state
+        .databases
+        .row_menu
+        .as_ref()
+        .is_some_and(|(instance, _)| instance != &name)
+    {
+        state.databases.row_menu = None;
+    }
     if state.databases.backups.instance.as_deref() != Some(name.as_str()) {
         state.databases.backups = BackupsCardState {
             instance: Some(name.clone()),
@@ -783,12 +836,11 @@ fn instance_detail(
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                pen::text(
-                    ui,
-                    format::instance_label(&view.instance, &snapshot.components),
-                    theme.bold(20.0),
-                    theme.ink,
-                );
+                // A long name is cut, so the state tag stays clear of the buttons.
+                ui.scope(|ui| {
+                    ui.set_max_width((ui.available_width() - TITLE_TAG_ROOM).max(0.0));
+                    pen::text(ui, &name, theme.bold(20.0), theme.ink);
+                });
                 let (word, fill, color) = state_tag(ui, view);
                 pen::tag(ui, &word, fill, color);
                 if view.status == InstanceStatus::Restoring {
@@ -880,7 +932,7 @@ fn instance_detail(
         .rect_stroke(frame_rect, radius, theme.line_stroke(), StrokeKind::Inside);
 }
 
-/// Draws the line under the title: "Server 8.4.11 · 88 MB · 3 databases · data\mysql-8.4", in
+/// Draws the line under the title: "MySQL 8.4.11 · 88 MB · 3 databases · data\mysql-8.4", in
 /// one line cut with "…" (the whole line shows on hover). The address is in the strip.
 ///
 /// * `ui` - the room left of Start when PenDevo opens, left to right.
@@ -898,7 +950,8 @@ fn info_line(ui: &mut Ui, snapshot: &Snapshot, view: &InstanceView) {
         .map(|relative| std::path::Path::new("data").join(relative))
         .unwrap_or(shown_folder.clone());
     let mut line = format!(
-        "Server {}",
+        "{} {}",
+        format::engine_name(view.instance.engine),
         snapshot
             .components
             .version_of(view.instance.engine.component(), &view.instance.version)

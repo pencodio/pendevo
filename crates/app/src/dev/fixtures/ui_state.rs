@@ -418,8 +418,12 @@ fn set_up_databases(screen: &str, state: &mut UiState) {
         "2.4p" | "2.4pa" | "2.5p" => postgresql_user_dialog(screen, state),
         "2.1m" | "2.1mb" | "2.2m" | "2.8m" => mongodb_screen(screen, state),
         "2.1s" | "2.1sb" | "2.2s" | "2.8s" => meilisearch_screen(screen, state),
-        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" | "2.1cv" | "2.1cw" => {
+        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" => {
             connection_strip_screen(screen, state);
+            None
+        }
+        "2.1i" | "2.1ig" | "2.1id" | "2.1ir" => {
+            instance_name_screen(screen, state);
             None
         }
         _ => None,
@@ -436,13 +440,11 @@ fn connection_strip_screen(screen: &str, state: &mut UiState) {
     let (selected, tip) = match screen {
         "2.1cb" => (MYSQL, None),
         "2.1cm" => ("mongodb-8.0", Some(StripTip::Compass)),
-        "2.1cr" => ("redis", Some(StripTip::Address)),
-        "2.1cv" => (MYSQL, Some(StripTip::CopyMenu)),
-        "2.1cw" => ("redis", Some(StripTip::CopyMenu)),
+        "2.1cr" => ("redis", None),
         "2.1cs" => (search, None),
         "2.1ct" => (search, Some(StripTip::KeyOff)),
         "2.1cu" => (search, Some(StripTip::KeyMenu)),
-        _ => (MYSQL, Some(StripTip::Address)),
+        _ => (MYSQL, None),
     };
     state.databases.selected = Some(selected.to_owned());
     state.databases.preview_strip_tip = tip;
@@ -452,14 +454,35 @@ fn connection_strip_screen(screen: &str, state: &mut UiState) {
     if screen == "2.1cu" {
         state.databases.key_menu = Some(search.to_owned());
     }
-    if matches!(screen, "2.1cv" | "2.1cw") {
-        state.databases.copy_menu = Some(selected.to_owned());
-    }
     if screen == "2.1cs" {
         state.databases.preview_env_tip = Some(search.to_owned());
     }
     if screen == "2.1cb" {
         state.databases.preview_scroll = Some(300.0);
+    }
+}
+
+/// Sets the instance name screens (design updates BZ): the selected instance, the line of
+/// old-customer-website-copy hovered with its tooltip (2.1ig) and the Copy menu of shop open
+/// (2.1id).
+///
+/// * `screen` - the screen number.
+/// * `state` - the UI state.
+fn instance_name_screen(screen: &str, state: &mut UiState) {
+    let selected = if screen == "2.1ir" {
+        "shop-cache"
+    } else {
+        "shop-db"
+    };
+    state.databases.selected = Some(selected.to_owned());
+    if screen == "2.1ig" {
+        let hovered = "old-customer-website-copy";
+        state.databases.preview_hover = Some(hovered.to_owned());
+        state.databases.preview_row_tip = Some(hovered.to_owned());
+    }
+    if screen == "2.1id" {
+        state.databases.row_menu = Some((selected.to_owned(), "shop".to_owned()));
+        state.databases.preview_menu_highlight = true;
     }
 }
 
@@ -740,7 +763,6 @@ fn mongodb_screen(screen: &str, state: &mut UiState) -> Option<Dialog> {
         "2.1m" | "2.1mb" => {
             state.databases.selected = Some(mongodb.to_owned());
             if screen == "2.1m" {
-                state.databases.preview_env_tip = Some("shop".to_owned());
                 // The backup of analytics asks whether to cancel it (design updates AL).
                 state.databases.cancel_backup = Some((mongodb.to_owned(), "analytics".to_owned()));
             }

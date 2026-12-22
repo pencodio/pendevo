@@ -1,12 +1,12 @@
-// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cu, 2.1cv, 2.1cw, 2.1m: the connection details behind Copy URL and Copy .env,
+// 2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cu, 2.1i, 2.1id, 2.1ir, 2.1m: the Copy menu of a database row
 // and the connection strip under an instance's header (2.1cu: the Meilisearch strip in search.rs).
 
 //! Connection details of a database: which user connects, and the URL and `.env` lines a
 //! project puts in its config. They live in the core, so the `pendevo db create` command
-//! prints the same lines as Copy .env. Also the connection strip under an instance's header
-//! (design updates BD, BY): the address and login with the 127.0.0.1 hint in an info mark, the
-//! Copy menu (Address, URL, on Redis Password), Adminer and HeidiSQL, on MongoDB the Compass
-//! link; the frame and the address the Meilisearch strip shares.
+//! prints the same lines as the row's Copy menu. That menu is here (design updates BZ), and
+//! the connection strip under an instance's header: the address with Copy Address (on Redis
+//! also Copy password), Adminer and HeidiSQL, on MongoDB the Compass link; the frame and the
+//! address the Meilisearch strip shares.
 
 use eframe::egui::{self, Align, CornerRadius, Layout, Margin, Pos2, Sense, Ui, Vec2};
 use egui_phosphor::regular as icon;
@@ -15,10 +15,11 @@ use pendevo_core::api::{
     TaskState,
 };
 use pendevo_core::catalog::ComponentKind;
-use pendevo_core::databases::admin::Access;
 use pendevo_core::databases::connection::MASK;
-use pendevo_core::databases::instance::{Engine, major};
-use pendevo_core::databases::tools::{COMPASS_DOWNLOAD, HEIDISQL_DOWNLOAD, adminer_domain};
+use pendevo_core::databases::instance::{Engine, Instance, major};
+use pendevo_core::databases::tools::{
+    COMPASS_DOWNLOAD, HEIDISQL_DOWNLOAD, adminer_domain, login_of,
+};
 
 pub use pendevo_core::databases::connection::{
     Login, covers, env_lines, login_for, meilisearch_env_lines, url,
@@ -36,14 +37,15 @@ const COMPASS_OLDEST_MAJOR: u32 = 7;
 /// Height of a line of the connection strip.
 const STRIP_LINE: f32 = 28.0;
 
+/// Width of the Copy menu of a database row.
+const ROW_MENU_WIDTH: f32 = 300.0;
+
 /// The hint under the connection URL in the info mark's tooltip.
 const LOCALHOST_HINT: &str = "Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where the server does not listen.";
 
 /// A tooltip of the connection strip the design preview shows without a pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StripTip {
-    /// The info mark: the masked URL and the 127.0.0.1 hint.
-    Address,
     /// Get Compass: what Compass is and its download page.
     Compass,
     /// The Master key off chip of a Meilisearch instance.
@@ -51,15 +53,12 @@ pub enum StripTip {
     /// The open Copy key menu of a Meilisearch instance, its Master key item drawn as
     /// hovered.
     KeyMenu,
-    /// The open Copy menu of the other engines' strip, its first item drawn as hovered.
-    CopyMenu,
 }
 
-/// Draws the connection strip of an instance (design updates BD): `127.0.0.1:<port> · <login>`
-/// with the info mark, the Copy ▾ menu (Address, URL and, on Redis with a password,
-/// Password), and for the SQL engines Adminer and HeidiSQL (Install HeidiSQL when it is
-/// missing) with the Adminer download on a second line; for MongoDB the Compass link. A
-/// Meilisearch instance gets its own strip.
+/// Draws the connection strip of an instance (design updates BZ): `127.0.0.1:<port>`, Copy
+/// Address, on Redis with a password Copy password, and for the SQL engines Adminer and
+/// HeidiSQL (Install HeidiSQL when it is missing) with the Adminer download on a second line;
+/// for MongoDB the Compass link. A Meilisearch instance gets its own strip.
 ///
 /// * `ui` - the detail area, under the header.
 /// * `state` - the UI state: the cancelled tasks and the tooltip the preview pins.
@@ -80,29 +79,18 @@ pub fn strip(
     }
     let is_sql = instance.engine.is_sql();
     let is_mongodb = instance.engine == Engine::Mongodb;
-    let is_redis = instance.engine == Engine::Redis;
+    let has_password = instance.engine == Engine::Redis && instance.config.password.is_some();
     let heidisql_installed = snapshot.heidisql.is_some();
     let adminer_ready = adminer_installed(snapshot);
     let adminer_task = adminer_download(snapshot);
-    let mut database = instance.users.first().and_then(|user| match &user.access {
-        Access::Databases(names) => names.first().cloned(),
-        Access::All => None,
-    });
-    if is_mongodb && database.is_none() {
-        // Without a user of its own, MongoDB's strip shows its first database.
-        database = view.databases.first().map(|info| info.name.clone());
-    }
-    let shown = login_for(instance, database.as_deref(), false);
-    let shown_url = url(instance, &shown, database.as_deref());
-    let label = if is_mongodb && shown.user.is_empty() {
-        database.clone().unwrap_or_default()
-    } else {
-        shown.user
-    };
-    let login = (is_sql || is_mongodb) && !label.is_empty();
+    // Without a user of its own, MongoDB's Compass opens its first database.
+    let database = login_of(instance)
+        .1
+        .or_else(|| view.databases.first().map(|info| info.name.clone()));
     let running = view.state == ProcessState::Running;
     let compass = is_mongodb.then(|| compass_state(snapshot, view));
     let pinned = state.databases.preview_strip_tip;
+    let address_text = format!("127.0.0.1:{}", instance.port.0);
     strip_frame(ui, |ui| {
         let width = ui.available_width();
         ui.allocate_ui_with_layout(
@@ -115,7 +103,7 @@ pub fn strip(
                     adminer_button(
                         ui,
                         core,
-                        &instance.name,
+                        instance,
                         adminer_ready,
                         adminer_task,
                         running,
@@ -127,35 +115,21 @@ pub fn strip(
                     compass_link(ui, core, view, database.as_deref(), compass, pinned_tip);
                     ui.add_space(4.0);
                 }
-                let mut items = vec![
-                    CopyItem {
-                        title: "Address",
-                        shown: format!("127.0.0.1:{}", instance.port.0),
-                        copied: format!("127.0.0.1:{}", instance.port.0),
-                    },
-                    CopyItem {
-                        title: "URL",
-                        shown: shown_url.clone(),
-                        copied: url(
-                            instance,
-                            &login_for(instance, database.as_deref(), true),
-                            database.as_deref(),
-                        ),
-                    },
-                ];
-                if is_redis && let Some(secret) = instance.config.password.as_ref() {
-                    items.push(CopyItem {
-                        title: "Password",
-                        shown: MASK.to_owned(),
-                        copied: secret.reveal().unwrap_or_default(),
-                    });
+                if has_password
+                    && ui
+                        .add(PenButton::new("Copy password").size(ButtonSize::Row))
+                        .clicked()
+                {
+                    ui.ctx().copy_text(login_for(instance, None, true).password);
                 }
-                let highlight = pinned == Some(StripTip::CopyMenu);
-                copy_menu(ui, state, &instance.name, &items, highlight);
+                let copy_address = ui
+                    .add(PenButton::new("Copy Address").size(ButtonSize::Row))
+                    .on_hover_text(format!("Copies {address_text}"));
+                if copy_address.clicked() {
+                    ui.ctx().copy_text(address_text.clone());
+                }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let login = login.then_some(label.as_str());
-                    let pinned_tip = pinned == Some(StripTip::Address);
-                    address(ui, instance.port.0, login, &shown_url, pinned_tip);
+                    pen::text(ui, &address_text, theme().mono(12.0), theme().ink);
                 });
             },
         );
@@ -166,76 +140,167 @@ pub fn strip(
     });
 }
 
-/// One item of the strip's Copy menu.
-struct CopyItem {
-    /// The bold name.
-    title: &'static str,
-    /// The grey line under the name: the value, with a password masked.
-    shown: String,
-    /// What a click puts on the clipboard.
-    copied: String,
+/// What an item of a database row's Copy menu copies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowValue {
+    EnvLines,
+    Url,
+    DatabaseName,
+    User,
+    Password,
 }
 
-/// Draws Copy ▾ and, while it is open, its menu under it (design updates BY.2, 2.1cv): each
-/// item a bold name over a grey line, drawn as the Copy key menu's items. Choosing an item
-/// copies its value and closes the menu; a click outside closes it too.
+/// One item of a database row's Copy menu.
+struct RowItem {
+    value: RowValue,
+    title: &'static str,
+    /// The grey line under the name, with a password masked.
+    line: String,
+}
+
+/// Returns the items of a database row's Copy menu, top to bottom (design updates BZ.4):
+/// .env lines and URL, then Database name, User and Password. Password is left out when the
+/// user has none; User and Password are left out when nobody signs in (MongoDB with
+/// authentication off). Nothing is decrypted.
 ///
-/// * `ui` - the strip's line, right to left.
-/// * `state` - the UI state: which instance's menu is open.
-/// * `instance` - the instance's name.
-/// * `items` - the menu's items, top to bottom.
-/// * `highlight_first` - draw the first item as hovered (design preview only).
-fn copy_menu(
-    ui: &mut Ui,
-    state: &mut UiState,
-    instance: &str,
-    items: &[CopyItem],
-    highlight_first: bool,
-) {
-    let was_open = state.databases.copy_menu.as_deref() == Some(instance);
-    let button = ui.add(
-        PenButton::new("Copy")
-            .size(ButtonSize::Row)
-            .trailing_icon(icon::CARET_DOWN)
-            .selected(was_open),
-    );
-    if button.clicked() {
-        state.databases.copy_menu = if was_open {
-            None
-        } else {
-            Some(instance.to_owned())
-        };
+/// * `instance` - the instance of the row.
+/// * `database` - the database of the row.
+fn row_items(instance: &Instance, database: &str) -> Vec<RowItem> {
+    let shown = login_for(instance, Some(database), false);
+    let env_line = if instance.engine == Engine::Mongodb {
+        "For Laravel with mongodb/laravel-mongodb".to_owned()
+    } else {
+        env_lines(instance, &shown, database)
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(name, _)| name)
+            .collect::<Vec<&str>>()
+            .join(", ")
+    };
+    let mut items = vec![
+        RowItem {
+            value: RowValue::EnvLines,
+            title: ".env lines",
+            line: env_line,
+        },
+        RowItem {
+            value: RowValue::Url,
+            title: "URL",
+            line: url(instance, &shown, Some(database)),
+        },
+        RowItem {
+            value: RowValue::DatabaseName,
+            title: "Database name",
+            line: database.to_owned(),
+        },
+    ];
+    if !shown.user.is_empty() {
+        items.push(RowItem {
+            value: RowValue::User,
+            title: "User",
+            line: shown.user,
+        });
     }
-    let mut open = state.databases.copy_menu.as_deref() == Some(instance);
+    if !shown.password.is_empty() {
+        items.push(RowItem {
+            value: RowValue::Password,
+            title: "Password",
+            line: MASK.to_owned(),
+        });
+    }
+    items
+}
+
+/// Returns what an item of a database row's Copy menu puts on the clipboard, with the
+/// password in clear.
+///
+/// * `instance` - the instance of the row.
+/// * `database` - the database of the row.
+/// * `value` - the item.
+fn row_value(instance: &Instance, database: &str, value: RowValue) -> String {
+    let login = |reveal| login_for(instance, Some(database), reveal);
+    match value {
+        RowValue::EnvLines => env_lines(instance, &login(true), database),
+        RowValue::Url => url(instance, &login(true), Some(database)),
+        RowValue::DatabaseName => database.to_owned(),
+        RowValue::User => login(false).user,
+        RowValue::Password => login(true).password,
+    }
+}
+
+/// Draws Copy ▾ of a database row and, while it is open, its menu under it, or above it when
+/// there is no room below (design updates BZ.4, 2.1id). Choosing an item copies its value and
+/// closes the menu; a click outside closes it too.
+///
+/// * `ui` - the row's buttons, right to left.
+/// * `state` - the UI state: which row's menu is open.
+/// * `instance` - the instance of the row.
+/// * `database` - the database of the row.
+pub(super) fn copy_menu(ui: &mut Ui, state: &mut UiState, instance: &Instance, database: &str) {
+    let row = (instance.name.clone(), database.to_owned());
+    let was_open = state.databases.row_menu.as_ref() == Some(&row);
+    let button = ui
+        .add(
+            PenButton::new("Copy")
+                .size(ButtonSize::Row)
+                .trailing_icon(icon::CARET_DOWN)
+                .selected(was_open),
+        )
+        .accessible_name(format!("Copy {database}"));
+    if button.clicked() {
+        state.databases.row_menu = if was_open { None } else { Some(row.clone()) };
+    }
+    let mut open = state.databases.row_menu.as_ref() == Some(&row);
     if !open {
         return;
     }
+    let highlight_first = state.databases.preview_menu_highlight;
     let mut picked = None;
     egui::Popup::from_response(&button)
-        .id(egui::Id::unique(("copy-menu", instance)))
+        .id(egui::Id::unique(("copy-menu", &row)))
         .open_bool(&mut open)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .align(egui::RectAlign::BOTTOM_END)
-        .gap(6.0)
-        .width(search::KEY_MENU_WIDTH + 10.0)
+        .align_alternatives(&[egui::RectAlign::TOP_END])
+        .gap(4.0)
+        .width(ROW_MENU_WIDTH)
         .frame(pen::popup_frame(Margin::same(4)))
         .show(|ui| {
-            ui.set_width(search::KEY_MENU_WIDTH);
+            // The 4-point padding and the border are inside the menu's width.
+            ui.set_width(ROW_MENU_WIDTH - 10.0);
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (position, item) in items.iter().enumerate() {
+            for (position, item) in row_items(instance, database).iter().enumerate() {
+                if item.value == RowValue::DatabaseName {
+                    menu_separator(ui);
+                }
                 let highlight = highlight_first && position == 0;
-                if search::key_item(ui, item.title, &item.shown, true, highlight) {
-                    picked = Some(item.copied.clone());
+                if search::key_item(ui, item.title, &item.line, true, true, highlight) {
+                    picked = Some(item.value);
                 }
             }
         });
-    if let Some(text) = picked {
-        ui.ctx().copy_text(text);
+    if let Some(value) = picked {
+        ui.ctx().copy_text(row_value(instance, database, value));
         open = false;
     }
     if !open {
-        state.databases.copy_menu = None;
+        state.databases.row_menu = None;
     }
+}
+
+/// Draws the line between two groups of menu items.
+///
+/// * `ui` - the menu.
+fn menu_separator(ui: &mut Ui) {
+    let theme = theme();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 9.0), Sense::hover());
+    ui.painter().line_segment(
+        [
+            Pos2::new(rect.left(), rect.center().y),
+            Pos2::new(rect.right(), rect.center().y),
+        ],
+        egui::Stroke::new(theme.stroke_line, theme.divider),
+    );
 }
 
 /// Draws HeidiSQL, or Install HeidiSQL when HeidiSQL is missing.
@@ -275,7 +340,7 @@ fn heidisql_button(ui: &mut Ui, core: &CoreHandle, instance: &str, installed: bo
 ///
 /// * `ui` - the strip's line, right to left.
 /// * `core` - for opening Adminer.
-/// * `instance` - the instance's name.
+/// * `instance` - the instance.
 /// * `ready` - whether a usable Adminer build is installed.
 /// * `download` - the running Adminer download, if any.
 /// * `running` - whether the instance runs.
@@ -283,7 +348,7 @@ fn heidisql_button(ui: &mut Ui, core: &CoreHandle, instance: &str, installed: bo
 fn adminer_button(
     ui: &mut Ui,
     core: &CoreHandle,
-    instance: &str,
+    instance: &Instance,
     ready: bool,
     download: Option<&Task>,
     running: bool,
@@ -304,18 +369,27 @@ fn adminer_button(
     adminer = if !running {
         adminer.on_disabled_hover_text("Start the instance first")
     } else if ready {
-        adminer.on_hover_text(format!(
-            "Opens Adminer at {}, signed in as this user",
-            adminer_domain(suffix)
-        ))
+        adminer.on_hover_text(adminer_tip(instance, suffix))
     } else {
         adminer.on_hover_text(
             "Downloads Adminer first (about 0.5 MB), then opens it. Manage it in Components.",
         )
     };
     if adminer.clicked() {
-        core.send(Command::OpenAdminer(instance.to_owned()));
+        core.send(Command::OpenAdminer(instance.name.clone()));
     }
+}
+
+/// Returns the tooltip of the Adminer button, which names the user Adminer signs in as.
+///
+/// * `instance` - a SQL instance.
+/// * `suffix` - the domain suffix.
+fn adminer_tip(instance: &Instance, suffix: &str) -> String {
+    format!(
+        "Opens Adminer at {}, signed in as {}",
+        adminer_domain(suffix),
+        login_of(instance).0
+    )
 }
 
 /// Draws what the strip of a MongoDB instance offers for MongoDB Compass: the Get Compass link
@@ -405,30 +479,18 @@ pub(super) fn strip_frame(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// Draws the left part of a strip: `127.0.0.1:<port>`, " · " and the login when there is one,
-/// and the info mark whose tooltip has the masked URL and the 127.0.0.1 hint.
+/// Draws the left part of the Meilisearch strip: `127.0.0.1:<port>` and the info mark whose
+/// tooltip has the URL and the 127.0.0.1 hint.
 ///
 /// * `ui` - the strip's line, left to right.
 /// * `port` - the instance's port.
-/// * `login` - the user (or MongoDB's database) projects connect as, if shown.
-/// * `masked_url` - the connection URL with the password masked.
-/// * `pinned_tip` - show the tooltip without a pointer (design preview only).
-pub(super) fn address(
-    ui: &mut Ui,
-    port: u16,
-    login: Option<&str>,
-    masked_url: &str,
-    pinned_tip: bool,
-) {
+/// * `url` - the address as a URL.
+pub(super) fn address(ui: &mut Ui, port: u16, url: &str) {
     let theme = theme();
     ui.spacing_mut().item_spacing.x = 6.0;
     let start = pen::text(ui, format!("127.0.0.1:{port}"), theme.mono(12.0), theme.ink)
         .rect
         .left();
-    if let Some(login) = login {
-        pen::text(ui, "·", theme.body(12.0), theme.muted);
-        pen::text(ui, login, theme.bold(12.0), theme.ink);
-    }
     ui.add_space(2.0);
     let mark = info_mark(ui);
     // The tooltip opens under the address's left edge, not under the mark (design 2.1c).
@@ -436,11 +498,7 @@ pub(super) fn address(
         Pos2::new(start, mark.rect.top()),
         Pos2::new(mark.rect.right(), mark.rect.bottom() + 4.0),
     );
-    let mut tooltip = if pinned_tip {
-        egui::Tooltip::for_widget(&mark)
-    } else {
-        egui::Tooltip::for_enabled(&mark)
-    };
+    let mut tooltip = egui::Tooltip::for_enabled(&mark);
     tooltip.popup = tooltip
         .popup
         .anchor(anchor)
@@ -448,7 +506,7 @@ pub(super) fn address(
     tooltip.show(|ui| {
         ui.set_width(316.0);
         ui.spacing_mut().item_spacing.y = 2.0;
-        pen::text(ui, masked_url, theme.mono(12.0), theme.ink);
+        pen::text(ui, url, theme.mono(12.0), theme.ink);
         pen::wrapped(ui, LOCALHOST_HINT, theme.body(12.0), theme.ink2);
     });
 }
@@ -653,4 +711,109 @@ pub(super) fn chip(
         color,
     );
     response.accessible_name(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use pendevo_core::databases::admin::Access;
+    use pendevo_core::databases::instance::DbUser;
+    use pendevo_core::databases::secret::Secret;
+    use pendevo_core::ports::Port;
+
+    use super::*;
+
+    fn instance(engine: Engine) -> Instance {
+        Instance {
+            pinned_build: None,
+            name: "shop-db".to_owned(),
+            engine,
+            version: "8.4.11".to_owned(),
+            port: Port(3307),
+            start_on_open: false,
+            initialized: true,
+            admin_password: None,
+            root_password: None,
+            users: Vec::new(),
+            config: Default::default(),
+        }
+    }
+
+    fn shop_user() -> DbUser {
+        DbUser {
+            name: "shop".to_owned(),
+            password: Secret::protect("open-sesame").expect("DPAPI works for the test user"),
+            access: Access::Databases(vec!["shop".to_owned()]),
+        }
+    }
+
+    fn lines(instance: &Instance) -> Vec<(&'static str, String)> {
+        row_items(instance, "shop")
+            .into_iter()
+            .map(|item| (item.title, item.line))
+            .collect()
+    }
+
+    #[test]
+    fn row_menu_of_a_user_with_a_password_masks_it_until_it_is_copied() {
+        let mut mysql = instance(Engine::Mysql);
+        mysql.users.push(shop_user());
+        assert_eq!(
+            lines(&mysql),
+            [
+                (
+                    ".env lines",
+                    "DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME, DATABASE_URL".to_owned()
+                ),
+                ("URL", format!("mysql://shop:{MASK}@127.0.0.1:3307/shop")),
+                ("Database name", "shop".to_owned()),
+                ("User", "shop".to_owned()),
+                ("Password", MASK.to_owned()),
+            ]
+        );
+        assert_eq!(row_value(&mysql, "shop", RowValue::Password), "open-sesame");
+        assert_eq!(row_value(&mysql, "shop", RowValue::User), "shop");
+        assert_eq!(row_value(&mysql, "shop", RowValue::DatabaseName), "shop");
+        assert_eq!(
+            row_value(&mysql, "shop", RowValue::Url),
+            "mysql://shop:open-sesame@127.0.0.1:3307/shop"
+        );
+        assert!(
+            row_value(&mysql, "shop", RowValue::EnvLines).contains("DB_PASSWORD=open-sesame\n")
+        );
+    }
+
+    #[test]
+    fn row_menu_has_no_password_item_when_the_user_has_none() {
+        let titles: Vec<&str> = lines(&instance(Engine::Mysql))
+            .into_iter()
+            .map(|(title, _)| title)
+            .collect();
+        assert_eq!(titles, [".env lines", "URL", "Database name", "User"]);
+    }
+
+    #[test]
+    fn row_menu_of_mongodb_without_authentication_has_no_user_or_password() {
+        assert_eq!(
+            lines(&instance(Engine::Mongodb)),
+            [
+                (
+                    ".env lines",
+                    "For Laravel with mongodb/laravel-mongodb".to_owned()
+                ),
+                ("URL", "mongodb://127.0.0.1:3307/shop".to_owned()),
+                ("Database name", "shop".to_owned()),
+            ]
+        );
+    }
+
+    #[test]
+    fn adminer_tooltip_names_the_user_adminer_signs_in_as() {
+        let mut mysql = instance(Engine::Mysql);
+        assert!(adminer_tip(&mysql, "localhost").ends_with("signed in as root"));
+        mysql.users.push(shop_user());
+        assert_eq!(
+            adminer_tip(&mysql, "localhost"),
+            "Opens Adminer at adminer.localhost, signed in as shop"
+        );
+    }
 }

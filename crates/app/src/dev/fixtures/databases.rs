@@ -70,6 +70,7 @@ pub(super) fn databases(snapshot: &mut Snapshot, screen: &str, now: u64) {
     adminer_screens(snapshot, screen);
     connection_strip_screens(snapshot, screen, now);
     add_pending_rows(snapshot, screen, now);
+    name_instances(snapshot, screen);
     if screen == "2.1t" {
         slow_start(snapshot, now);
     }
@@ -150,7 +151,7 @@ fn add_engine_instances(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if matches!(screen, "2.1s" | "2.1sb" | "2.2s" | "2.8s") {
         add_meilisearch(snapshot, screen, now);
     }
-    if matches!(screen, "2.1g" | "2.1gf") {
+    if matches!(screen, "2.1g" | "2.1gf" | "2.1ig") {
         add_many_instances(snapshot, now);
     }
     if screen == "2.2m" {
@@ -743,11 +744,11 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
 }
 
 /// The connection strip screens (2.1c, 2.1cb, 2.1cm, 2.1cr, 2.1cs, 2.1ct, 2.1cu; design
-/// updates BD, BG): MongoDB 8.0 and Meilisearch 1.59 join the base instances, stopped unless
-/// their screen selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
-/// MongoDB without Compass; 2.1cr runs Redis with a password; 2.1cs and 2.1ct run
+/// updates BD, BG) and the instance name screens (2.1i, 2.1id, 2.1ir; design updates BZ):
+/// MongoDB 8.0 and Meilisearch 1.59 join the base instances, stopped unless their screen
+/// selects them. 2.1cb has twelve databases, Adminer downloading and no HeidiSQL; 2.1cm runs
+/// MongoDB without Compass; 2.1cr and 2.1ir run Redis with a password; 2.1cs and 2.1ct run
 /// Meilisearch with the master key on and off, and 2.1cu with it on, its Copy key menu open.
-/// 2.1cv is 2.1c and 2.1cw is 2.1cr, each with the strip's Copy menu open.
 ///
 /// * `snapshot` - the snapshot to change.
 /// * `screen` - the screen number; other screens get nothing.
@@ -755,7 +756,16 @@ fn meilisearch_view(master_key: bool, now: u64) -> InstanceView {
 fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
     if !matches!(
         screen,
-        "2.1c" | "2.1cb" | "2.1cm" | "2.1cr" | "2.1cs" | "2.1ct" | "2.1cu" | "2.1cv" | "2.1cw"
+        "2.1c"
+            | "2.1cb"
+            | "2.1cm"
+            | "2.1cr"
+            | "2.1cs"
+            | "2.1ct"
+            | "2.1cu"
+            | "2.1i"
+            | "2.1id"
+            | "2.1ir"
     ) {
         return;
     }
@@ -810,7 +820,7 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
             }
         }
         "2.1cu" => key_on_notice(snapshot, now),
-        "2.1cr" | "2.1cw" => {
+        "2.1cr" | "2.1ir" => {
             if let Some(view) = snapshot
                 .instances
                 .iter_mut()
@@ -824,6 +834,36 @@ fn connection_strip_screens(snapshot: &mut Snapshot, screen: &str, now: u64) {
             }
         }
         _ => {}
+    }
+}
+
+/// Gives the instances of the instance name screens the names and ports of the designs
+/// (2.1i, 2.1ig, 2.1id, 2.1ir), which differ from their versions; 2.1ig also has its ten
+/// instances.
+///
+/// * `snapshot` - the snapshot to change.
+/// * `screen` - the screen number; other screens keep their names.
+fn name_instances(snapshot: &mut Snapshot, screen: &str) {
+    if !matches!(screen, "2.1i" | "2.1ig" | "2.1id" | "2.1ir") {
+        return;
+    }
+    let cache = if screen == "2.1ir" {
+        "shop-cache"
+    } else {
+        "redis-8"
+    };
+    for view in &mut snapshot.instances {
+        let name = match view.instance.name.as_str() {
+            "mysql-8.4" => "shop-db",
+            "mysql-5.7" => "old-customer-website-copy",
+            "postgresql-18" => "blog-pg",
+            "redis" => {
+                view.instance.port = Port(6380);
+                cache
+            }
+            _ => continue,
+        };
+        view.instance.name = name.to_owned();
     }
 }
 

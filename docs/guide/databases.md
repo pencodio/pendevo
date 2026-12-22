@@ -35,7 +35,7 @@ Every instance keeps its data in `<data>\databases\<name>` (in the [data folder]
 <a id="instances"></a>
 ## The instance list and its actions
 
-The left side of the page lists your instances, grouped by engine: MYSQL, MARIADB, POSTGRESQL, MONGODB, CACHE (Redis) and SEARCH (Meilisearch). A group header shows the number of instances and, when it applies, "n running" and "n crashed". Click a header to fold the group; PenDevo remembers the fold. From six instances on, filter chips appear: All, MySQL, MariaDB, Postgres, Mongo, Redis and Meili.
+The left side of the page lists your instances, grouped by engine: MYSQL, MARIADB, POSTGRESQL, MONGODB, CACHE (Redis) and SEARCH (Meilisearch). Each line shows the instance's name and port, with its engine and version (such as "MySQL 8.4") underneath; point at it for the address and the number of databases. A group header shows the number of instances and, when it applies, "n running" and "n crashed". Click a header to fold the group; PenDevo remembers the fold. From six instances on, filter chips appear: All, MySQL, MariaDB, Postgres, Mongo, Redis and Meili.
 
 ![Ten instances in six groups, with the engine filter chips and one group folded.](images/databases-many.png)
 
@@ -52,7 +52,7 @@ Pick an instance to see its page. The header has these buttons:
 | **Config** | Opens the [config dialog](#config). |
 | **Root password** | MySQL and MariaDB only, and only while the instance runs. See [Users and passwords](#users). |
 
-The checkbox **Start when PenDevo opens** starts the instance each time PenDevo starts, in the [start order](#start-order-on-a-slow-disk). The info line under the name reads like "Server 8.4.13 · 120 MB · 3 databases · data\databases\mysql-8.4".
+The checkbox **Start when PenDevo opens** starts the instance each time PenDevo starts, in the [start order](#start-order-on-a-slow-disk). The title of the page is the instance's name, and the info line under it reads like "MySQL 8.4.13 · 120 MB · 3 databases · data\databases\mysql-8.4".
 
 The status words are:
 
@@ -227,11 +227,20 @@ On each row:
 | Control | What it does |
 |---|---|
 | Backup icon (tooltip "Back up this database") | Makes a [backup](#backups). |
-| **Copy .env** | Copies the connection lines for a project's `.env` file. |
-| **Copy URL** | Copies the connection URL, such as `mysql://shop:secret@127.0.0.1:3307/shop`. |
+| **Copy ▾** | A menu to copy how a project connects to this database (below). |
 | Drop icon (tooltip "Drop database") | Opens the [drop dialog](#drop-database). |
 
-**Copy .env** copies `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`. PostgreSQL adds `DB_CONNECTION=pgsql` first, as Laravel needs it. MongoDB gives the lines for the `mongodb/laravel-mongodb` package instead: `DB_CONNECTION=mongodb`, `DB_URI` and `DB_DATABASE`. The password is decrypted only when you copy; the screen shows `••••••`.
+The **Copy ▾** menu has these items. The user is the first one that can open the database.
+
+| Item | What it copies |
+|---|---|
+| **.env lines** | The connection lines for a project's `.env` file. |
+| **URL** | The connection URL, such as `mysql://shop:secret@127.0.0.1:3307/shop`. |
+| **Database name** | The name of the database. |
+| **User** | The user name. Not shown on MongoDB with authentication off. |
+| **Password** | The password. Not shown when the user has none. |
+
+**.env lines** copies `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` and `DATABASE_URL`. PostgreSQL adds `DB_CONNECTION=pgsql` first, as Laravel needs it. MongoDB gives the lines for the `mongodb/laravel-mongodb` package instead: `DB_CONNECTION=mongodb`, `DB_URI` and `DB_DATABASE`. The password is decrypted only when you copy; the screen shows `••••••`.
 
 A new row shows "Creating…" and a dropping one "Dropping…". The last-backup date is a link that filters the [Backups card](#backups) to that database; it reads "never" when there is none.
 
@@ -327,7 +336,7 @@ Press **+ Create user**.
 
 The grey line under it says "The one set PenDevo gives. Edit access changes the databases later." There is no read-only choice.
 
-What PenDevo runs depends on the engine: MySQL and MariaDB run `CREATE USER` for `127.0.0.1` and `localhost`, then `GRANT ALL ON db.*`; unticking a database later runs `REVOKE`. PostgreSQL runs `CREATE ROLE x LOGIN` and `GRANT ALL ON DATABASE`. "All databases" on PostgreSQL gives `CREATEDB` plus `pg_read_all_data` and `pg_write_all_data`, but not superuser. MongoDB runs `createUser` in `admin` with `readWrite` on the database, or `readWriteAnyDatabase`. Projects sign in with `?authSource=admin`, which **Copy URL** adds.
+What PenDevo runs depends on the engine: MySQL and MariaDB run `CREATE USER` for `127.0.0.1` and `localhost`, then `GRANT ALL ON db.*`; unticking a database later runs `REVOKE`. PostgreSQL runs `CREATE ROLE x LOGIN` and `GRANT ALL ON DATABASE`. "All databases" on PostgreSQL gives `CREATEDB` plus `pg_read_all_data` and `pg_write_all_data`, but not superuser. MongoDB runs `createUser` in `admin` with `readWrite` on the database, or `readWriteAnyDatabase`. Projects sign in with `?authSource=admin`, which **Copy ▾ › URL** adds.
 
 <a id="rules-user-names"></a>
 #### Rules for user names and passwords
@@ -532,15 +541,16 @@ A plain `pg_dump` file can carry lines that switch database or set owners and gr
 <a id="adminer-and-tools"></a>
 ## The connection strip: Adminer, HeidiSQL, Compass
 
-Under the instance header, the connection strip shows how to connect: `127.0.0.1:3307 · root`, the login and an info mark. The tooltip shows the URL with the password hidden and says "Connect to 127.0.0.1, not localhost: on Windows localhost can try IPv6 first, where the server does not listen." PenDevo always uses `127.0.0.1` ([loopback](README.md#loopback): only this PC reaches it).
+Under the instance header, the connection strip shows the address, such as `127.0.0.1:3307`. PenDevo always uses `127.0.0.1` ([loopback](README.md#loopback): only this PC reaches it). Use `127.0.0.1` in projects too, not `localhost`: on Windows `localhost` can try IPv6 first, where the server does not listen. The user, password and URL of a database are in the [Copy ▾ menu of its row](#create-and-drop).
 
-![The connection strip of a MySQL instance, with the 127.0.0.1 hint open.](images/databases-connection-strip.png)
+![The connection strip of a MySQL instance, with the address and the Copy Address, Adminer and HeidiSQL buttons.](images/databases-connection-strip.png)
 
 | Button | Engines | What it does |
 |---|---|---|
-| **Copy ▾** | all but Meilisearch | A menu: **Address** copies `127.0.0.1:<port>`, **URL** the connection URL, and on Redis with a password **Password** the password. |
+| **Copy Address** | all but Meilisearch | Copies `127.0.0.1:<port>`. |
+| **Copy password** | Redis with a password | Copies the password. |
 | **HeidiSQL** | MySQL, MariaDB, PostgreSQL | Opens [HeidiSQL](README.md#heidisql) with this connection. **Install HeidiSQL** opens its download page when it is not installed. Needs a running instance ("Start the instance first"). |
-| **Adminer** | MySQL, MariaDB, PostgreSQL | Opens [Adminer](README.md#adminer) in your browser, signed in as this user. **Adminer ↓** downloads it first (about 0.5 MB; you see "Downloading Adminer · 60%" with Cancel). |
+| **Adminer** | MySQL, MariaDB, PostgreSQL | Opens [Adminer](README.md#adminer) in your browser, signed in as the instance's first user (`root`, or `postgres` on PostgreSQL, when it has none); the tooltip names it. **Adminer ↓** downloads it first (about 0.5 MB; you see "Downloading Adminer · 60%" with Cancel). |
 | **Open in Compass** | MongoDB 7.0 and later | Opens [MongoDB Compass](README.md#compass). **Get Compass** opens the download page when it is not installed. Older MongoDB shows "Compass needs MongoDB 7.0 or newer." |
 
 Adminer is a web page that PenDevo starts for you on first click, on your newest PHP, at `adminer.<suffix>` (for example `adminer.localhost`, see the [domain suffix](README.md#domain-suffix)). It opens only from PenDevo's button: another browser tab gets "Open Adminer from PenDevo (Databases › Adminer)." It signs in only to PenDevo's own instances. Manage its build in [Components](components-services-settings.md).
@@ -554,7 +564,7 @@ Adminer is a web page that PenDevo starts for you on first click, on your newest
 <a id="redis"></a>
 ## Redis
 
-Redis keeps keys, not databases and users. The page has a **Keys** card instead of the Databases and Users cards. It says "Projects connect with the address and password above." or, without a password, "...with the address above; there is no password. Set one in Config." A project reads the password from `REDIS_PASSWORD`; **Copy ▾ › Password** copies it. Persistence is RDB by default; **Append-only file (AOF)** writes every change, and **Off** keeps nothing after a stop.
+Redis keeps keys, not databases and users. The page has a **Keys** card instead of the Databases and Users cards. It says "Projects connect with the address and password above." or, without a password, "...with the address above; there is no password. Set one in Config." A project reads the password from `REDIS_PASSWORD`; **Copy password** on the strip copies it. Persistence is RDB by default; **Append-only file (AOF)** writes every change, and **Off** keeps nothing after a stop.
 
 <a id="mongodb"></a>
 ## MongoDB
@@ -568,7 +578,7 @@ Databases › **+ Add instance** › MongoDB adds an instance of an installed Mo
 - Backups are `<db>-<date>-<reason>.archive.gz` files. Import takes those, a plain `.archive` and a zipped `mongodump` folder, into any database name.
 - **MongoDB Compass** is not part of PenDevo. Install it from [MongoDB's download page](https://www.mongodb.com/try/download/compass) (the **Get Compass** button), then **Open in Compass** opens it with the connection string.
 - A database exists only while it holds a collection, so PenDevo adds an empty `_pendevo` collection to a new one.
-- Laravel: **Copy .env** gives the lines for `mongodb/laravel-mongodb`.
+- Laravel: **Copy ▾ › .env lines** on a database row gives the lines for `mongodb/laravel-mongodb`.
 
 <a id="meilisearch"></a>
 ## Meilisearch

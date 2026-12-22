@@ -1798,8 +1798,7 @@ fn screen_2_1t_databases_slow_start() {
     check("2.1t");
 }
 
-/// The connection strip under the header of a MySQL instance, the 127.0.0.1 hint open
-/// (design updates BD).
+/// The connection strip under the header of a MySQL instance (design updates BD, BZ.3).
 #[test]
 fn screen_2_1c_databases_connection_strip() {
     check("2.1c");
@@ -1818,8 +1817,8 @@ fn screen_2_1cm_databases_connection_strip_mongodb() {
     check("2.1cm");
 }
 
-/// The strip of Redis with a password: the Copy menu has the Password item (design updates
-/// BD, BY.2).
+/// The strip of Redis with a password: Copy Address and Copy password (design updates BD,
+/// BZ.3).
 #[test]
 fn screen_2_1cr_databases_connection_strip_redis() {
     check("2.1cr");
@@ -1846,17 +1845,29 @@ fn screen_2_1cu_databases_meilisearch_search_key() {
     check("2.1cu");
 }
 
-/// The strip of MySQL with the Copy menu open: Address and URL (design updates BY.2).
+/// The list by instance name with the version under it, and the strip with only the address
+/// (design updates BZ).
 #[test]
-fn screen_2_1cv_databases_connection_strip_copy_menu() {
-    check("2.1cv");
+fn screen_2_1i_databases_instance_names() {
+    check("2.1i");
 }
 
-/// The strip of Redis with a password and the Copy menu open: Address, URL and Password
-/// (design updates BY.2).
+/// Ten instances by name, a long one cut, with its tooltip (design updates BZ).
 #[test]
-fn screen_2_1cw_databases_connection_strip_copy_menu_redis() {
-    check("2.1cw");
+fn screen_2_1ig_databases_instance_names_many() {
+    check("2.1ig");
+}
+
+/// The Copy menu of a database row open (design updates BZ.4).
+#[test]
+fn screen_2_1id_databases_row_copy_menu() {
+    check("2.1id");
+}
+
+/// The strip of Redis with a password: Copy Address and Copy password (design updates BZ.3).
+#[test]
+fn screen_2_1ir_databases_instance_names_redis() {
+    check("2.1ir");
 }
 
 /// A click on a group header folds the group and saves the folded groups; a click on an
@@ -1870,10 +1881,10 @@ fn groups_fold_and_the_engine_filter_narrows_the_list() {
 
     let (mut harness, receiver) = harness_with_commands("2.1g", fixtures::snapshot("2.1g"));
     harness.run_steps(2);
-    harness.get_by_label("MySQL 8.0");
+    harness.get_by_label("mysql-8.0");
     harness.get_by_label("MYSQL 3").click();
     harness.run_steps(2);
-    assert!(harness.query_by_label("MySQL 8.0").is_none());
+    assert!(harness.query_by_label("mysql-8.0").is_none());
     let saved: Vec<Vec<Engine>> = receiver
         .try_iter()
         .filter_map(|command| match command {
@@ -1887,7 +1898,7 @@ fn groups_fold_and_the_engine_filter_narrows_the_list() {
     harness.run_steps(2);
     assert!(harness.query_by_label("MYSQL 3").is_none());
     harness.get_by_label("CACHE 2");
-    harness.get_by_label("Redis 7.4");
+    harness.get_by_label("redis-7.4");
     harness.get_by_label("Redis 2").click();
     harness.run_steps(2);
     harness.get_by_label("MYSQL 3");
