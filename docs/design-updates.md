@@ -2135,3 +2135,17 @@ The owner took every recommendation of roadmap 43's decisions on 2026-12-11.
    - **Password** (Redis with a password only): grey line ••••••; copies the password. The separate Copy password button of the Redis strip is gone.
 3. The Meilisearch strip keeps Copy URL, Copy .env and Copy key ▾ (BD, BG). The project page's Connection details (1.3j) are not part of this change.
 4. Preview screens: 2.1cv (MySQL) and 2.1cw (Redis with a password) show the menu open with its first item hovered.
+
+## BZ. Databases page: instances by name, a plain address strip and a Copy menu per database (2.1i, 2.1ig, 2.1id, 2.1ir; owner, 2026-12-22)
+
+It replaces AP.1's line, BD's login and info mark, and BY.2; where older 2.1 screens still show those, this section wins.
+
+1. **Two lines per instance (2.1i, 2.1ig).** A line of the list is 42 px high: first the instance's own name (13 px, SemiBold on the selected line, cut with "…") with the port at the right in mono 12 px `muted`, and under it the engine and version ("MySQL 8.4") in 11 px `muted`. The status dot sits on the first line. The tooltip has the name in SemiBold, the engine and version, then the old mono line (`127.0.0.1:3310 · 5 databases`).
+2. **The title of the page is the instance's name**, and the info line under it names the engine in place of "Server": "MySQL 8.4.11 · 88 MB · 3 databases · `data\databases\shop-db`". This holds for every engine, Meilisearch too.
+3. **The strip shows only the address** for MySQL, MariaDB, PostgreSQL, MongoDB and Redis: `127.0.0.1:<port>`, with no login and no info mark. The Copy ▾ menu becomes one button, **Copy Address** (tooltip "Copies 127.0.0.1:3307"), which copies exactly that. Redis with a password also gets **Copy password** (2.1ir). Adminer, HeidiSQL and the Compass link stay and sign in as before; Adminer's tooltip names the user: "Opens Adminer at adminer.<suffix>, signed in as shop". The Meilisearch strip does not change.
+4. **Copy ▾ on each database row (2.1id)** replaces the row's Copy URL and Copy .env, for the SQL engines and MongoDB. The menu is 300 px wide, right-aligned under the button, drawn like the Copy key menu (BG.3); it opens upward when there is no room below. Only one menu is open at a time; a click on an item copies it and closes the menu, a click outside closes it. The items, each a bold name over a grey line cut with "…":
+   - **.env lines**: grey line the names of the lines ("DB_HOST, DB_PORT, DB_USER, …"), for MongoDB "For Laravel with mongodb/laravel-mongodb"; copies what Copy .env copied.
+   - **URL**: grey line the masked URL; copies the real one.
+   - a separator line, then **Database name**, **User** and **Password** (grey line ••••••), each copying that one value.
+   The user is the first one that can open the database, as before. Password is left out when that user has none; User and Password are left out for MongoDB with authentication off.
+5. The screens 2.1cv and 2.1cw (the strip's menu) are gone.
