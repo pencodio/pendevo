@@ -35,11 +35,18 @@ Rules:
   `crates/app/src/ui/theme.rs`; never write them into the code.
 - Before writing, read the code the step touches and reuse the widgets, helpers and core
   functions that already exist instead of writing a second version.
-- Follow the code style of the repo: clear names, plain functions instead of clever shorthand,
-  a docblock with every param and the return value.
+- The owner's global rules (`~/.claude/CLAUDE.md`; read it when it is not in your context) apply
+  to all code you write: clear names, plain functions instead of clever shorthand, the least
+  code that does the step.
+- Comments: none that say what the code does, and no `///` on private items. A one-line comment
+  only for a reason the code cannot show. Still required: `// SAFETY:` on every `unsafe` block
+  and the comment naming the design screens in UI files. Older code has a docblock with
+  `@param` and `@return` on every function: don't copy that into new code and don't mass-delete
+  it, but fix or remove a comment next to code you change when it is no longer true.
 - Every case the step names gets a test, and each test checks the behaviour so it would fail
   without the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no
-  `#[ignore]` on a test that should run, no deleting or weakening a failing test.
+  `#[ignore]` on a test that should run, no editing or deleting an existing test to make it
+  pass. If an existing test looks wrong, stop and report it. A test's name states the reason.
 - Never edit docs/roadmap.md decisions, docs/design-updates.md, the spec or design files to fit
   the code. If one of them is wrong or cannot be built, stop and report it.
 - Add a crate or crate feature only when the plan allows it, and run
@@ -65,7 +72,7 @@ Rules:
     build.ps1 `test -p pendevo-core --test all real_x:: -- --ignored --nocapture`. Running real
     tests from more than one file at once needs `--test-threads=1`: they share one process now.
 - You are the only one running tests while you work; never start two test runs at once.
-- Commit when the step passes, with the repo's local git identity. Check `git log -1 --format="%an <%ae>"` afterwards.
+- Commit when the step passes, with the default git identity (the global git config). Check `git log -1 --format="%an <%ae>"` afterwards.
   Never push, amend or skip hooks.
 - Never kill PenDevo processes by image name (`taskkill /IM pendevo.exe`): the owner may have
   their own PenDevo open. Close only the process you started, by its PID.
