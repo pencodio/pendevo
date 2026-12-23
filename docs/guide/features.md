@@ -56,7 +56,7 @@ step, `MT` manual-test, `README`, or a code path under `crates/`.
 - Detail area under a row (process chips with Restart and View log, error line, Xdebug state, suggestion bar, warnings); rows open by themselves when Crashed, Starting, Not set up, Running in terminal or with a warning; at app start only for projects that start with PenDevo [SPEC l.34, DU §AC] → projects.md#project-list
 - "Start when PenDevo opens" checkbox in the open row [DU §O; `Command::SetProjectStartOnOpen`] → projects.md#project-list
 - Wide window (≥ 1400 pt): Port and On start columns [SPEC 1.1f] → projects.md#project-list
-- Services strip on Projects: a chip per instance, Web proxy, Mailpit, Manage link [SPEC 1.1; DU §U, §X] → projects.md#project-list
+- Services strip on Projects: a chip per instance, Web proxy, Mailpit, Manage link [SPEC 1.1; DU §U, §X, §BZ] → projects.md#project-list
 - Footer line with the latest notable event; first-run footer shows the data and projects folders [SPEC 1.1h] → getting-started.md#first-start
 - Status words: Not set up, Starting, Running, Stopping, Stopped, Crashed, Running in terminal, "PHP 8.4.15 missing" [SPEC, DU §Z] → projects.md#project-list
 - **New** tag on projects found in a parked folder until opened, started or changed [R 39.1] → projects.md#parked-folders

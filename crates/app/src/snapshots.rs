@@ -3391,14 +3391,43 @@ fn a_long_instance_name_is_cut_in_the_services_strip() {
         .with_context_setup(set_up_test_context)
         .build_eframe(move |_creation_context| app);
     harness.run_steps(4);
-    let chip = harness.get_by_label_contains("… · :3307");
+    let chip_name = format!("{name} · :3307");
+    let chip = harness.get_by_label(&chip_name);
     assert!(chip.rect().width() <= 230.0, "{}", chip.rect().width());
     assert!(harness.get_by_label("Web proxy · :80").rect().right() < size[0]);
     assert!(harness.get_by_label("Manage").rect().right() < size[0]);
     harness.snapshot("strip.long-name");
-    harness.get_by_label_contains("… · :3307").hover();
+    harness.get_by_label(&chip_name).hover();
     harness.run_steps(8);
     harness.get_by_label(&format!("{name} · MySQL 8.4"));
+}
+
+#[test]
+fn a_long_instance_name_shows_in_full_when_all_chips_of_the_services_strip_fit() {
+    use egui_kittest::kittest::Queryable;
+
+    let name = "shop-mmmmmmmmmmwwwwwwwwwwmmmmmmmmmmwwwww";
+    let size = fixtures::screen_size("1.1");
+    let snapshot = with_mysql_named("1.1", name);
+    let core = CoreHandle::new(
+        std::sync::mpsc::channel().0,
+        Arc::new(RwLock::new(Arc::new(snapshot))),
+    );
+    let mut app = PenDevoApp::from_core(core);
+    fixtures::set_up("1.1", &mut app.state);
+    let mut harness = Harness::builder()
+        .with_size(egui::vec2(2000.0, size[1]))
+        .with_pixels_per_point(1.0)
+        .wgpu()
+        .with_context_setup(set_up_test_context)
+        .build_eframe(move |_creation_context| app);
+    harness.run_steps(4);
+    let chip_name = format!("{name} · :3307");
+    let chip = harness.get_by_label(&chip_name);
+    assert!(chip.rect().width() > 230.0, "{}", chip.rect().width());
+    chip.hover();
+    harness.run_steps(8);
+    harness.get_by_label("MySQL 8.4");
 }
 
 #[test]

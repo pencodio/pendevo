@@ -31,6 +31,13 @@ impl StripChip {
         format!("{} · {}", self.name, self.status)
     }
 
+    fn accessible_name(&self) -> String {
+        match &self.instance {
+            Some((full_name, _)) => format!("{full_name} · {}", self.status),
+            None => self.text(),
+        }
+    }
+
     /// Returns the tooltip of an instance's chip: its engine and version, after its full
     /// name when the chip shows it cut. The Web proxy and Mailpit have none.
     fn tooltip(&self) -> Option<String> {
@@ -132,11 +139,11 @@ pub fn show(ui: &mut Ui, state: &mut UiState, snapshot: &Snapshot) {
                     }
                     for chip in &chips[..shown] {
                         let color = state_color(&chip.state);
-                        let text = chip.text();
-                        let mut response = pen::chip_with_dot(ui, Some(color), &text)
+                        let accessible_name = chip.accessible_name();
+                        let mut response = pen::chip_with_dot(ui, Some(color), &chip.text())
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
                         response.widget_info(|| {
-                            egui::WidgetInfo::labeled(egui::Role::Button, true, &text)
+                            egui::WidgetInfo::labeled(egui::Role::Button, true, &accessible_name)
                         });
                         if let Some(tooltip) = chip.tooltip() {
                             response = response.on_hover_text(tooltip);
