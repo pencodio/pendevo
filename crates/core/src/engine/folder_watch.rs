@@ -54,44 +54,7 @@ impl FolderWatch {
     ///
     /// * `events` - the engine's channel.
     pub fn new(events: Sender<Event>) -> FolderWatch {
-        let handler = move |result: notify::Result<notify::Event>| {
-            let Ok(event) = result else {
-                return;
-            };
-            // A watched folder that is deleted reports itself as removed; the project whose
-            // folder it is gets checked (other removed paths match no project).
-            let removed_folder = matches!(
-                event.kind,
-                notify::EventKind::Remove(notify::event::RemoveKind::Folder)
-            );
-            // An entry made, deleted or renamed: the folder it is in may be a parked folder
-            // or a folder that waits for files (roadmap 39); the engine decides.
-            let entries_changed = matches!(
-                event.kind,
-                notify::EventKind::Create(_)
-                    | notify::EventKind::Remove(_)
-                    | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
-            );
-            for path in event.paths {
-                if entries_changed && let Some(folder) = path.parent() {
-                    let _ = events.send(Event::FolderEntriesChanged {
-                        folder: folder.to_path_buf(),
-                    });
-                }
-                if removed_folder {
-                    let _ = events.send(Event::FolderChanged {
-                        folder: path.clone(),
-                    });
-                }
-                if is_watched_file(&path)
-                    && let Some(folder) = path.parent()
-                {
-                    let _ = events.send(Event::FolderChanged {
-                        folder: folder.to_path_buf(),
-                    });
-                }
-            }
-        };
+        let handler = move |result| report_change(result, &events);
         FolderWatch {
             watcher: notify::recommended_watcher(handler).ok(),
             watched: Vec::new(),
@@ -123,6 +86,52 @@ impl FolderWatch {
             }
         }
         self.watched = still;
+    }
+}
+
+fn report_change(result: notify::Result<notify::Event>, events: &Sender<Event>) {
+    let event = match result {
+        Ok(event) => event,
+        Err(error) => {
+            // notify reports a folder deleted between two reads as an error, not as removed.
+            for folder in error.paths {
+                let _ = events.send(Event::FolderChanged { folder });
+            }
+            return;
+        }
+    };
+    // A watched folder that is deleted reports itself as removed; the project whose
+    // folder it is gets checked (other removed paths match no project).
+    let removed_folder = matches!(
+        event.kind,
+        notify::EventKind::Remove(notify::event::RemoveKind::Folder)
+    );
+    // An entry made, deleted or renamed: the folder it is in may be a parked folder
+    // or a folder that waits for files (roadmap 39); the engine decides.
+    let entries_changed = matches!(
+        event.kind,
+        notify::EventKind::Create(_)
+            | notify::EventKind::Remove(_)
+            | notify::EventKind::Modify(notify::event::ModifyKind::Name(_))
+    );
+    for path in event.paths {
+        if entries_changed && let Some(folder) = path.parent() {
+            let _ = events.send(Event::FolderEntriesChanged {
+                folder: folder.to_path_buf(),
+            });
+        }
+        if removed_folder {
+            let _ = events.send(Event::FolderChanged {
+                folder: path.clone(),
+            });
+        }
+        if is_watched_file(&path)
+            && let Some(folder) = path.parent()
+        {
+            let _ = events.send(Event::FolderChanged {
+                folder: folder.to_path_buf(),
+            });
+        }
     }
 }
 
@@ -230,6 +239,18 @@ mod tests {
             Path::new("D:\\WWW\\Site\\"),
             Path::new("d:/www/site")
         ));
+    }
+
+    #[test]
+    fn a_folder_whose_watch_ends_with_an_error_is_checked_again() {
+        let folder = PathBuf::from("D:\\www\\site");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let error = notify::Error::generic("access denied").add_path(folder.clone());
+        report_change(Err(error), &sender);
+        match receiver.try_recv() {
+            Ok(Event::FolderChanged { folder: changed }) => assert_eq!(changed, folder),
+            other => unreachable!("unexpected event {other:?}"),
+        }
     }
 
     #[test]
