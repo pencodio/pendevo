@@ -1,31 +1,34 @@
 #Requires -Version 7.0
-# Keeps three build folders under a size limit. Run it from anywhere:
+# Keeps the build folders under a size limit. Run it from anywhere:
 #   pwsh -File scripts\clean-target.ps1            clean when a folder is over its limit
 #   pwsh -File scripts\clean-target.ps1 -DryRun    only print what would be deleted
 #
 # It runs after every build: scripts\build.ps1 and the scripts that build (guide-screenshots,
-# update-catalog, pin-component, make-release) call it at their end, and a Claude Code hook
-# (.claude\settings.json) runs it after every cargo build, test or run command (-FromHook).
+# update-catalog, pin-component, make-release, build-update-test) call it at their end, and a
+# Claude Code hook (.claude\settings.json) runs it after every cargo build, test or run command
+# (-FromHook).
 #
 # The limits:
 #   target\debug    15 GB   build files of the debug and test builds
 #   target\release  10 GB   build files of the release builds
 #   target\tmp       5 GB   folders the tests leave behind (real-config downloads, real-cli copies...)
+#   target\release-test\old, new and oldest
+#                    4 GB   each: build files of the self-update test (scripts\build-update-test.ps1)
 # Only the parts below count toward a limit: the exes and data\, www\ next to them do not.
 #
 # When a folder is over its limit, the parts that were used longest ago are deleted first,
 # until the folder is under the limit again. A part is:
 #   target\debug, target\release  one compiled crate (build\<crate>\<hash>) or one incremental
-#                                 cache (incremental\<name>)
+#   and target\release-test\*     cache (incremental\<name>)
 #   target\tmp                    one top-level entry
 # Cargo rebuilds a deleted crate the next time it is needed. Parts used in the last hour are never
 # deleted, so the build that just ran stays whole. Only build\ and incremental\ are touched in
-# debug and release: the exes and the data\ and www\ folders next to them (in target\release the
-# owner's real data) are never deleted.
+# debug, release and release-test: the exes and the data\ and www\ folders next to them (in
+# target\release the owner's real data) are never deleted.
 # Nothing is cleaned while a cargo command of this project is running (its lock files are held),
 # so a running build or test is safe. Builds of other projects do not matter.
 #
-# -DebugLimitGB, -ReleaseLimitGB and -TmpLimitGB change the limits for one run,
+# -DebugLimitGB, -ReleaseLimitGB, -TmpLimitGB and -UpdateTestLimitGB change the limits for one run,
 # -KeepRecentHours the "last hour".
 param(
     [switch] $DryRun,
@@ -33,6 +36,7 @@ param(
     [double] $DebugLimitGB = 15,
     [double] $ReleaseLimitGB = 10,
     [double] $TmpLimitGB = 5,
+    [double] $UpdateTestLimitGB = 4,
     [double] $KeepRecentHours = 1,
     # Another target folder, only for trying the script on a copy.
     [string] $TargetFolder = ""
@@ -43,12 +47,15 @@ $ErrorActionPreference = "Stop"
 $DebugLimitBytes = [long]($DebugLimitGB * 1GB)
 $ReleaseLimitBytes = [long]($ReleaseLimitGB * 1GB)
 $TmpLimitBytes = [long]($TmpLimitGB * 1GB)
+$UpdateTestLimitBytes = [long]($UpdateTestLimitGB * 1GB)
 
 $root = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
 $target = Join-Path $root "target"
 if ($TargetFolder -ne "") {
     $target = $TargetFolder
 }
+
+$UpdateTestProfiles = @("release-test\old\debug", "release-test\new\debug", "release-test\oldest\debug")
 
 # In hook mode, Claude Code sends the tool call as JSON on stdin. Only a cargo command that
 # builds (build, test, run, check, clippy, nextest) is a reason to clean.
@@ -224,12 +231,12 @@ function Invoke-Cleanup([string] $Name, [string] $Folder, [System.IO.FileSystemI
 <#
 .SYNOPSIS
 Tells whether a cargo command of this project is running: Cargo holds a lock on its lock files
-in target\debug or target\release for as long as it works there.
+in target\debug, target\release or target\release-test\* for as long as it works there.
 .OUTPUTS
 $true when one of the lock files is held.
 #>
 function Test-CargoRunning {
-    foreach ($profileName in @("debug", "release")) {
+    foreach ($profileName in @("debug", "release") + $UpdateTestProfiles) {
         foreach ($lockName in @(".cargo-lock", ".cargo-build-lock", ".cargo-artifact-lock")) {
             $path = Join-Path (Join-Path $target $profileName) $lockName
             if (-not (Test-Path -LiteralPath $path)) {
@@ -254,7 +261,8 @@ function Test-CargoRunning {
 
 <#
 .SYNOPSIS
-Lists the parts of a profile folder (target\debug or target\release) that may be deleted:
+Lists the parts of a profile folder (target\debug, target\release or one of
+target\release-test\*\debug) that may be deleted:
 each compiled crate (build\<crate>\<hash>) and each incremental cache (incremental\<name>).
 .PARAMETER ProfileFolder
 The full path of the profile folder.
@@ -282,6 +290,11 @@ if (Test-CargoRunning) {
     $tmp = Join-Path $target "tmp"
     $tmpParts = @(Get-ChildItem -LiteralPath $tmp -Force -ErrorAction SilentlyContinue)
     Invoke-Cleanup "target\tmp" $tmp $tmpParts $TmpLimitBytes
+
+    foreach ($profileName in $UpdateTestProfiles) {
+        $updateTestFolder = Join-Path $target $profileName
+        Invoke-Cleanup "target\$profileName" $updateTestFolder (Get-BuildParts $updateTestFolder) $UpdateTestLimitBytes
+    }
 }
 
 # A hook shows its summary to the user only when something happened.

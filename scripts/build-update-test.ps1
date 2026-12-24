@@ -78,37 +78,41 @@ function Invoke-TestBuild([string] $Workspace, [string] $Which, [string] $TestVe
     }
 }
 
-if (-not $Only -or $Only -eq 'old') {
-    Invoke-TestBuild $root 'old' ''
-}
-if (-not $Only -or $Only -eq 'new') {
-    Invoke-TestBuild $root 'new' '9.9.9'
-}
-if (-not $Only -or $Only -eq 'oldest') {
-    $refFile = Join-Path $root 'crates\core\tests\samples\release-0.1\oldest-kept-build.txt'
-    $ref = (Get-Content $refFile -Raw).Trim()
-    $commit = (git -C $root rev-parse "$ref^{commit}").Trim()
-    if ($LASTEXITCODE -ne 0) {
-        throw "The oldest kept build '$ref' is not in this repository; fetch it first."
+try {
+    if (-not $Only -or $Only -eq 'old') {
+        Invoke-TestBuild $root 'old' ''
     }
-    $source = Join-Path $testBuilds 'oldest-src'
-    $stamp = Join-Path $source '.pendevo-commit'
-    $current = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { '' }
-    if ($current -ne $commit) {
-        if (Test-Path $source) {
-            Remove-Item -Recurse -Force $source
-        }
-        New-Item -ItemType Directory -Force -Path $testBuilds | Out-Null
-        $archive = Join-Path $testBuilds 'oldest-src.zip'
-        git -C $root archive --format=zip -o $archive $commit
+    if (-not $Only -or $Only -eq 'new') {
+        Invoke-TestBuild $root 'new' '9.9.9'
+    }
+    if (-not $Only -or $Only -eq 'oldest') {
+        $refFile = Join-Path $root 'crates\core\tests\samples\release-0.1\oldest-kept-build.txt'
+        $ref = (Get-Content $refFile -Raw).Trim()
+        $commit = (git -C $root rev-parse "$ref^{commit}").Trim()
         if ($LASTEXITCODE -ne 0) {
-            throw "git archive of $commit failed (exit code $LASTEXITCODE)"
+            throw "The oldest kept build '$ref' is not in this repository; fetch it first."
         }
-        Expand-Archive -Path $archive -DestinationPath $source
-        Remove-Item $archive
-        Set-Content -Path $stamp -Value $commit
+        $source = Join-Path $testBuilds 'oldest-src'
+        $stamp = Join-Path $source '.pendevo-commit'
+        $current = if (Test-Path $stamp) { (Get-Content $stamp -Raw).Trim() } else { '' }
+        if ($current -ne $commit) {
+            if (Test-Path $source) {
+                Remove-Item -Recurse -Force $source
+            }
+            New-Item -ItemType Directory -Force -Path $testBuilds | Out-Null
+            $archive = Join-Path $testBuilds 'oldest-src.zip'
+            git -C $root archive --format=zip -o $archive $commit
+            if ($LASTEXITCODE -ne 0) {
+                throw "git archive of $commit failed (exit code $LASTEXITCODE)"
+            }
+            Expand-Archive -Path $archive -DestinationPath $source
+            Remove-Item $archive
+            Set-Content -Path $stamp -Value $commit
+        }
+        Write-Host "Oldest kept build: $ref ($commit)"
+        Invoke-TestBuild $source 'oldest' ''
     }
-    Write-Host "Oldest kept build: $ref ($commit)"
-    Invoke-TestBuild $source 'oldest' ''
+} finally {
+    & pwsh -NoProfile -File (Join-Path $root 'scripts\clean-target.ps1')
 }
 Write-Host 'The self-update test builds are ready.'

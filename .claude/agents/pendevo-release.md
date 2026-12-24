@@ -1,6 +1,6 @@
 ---
 name: pendevo-release
-description: Prepares a PenDevo release up to the tag (version bump, full test suite, the real self-update test from the oldest kept build, a local packaging check) and reports. Use when the owner asks for a release; it never tags, pushes or publishes.
+description: Prepares a PenDevo release up to the tag (version bump, full test suite, a local packaging check, and the real self-update test when something it covers changed) and reports. Use when the owner asks for a release; it never tags, pushes or publishes.
 model: sonnet
 effort: medium
 color: yellow
@@ -19,7 +19,12 @@ Steps:
 4. Run the full suite, keeping only result lines:
    `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 test --workspace`, filtered to
    `test result`, `FAILED` and `panicked` lines.
-5. Build the update test programs and run the real update test:
+5. Decide whether the real update test is needed: compare the last release tag with HEAD
+   (`git diff --name-only v<last>..HEAD`, and the diff itself for saved data and dependencies)
+   against the list in "When the self-update test runs" in `docs/releasing.md`. When nothing on it
+   changed, skip this step and report it as skipped with the reason. When something changed, or in
+   doubt, build the update test programs and run it (no PenDevo may be open; if one is, stop and
+   report, never close it):
    `powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1`, then
    `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 test -p pendevo-core --test all real_update -- --ignored --nocapture`.
 6. Try the packaging: `powershell -ExecutionPolicy Bypass -File scripts/make-release.ps1 -Tag v<version>`.
@@ -40,6 +45,6 @@ Rules:
 - Never `cargo clean` or delete `target\` wholesale: the owner's real PenDevo data lives in
   `target\release`.
 
-Report back in under 150 words: the version, the commit, test counts (suite and real_update),
-the packaging result with the zip name and its SHA-256 from `target\dist\`, how long each phase
-took, and anything that failed or was skipped.
+Report back in under 150 words: the version, the commit, test counts (suite, and real_update or
+why it was skipped), the packaging result with the zip name and its SHA-256 from `target\dist\`,
+how long each phase took, and anything that failed or was skipped.

@@ -92,6 +92,31 @@ be used again, so a bad release is replaced by the next version.
    for a release users should get; PenDevo skips pre-releases.
 5. Publish. Nothing reaches users before this step.
 
+## When the self-update test runs
+
+The real self-update test (`real_update`: a full update and a rollback on this PC, with builds from
+`scripts/build-update-test.ps1`) runs before a release only when something it covers changed since
+the last release tag (owner, 2026-12-24):
+
+- the update code and the download: `crates/core/src/update/`, `crates/core/src/engine/updates.rs`,
+  `crates/core/src/catalog/download.rs`, `crates/cli/src/update.rs`;
+- how PenDevo starts and hands over: `crates/app/src/main.rs`, `crates/core/src/single_instance.rs`,
+  `crates/core/src/engine/reattach.rs`, `crates/cli/src/launch.rs`, and in
+  `crates/core/src/command_pipe/` the files `launcher.rs`, `client.rs`, `server.rs`, `protocol.rs`
+  and `update.rs`;
+- the shape of the saved data (rule 7 of `docs/update-contract.md`): a field added, renamed,
+  removed or read differently in `settings.json`, `project.json`, `instances.json`, `builds.json`,
+  `catalog.cache.json`, `update-check.json` or `running.json`, or a moved file or folder
+  (`crates/core/src/paths.rs`);
+- the packaging and the oldest version kept: `scripts/make-release.ps1`,
+  `.github/workflows/release.yml`, `oldest-kept-build.txt`;
+- `rust-toolchain.toml`, or a dependency in `Cargo.toml` or `Cargo.lock` (PenDevo's own version
+  number does not count).
+
+When in doubt, run it. The release report says whether it ran or was skipped, and why. The test
+refuses to run while a PenDevo is open. The checks of `make-release.ps1` and the full suite, with
+the saved samples of the first release, run for every release.
+
 ## Trying the packaging on a PC
 
 ```

@@ -13,7 +13,8 @@ uploaded (`make-release.ps1` runs it, and the release workflow stops when it fai
 `scripts/test-update-contract.ps1` tests that check with broken zips and manifests. Rules 6 and 7
 are kept by tests: the saved samples in `crates/core/tests/samples/release-0.1/`
 (`release_samples` in `crates/core/tests/all`) and the real update from the oldest kept build
-(`real_update`).
+(`real_update`, run before a release when something it covers changed: see "When the self-update
+test runs" in `docs/releasing.md`).
 
 ## The rules
 
