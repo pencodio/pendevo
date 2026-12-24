@@ -302,7 +302,7 @@ leaves open is listed in "MVP close-out" at the end of this file.
 - `ProjectRunner`: `run_once` (one command to its end in the project's environment, with its own log), `php_line` and `composer_line`.
 - Installs before start now follow the spec's start sequence:
   - `npm install` and the like run when `node_modules` has no install marker (`.package-lock.json`, `.modules.yaml`, ...) or the lockfile is newer than it.
-  - `composer install` runs when `vendor/composer/installed.json` is missing or older than `composer.lock`. The vendor folder comes from `config.vendor-dir` in `composer.json`.
+  - `composer install` runs when `vendor/composer/installed.json` is missing or older than `composer.lock`. The vendor folder comes from `config.vendor-dir` in `composer.json`. After a successful `composer install`, PenDevo sets the file's modified time to now (content unchanged), because Composer leaves it untouched when there is nothing to install.
 - `platform::windows::sha1_file`: SHA-1 through Windows CNG (`BCryptHashData`), only for the WordPress check.
 - `ports::is_free` now also binds 0.0.0.0 and IPv6, and asks whether anything answers on 127.0.0.1 or [::1] (see below).
 - The nightly tests' shared helpers moved to `crates/core/tests/common`.

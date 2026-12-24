@@ -78,6 +78,9 @@ pub struct PlannedInstall {
     /// An npm install: PenDevo writes its own marker in `node_modules` when it succeeds, as
     /// npm 6 (Node 10 to 14) writes no `node_modules/.package-lock.json`.
     pub writes_npm_marker: bool,
+    /// Composer leaves `installed.json` untouched when it has nothing to install, so without a
+    /// new date the file stays older than `composer.lock` and every start installs again.
+    pub refreshes_installed_json: bool,
     /// The tool was not found on the commands' PATH, so the line keeps its bare name and
     /// `cmd.exe` is told not to look in the project folder for it (security review L6).
     pub tool_not_found: bool,
@@ -793,9 +796,7 @@ impl ProjectRunner {
                     }
                     if !folder.join("composer.json").is_file()
                         || !is_stale(
-                            &composer_vendor_dir(folder)
-                                .join("composer")
-                                .join("installed.json"),
+                            &composer_installed_json(folder),
                             &[folder.join("composer.lock")],
                         )
                     {
@@ -806,6 +807,7 @@ impl ProjectRunner {
                         line: self.composer_line("install --no-interaction")?,
                         remove_node_modules: false,
                         writes_npm_marker: false,
+                        refreshes_installed_json: true,
                         tool_not_found: false,
                     });
                 }
@@ -833,6 +835,7 @@ impl ProjectRunner {
                     };
                     installs.push(PlannedInstall {
                         writes_npm_marker: label.starts_with("npm "),
+                        refreshes_installed_json: false,
                         label,
                         line,
                         remove_node_modules: reinstall,
@@ -1053,6 +1056,9 @@ impl ProjectRunner {
             }
             if install.writes_npm_marker {
                 write_npm_marker(&self.project.folder);
+            }
+            if install.refreshes_installed_json {
+                refresh_installed_json(&self.project.folder);
             }
         }
         let mut started: Vec<&ProjectService> = Vec::new();
@@ -1369,10 +1375,26 @@ pub fn composer_vendor_dir(folder: &Path) -> PathBuf {
     }
 }
 
+fn composer_installed_json(folder: &Path) -> PathBuf {
+    composer_vendor_dir(folder)
+        .join("composer")
+        .join("installed.json")
+}
+
+fn refresh_installed_json(folder: &Path) {
+    let opened = std::fs::OpenOptions::new()
+        .write(true)
+        .open(composer_installed_json(folder));
+    if let Ok(file) = opened {
+        // A date that cannot be set only means the next start installs again.
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
 /// Returns whether an install is needed: its marker is missing, or one of the sources was
 /// changed after it.
 ///
-/// * `marker` - what the last install wrote.
+/// * `marker` - what the last install wrote or refreshed.
 /// * `sources` - files the install reads; missing ones are ignored.
 fn is_stale(marker: &Path, sources: &[PathBuf]) -> bool {
     let Ok(marker_time) = std::fs::metadata(marker).and_then(|metadata| metadata.modified()) else {
@@ -1802,6 +1824,163 @@ mod tests {
         write_npm_marker(&folder);
         assert!(!folder.join("node_modules").exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    struct ComposerProject {
+        root: PathBuf,
+        paths: Paths,
+        project: Project,
+        installed_json: PathBuf,
+        lockfile: PathBuf,
+    }
+
+    impl ComposerProject {
+        fn with_lock_newer_than_installed_json(test_name: &str, vendor_dir: &str) -> Self {
+            let root = std::env::temp_dir().join(format!(
+                "pendevo-composer-{test_name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&root);
+            let paths = Paths::at(&root.join("app"));
+            for (kind, folder_name, version) in [
+                (ComponentKind::Php, "php-8.4.28", "8.4.28"),
+                (ComponentKind::Nginx, "nginx-1.30.8", "1.30.8"),
+                (ComponentKind::Composer, "composer-2.9.0", "2.9.0"),
+            ] {
+                crate::builds::resolve::fake_build(&paths.bin(), kind, folder_name, version);
+            }
+            let folder = root.join("site");
+            let installed_json = folder
+                .join(vendor_dir)
+                .join("composer")
+                .join("installed.json");
+            std::fs::create_dir_all(installed_json.parent().unwrap()).unwrap();
+            std::fs::write(
+                folder.join("composer.json"),
+                format!(r#"{{"config":{{"vendor-dir":"{vendor_dir}"}}}}"#),
+            )
+            .unwrap();
+            let lockfile = folder.join("composer.lock");
+            std::fs::write(&lockfile, "{}").unwrap();
+            std::fs::write(&installed_json, INSTALLED_JSON).unwrap();
+            let mut project = crate::project::tests::php_project("site", 1, 2);
+            project.folder = folder;
+            project.commands.install = vec![InstallStep::Composer];
+            let composer_project = ComposerProject {
+                root,
+                paths,
+                project,
+                installed_json,
+                lockfile,
+            };
+            let now = std::time::SystemTime::now();
+            set_modified(
+                &composer_project.installed_json,
+                now - Duration::from_secs(3 * 3600),
+            );
+            set_modified(&composer_project.lockfile, now - Duration::from_secs(3600));
+            composer_project
+        }
+
+        fn prepare(&self) -> ProjectRunner {
+            let clock: Arc<dyn Clock> = Arc::new(crate::power::SleepAwareClock::new());
+            ProjectRunner::prepare(&self.paths, &Settings::default(), &self.project, clock).unwrap()
+        }
+
+        fn start_with_composer_replaced_by(
+            &self,
+            line: &str,
+            cancel: bool,
+        ) -> Result<StartOutcome, RunError> {
+            let mut runner = self.prepare();
+            assert_eq!(runner.installs.len(), 1);
+            runner.installs[0].line = line.to_owned();
+            runner.services.clear();
+            runner.start(&mut |_| {}, &AtomicBool::new(cancel))
+        }
+
+        fn next_start_runs_composer(&self) -> bool {
+            self.prepare()
+                .planned_installs()
+                .iter()
+                .any(|install| install.label == "composer install")
+        }
+    }
+
+    impl Drop for ComposerProject {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    const INSTALLED_JSON: &str = r#"{"packages":[]}"#;
+
+    fn set_modified(file: &Path, time: std::time::SystemTime) {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+    }
+
+    #[test]
+    fn composer_does_not_run_again_when_it_had_nothing_to_install() {
+        for (test_name, vendor_dir) in [
+            ("nothing", "vendor"),
+            ("nothing-custom", "libraries/vendor"),
+        ] {
+            let site = ComposerProject::with_lock_newer_than_installed_json(test_name, vendor_dir);
+            site.start_with_composer_replaced_by("exit /b 0", false)
+                .unwrap();
+            assert!(!site.next_start_runs_composer(), "{vendor_dir}");
+            assert_eq!(
+                std::fs::read_to_string(&site.installed_json).unwrap(),
+                INSTALLED_JSON
+            );
+        }
+    }
+
+    #[test]
+    fn composer_runs_again_after_it_failed() {
+        let site = ComposerProject::with_lock_newer_than_installed_json("failed", "vendor");
+        let result = site.start_with_composer_replaced_by("exit /b 2", false);
+        assert!(matches!(
+            result,
+            Err(RunError::InstallFailed { code: 2, .. })
+        ));
+        assert!(site.next_start_runs_composer());
+    }
+
+    #[test]
+    fn composer_runs_again_after_it_was_cancelled() {
+        let site = ComposerProject::with_lock_newer_than_installed_json("cancelled", "vendor");
+        let result = site.start_with_composer_replaced_by("ping -n 30 127.0.0.1", true);
+        assert!(result.is_err());
+        assert!(site.next_start_runs_composer());
+    }
+
+    #[test]
+    fn composer_runs_again_when_the_lock_changes_after_an_install() {
+        let site = ComposerProject::with_lock_newer_than_installed_json("lock-changed", "vendor");
+        site.start_with_composer_replaced_by("exit /b 0", false)
+            .unwrap();
+        assert!(!site.next_start_runs_composer());
+        set_modified(
+            &site.lockfile,
+            std::time::SystemTime::now() + Duration::from_secs(60),
+        );
+        assert!(site.next_start_runs_composer());
+    }
+
+    #[test]
+    fn a_missing_installed_json_is_not_created_so_composer_runs_again() {
+        let site = ComposerProject::with_lock_newer_than_installed_json("missing", "vendor");
+        std::fs::remove_file(&site.installed_json).unwrap();
+        site.start_with_composer_replaced_by("exit /b 0", false)
+            .unwrap();
+        assert!(!site.installed_json.exists());
+        assert!(site.next_start_runs_composer());
     }
 
     #[test]

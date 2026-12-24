@@ -627,7 +627,7 @@ At most 64 live reload connections are open at once. One more page is told to tr
 
 ![The On start commands dialog](images/on-start-commands.png)
 
-- **Install before start**: `composer install`, `npm install`, `pnpm install`, `yarn install` or `bun install`. "Runs only when vendor/ or node_modules/ is missing, or the lockfile changed since the last install." More exactly: Composer runs when `vendor` is missing or older than `composer.lock`; the others run when `node_modules` is missing (npm 6 uses a marker file `.pendevo-npm-install`) or the lockfile is newer. Nothing is installed when `package.json` has no dependencies.
+- **Install before start**: `composer install`, `npm install`, `pnpm install`, `yarn install` or `bun install`. "Runs only when vendor/ or node_modules/ is missing, or the lockfile changed since the last install." More exactly: Composer runs when `vendor` is missing or `composer.lock` changed after the last successful install (PenDevo compares it with the date of `vendor/composer/installed.json`, which it renews after each successful `composer install`); the others run when `node_modules` is missing (npm 6 uses a marker file `.pendevo-npm-install`) or the lockfile is newer. Nothing is installed when `package.json` has no dependencies.
 - **Processes**: long-running commands, each with a name and a command, and an auto-restart switch. `{port}` in a command is replaced by the project's port. **+ Custom process** adds your own command. "Scripts from package.json" are listed with a tick box; the ticked ones run as `npm run <script>` (or the project's manager).
 - **Save** saves them. "Saving restarts the project's processes."
 
