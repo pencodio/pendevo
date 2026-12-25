@@ -8,8 +8,9 @@ How work is done here:
   the owner (with the date), the steps, the design screens and the real tests. A milestone
   below with only a scope still needs that plan.
 - A milestone is done when its "Done when" check passes, including the real tests on Windows.
-- After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-  `cargo test --workspace`.
+- After every change: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+  and the tests of the modules the change touches. `cargo test --workspace` runs once at the end
+  of the milestone (owner, 2026-12-06).
 - Design changes go in `docs/design-updates.md`, as during the MVP.
 
 | # | Milestone | Status |

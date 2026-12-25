@@ -16,7 +16,7 @@ Rules:
 - Build, test and run only through `scripts\build.ps1`. It uses the pinned toolchain and keeps
   target\ small afterwards:
   `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 <cargo arguments>`, for example
-  `... build.ps1 test --workspace`, `... build.ps1 clippy --workspace --all-targets -- -D warnings`,
+  `... build.ps1 test -p pendevo-core <name filter>`, `... build.ps1 clippy --workspace --all-targets -- -D warnings`,
   `... build.ps1 run -p pendevo --features design-preview -- --preview 1.3d --screenshot target/preview/1.3d.png`.
   Only `cargo fmt` (it builds nothing) may run directly:
   `rustup run 1.100.1-x86_64-pc-windows-msvc cargo fmt --all`.
@@ -58,7 +58,8 @@ Rules:
 - Write everything in the repo (code, comments, docs, commit messages) in English.
 - Before finishing:
   - `cargo fmt --all`, then through build.ps1: `clippy --workspace --all-targets -- -D warnings`
-    and `test --workspace`.
+    and the tests of the modules the step touches (`test -p <crate> <name filter>`). The
+    caller runs `test --workspace` once at the end of the milestone.
   - UI work: take the preview screenshot (build.ps1 `run -p pendevo --features design-preview
     -- --preview <screen> --screenshot target/preview/<screen>.png`), render the design with
     `powershell -ExecutionPolicy Bypass -File design/render.ps1 -Only <screen>`, look at both
