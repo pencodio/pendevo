@@ -33,10 +33,10 @@ Rules:
 - A new script that runs cargo calls `scripts\clean-target.ps1` at its end, like
   `scripts\build.ps1` does.
 - Never kill PenDevo processes by image name; the owner may have their own PenDevo open.
-- Commit when the step is done, with the repo's local git identity. Check `git log -1 --format="%an <%ae>"`
+- Commit when the step is done, with the default git identity (the global git config). Check `git log -1 --format="%an <%ae>"`
   afterwards. Never push, amend or skip hooks.
 - Update the step's Status cell in docs/roadmap.md only when the caller asks for it.
 - If a choice comes up that the plan does not settle, stop and report it instead of guessing.
 
-Report back in under 200 words: the commit(s), the files written, counts where useful, every
+Report back with only what the caller needs to act on: the commit(s), the files written, counts where useful, every
 place where the documents and the code disagree, and questions for the owner.

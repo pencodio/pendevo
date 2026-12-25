@@ -40,17 +40,17 @@ Rules:
   code that does the step.
 - Comments: none that say what the code does, and no `///` on private items. A one-line comment
   only for a reason the code cannot show. Still required: `// SAFETY:` on every `unsafe` block
-  and the comment naming the design screens in UI files. Older code has a docblock with
-  `@param` and `@return` on every function: don't copy that into new code and don't mass-delete
-  it, but fix or remove a comment next to code you change when it is no longer true.
+  and the comment naming the design screens in UI files. Older code has many `///` docblocks
+  on private items: don't copy that into new code and don't mass-delete them, but fix or
+  remove a comment next to code you change when it is no longer true.
 - Every case the step names gets a test, and each test checks the behaviour so it would fail
   without the change. Never silence a check to pass: no `#[allow(...)]` for clippy, no
   `#[ignore]` on a test that should run, no editing or deleting an existing test to make it
   pass. If an existing test looks wrong, stop and report it. A test's name states the reason.
 - Never edit docs/roadmap.md decisions, docs/design-updates.md, the spec or design files to fit
   the code. If one of them is wrong or cannot be built, stop and report it.
-- Add a crate or crate feature only when the plan allows it, and run
-  `rustup run 1.100.1-x86_64-pc-windows-msvc cargo deny check` whenever a Cargo file changes.
+- Add a crate or crate feature only when the plan allows it, and run `deny check` through
+  build.ps1 whenever a Cargo file changes.
   In `crates/core`, no `unwrap`, `expect` or panicking index on data from a file, a process,
   the network or the user.
 - If the same failure (build, clippy, test or preview) survives two fix attempts, stop and
@@ -70,7 +70,7 @@ Rules:
   - Real tests (`crates/core/tests/all/real_*.rs`, `--ignored` tests) only when the step asks
     for them. Run one file's tests by name filter:
     build.ps1 `test -p pendevo-core --test all real_x:: -- --ignored --nocapture`. Running real
-    tests from more than one file at once needs `--test-threads=1`: they share one process now.
+    tests from more than one file at once needs `--test-threads=1`, because they share one process.
 - You are the only one running tests while you work; never start two test runs at once.
 - Commit when the step passes, with the default git identity (the global git config). Check `git log -1 --format="%an <%ae>"` afterwards.
   Never push, amend or skip hooks.
@@ -82,5 +82,5 @@ Rules:
 - When the caller sends you findings from pendevo-reviewer, fix each one (or explain why it is
   wrong), run the checks again and commit the fixes as a new commit.
 
-Report back in under 200 words: the commit(s), what changed (files), test results (counts),
+Report back with only what the caller needs to act on: the commit(s), what changed (files), test results (counts),
 how the previews compared with the renders, anything unexpected, and questions for the owner.

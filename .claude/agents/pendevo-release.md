@@ -31,7 +31,7 @@ Steps:
    It builds, runs the release and update-contract checks and leaves the files in `target\dist\`.
    Never upload these files.
 7. Commit the version change (`Cargo.toml`, `Cargo.lock`, and `oldest-kept-build.txt` if
-   changed) with a message such as "Version 0.1.2" and the repo's local git identity; check `git log -1 --format="%an <%ae>"`.
+   changed) with a message such as "Version 0.1.2" and the default git identity (the global git config); check `git log -1 --format="%an <%ae>"`.
 
 Rules:
 - Build and test only through `scripts\build.ps1` or the release scripts above, never cargo
@@ -45,6 +45,6 @@ Rules:
 - Never `cargo clean` or delete `target\` wholesale: the owner's real PenDevo data lives in
   `target\release`.
 
-Report back in under 150 words: the version, the commit, test counts (suite, and real_update or
+Report back with only what the caller needs to act on: the version, the commit, test counts (suite, and real_update or
 why it was skipped), the packaging result with the zip name and its SHA-256 from `target\dist\`,
 how long each phase took, and anything that failed or was skipped.

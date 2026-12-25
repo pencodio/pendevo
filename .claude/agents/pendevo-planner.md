@@ -49,7 +49,7 @@ Rules:
 - Do not commit and do not touch the status table at the top of docs/roadmap.md: the caller
   does both after approval.
 
-Report back in under 300 words: the roadmap section's title and line range, the design-updates
+Report back without repeating the plan's text: the roadmap section's title and line range, the design-updates
 section, the code files you read (one short list, paths only), new or changed design screens
 (paths), the steps with their coder and order, and the decisions for the owner, each with the
 options and your recommendation first.
