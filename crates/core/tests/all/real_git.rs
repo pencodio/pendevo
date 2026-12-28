@@ -227,6 +227,22 @@ fn new_terminals_and_project_terminals_run_pendevos_git() {
         let (code, output) = in_new_terminal(&format!("where {command}"), &work);
         assert_eq!(code, 0, "{command}: {output}");
     }
+    // Claude Code finds Git Bash from the folder of the git.exe on PATH.
+    let (_, output) = in_new_terminal("where git", &work);
+    let git = PathBuf::from(output.lines().next().unwrap_or_default().trim());
+    let bash = git
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("bin")
+        .join("bash.exe");
+    let (code, _) = run_in(&bash, &["-c", "git --version > bash-git.txt 2>&1"], &work);
+    let output = std::fs::read_to_string(work.join("bash-git.txt")).unwrap_or_default();
+    assert_eq!(code, 0, "{}: {output}", bash.display());
+    assert!(
+        output.contains(&format!(".windows.{windows_release}")),
+        "{output}"
+    );
     // Only cmd is on PATH: the Unix tools of usr\bin never hide Windows' own.
     let (_, output) = in_new_terminal("where find", &work);
     let ours = slot_folder(&paths, PathSlot::Git)

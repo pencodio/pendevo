@@ -126,7 +126,7 @@ The messages of an install that fails:
 <a id="git-component"></a>
 ### Git
 
-**Git** installs Git for Windows (the newest release; **Check for new versions** also offers the two lines before it, marked end of life). Pick it on [Terminal PATH](#terminal-path) to make `git` the one new terminals run, ahead of another Git on your user PATH. Only its `cmd` folder goes on PATH, so Git's own Unix tools such as `find` and `sort` stay out of the way of Windows' own. Project terminals always get the newest installed Git. PenDevo leaves out a few compiler libraries of the download (about 226 MB, which no Git program loads) and keeps Git's HTML manual, so `git help <command>` works. PenDevo does not write your `~/.gitconfig` or your stored credentials.
+**Git** installs Git for Windows (the newest release; **Check for new versions** also offers the two lines before it, marked end of life). Pick it on [Terminal PATH](#terminal-path) to make `git` the one new terminals run, ahead of another Git on your user PATH. Only its `cmd` folder goes on PATH, so Git's own Unix tools such as `find` and `sort` stay out of the way of Windows' own. PenDevo also makes the folder `<data>\path\bin`, which leads to Git's `bin` folder with `bash.exe`. It is not on PATH; it is there so that programs such as Claude Code find Git Bash next to `git`. Project terminals always get the newest installed Git. PenDevo leaves out a few compiler libraries of the download (about 226 MB, which no Git program loads) and keeps Git's HTML manual, so `git help <command>` works. PenDevo does not write your `~/.gitconfig` or your stored credentials.
 
 <a id="check-for-new-versions"></a>
 ## Check for new versions

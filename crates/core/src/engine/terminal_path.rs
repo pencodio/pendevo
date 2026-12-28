@@ -17,7 +17,7 @@ use crate::platform::windows::{
     PathScope, broadcast_environment_change, expand_environment, read_path_value, write_user_path,
 };
 use crate::terminal_path::{
-    PHP_INI_MARK, PathSlot, PhpIni, link_target, moved_folder_change, path_entries, point_slot,
+    PHP_INI_MARK, PathSlot, PhpIni, is_in_step, moved_folder_change, path_entries, point_slot,
     slot_folder, user_path_change,
 };
 
@@ -388,8 +388,8 @@ impl Core {
     }
 
     /// Keeps the slots in step with the installed builds: a slot whose build is gone goes back
-    /// to None, and a junction that points elsewhere (the data folder moved) is made again.
-    /// Runs after every scan of `bin`.
+    /// to None, and a junction that is missing or points elsewhere (the data folder moved) is
+    /// made again. Runs after every scan of `bin`.
     pub(super) fn check_path_slots(&mut self) {
         if self.settings.terminal_path.is_empty() {
             self.refresh_terminal_path();
@@ -416,16 +416,7 @@ impl Core {
                 );
                 continue;
             };
-            let wanted = slot.programs_folder(&row.folder);
-            let in_step = match slot {
-                PathSlot::Composer => slot_folder(&self.paths, slot)
-                    .join("composer.cmd")
-                    .is_file(),
-                _ => link_target(&self.paths, slot).is_some_and(|target| {
-                    path_variable::same_folder(&target.to_string_lossy(), &wanted.to_string_lossy())
-                }),
-            };
-            if !in_step
+            if !is_in_step(&self.paths, slot, &row.folder)
                 && let Err(error) =
                     point_slot(&self.paths, slot, Some(&row.folder), &self.settings.php)
             {

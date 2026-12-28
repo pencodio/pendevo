@@ -2,9 +2,10 @@
 //! PenDevo.
 //!
 //! `<data>\path\` holds one folder per slot. Each one is a directory junction to the chosen
-//! build (its `bin` folder for MySQL, MariaDB and PostgreSQL, `cmd` for Git), so switching a version only
-//! points the junction somewhere else and the user's PATH is written once. Composer is a
-//! `composer.cmd` shim in `<data>\path\shims` that runs on the PHP of the PHP slot.
+//! build (its `bin` folder for MySQL, MariaDB and PostgreSQL, `cmd` for Git), so switching a
+//! version only points the junction somewhere else and the user's PATH is written once. Git
+//! has a second junction, `bin`, that is not on PATH. Composer is a `composer.cmd` shim in
+//! `<data>\path\shims` that runs on the PHP of the PHP slot.
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,11 @@ pub const PHP_INI_MARK: &str = "; PenDevo: php.ini for terminals outside PenDevo
 
 /// The name of the shims folder inside `<data>\path`.
 const SHIMS_FOLDER: &str = "shims";
+
+/// Claude Code looks for Git Bash at `..\bin\bash.exe` from the folder of the `git.exe` on
+/// PATH, so this junction sits beside the `git` one. It stays off PATH: its `sh.exe` changes
+/// how some build tools run.
+const GIT_BASH_LINK: &str = "bin";
 
 /// One row of the Terminal PATH page: a group of commands that comes from one build.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -352,17 +358,20 @@ pub fn point_slot(
         };
     };
     let link = root.join(name);
+    let bash_link = root.join(GIT_BASH_LINK);
+    if slot == PathSlot::Git {
+        remove_link(&bash_link)?;
+    }
     remove_link(&link)?;
     let Some(folder) = build else {
         return Ok(None);
     };
-    let target = slot.programs_folder(folder);
-    crate::platform::windows::create_junction(&link, &target).map_err(|source| PathError::Io {
-        action: "link",
-        path: link.clone(),
-        source,
-    })?;
+    make_link(&link, &slot.programs_folder(folder))?;
     match slot {
+        PathSlot::Git => {
+            make_link(&bash_link, &folder.join("bin"))?;
+            Ok(None)
+        }
         PathSlot::Php => write_php_ini(paths, folder, php).map(Some),
         PathSlot::Node => {
             write_npmrc(folder)?;
@@ -377,8 +386,32 @@ pub fn point_slot(
 /// * `paths` - the app folders.
 /// * `slot` - a slot with a junction (every slot but Composer).
 pub fn link_target(paths: &Paths, slot: PathSlot) -> Option<PathBuf> {
-    let link = paths.terminal_path().join(slot.link_name()?);
-    let target = std::fs::read_link(&link).ok()?;
+    target_of(&paths.terminal_path().join(slot.link_name()?))
+}
+
+/// Tells whether everything [`point_slot`] makes for a slot is there and leads to the build.
+///
+/// * `paths` - the app folders.
+/// * `slot` - the slot.
+/// * `build` - the build folder the slot is set to.
+pub fn is_in_step(paths: &Paths, slot: PathSlot, build: &Path) -> bool {
+    let Some(name) = slot.link_name() else {
+        return slot_folder(paths, slot).join("composer.cmd").is_file();
+    };
+    let root = paths.terminal_path();
+    let bash_in_step =
+        slot != PathSlot::Git || points_at(&root.join(GIT_BASH_LINK), &build.join("bin"));
+    bash_in_step && points_at(&root.join(name), &slot.programs_folder(build))
+}
+
+fn points_at(link: &Path, folder: &Path) -> bool {
+    target_of(link).is_some_and(|target| {
+        path_variable::same_folder(&target.to_string_lossy(), &folder.to_string_lossy())
+    })
+}
+
+fn target_of(link: &Path) -> Option<PathBuf> {
+    let target = std::fs::read_link(link).ok()?;
     let text = target.to_string_lossy();
     match text.strip_prefix("\\\\?\\") {
         Some(plain) => Some(PathBuf::from(plain)),
@@ -484,6 +517,14 @@ fn write_npmrc(node_dir: &Path) -> Result<(), PathError> {
         return Ok(());
     }
     write_file(&file, &format!("prefix={}\n", global.display()))
+}
+
+fn make_link(link: &Path, target: &Path) -> Result<(), PathError> {
+    crate::platform::windows::create_junction(link, target).map_err(|source| PathError::Io {
+        action: "link",
+        path: link.to_path_buf(),
+        source,
+    })
 }
 
 /// Removes a slot's junction. A missing one is fine; a real folder is refused, so nothing
@@ -892,6 +933,98 @@ mod tests {
         assert_eq!(PathSlot::of_kind(ComponentKind::Git), Some(PathSlot::Git));
         assert_eq!(PathSlot::Git.commands()[0], "git");
         let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    fn fake_git(paths: &Paths, name: &str) -> PathBuf {
+        let build = paths.bin().join("git").join(name);
+        for (folder, program) in [("cmd", "git.exe"), ("bin", "bash.exe")] {
+            std::fs::create_dir_all(build.join(folder)).expect("folder");
+            std::fs::write(build.join(folder).join(program), name).expect("program");
+        }
+        build
+    }
+
+    fn bash_beside_git(paths: &Paths) -> PathBuf {
+        let git_folder = slot_folder(paths, PathSlot::Git);
+        let parent = git_folder.parent().expect("parent");
+        parent.join("bin").join("bash.exe")
+    }
+
+    #[test]
+    fn git_bash_is_found_beside_git_after_every_version_switch() {
+        let paths = temp_paths("git-bash");
+        let php = PhpSettings::default();
+        for name in ["Git-2.55.0.5-64-bit", "Git-2.56.1.2-64-bit"] {
+            let build = fake_git(&paths, name);
+            point_slot(&paths, PathSlot::Git, Some(&build), &php).expect("point");
+            assert_eq!(
+                std::fs::read_to_string(bash_beside_git(&paths)).expect("bash"),
+                name
+            );
+            assert!(is_in_step(&paths, PathSlot::Git, &build));
+        }
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn taking_git_off_the_path_removes_both_links_and_keeps_the_build() {
+        let paths = temp_paths("git-none");
+        let php = PhpSettings::default();
+        let build = fake_git(&paths, "Git-2.56.1.2-64-bit");
+        point_slot(&paths, PathSlot::Git, Some(&build), &php).expect("point");
+        assert!(bash_beside_git(&paths).is_file());
+        point_slot(&paths, PathSlot::Git, None, &php).expect("none");
+        let left = std::fs::read_dir(paths.terminal_path())
+            .expect("read")
+            .count();
+        assert_eq!(left, 0);
+        assert!(build.join("cmd").join("git.exe").is_file());
+        assert!(build.join("bin").join("bash.exe").is_file());
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn a_git_slot_from_before_the_bash_link_is_out_of_step() {
+        let paths = temp_paths("git-upgrade");
+        let build = fake_git(&paths, "Git-2.56.1.2-64-bit");
+        std::fs::create_dir_all(paths.terminal_path()).expect("root");
+        crate::platform::windows::create_junction(
+            &slot_folder(&paths, PathSlot::Git),
+            &build.join("cmd"),
+        )
+        .expect("old link");
+        assert!(!is_in_step(&paths, PathSlot::Git, &build));
+        point_slot(&paths, PathSlot::Git, Some(&build), &PhpSettings::default()).expect("point");
+        assert!(is_in_step(&paths, PathSlot::Git, &build));
+        assert!(bash_beside_git(&paths).is_file());
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn a_users_own_bin_folder_is_kept_and_git_stays_as_it_was() {
+        let paths = temp_paths("git-own-bin");
+        let php = PhpSettings::default();
+        let first = fake_git(&paths, "Git-2.55.0.5-64-bit");
+        let second = fake_git(&paths, "Git-2.56.1.2-64-bit");
+        point_slot(&paths, PathSlot::Git, Some(&first), &php).expect("point");
+        let bin = paths.terminal_path().join("bin");
+        let _ = std::fs::remove_dir(&bin);
+        std::fs::create_dir_all(&bin).expect("real folder");
+        std::fs::write(bin.join("mine.txt"), "keep").expect("file");
+        let result = point_slot(&paths, PathSlot::Git, Some(&second), &php);
+        assert!(matches!(result, Err(PathError::NotALink(_))), "{result:?}");
+        assert!(bin.join("mine.txt").is_file());
+        assert_eq!(
+            link_target(&paths, PathSlot::Git).as_deref(),
+            Some(first.join("cmd").as_path())
+        );
+        let _ = std::fs::remove_dir_all(paths.root());
+    }
+
+    #[test]
+    fn the_bash_link_stays_off_path_so_sh_is_not_added_to_every_terminal() {
+        let paths = Paths::at(Path::new("D:\\PenDevo"));
+        assert!(!path_entries(&paths).contains(&paths.terminal_path().join("bin")));
     }
 
     #[test]
