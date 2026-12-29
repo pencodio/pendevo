@@ -1187,13 +1187,13 @@
     },
     {
       "kind": "adminer",
-      "version": "6.3.1",
+      "version": "6.3.4",
       "build": "All drivers, all languages",
       "urls": [
-        "https://github.com/vrana/adminer/releases/download/v6.3.1/adminer-6.3.1.php"
+        "https://github.com/vrana/adminer/releases/download/v6.3.4/adminer-6.3.4.php"
       ],
-      "sha256": "a9aed04e4e68c4e46283804a69ee70cad4fbf23203b46470b760868b2fd9bd76",
-      "size": 586294,
+      "sha256": "97c850d110c9b3207ccdea5f83c6314f2e4faacff2607e9d9d143ac89a826b70",
+      "size": 595805,
       "archive": "file",
       "file_name": "adminer.php",
       "lts": false,
