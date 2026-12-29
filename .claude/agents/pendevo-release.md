@@ -27,6 +27,9 @@ Steps:
    report, never close it):
    `powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1`, then
    `powershell -ExecutionPolicy Bypass -File scripts\build.ps1 test -p pendevo-core --test all real_update -- --ignored --nocapture`.
+   When it has passed, clean up after it:
+   `powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1 -Clean`. After a
+   failure keep everything and report.
 6. Try the packaging: `powershell -ExecutionPolicy Bypass -File scripts/make-release.ps1 -Tag v<version>`.
    It builds, runs the release and update-contract checks and leaves the files in `target\dist\`.
    Never upload these files.

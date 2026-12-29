@@ -18,17 +18,43 @@
 .PARAMETER Only
     Builds only one of old, new and oldest.
 
+.PARAMETER Clean
+    Builds nothing: deletes target\release-test and the folders the test leaves in target\tmp
+    (real-update*). Run it after the test passed; the next run builds everything again.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1 -Clean
 #>
 param(
     [ValidateSet('', 'old', 'new', 'oldest')]
-    [string] $Only = ''
+    [string] $Only = '',
+    [switch] $Clean
 )
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $testBuilds = Join-Path $root 'target\release-test'
+
+if ($Clean) {
+    $folders = @($testBuilds)
+    $folders += Get-ChildItem (Join-Path $root 'target\tmp') -Directory -Filter 'real-update*' -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.FullName }
+    foreach ($folder in $folders) {
+        if (-not (Test-Path $folder)) {
+            continue
+        }
+        # rmdir removes a junction itself: the test's bin leads to the builds other tests share.
+        cmd /c rmdir /s /q "$folder"
+        if (Test-Path $folder) {
+            throw "$folder could not be deleted; a program in it may still be running."
+        }
+        Write-Host "Deleted $folder"
+    }
+    exit 0
+}
 
 <#
 .SYNOPSIS

@@ -114,8 +114,17 @@ the last release tag (owner, 2026-12-24):
   number does not count).
 
 When in doubt, run it. The release report says whether it ran or was skipped, and why. The test
-refuses to run while a PenDevo is open. The checks of `make-release.ps1` and the full suite, with
-the saved samples of the first release, run for every release.
+refuses to run while a PenDevo is open.
+
+When it has passed, delete its builds and test folders (owner, 2026-12-29); the next run builds
+them again. After a failure keep them until the cause is found:
+
+```
+powershell -ExecutionPolicy Bypass -File scripts/build-update-test.ps1 -Clean
+```
+
+The checks of `make-release.ps1` and the full suite, with the saved samples of the first
+release, run for every release.
 
 ## Trying the packaging on a PC
 
