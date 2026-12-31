@@ -1744,7 +1744,8 @@ impl Core {
     }
 
     /// Saves new settings and applies what changes at once (the log size limit, the HTTP
-    /// proxy for downloads). A save based on settings that have changed since is refused.
+    /// proxy for downloads, the Web proxy's ports). A save based on settings that have changed
+    /// since is refused, and so is a port the running Web proxy cannot take.
     ///
     /// * `save` - the new settings, the copy they were based on and the request id.
     fn save_settings(&mut self, save: crate::api::Save<Settings>) {
@@ -1773,6 +1774,10 @@ impl Core {
                 return;
             }
         }
+        if let Some(problem) = self.proxy_port_problem(&settings.proxy) {
+            self.refuse_save(request, NoticeLevel::Error, problem);
+            return;
+        }
         // The Terminal PATH page owns its choices; a Settings save never changes them.
         settings.terminal_path = self.settings.terminal_path.clone();
         settings.pendevo_command = self.settings.pendevo_command;
@@ -1785,14 +1790,21 @@ impl Core {
             .set_limit(u64::from(settings.max_log_size_mb) * 1024 * 1024);
         let old_suffix = self.settings.proxy.domain_suffix.clone();
         let new_suffix = settings.proxy.domain_suffix.clone();
+        let http_port_changed = self.settings.proxy.port != settings.proxy.port;
         let https_port_changed = self.settings.proxy.https_port != settings.proxy.https_port;
         let parked_before = self.parked_folders();
         if self.settings.download_proxy != settings.download_proxy {
             self.downloader = Downloader::with_proxy(&settings.download_proxy);
         }
         self.settings = settings;
+        if http_port_changed {
+            self.move_proxy_to_saved_port();
+        }
         if https_port_changed && self.https_authority.is_some() {
             self.reload_proxy(true);
+        }
+        if http_port_changed || https_port_changed {
+            self.renew_http_waits();
         }
         if old_suffix != new_suffix {
             self.move_domains(&old_suffix, &new_suffix);

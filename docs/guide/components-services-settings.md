@@ -477,7 +477,7 @@ The same `date.timezone` goes into the `php.ini` that PenDevo writes for [Termin
 
 | Field | What it does | Start value |
 |---|---|---|
-| **Web proxy port** | The port of the [Web proxy](#web-proxy). It must be a number from 1 to 65535. A running proxy keeps its port until you stop and start it. | 80 |
+| **Web proxy port** | The port of the [Web proxy](#web-proxy). It must be a number from 1 to 65535. Saving another port restarts a running proxy on it; projects keep running. A port that another program uses, or a change while a project is shared, is refused and nothing is saved. | 80 |
 | **Proxy Nginx** | The Nginx build the proxy runs. It shows the build and its version. | the newest installed |
 | **Domain suffix** | The ending of every project's address. Changing it opens a confirmation that lists each rename; every project moves to the new suffix, the proxy reloads and projects are not restarted. | `.localhost` |
 
@@ -487,7 +487,7 @@ The rules for the suffix, the list of suffixes that PenDevo accepts, and the lin
 **The DNS rule.** A [DNS rule](README.md#dns-rule) tells Windows to ask PenDevo for names that end in your suffix. It is made once for each suffix. See [The domain suffix](projects.md#the-domain-suffix) for the steps.
 
 <a id="local-https"></a>
-**Local HTTPS.** The group has the field **HTTPS port** (443 at first; it must differ from the **Web proxy port**), **Set up HTTPS** and **Remove**. Setting it up, the certificate authority, **Renew** and the messages are in [Local HTTPS](projects.md#local-https).
+**Local HTTPS.** The group has the field **HTTPS port** (443 at first; it must differ from the **Web proxy port**), **Set up HTTPS** and **Remove**. While HTTPS is on and the proxy runs, saving another port reloads the proxy, and a port that another program uses is refused. Setting it up, the certificate authority, **Renew** and the messages are in [Local HTTPS](projects.md#local-https).
 
 <a id="sharing-settings"></a>
 **Sharing.** The group says "Share in a project's ··· menu puts it on the internet through cloudflared. A quick link needs no account. Connect Cloudflare to share on your own domain: log in, pick the domain, and PenDevo creates one tunnel for this computer." It needs the cloudflared component ("Sharing needs cloudflared." with **Install cloudflared**). **Connect Cloudflare** opens Cloudflare's login page in your browser ("Waiting for you to log in and pick a domain in the browser…"; **Open the login page** opens it again). When it is done, the group says "Connected: tunnel pendevo-desktop on example.com." **Disconnect** stops the shares on your own domain and deletes the tunnel. If Cloudflare does not tell which domain you picked, type it and press **Save domain**. The steps and the messages are in [Sharing](projects.md#sharing).
@@ -519,6 +519,8 @@ The rules for the suffix, the list of suffixes that PenDevo accepts, and the lin
 |---|---|---|
 | {name} is not a port (1 to 65535). | A port field holds a word, or a number that is out of range. | Type a number from 1 to 65535. |
 | the HTTPS port must differ from the Web proxy port. | The two ports on **Web and domains** are equal. | Change one. |
+| The settings were not saved: port 8080 is in use by {program} (PID {pid}). Pick another Web proxy port. | Another program uses the new port. The message ends with "HTTPS port" when that field is the wrong one. | Pick a free port, or stop that program, and press **Save** again. |
+| The settings were not saved: a shared project uses Web proxy port 80. Stop sharing, then change the port. | The tunnel of a share goes to the old port. | Stop sharing, then press **Save** again. |
 | Mailpit needs two ports: SMTP / inbox, for example 1025 / 8025. | The Mailpit field has no `/`. | Type two ports with a slash. |
 | {name} is a size such as 512M or 1G. | **memory_limit** or **upload_max_filesize** holds something else. | Type for example `512M`. |
 | max_execution_time is a number of seconds (0 for no limit). | The field holds something else. | Type a number. |

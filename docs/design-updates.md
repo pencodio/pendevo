@@ -2169,3 +2169,20 @@ choice and looked broken. Under the label "Privileges" stands a full-width box i
 `primary_tint` (radius 8, padding 10 × 12) with one line, 13 px SemiBold in `primary_dark`:
 "All privileges on the ticked databases", or on MongoDB "Read and write on the ticked
 databases". The grey line under it is gone.
+
+## CB. A new Web proxy port works at once (4.1c; owner, 2026-12-31)
+
+Saving another HTTP port kept Nginx on the old one until it was stopped and started, while links
+and checks already used the new one: a working site showed "No HTTP answer".
+
+1. **Web proxy port**: saving another one restarts a proxy that runs. Projects and instances keep
+   running. A stopped proxy stays stopped.
+2. **HTTPS port**: saving another one reloads the proxy, as before.
+3. **A port the running proxy cannot take is refused** and nothing is saved, so the proxy runs on:
+   "The settings were not saved: port 8080 is in use by httpd.exe (PID 7120). Pick another Web
+   proxy port." (or "HTTPS port", while HTTPS is on). While a project is shared the HTTP port
+   cannot change, since its tunnel goes there: "The settings were not saved: a shared project uses
+   Web proxy port 80. Stop sharing, then change the port."
+4. **The wait for a project's first answer** (the app's Start and `pendevo start`) asks the HTTPS
+   port too while HTTPS is on. In the app, a check that still goes on starts over when a port
+   changes.

@@ -1,6 +1,7 @@
 //! The app's wait for a started project's first HTTP answer (roadmap 22.13). After Start,
 //! Restart or Start with, a project whose processes run stays Starting until its own server
-//! and then the Web proxy (when it runs) give any HTTP answer, the same check `pendevo start`
+//! and then the Web proxy (when it runs), on its HTTP port and with local HTTPS on also on its
+//! HTTPS port, give any HTTP answer, the same check `pendevo start`
 //! makes. One that gives none within its start timeout keeps running: it shows Running with a
 //! warning, and PenDevo keeps checking every few seconds until the page answers.
 
@@ -122,7 +123,7 @@ pub(super) enum HttpStep {
 
 impl Core {
     /// Returns the address a project's check reports and the addresses it asks: its own web
-    /// server or dev server, then the Web proxy when it runs or is starting.
+    /// server or dev server, then the Web proxy's ports when it runs or is starting.
     ///
     /// * `project` - the project.
     fn http_targets(&self, project: &Project) -> (String, Vec<SocketAddr>) {
@@ -136,8 +137,12 @@ impl Core {
             [127, 0, 0, 1],
             self.settings.proxy.port.0,
         )));
-        let url = self
-            .https_view()
+        let https = self.https_view();
+        if https.is_on() {
+            // No TLS needed: Nginx answers plain HTTP on its HTTPS port with a 400.
+            targets.push(SocketAddr::from(([127, 0, 0, 1], https.port.0)));
+        }
+        let url = https
             .url(&project.domain, self.settings.proxy.port)
             .trim_end_matches('/')
             .to_owned();
@@ -173,6 +178,16 @@ impl Core {
             };
             watch(&targets, &host, timeout, &stop, &report);
         });
+    }
+
+    /// Begins the checks that still go on again, after the Web proxy's ports changed: they ask
+    /// the old ports.
+    pub(super) fn renew_http_waits(&mut self) {
+        for index in 0..self.projects.len() {
+            if self.projects[index].http.state != HttpCheck::Done {
+                self.begin_http_wait(index);
+            }
+        }
     }
 
     /// Ends the wait for a project's first answer when `pendevo start` got that answer first,
@@ -472,6 +487,44 @@ mod tests {
         core.projects[index].http.end();
         drop(core);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// The warning named the https address while only the HTTP port was asked, and a check
+    /// begun before the ports changed asked the old ones for ever.
+    #[test]
+    fn the_check_asks_both_proxy_ports_and_follows_their_change() {
+        use super::super::links::engine_tests::{add_project, engine, finish, install_proxy};
+        use crate::ports::Port;
+
+        let (mut core, _) = engine("http-wait-ports");
+        install_proxy(&core);
+        let shop = add_project(&mut core, "shop", &[], 18_087);
+        let blog = add_project(&mut core, "blog", &[], 18_088);
+        let shop = core.project_index(&shop).unwrap();
+        let blog = core.project_index(&blog).unwrap();
+        core.proxy.set_busy_for_test();
+        core.settings.proxy.port = Port(18_480);
+        core.settings.proxy.https_port = Port(18_443);
+        let asked = |core: &Core| {
+            let (_, targets) = core.http_targets(&core.projects[shop].project);
+            targets.iter().map(SocketAddr::port).collect::<Vec<u16>>()
+        };
+        assert_eq!(asked(&core), [18_087, 18_480], "HTTPS is off");
+        core.https_state = crate::certs::TrustState::Trusted;
+        assert_eq!(asked(&core), [18_087, 18_480, 18_443]);
+
+        core.begin_http_wait(shop);
+        let old_check = Arc::clone(&core.projects[shop].http.stop);
+        let mut settings = core.settings.clone();
+        settings.proxy.https_port = Port(18_444);
+        core.save_settings(*crate::api::Save::new(settings, None));
+        assert!(old_check.load(Ordering::SeqCst), "the old check goes on");
+        let HttpCheck::Waiting { url, .. } = &core.projects[shop].http.state else {
+            panic!("no new check: {:?}", core.projects[shop].http.state);
+        };
+        assert!(url.ends_with(":18444"), "{url}");
+        assert_eq!(core.projects[blog].http.state, HttpCheck::Done);
+        finish(core);
     }
 
     #[test]

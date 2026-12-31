@@ -57,6 +57,9 @@ pub(super) struct ProxyEntry {
     /// The routes changed while a start or stop ran: they are written and reloaded once it
     /// ends, since the start writes the routes it was given and then reads them.
     reload_after_start: bool,
+    /// The proxy is being stopped to move to the port saved in Settings: it starts again once
+    /// the stop ends.
+    start_again: bool,
 }
 
 impl ProxyEntry {
@@ -80,6 +83,7 @@ impl ProxyEntry {
             started_ms: None,
             last_reload_ms: None,
             reload_after_start: false,
+            start_again: false,
         }
     }
 
@@ -101,6 +105,21 @@ impl ProxyEntry {
     /// Returns whether the proxy runs, or a start or stop of it is going on.
     pub fn is_up_or_starting(&self) -> bool {
         self.is_up() || self.busy
+    }
+
+    /// Returns the port of a proxy that runs, comes up, or is about to come back by itself
+    /// after a crash.
+    fn active_port(&self) -> Option<crate::ports::Port> {
+        if !self.is_up() && !self.restarts_by_itself() {
+            return None;
+        }
+        self.built_for.as_ref().map(|(_, port)| *port)
+    }
+
+    /// Makes the proxy count as starting.
+    #[cfg(test)]
+    pub fn set_busy_for_test(&mut self) {
+        self.busy = true;
     }
 
     /// Returns whether a start or stop of the proxy runs.
@@ -439,6 +458,7 @@ impl Core {
     /// Stops the proxy on a worker thread.
     pub(super) fn stop_proxy(&mut self) {
         if self.proxy.busy {
+            self.proxy.start_again = false;
             // A start may wait minutes on a slow disk (roadmap milestone 40): Stop ends it,
             // and the start reports its end as usual.
             if let Some(server) = self.proxy.server.clone()
@@ -459,6 +479,67 @@ impl Core {
             server.stop();
             let _ = events.send(Event::ProxyDone { result: Ok(()) });
         });
+    }
+
+    /// Returns why the ports of new settings cannot be taken over by the proxy, or `None` when
+    /// they can. While the proxy is stopped every port is accepted: its next start checks them.
+    ///
+    /// * `wanted` - the proxy settings about to be saved.
+    pub(super) fn proxy_port_problem(
+        &self,
+        wanted: &crate::settings::ProxySettings,
+    ) -> Option<String> {
+        let running_port = self.proxy.active_port()?;
+        let current = &self.settings.proxy;
+        let http_changed = wanted.port != current.port;
+        if http_changed && !self.shares.is_empty() {
+            return Some(format!(
+                "The settings were not saved: a shared project uses Web proxy port {}. Stop \
+                 sharing, then change the port.",
+                current.port
+            ));
+        }
+        let https_on = self.https_view().is_on();
+        let own_ports = if https_on {
+            vec![running_port, current.https_port]
+        } else {
+            vec![running_port]
+        };
+        let https_changed = https_on && wanted.https_port != current.https_port;
+        for (changed, port, field) in [
+            (http_changed, wanted.port, "Web proxy port"),
+            (https_changed, wanted.https_port, "HTTPS port"),
+        ] {
+            if !changed || own_ports.contains(&port) || crate::ports::is_free(port) {
+                continue;
+            }
+            let reason = format!("port {port} is in use");
+            let reason = match self.explain_busy_port(&reason) {
+                Some((explained, _)) => explained,
+                None => format!("{reason} by another program"),
+            };
+            return Some(format!(
+                "The settings were not saved: {reason}. Pick another {field}."
+            ));
+        }
+        None
+    }
+
+    /// Restarts a running proxy that listens on another port than the one in Settings: Nginx
+    /// is supervised by its port, so a reload is not enough. Projects keep running.
+    pub(super) fn move_proxy_to_saved_port(&mut self) {
+        if self.proxy.busy {
+            // `on_proxy_done` asks again.
+            return;
+        }
+        let Some(port) = self.proxy.active_port() else {
+            return;
+        };
+        if port == self.settings.proxy.port {
+            return;
+        }
+        self.stop_proxy();
+        self.proxy.start_again = true;
     }
 
     /// Writes every route again and reloads the proxy.
@@ -508,6 +589,11 @@ impl Core {
     /// * `result` - the error message when it failed.
     pub(super) fn on_proxy_done(&mut self, result: Result<(), String>) {
         self.proxy.busy = false;
+        if std::mem::take(&mut self.proxy.start_again) {
+            self.start_proxy();
+            return;
+        }
+        self.move_proxy_to_saved_port();
         if std::mem::take(&mut self.proxy.reload_after_start) {
             // Skipped when the proxy did not start or was stopped.
             self.reload_proxy(true);
@@ -1000,6 +1086,7 @@ fn parse_message_total(response: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ports::Port;
 
     #[test]
     fn a_proxy_on_a_busy_port_says_where_to_pick_another() {
@@ -1044,6 +1131,138 @@ mod tests {
         assert!(!core.proxy.reload_after_start, "the change was applied");
         drop(core);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// An engine whose Web proxy counts as running on port 18480: a stand-in process plays
+    /// its Nginx, so nothing listens there.
+    ///
+    /// * `case` - names the folder of this test.
+    #[allow(
+        clippy::zombie_processes,
+        reason = "the proxy's job object ends the stand-in"
+    )]
+    fn engine_with_running_proxy(case: &str) -> Core {
+        use super::super::links::engine_tests::{engine, install_proxy};
+
+        let (mut core, _) = engine(case);
+        install_proxy(&core);
+        core.settings.proxy.port = Port(18480);
+        core.settings.proxy.https_port = Port(18443);
+        let server = core.prepared_proxy().unwrap();
+        let stand_in = std::process::Command::new("ping")
+            .args(["-n", "60", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        server.adopt(stand_in.id()).unwrap();
+        assert!(core.proxy.is_up());
+        core
+    }
+
+    /// Saves the proxy's ports as Settings does.
+    ///
+    /// Returns whether the save was accepted, and its message.
+    fn save_ports(core: &mut Core, http: Port, https: Port) -> (bool, String) {
+        let mut settings = core.settings.clone();
+        settings.proxy.port = http;
+        settings.proxy.https_port = https;
+        core.save_settings(*crate::api::Save::new(settings, None));
+        let outcome = core.saves.last().unwrap();
+        (outcome.saved, outcome.message.clone())
+    }
+
+    /// A port that another program (this test) listens on.
+    fn busy_port() -> (std::net::TcpListener, Port) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = Port(listener.local_addr().unwrap().port());
+        (listener, port)
+    }
+
+    /// Without the restart Nginx stayed on the old port while every check and link used the
+    /// new one ("No HTTP answer" on a site that works).
+    #[test]
+    fn a_new_http_port_restarts_the_running_proxy_on_it() {
+        use super::super::links::engine_tests::finish;
+
+        let mut core = engine_with_running_proxy("proxy-port-moves");
+        let (saved, message) = save_ports(&mut core, Port(18481), Port(18443));
+        assert!(saved, "{message}");
+        assert!(core.proxy.start_again);
+
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while core.proxy.is_up() {
+            assert!(Instant::now() < deadline, "the old proxy never stopped");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        core.on_proxy_done(Ok(()));
+        assert!(core.proxy.is_busy(), "the proxy did not start again");
+        assert_eq!(core.proxy.built_for.as_ref().unwrap().1, Port(18481));
+        finish(core);
+    }
+
+    #[test]
+    fn a_stop_during_the_move_to_a_new_port_keeps_the_proxy_stopped() {
+        use super::super::links::engine_tests::finish;
+
+        let mut core = engine_with_running_proxy("proxy-port-stop");
+        save_ports(&mut core, Port(18481), Port(18443));
+        core.stop_proxy();
+        assert!(!core.proxy.start_again);
+        finish(core);
+    }
+
+    #[test]
+    fn a_new_https_port_does_not_restart_the_proxy() {
+        use super::super::links::engine_tests::finish;
+
+        let mut core = engine_with_running_proxy("proxy-https-port");
+        core.https_state = crate::certs::TrustState::Trusted;
+        let (saved, message) = save_ports(&mut core, Port(18480), Port(18444));
+        assert!(saved, "{message}");
+        assert!(!core.proxy.is_busy());
+        assert!(core.proxy.is_up());
+        finish(core);
+    }
+
+    #[test]
+    fn a_port_of_another_program_is_refused_and_the_proxy_runs_on() {
+        use super::super::links::engine_tests::finish;
+
+        let mut core = engine_with_running_proxy("proxy-port-busy");
+        core.https_state = crate::certs::TrustState::Trusted;
+        let (_listener, busy) = busy_port();
+        for (http, https, field) in [
+            (busy, Port(18443), "Web proxy port"),
+            (Port(18480), busy, "HTTPS port"),
+        ] {
+            let (saved, message) = save_ports(&mut core, http, https);
+            assert!(!saved, "{field} {busy} was saved");
+            assert!(
+                message.contains(&format!("port {busy} is in use by")),
+                "{message}"
+            );
+            assert!(
+                message.ends_with(&format!("Pick another {field}.")),
+                "{message}"
+            );
+            assert_eq!(core.settings.proxy.port, Port(18480));
+            assert_eq!(core.settings.proxy.https_port, Port(18443));
+            assert!(core.proxy.is_up() && !core.proxy.is_busy());
+        }
+        finish(core);
+    }
+
+    #[test]
+    fn a_stopped_proxy_takes_any_port_and_stays_stopped() {
+        use super::super::links::engine_tests::{engine, finish, install_proxy};
+
+        let (mut core, _) = engine("proxy-port-stopped");
+        install_proxy(&core);
+        let (_listener, busy) = busy_port();
+        let (saved, message) = save_ports(&mut core, busy, Port(18443));
+        assert!(saved, "{message}");
+        assert!(!core.proxy.is_busy());
+        finish(core);
     }
 
     #[test]

@@ -736,8 +736,16 @@ fn wait_until_answering(
         return not_answering(&snapshot, target, done, message);
     }
     if service_status_word(&snapshot.proxy) == "running" {
-        let proxy = SocketAddr::from(([127, 0, 0, 1], snapshot.settings.proxy.port.0));
-        if wait_for_answer(proxy, &host, deadline, &runs).is_none() {
+        let mut proxy_ports = vec![snapshot.settings.proxy.port];
+        if snapshot.https.is_on() {
+            // No TLS needed: Nginx answers plain HTTP on its HTTPS port with a 400.
+            proxy_ports.push(snapshot.https.port);
+        }
+        let all_answer = proxy_ports.iter().all(|port| {
+            let proxy = SocketAddr::from(([127, 0, 0, 1], port.0));
+            wait_for_answer(proxy, &host, deadline, &runs).is_some()
+        });
+        if !all_answer {
             let url = done.url.clone().unwrap_or_else(|| host.clone());
             let message = format!(
                 "{name} answers on {direct}, but {url} through the Web proxy gave no HTTP \
